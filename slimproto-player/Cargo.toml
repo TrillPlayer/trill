@@ -1,0 +1,13 @@
+[package]
+name = "trill-slimproto-player"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "A standalone SlimProto PCM player for Trill"
+
+[features]
+default = ["pulse"]
+pulse = []
+alsa = []
+
+[dependencies]

@@ -1,0 +1,171 @@
+//! Lazy artwork lookup (folder images, then embedded) with on-disk resize cache.
+
+use super::*;
+use lofty::config::ParseOptions;
+use lofty::file::TaggedFileExt;
+use lofty::picture::PictureType;
+use lofty::probe::Probe;
+
+const FOLDER_NAMES: &[&str] = &["cover", "folder", "front", "albumart", "album", "albumartsmall", "thumb"];
+
+fn folder_image(dir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(usize, PathBuf)> = None;
+    let mut any: Option<PathBuf> = None;
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) else { continue };
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if let Some(rank) = FOLDER_NAMES.iter().position(|n| *n == stem) {
+            if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
+                best = Some((rank, p));
+            }
+        } else if any.is_none() {
+            any = Some(p);
+        }
+    }
+    best.map(|b| b.1).or(any)
+}
+
+/// Original artwork bytes for a track: (bytes, mime).
+pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)> {
+    // Folder art (track dir, then album root dir)
+    let t = lib.track(track)?;
+    let path = t.path.clone();
+    let mut dirs = vec![path.parent()?.to_path_buf()];
+    if let Some(d) = t.album_id.and_then(|a| lib.album(a)).and_then(|a| a.dir_id).and_then(|d| lib.dir(d)) {
+        if !dirs.contains(&d.path) {
+            dirs.push(d.path);
+        }
+    }
+    for d in &dirs {
+        if let Some(img) = folder_image(d)
+            && let Ok(bytes) = std::fs::read(&img) {
+                let mime = if img.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false) {
+                    "image/png"
+                } else {
+                    "image/jpeg"
+                };
+                return Some((bytes, mime));
+            }
+    }
+    // Embedded art
+    let tf = Probe::open(&path).ok()?.options(ParseOptions::new().read_properties(false)).read().ok()?;
+    let mut pics: Vec<&lofty::picture::Picture> = tf.tags().iter().flat_map(|t| t.pictures()).collect();
+    pics.sort_by_key(|p| if p.pic_type() == PictureType::CoverFront { 0 } else { 1 });
+    let p = pics.first()?;
+    let data = p.data().to_vec();
+    let mime = if data.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
+    Some((data, mime))
+}
+
+/// Decode an image, using JPEG DCT scaling (1/2, 1/4, 1/8) so huge covers are
+/// never materialised at full size when a thumbnail is wanted.
+fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+        if dec.read_info().is_ok() {
+            let _ = dec.scale(w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16);
+            if let (Ok(px), Some(info)) = (dec.decode(), dec.info()) {
+                let (iw, ih) = (info.width as u32, info.height as u32);
+                use jpeg_decoder::PixelFormat::*;
+                let img = match info.pixel_format {
+                    RGB24 => image::RgbImage::from_raw(iw, ih, px).map(image::DynamicImage::ImageRgb8),
+                    L8 => image::GrayImage::from_raw(iw, ih, px).map(image::DynamicImage::ImageLuma8),
+                    CMYK32 => {
+                        let rgb: Vec<u8> = px
+                            .chunks_exact(4)
+                            .flat_map(|c| {
+                                let k = c[3] as u32;
+                                [(c[0] as u32 * k / 255) as u8, (c[1] as u32 * k / 255) as u8, (c[2] as u32 * k / 255) as u8]
+                            })
+                            .collect();
+                        image::RgbImage::from_raw(iw, ih, rgb).map(image::DynamicImage::ImageRgb8)
+                    }
+                    L16 => None,
+                };
+                if img.is_some() {
+                    return img;
+                }
+            }
+        }
+    }
+    image::load_from_memory(bytes).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spec {
+    pub w: u32,
+    pub h: u32,
+    pub png: bool,
+}
+
+/// Parse LMS-style artwork file names: `cover.jpg`, `cover_300x300_m.jpg`,
+/// `cover_150x150_o`, `thumb.png`, `cover_100.jpg`.
+pub fn parse_spec(name: &str) -> Spec {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s, e),
+        None => (name, ""),
+    };
+    let png = ext.eq_ignore_ascii_case("png");
+    let mut spec = Spec { w: 0, h: 0, png };
+    let mut parts = stem.split('_').skip(1);
+    if let Some(sz) = parts.next() {
+        let mut it = sz.split('x');
+        let w = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let h = it.next().and_then(|v| v.parse().ok()).unwrap_or(w);
+        spec.w = w.min(2000);
+        spec.h = h.min(2000);
+    }
+    spec
+}
+
+/// Fetch artwork, resized per spec, using `cache_dir` for resized results.
+pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let t = lib.track(track)?;
+    let album_key = t.album_id.unwrap_or(0);
+    if spec.w == 0 {
+        return original(lib, track);
+    }
+    let ext = if spec.png { "png" } else { "jpg" };
+    let cache = cache_dir.join(format!("{}_{}_{}x{}.{}", album_key, t.mtime, spec.w, spec.h, ext));
+    if let Ok(b) = std::fs::read(&cache) {
+        return Some((b, if spec.png { "image/png" } else { "image/jpeg" }));
+    }
+    let (orig, _) = original(lib, track)?;
+    let img = decode_scaled(&orig, spec.w, spec.h.max(1))?;
+    let (ow, oh) = (img.width(), img.height());
+    let out_img = if ow > spec.w || oh > spec.h {
+        // Integer area-averaging: good quality when shrinking, no float buffers.
+        img.thumbnail(spec.w, spec.h.max(1))
+    } else {
+        img
+    };
+    let mut buf = std::io::Cursor::new(Vec::new());
+    if spec.png {
+        out_img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
+    } else {
+        let rgb = out_img.to_rgb8();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85);
+        rgb.write_with_encoder(enc).ok()?;
+    }
+    let bytes = buf.into_inner();
+    let _ = std::fs::create_dir_all(cache_dir);
+    let _ = std::fs::write(&cache, &bytes);
+    Some((bytes, if spec.png { "image/png" } else { "image/jpeg" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spec() {
+        assert_eq!(parse_spec("cover.jpg"), Spec { w: 0, h: 0, png: false });
+        assert_eq!(parse_spec("cover_300x300_m.jpg"), Spec { w: 300, h: 300, png: false });
+        assert_eq!(parse_spec("cover_150x150_o"), Spec { w: 150, h: 150, png: false });
+        assert_eq!(parse_spec("cover_100.png"), Spec { w: 100, h: 100, png: true });
+    }
+}

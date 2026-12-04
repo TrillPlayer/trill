@@ -1,0 +1,740 @@
+//! Browse and search queries, and parental views.
+//!
+//! A [`View`] is a rule set's allowed slice of the library. It is built once
+//! (per rule set and library generation) into the `allowed` table, which
+//! queries join against, plus an in-memory bitset of allowed tracks for the
+//! instant hard-enforcement check before streaming.
+
+use super::*;
+use crate::parental::Profile;
+use rusqlite::types::Value;
+
+#[derive(Clone, Default)]
+pub struct BitSet(Vec<u64>);
+
+impl BitSet {
+    pub fn new(n: usize) -> Self {
+        BitSet(vec![0; n.div_ceil(64)])
+    }
+    #[inline]
+    pub fn set(&mut self, i: u32) {
+        let i = i as usize;
+        if i / 64 >= self.0.len() {
+            self.0.resize(i / 64 + 1, 0);
+        }
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+    #[inline]
+    pub fn get(&self, i: u32) -> bool {
+        let i = i as usize;
+        self.0.get(i / 64).map(|w| w & (1 << (i % 64)) != 0).unwrap_or(false)
+    }
+    pub fn count(&self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
+}
+
+pub struct View {
+    pub generation: u64,
+    pub profile: String,
+    pub tracks: BitSet,
+}
+
+/// A dynamically built WHERE clause with positional parameters.
+#[derive(Default)]
+struct Where {
+    sql: String,
+    vals: Vec<Value>,
+}
+
+impl Where {
+    fn and(&mut self, cond: &str, vals: impl IntoIterator<Item = Value>) {
+        self.sql.push_str(" AND ");
+        self.sql.push_str(cond);
+        self.vals.extend(vals);
+    }
+    fn view(&mut self, view: Option<&View>, col: &str, kind: &str) {
+        if let Some(v) = view {
+            self.and(&format!("{col} IN (SELECT id FROM allowed WHERE profile = ? AND kind = '{kind}')"), [Value::Text(v.profile.clone())]);
+        }
+    }
+}
+
+fn text_array(items: &[String]) -> Value {
+    // rarray() takes an Rc<Vec<Value>>; bind through a Blob-free path by
+    // expanding into a JSON-free IN list instead (simple and portable).
+    Value::Text(items.join("\u{1f}"))
+}
+
+struct Search {
+    exact: String,
+    fuzzy: String,
+}
+
+impl Search {
+    fn new(query: &str) -> Option<Self> {
+        let folded = fold(query);
+        let words: Vec<_> = folded.split_whitespace().collect();
+        if words.is_empty() {
+            return None;
+        }
+        let exact = words.iter().map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" ");
+        let fuzzy = words
+            .iter()
+            .take(6)
+            .map(|word| fuzzy_word(word))
+            .chain(words.iter().skip(6).map(|word| format!("\"{word}\"*")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        Some(Self { exact, fuzzy })
+    }
+
+    fn add_filter(&self, filter: &mut Where, column: &str, kind: char) {
+        filter.and(&format!("{column} IN (SELECT ref FROM fts WHERE fts MATCH ? AND kind = '{kind}')"), [Value::Text(self.fuzzy.clone())]);
+    }
+
+    fn exact_first(&self, column: &str, kind: char, order: &str) -> String {
+        format!("{column} NOT IN (SELECT ref FROM fts WHERE fts MATCH ? AND kind = '{kind}'), {order}")
+    }
+}
+
+fn fuzzy_word(word: &str) -> String {
+    let prefix = format!("\"{word}\"*");
+    // Keep short queries precise, and limit the size of the FTS expression.
+    if !(4..=24).contains(&word.len()) {
+        return prefix;
+    }
+    const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut edits = std::collections::BTreeSet::new();
+    for i in 0..=word.len() {
+        let (head, tail) = word.split_at(i);
+        for ch in ALPHABET.chars() {
+            edits.insert(format!("{head}{ch}{tail}"));
+            if let Some(rest) = tail.get(1..) {
+                edits.insert(format!("{head}{ch}{rest}"));
+            }
+        }
+        if let Some(rest) = tail.get(1..) {
+            edits.insert(format!("{head}{rest}"));
+        }
+        if tail.len() >= 2 {
+            edits.insert(format!("{head}{}{}{}", &tail[1..2], &tail[..1], &tail[2..]));
+        }
+    }
+    edits.remove(word);
+    // Corrections match whole words. Ordinary prefix matches still support partial input.
+    let alternatives = edits.into_iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" OR ");
+    format!("({prefix} OR {alternatives})")
+}
+
+fn page(start: usize, count: usize) -> String {
+    format!(" LIMIT {} OFFSET {}", if count == usize::MAX { -1 } else { count as i64 }, start)
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AlbumSort {
+    #[default]
+    Title,
+    Artist,
+    Year,
+    New,
+    Random,
+    SeededRandom(u32),
+}
+
+pub(super) fn album_shuffle_order(seed: u32) -> String {
+    let multiplier = (seed & 0x7fff_ffff) | 0x4000_0001;
+    format!("((al.id * {multiplier}) & 2147483647), al.id")
+}
+
+#[derive(Default)]
+pub struct AlbumQuery<'a> {
+    pub kind: Option<Kind>,
+    pub search: Option<&'a str>,
+    pub artist: Option<ArtistId>,
+    pub genre: Option<GenreId>,
+    pub year: Option<u16>,
+    pub compilation: Option<bool>,
+    pub sort: AlbumSort,
+}
+
+#[derive(Clone, Debug)]
+pub struct ArtistRow {
+    pub id: ArtistId,
+    pub name: String,
+    pub sort: String,
+}
+
+#[derive(Default)]
+pub struct ArtistQuery<'a> {
+    pub kind: Option<Kind>,
+    pub search: Option<&'a str>,
+    pub genre: Option<GenreId>,
+    pub album: Option<AlbumId>,
+    /// Include composer-only artists.
+    pub all_roles: bool,
+    /// Only artists credited as an album's artist (LMS `role_id:ALBUMARTIST`).
+    pub album_artists: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrackSort {
+    #[default]
+    Title,
+    AlbumTrack,
+    TrackNum,
+    Random,
+    New,
+}
+
+#[derive(Default, Clone)]
+pub struct TrackQuery<'a> {
+    pub kind: Option<Kind>,
+    pub search: Option<&'a str>,
+    pub album: Option<AlbumId>,
+    pub artist: Option<ArtistId>,
+    pub genre: Option<GenreId>,
+    pub year: Option<u16>,
+    pub dir: Option<DirId>,
+    pub sort: Option<TrackSort>,
+}
+
+impl Library {
+    fn count_and<T>(
+        &self,
+        select: &str,
+        from: &str,
+        w: &Where,
+        (order, order_vals): (&str, &[Value]),
+        start: usize,
+        count: usize,
+        map: impl Fn(&rusqlite::Row) -> DbResult<T>,
+    ) -> (usize, Vec<T>) {
+        let r = self.db.read(|c| {
+            let total: i64 = c.query_row(&format!("SELECT COUNT(*) {from} WHERE 1{}", w.sql), rusqlite::params_from_iter(w.vals.iter()), |r| r.get(0))?;
+            let mut st = c.prepare(&format!("SELECT {select} {from} WHERE 1{} ORDER BY {order}{}", w.sql, page(start, count)))?;
+            let rows = st.query_map(rusqlite::params_from_iter(w.vals.iter().chain(order_vals)), map)?.collect::<DbResult<Vec<T>>>()?;
+            Ok((total as usize, rows))
+        });
+        r.unwrap_or_else(|e| {
+            tracing::error!("query failed: {e}");
+            (0, vec![])
+        })
+    }
+
+    pub fn albums(&self, view: Option<&View>, q: &AlbumQuery, start: usize, count: usize) -> (usize, Vec<AlbumInfo>) {
+        let mut w = Where::default();
+        w.and("al.tracks > 0", []);
+        if let Some(k) = q.kind {
+            w.and("al.kind = ?", [Value::Integer(k as i64)]);
+        }
+        if let Some(a) = q.artist {
+            w.and(
+                "(al.artist_id = ? OR al.id IN (SELECT t.album_id FROM tracks t JOIN track_artists ta ON ta.track_id = t.id WHERE ta.artist_id = ? AND ta.role = 0))",
+                [Value::Integer(a as i64), Value::Integer(a as i64)],
+            );
+        }
+        if let Some(g) = q.genre {
+            w.and("al.id IN (SELECT t.album_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE tg.genre_id = ?)", [Value::Integer(g as i64)]);
+        }
+        if let Some(y) = q.year {
+            w.and("al.year = ?", [Value::Integer(y as i64)]);
+        }
+        if let Some(c) = q.compilation {
+            w.and("al.compilation = ?", [Value::Integer(c as i64)]);
+        }
+        let search = q.search.and_then(Search::new);
+        if let Some(search) = &search {
+            search.add_filter(&mut w, "al.id", 'a');
+        }
+        w.view(view, "al.id", "a");
+        let shuffled;
+        let order = match q.sort {
+            AlbumSort::Title => "al.sort, al.year",
+            AlbumSort::Artist => "a.sort, al.year, al.sort",
+            AlbumSort::Year => "al.year, al.sort",
+            AlbumSort::New => "al.added DESC, al.sort, al.id",
+            AlbumSort::Random => "random()",
+            AlbumSort::SeededRandom(seed) => {
+                shuffled = album_shuffle_order(seed);
+                &shuffled
+            }
+        };
+        if let Some(search) = search.filter(|_| q.sort == AlbumSort::Title) {
+            let order = search.exact_first("al.id", 'a', "al.sort, al.year, al.id");
+            return self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (&order, &[Value::Text(search.exact)]), start, count, album_from_row);
+        }
+        self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (order, &[]), start, count, album_from_row)
+    }
+
+    pub fn artists(&self, view: Option<&View>, q: &ArtistQuery, start: usize, count: usize) -> (usize, Vec<ArtistRow>) {
+        let mut w = Where::default();
+        let role = match q.kind {
+            Some(Kind::Audiobook) => roles::AUTHOR,
+            _ => roles::MUSIC,
+        };
+        if let Some(al) = q.album {
+            w.and(
+                "(a.id IN (SELECT artist_id FROM albums WHERE id = ?) OR a.id IN (SELECT ta.artist_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id WHERE t.album_id = ? AND ta.role = 0))",
+                [Value::Integer(al as i64), Value::Integer(al as i64)],
+            );
+        } else if q.album_artists {
+            w.and("a.id IN (SELECT artist_id FROM albums WHERE kind = ? AND tracks > 0)", [Value::Integer(q.kind.unwrap_or(Kind::Music) as i64)]);
+        } else if q.all_roles || q.search.is_some() {
+            w.and("(a.roles & ?) != 0", [Value::Integer(role | roles::COMPOSER)]);
+        } else {
+            w.and("(a.roles & ?) != 0", [Value::Integer(role)]);
+        }
+        if let Some(g) = q.genre {
+            w.and(
+                "a.id IN (SELECT ta.artist_id FROM track_artists ta JOIN track_genres tg ON tg.track_id = ta.track_id WHERE tg.genre_id = ? AND ta.role = 0)",
+                [Value::Integer(g as i64)],
+            );
+        }
+        if q.kind == Some(Kind::Audiobook) {
+            let mut books = Where::default();
+            books.and("al.kind = ? AND al.tracks > 0", [Value::Integer(Kind::Audiobook as i64)]);
+            if let Some(id) = q.album {
+                books.and("al.id = ?", [Value::from(id)]);
+            }
+            if let Some(g) = q.genre {
+                books.and("al.id IN (SELECT t.album_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE tg.genre_id = ?)", [Value::from(g)]);
+            }
+            books.view(view, "al.id", "a");
+            let track_authors = if q.album_artists { "" } else {
+                "UNION SELECT ta.artist_id FROM books JOIN tracks t ON t.album_id = books.id
+                 JOIN track_artists ta ON ta.track_id = t.id WHERE ta.role = 0"
+            };
+            w.and(&format!("a.id IN (
+                WITH books AS (SELECT al.id, al.artist_id FROM albums al WHERE 1{})
+                SELECT artist_id FROM books {track_authors}
+            )", books.sql), books.vals);
+        }
+        let search = q.search.and_then(Search::new);
+        let (order, order_vals) = if let Some(search) = search {
+            search.add_filter(&mut w, "a.id", 'r');
+            (search.exact_first("a.id", 'r', "a.sort, a.id"), vec![Value::Text(search.exact)])
+        } else {
+            ("a.sort".to_string(), vec![])
+        };
+        w.view(view, "a.id", "r");
+        self.count_and("a.id, a.name, a.sort", "FROM artists a", &w, (&order, &order_vals), start, count, |r| {
+            Ok(ArtistRow { id: r.get(0)?, name: r.get(1)?, sort: r.get(2)? })
+        })
+    }
+
+    pub fn genres(&self, view: Option<&View>, search: Option<&str>, start: usize, count: usize) -> (usize, Vec<(GenreId, String)>) {
+        let mut w = Where::default();
+        w.and("g.used", []);
+        if let Some(s) = search {
+            let f = fold(s);
+            if !f.is_empty() {
+                w.and("g.fold LIKE ? ESCAPE '\\'", [Value::Text(format!("%{}%", f.replace('%', "\\%").replace('_', "\\_")))]);
+            }
+        }
+        w.view(view, "g.id", "g");
+        self.count_and("g.id, g.name", "FROM genres g", &w, ("g.fold", &[]), start, count, |r| Ok((r.get(0)?, r.get(1)?)))
+    }
+
+    pub fn years(&self, view: Option<&View>) -> Vec<u16> {
+        let mut w = Where::default();
+        w.and("al.tracks > 0 AND al.kind = 0", []);
+        w.view(view, "al.id", "a");
+        self.db
+            .read(|c| {
+                let mut st = c.prepare(&format!("SELECT DISTINCT al.year FROM albums al WHERE 1{} ORDER BY al.year DESC", w.sql))?;
+                st.query_map(rusqlite::params_from_iter(w.vals.iter()), |r| r.get(0))?.collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Rank music from release tags and local listening signals, then mix
+    /// among the highest-ranked candidates without repeating a recording.
+    pub fn era_mix(&self, view: Option<&View>, first: u16, last: u16, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
+        use std::collections::{HashMap, HashSet};
+        let mut w = Where::default();
+        w.and("t.kind = 0 AND COALESCE(NULLIF(t.year, 0), al.year) BETWEEN ? AND ?", [Value::from(first), Value::from(last)]);
+        if clean {
+            w.and("(t.flags & ?) = 0", [Value::from(flags::EXPLICIT)]);
+        }
+        w.view(view, "t.id", "t");
+        let candidates = self.db.read(|db| {
+            let mut query = db.prepare(&format!(
+                "SELECT t.id, t.title, COALESCE((SELECT ta.artist_id FROM track_artists ta
+                    WHERE ta.track_id = t.id AND ta.role = 0 ORDER BY ta.pos LIMIT 1), al.artist_id, 0),
+                    al.id, COALESCE(al.compilation, 0), d.path || '/' || t.file,
+                    COALESCE(stats.plays, 0), COALESCE(stats.rating, 0)
+                 FROM tracks t JOIN dirs d ON d.id = t.dir_id LEFT JOIN albums al ON al.id = t.album_id
+                 LEFT JOIN stats ON stats.path = (d.path || '/' || t.file) WHERE 1{}", w.sql))?;
+            query.query_map(rusqlite::params_from_iter(w.vals.iter()), |r| {
+                Ok((r.get::<_, TrackId>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<u32>>(3)?,
+                    r.get::<_, bool>(4)?, r.get::<_, String>(5)?, r.get::<_, u32>(6)?, r.get::<_, u32>(7)?))
+            })?.collect::<DbResult<Vec<_>>>()
+        })?;
+        let mut songs = HashMap::<_, (i32, TrackId, u32, HashSet<u32>)>::new();
+        for (id, title, artist, album, compilation, path, plays, rating) in candidates {
+            let title = fold(title.split(['(', '[']).next().filter(|s| !s.trim().is_empty()).unwrap_or(&title));
+            let signature = (artist, title);
+            let saved = if favourites.is_empty() {
+                false
+            } else {
+                favourites.contains(&crate::fields::track_url(Path::new(&path)))
+            };
+            let album_saved = album.is_some_and(|id| favourites.contains(&format!("trill:album:{id}")));
+            let score = 3 * plays.saturating_add(1).ilog2() as i32 + rating as i32 / 10
+                + 8 * i32::from(saved) + 4 * i32::from(album_saved);
+            let version = score * 2 + i32::from(!compilation);
+            let best = songs.entry(signature).or_insert((version, id, artist, HashSet::new()));
+            if let Some(album) = album { best.3.insert(album); }
+            if version > best.0 { (best.0, best.1) = (version, id); }
+        }
+        let mut ranked: Vec<_> = songs.into_values().map(|(score, id, artist, releases)| {
+            (score + 4 * releases.len().saturating_sub(1).min(3) as i32 + fastrand::i32(0..6), id, artist)
+        }).collect();
+        ranked.sort_by_key(|&(score, _, _)| std::cmp::Reverse(score));
+        let mut artists = HashMap::<_, usize>::new();
+        let mut mix = Vec::new();
+        let mut deferred = Vec::new();
+        for (_, id, artist) in ranked {
+            if mix.len() == 40 { break; }
+            let count = artists.entry(artist).or_default();
+            if artist == 0 || *count < 3 {
+                mix.push(id);
+                *count += 1;
+            } else {
+                deferred.push(id);
+            }
+        }
+        mix.extend(deferred.into_iter().take(40 - mix.len()));
+        fastrand::shuffle(&mut mix);
+        Ok(mix)
+    }
+
+    fn track_where(&self, view: Option<&View>, q: &TrackQuery) -> (Where, (String, Vec<Value>)) {
+        let mut w = Where::default();
+        if let Some(k) = q.kind {
+            w.and("t.kind = ?", [Value::Integer(k as i64)]);
+        }
+        let mut natural = "t.sort";
+        if let Some(a) = q.album {
+            w.and("t.album_id = ?", [Value::Integer(a as i64)]);
+            natural = "t.disc, t.track_no, t.file";
+        }
+        if let Some(a) = q.artist {
+            w.and(
+                "(t.id IN (SELECT track_id FROM track_artists WHERE artist_id = ? AND role = 0) OR t.album_id IN (SELECT id FROM albums WHERE artist_id = ?))",
+                [Value::Integer(a as i64), Value::Integer(a as i64)],
+            );
+            if q.album.is_none() {
+                natural = "al.year, al.sort, t.album_id, t.disc, t.track_no";
+            }
+        }
+        if let Some(g) = q.genre {
+            w.and("t.id IN (SELECT track_id FROM track_genres WHERE genre_id = ?)", [Value::Integer(g as i64)]);
+            if q.album.is_none() && q.artist.is_none() {
+                natural = "al.sort, t.album_id, t.disc, t.track_no";
+            }
+        }
+        if let Some(y) = q.year {
+            w.and("t.year = ?", [Value::Integer(y as i64)]);
+        }
+        if let Some(d) = q.dir {
+            w.and("t.dir_id = ?", [Value::Integer(d as i64)]);
+            natural = "t.disc, t.track_no, t.file";
+        }
+        let mut order_vals = Vec::new();
+        let mut exact_order = None;
+        if let Some(query) = q.search
+            && let Some(search) = Search::new(query)
+        {
+            search.add_filter(&mut w, "t.id", 't');
+            if q.sort.is_none() {
+                let title = fold(query);
+                let words = serde_json::json!(title.split_whitespace().collect::<Vec<_>>());
+                // Match titles on the same word prefixes as FTS before falling back to credits.
+                natural = "CASE WHEN t.sort = ? THEN 0 WHEN NOT EXISTS (
+                    SELECT 1 FROM json_each(?) AS word WHERE instr(' ' || t.sort, ' ' || word.value) = 0
+                ) THEN 1 ELSE 2 END, t.sort, t.id";
+                exact_order = Some(search.exact_first("t.id", 't', natural));
+                order_vals = vec![Value::Text(search.exact), Value::Text(title), Value::Text(words.to_string())];
+            }
+        }
+        w.view(view, "t.id", "t");
+        let order = match q.sort {
+            None => natural,
+            Some(TrackSort::Title) => "t.sort",
+            Some(TrackSort::AlbumTrack) => "al.year, al.sort, t.album_id, t.disc, t.track_no",
+            Some(TrackSort::TrackNum) => "t.disc, t.track_no, t.file",
+            Some(TrackSort::Random) => "random()",
+            Some(TrackSort::New) => "t.added DESC",
+        };
+        (w, (exact_order.unwrap_or_else(|| order.to_string()), order_vals))
+    }
+
+    pub fn tracks(&self, view: Option<&View>, q: &TrackQuery, start: usize, count: usize) -> (usize, Vec<TrackInfo>) {
+        let (w, (order, order_vals)) = self.track_where(view, q);
+        let (total, ids) = self.count_and("t.id", TRACK_FROM, &w, (&order, &order_vals), start, count, |r| r.get::<_, u32>(0));
+        (total, self.tracks_info(&ids))
+    }
+
+    pub fn track_ids(&self, view: Option<&View>, q: &TrackQuery) -> Vec<TrackId> {
+        let (w, (order, order_vals)) = self.track_where(view, q);
+        self.count_and("t.id", TRACK_FROM, &w, (&order, &order_vals), 0, usize::MAX, |r| r.get::<_, u32>(0)).1
+    }
+
+    /// Random music tracks, optionally near some artists/genres ("keep playing
+    /// similar music"). Avoids `exclude`.
+    pub fn dj_tracks(&self, views: &[&View], genres: &[GenreId], recent_artists: &[ArtistId], year: u16, exclude: &[TrackId], clean: bool) -> Vec<TrackId> {
+        use std::collections::HashSet;
+        let ids = |values: &[u32]| values.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let artist_ids = ids(recent_artists);
+        let genre_ids = ids(genres);
+        let mut w = Where::default();
+        w.and("t.kind = 0", []);
+        if clean {
+            w.and("(t.flags & ?) = 0", [Value::from(flags::EXPLICIT)]);
+        }
+        if !exclude.is_empty() {
+            w.and(&format!("t.id NOT IN ({})", ids(exclude)), []);
+        }
+        for view in views { w.view(Some(view), "t.id", "t"); }
+        let recent = if artist_ids.is_empty() { "0".to_string() } else {
+            format!("EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.role = 0 AND ta.artist_id IN ({artist_ids}))")
+        };
+        let related = if genre_ids.is_empty() { "0".to_string() } else {
+            format!("EXISTS(SELECT 1 FROM track_genres tg WHERE tg.track_id = t.id AND tg.genre_id IN ({genre_ids}))")
+        };
+        let age = if year == 0 { "0".to_string() } else {
+            format!("(t.year > 0 AND abs(t.year - {year}) <= 7)")
+        };
+        let sql = format!(
+            "SELECT t.id, COALESCE((SELECT ta.artist_id FROM track_artists ta WHERE ta.track_id = t.id AND ta.role = 0 ORDER BY ta.pos LIMIT 1),
+                                  al.artist_id, 0), {recent} AS recently_heard
+             FROM tracks t LEFT JOIN albums al ON al.id = t.album_id WHERE 1{}
+             ORDER BY recently_heard, 2 * ({related}) + ({age}) DESC, random() LIMIT 180", w.sql);
+        let candidates = self.db.read(|db| {
+            let mut query = db.prepare(&sql)?;
+            query.query_map(rusqlite::params_from_iter(w.vals.iter()), |r| {
+                Ok((r.get::<_, TrackId>(0)?, r.get::<_, ArtistId>(1)?))
+            })?.collect::<DbResult<Vec<_>>>()
+        }).unwrap_or_else(|e| {
+            tracing::error!("choosing DJ tracks: {e}");
+            vec![]
+        });
+        let mut mix = Vec::new();
+        let mut deferred = Vec::new();
+        let mut picked = HashSet::new();
+        for (id, artist) in candidates {
+            if artist == 0 || picked.insert(artist) { mix.push(id); }
+            else { deferred.push(id); }
+            if mix.len() == 3 { break; }
+        }
+        mix.extend(deferred.into_iter().take(3 - mix.len()));
+        mix
+    }
+
+    /// Build (or rebuild) the allowed slice of the library for a rule set.
+    pub fn build_view(&self, name: &str, p: &Profile, book_age: Option<u8>) -> View {
+        let mut w = Where::default();
+        let list = |v: &Vec<String>| -> Vec<String> { v.iter().map(|s| fold(s)).filter(|s| !s.is_empty()).collect() };
+        let in_list = |v: &[String]| -> String { v.iter().map(|_| "?").collect::<Vec<_>>().join(", ") };
+        if p.block_explicit {
+            w.and(if book_age.is_some() { "(t.kind = 1 OR (t.flags & 1) = 0)" } else { "(t.flags & 1) = 0" }, []);
+        }
+        if p.block_audiobooks {
+            w.and("t.kind = 0", []);
+        } else if let Some(age) = book_age {
+            w.and(
+                "(t.kind = 0 OR EXISTS(SELECT 1 FROM albums al
+                    JOIN book_age_ratings rating ON rating.album_key = al.key
+                    WHERE al.id = t.album_id AND rating.minimum_age <= ?))",
+                [Value::Integer(i64::from(age))],
+            );
+        }
+        let bg = list(&p.blocked_genres);
+        if !bg.is_empty() {
+            w.and(
+                &format!("(t.kind = 1 OR NOT EXISTS(SELECT 1 FROM track_genres tg JOIN genres g ON g.id = tg.genre_id WHERE tg.track_id = t.id AND g.fold IN ({})))", in_list(&bg)),
+                bg.iter().cloned().map(Value::Text),
+            );
+        }
+        // "Only allow": by one of these artists OR with one of these tags.
+        let ag = list(&p.allowed_genres);
+        let aa = list(&p.allowed_artists);
+        if !ag.is_empty() || !aa.is_empty() {
+            let mut parts = vec![];
+            let mut vals: Vec<Value> = vec![];
+            if !ag.is_empty() {
+                parts.push(format!("EXISTS(SELECT 1 FROM track_genres tg JOIN genres g ON g.id = tg.genre_id WHERE tg.track_id = t.id AND g.fold IN ({}))", in_list(&ag)));
+                vals.extend(ag.iter().cloned().map(Value::Text));
+            }
+            if !aa.is_empty() {
+                let l = in_list(&aa);
+                parts.push(format!(
+                    "EXISTS(SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND a.fold IN ({l})) \
+                     OR EXISTS(SELECT 1 FROM albums al3 JOIN artists a ON a.id = al3.artist_id WHERE al3.id = t.album_id AND a.fold IN ({l}))"
+                ));
+                vals.extend(aa.iter().cloned().chain(aa.iter().cloned()).map(Value::Text));
+            }
+            w.and(&format!("(t.kind = 1 OR {})", parts.join(" OR ")), vals);
+        }
+        let ba = list(&p.blocked_artists);
+        if !ba.is_empty() {
+            let l = in_list(&ba);
+            w.and(
+                &format!(
+                    "NOT EXISTS(SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND a.fold IN ({l})) \
+                     AND NOT EXISTS(SELECT 1 FROM albums al2 JOIN artists a ON a.id = al2.artist_id WHERE al2.id = t.album_id AND a.fold IN ({l}))"
+                ),
+                ba.iter().cloned().chain(ba.iter().cloned()).map(Value::Text),
+            );
+        }
+        let folder = |f: &String| -> (String, [Value; 3]) {
+            let f = f.trim_end_matches('/').to_string();
+            ("(d.path = ? OR substr(d.path, 1, length(?) + 1) = ? || '/')".to_string(), [Value::Text(f.clone()), Value::Text(f.clone()), Value::Text(f)])
+        };
+        if !p.allowed_folders.is_empty() {
+            let parts: Vec<(String, [Value; 3])> = p.allowed_folders.iter().map(folder).collect();
+            let sql = parts.iter().map(|p| p.0.clone()).collect::<Vec<_>>().join(" OR ");
+            w.and(&format!("({sql})"), parts.into_iter().flat_map(|p| p.1));
+        }
+        let _ = text_array;
+        let generation = self.generation();
+        let mut tracks = BitSet::new(0);
+        let r = self.db.write(|c| {
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM allowed WHERE profile = ?1", [name])?;
+            let mut vals = vec![Value::Text(name.to_string())];
+            vals.extend(w.vals.iter().cloned());
+            tx.execute(
+                &format!("INSERT INTO allowed(profile, kind, id) SELECT ?, 't', t.id FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE 1{}", w.sql),
+                rusqlite::params_from_iter(vals.iter()),
+            )?;
+            tx.execute_batch(&format!(
+                "INSERT OR IGNORE INTO allowed(profile, kind, id) SELECT '{n}', 'a', t.album_id FROM tracks t \
+                   WHERE t.id IN (SELECT id FROM allowed WHERE profile = '{n}' AND kind = 't') AND t.album_id IS NOT NULL;
+                 INSERT OR IGNORE INTO allowed(profile, kind, id) SELECT '{n}', 'r', ta.artist_id FROM track_artists ta \
+                   WHERE ta.track_id IN (SELECT id FROM allowed WHERE profile = '{n}' AND kind = 't');
+                 INSERT OR IGNORE INTO allowed(profile, kind, id) SELECT '{n}', 'r', al.artist_id FROM albums al \
+                   WHERE al.id IN (SELECT id FROM allowed WHERE profile = '{n}' AND kind = 'a') AND al.artist_id IS NOT NULL;
+                 INSERT OR IGNORE INTO allowed(profile, kind, id) SELECT '{n}', 'g', tg.genre_id FROM track_genres tg \
+                   WHERE tg.track_id IN (SELECT id FROM allowed WHERE profile = '{n}' AND kind = 't');",
+                n = name.replace('\'', "''")
+            ))?;
+            {
+                let mut st = tx.prepare("SELECT id FROM allowed WHERE profile = ?1 AND kind = 't'")?;
+                for id in st.query_map([name], |r| r.get::<_, u32>(0))? {
+                    tracks.set(id?);
+                }
+            }
+            tx.commit()
+        });
+        if let Err(e) = r {
+            tracing::error!("building parental view for {name}: {e}");
+        }
+        View { generation, profile: name.to_string(), tracks }
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::library::scan::{RawTrack, apply};
+    use std::time::Instant;
+
+    fn rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()))
+            .unwrap_or(0)
+    }
+
+    fn time<R>(label: &str, n: u32, mut f: impl FnMut() -> R) -> R {
+        let t = Instant::now();
+        let mut r = f();
+        for _ in 1..n {
+            r = f();
+        }
+        println!("{label}: {:.2?}", t.elapsed() / n);
+        r
+    }
+
+    /// `cargo test --release sqlite_100k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sqlite_100k() {
+        let dir = std::env::temp_dir().join(format!("sqz-bench-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rss0 = rss_kib();
+        let lib = Library::open(&dir.join("bench.db")).unwrap();
+        let raws: Vec<RawTrack> = (0..100_000u32)
+            .map(|i| {
+                let album = i / 11;
+                let artist = album % 4000;
+                RawTrack {
+                    kind: Some(Kind::Music),
+                    path: PathBuf::from(format!("/music/Artist {artist:04}/Album {album:05}/{:02} - Some Song Title {i}.flac", i % 11 + 1)),
+                    title: format!("Some Song Title {i}"),
+                    artists: vec![format!("Artist {artist:04}")],
+                    album: format!("Album {album:05}"),
+                    genres: vec![format!("Genre {}", i % 40)],
+                    track_no: (i % 11 + 1) as u16,
+                    year: 1960 + (album % 60) as u16,
+                    duration_ms: 200_000,
+                    sample_rate: 44100,
+                    bits: 16,
+                    channels: 2,
+                    format: Some(Format::Flac),
+                    explicit: if i % 17 == 0 { Some(true) } else { None },
+                    rg_track: RG_NONE,
+                    rg_album: RG_NONE,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let roots = vec![(PathBuf::from("/music"), Kind::Music)];
+        let t = Instant::now();
+        lib.db.write(|c| apply(c, &roots, raws, &[])).unwrap();
+        println!("full import of 100k tracks: {:.2?}", t.elapsed());
+        let db = std::fs::metadata(dir.join("bench.db")).map(|m| m.len()).unwrap_or(0)
+            + std::fs::metadata(dir.join("bench.db-wal")).map(|m| m.len()).unwrap_or(0);
+        println!("database on disk: {:.1} MiB", db as f64 / 1048576.0);
+        let q = AlbumQuery { kind: Some(Kind::Music), ..Default::default() };
+        let (n, _) = time("albums, first page of 100 (sorted, with count)", 20, || lib.albums(None, &q, 0, 100));
+        println!("  ({n} albums)");
+        time("albums, page 50 of 100", 20, || lib.albums(None, &q, 5000, 100));
+        let (n, _) = time("track search 'title 4242'", 20, || lib.tracks(None, &TrackQuery { search: Some("title 4242"), ..Default::default() }, 0, 50));
+        println!("  ({n} hits)");
+        time("album tracks with full info", 50, || lib.tracks(None, &TrackQuery { album: Some(500), ..Default::default() }, 0, 100));
+        let ids: Vec<u32> = (1..=100).collect();
+        time("100 tracks by id (status/queue page)", 50, || lib.tracks_info(&ids));
+        let p = crate::parental::Profile { block_explicit: true, blocked_genres: vec!["Genre 3".into()], ..Default::default() };
+        let v = time("parental view build (allowed table + bitset)", 3, || lib.build_view("kids", &p, None));
+        println!("  ({} visible)", v.tracks.count());
+        let (n, _) = time("filtered album search 'album 01'", 20, || {
+            lib.albums(Some(&v), &AlbumQuery { kind: Some(Kind::Music), search: Some("album 01"), ..Default::default() }, 0, 100)
+        });
+        println!("  ({n} albums)");
+        // incremental: one changed file
+        let one = vec![RawTrack {
+            id: Some(4242),
+            kind: Some(Kind::Music),
+            path: PathBuf::from("/music/Artist 0385/Album 00385/08 - Some Song Title 4242.flac"),
+            title: "Retagged title".into(),
+            artists: vec!["Artist 0385".into()],
+            album: "Album 00385".into(),
+            rg_track: RG_NONE,
+            rg_album: RG_NONE,
+            ..Default::default()
+        }];
+        time("incremental update of one changed file", 1, || lib.db.write(|c| apply(c, &roots, one.clone(), &[])).unwrap());
+        println!("process RSS growth: {:.1} MiB", (rss_kib() as f64 - rss0 as f64) / 1024.0);
+        drop(lib);
+        let t = Instant::now();
+        let lib = Library::open(&dir.join("bench.db")).unwrap();
+        let c = lib.counts(Kind::Music);
+        println!("reopen + count: {:.2?} ({} tracks)", t.elapsed(), c.tracks);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Trill</title>
+<link rel="stylesheet" href="/ui/fonts.css">
+<link rel="stylesheet" href="/ui/app.css">
+<link rel="icon" type="image/png" sizes="32x32" href="/ui/trill-icon-light.png?v=3">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="nav-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="nav-books" viewBox="0 0 24 24"><path d="M4 5h6a2 2 0 012 2v13a2 2 0 00-2-2H4zM20 5h-6a2 2 0 00-2 2v13a2 2 0 012-2h6z"/></symbol>
+  <symbol id="nav-bbc" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M7 8l10-5"/><circle cx="16" cy="14" r="2.5"/></symbol>
+  <symbol id="nav-podcasts" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M7.5 15.5a6.5 6.5 0 119 0M12 13v8"/></symbol>
+  <symbol id="nav-christmas" viewBox="0 0 24 24"><path d="M12 3l5 7h-3l4 6h-4l3 4H7l3-4H6l4-6H7z"/><path d="M12 20v2"/></symbol>
+  <symbol id="nav-players" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3"/></symbol>
+  <symbol id="nav-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-1.7.9-2.4-.7-2 3.4 1.8 1.8v2.4l-1.8 1.8 2 3.4 2.4-.7 1.7.9.6 2.4h4l.6-2.4 1.7-.9 2.4.7 2-3.4-1.8-1.8v-2.4l1.8-1.8-2-3.4-2.4.7-1.7-.9L14 3z"/></symbol>
+</svg>
+<div class="app">
+  <nav class="side" aria-label="Sections">
+    <div class="side-head">
+      <a class="brand" href="#/music" aria-label="Trill home" title="Trill home">
+        <span class="brand-bird" aria-hidden="true"></span>
+        <span id="server-name">Trill</span>
+      </a>
+      <button class="side-toggle" id="side-toggle" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg>
+      </button>
+    </div>
+    <a href="#/music" data-sec="music" title="Music" aria-label="Music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-music"/></svg><span>Music</span></a>
+    <a href="#/books" data-sec="books" title="Audiobooks" aria-label="Audiobooks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-books"/></svg><span>Audiobooks</span></a>
+    <a href="#/bbc" data-sec="bbc" title="BBC Sounds" aria-label="BBC Sounds"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-bbc"/></svg><span>BBC Sounds</span></a>
+    <a href="#/podcasts" data-sec="podcasts" title="Podcasts" aria-label="Podcasts"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-podcasts"/></svg><span>Podcasts</span></a>
+    <a href="#/christmas" data-sec="christmas" title="Christmas" aria-label="Christmas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-christmas"/></svg><span>Christmas!</span></a>
+    <span class="grow"></span>
+    <section class="activity" id="activity" hidden aria-label="What the server is doing" aria-live="polite"></section>
+    <a href="#/settings/players" data-sec="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg><span>Settings</span></a>
+  </nav>
+
+  <header class="top">
+    <div class="device-bar">
+      <label class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input type="search" id="search" placeholder="Search music, books and radio" aria-label="Search">
+      </label>
+      <button class="player-chip" id="player-chip" type="button" aria-controls="picker" aria-haspopup="dialog">
+        <span class="dot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/></svg></span>
+        <span class="label"><small>Playing on</small><b id="chip-name">No players</b></span>
+        <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </div>
+    <dialog class="picker" id="picker" aria-label="Choose a player">
+      <div class="who" hidden>
+        <span class="avatar" aria-hidden="true"></span>
+        <span>Listening as <b></b></span>
+        <button type="button" class="mini">Switch</button>
+      </div>
+      <div class="picker-players"></div>
+      <div class="foot">
+        <a href="#/settings/players">Players and groups</a>
+        <button type="button" id="bedtime-settings" class="linkish" hidden>Bedtime settings</button>
+      </div>
+    </dialog>
+  </header>
+
+  <main class="view" id="view" tabindex="-1"></main>
+
+  <footer class="bar" id="bar">
+    <a class="np" href="#/now" id="bar-np">
+      <img id="bar-art" src="/imageproxy/none" alt="">
+      <span class="np-text"><b id="bar-title">Nothing playing</b><small id="bar-sub"></small><small class="bar-time" id="bar-time"></small></span>
+    </a>
+    <div class="transport">
+      <div class="buttons">
+        <button class="ico" id="b-prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+        <button class="ico main" id="b-play" aria-label="Play"><svg viewBox="0 0 24 24" id="i-play"><path d="M7 4v16l13-8z"/></svg></button>
+        <button class="ico" id="b-next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+        <button class="ico vol-btn" id="b-volbtn" aria-label="Volume" popovertarget="volpop"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 010 6M18.5 6.5a7.5 7.5 0 010 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      </div>
+      <div class="progress" id="b-prog" role="slider" tabindex="0" aria-label="Position"><span class="t" id="b-time">0:00</span><span class="sep">/</span><span class="t" id="b-dur">0:00</span></div>
+    </div>
+    <div class="extras">
+      <span class="notice" id="b-notice" hidden></span>
+      <label class="vol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/></svg><input type="range" id="b-vol" min="0" max="100" aria-label="Volume"></label>
+    </div>
+  </footer>
+  <div class="volpop" id="volpop" popover aria-label="Volume">
+    <output id="pv-num">0</output>
+    <button class="ico" id="pv-up" aria-label="Louder"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></button>
+    <input type="range" id="pv-range" min="0" max="100" aria-label="Volume">
+    <button class="ico" id="pv-down" aria-label="Quieter"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></button>
+  </div>
+
+  <nav class="tabs" aria-label="Sections">
+    <a href="#/music" data-sec="music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-music"/></svg>Music</a>
+    <a href="#/books" data-sec="books"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-books"/></svg>Books</a>
+    <a href="#/bbc" data-sec="bbc"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-bbc"/></svg>BBC</a>
+    <a href="#/podcasts" data-sec="podcasts"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-podcasts"/></svg>Podcasts</a>
+    <a href="#/christmas" data-sec="christmas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-christmas"/></svg>Christmas</a>
+    <a href="#/settings/players" data-sec="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg>Settings</a>
+  </nav>
+</div>
+<div class="toast" id="toast" role="status" popover="manual"></div>
+<script src="/ui/app.js"></script>
+</body>
+</html>

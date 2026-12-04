@@ -1,0 +1,137 @@
+# Trill configuration
+#
+# Every setting is optional, and every one is listed here at its built-in
+# default. To change a setting, remove the "#" in front of it and edit the
+# value. Anything left commented out follows the built-in default, including
+# better defaults in future versions, so only uncomment what you mean to change.
+#
+#   trill --config <file> --check-config
+#       shows every setting in effect and where it came from (your file, the
+#       command line or the default), and points out typos and renamed settings
+#   trill --print-config
+#       prints a fresh copy of this file, documenting every setting in the
+#       version you are running, including any new ones
+#
+# Command-line options (see --help) override this file. Changes take effect
+# when the server restarts.
+
+# Name shown to players and apps.
+#name = "Trill"
+
+# The server's identity, as apps and players know it. Normally generated once
+# and kept in the database. To take over from another server (Lyrion or an
+# earlier install) without apps treating this as a new server, copy its UUID
+# here, e.g. from its "serverstatus" reply, and use the same name.
+#uuid = "0b9e4f2c-1d3a-4c5e-8f70-123456789abc"
+
+# Where Trill keeps its database (library, players, parental rules) and
+# caches. Default: $XDG_DATA_HOME/squeeze-rs, usually ~/.local/share/squeeze-rs.
+#data_dir = "/var/lib/squeeze-rs"
+
+# ffmpeg plays internet radio (including BBC), WavPack and APE files, and
+# feeds Chromecasts. Default: found on the PATH.
+#ffmpeg = "/usr/bin/ffmpeg"
+
+
+[library]
+# Import settled drops from an incoming/ folder at each library root.
+#intake = true
+
+# Folders of music.
+#music_dirs = []
+
+# Folders of audiobooks. Audiobooks are a separate library, sorted by author,
+# and never mixed into music browsing or shuffles.
+#audiobook_dirs = []
+
+# Notice new, changed and deleted files and update the library straight away.
+#watch = true
+
+# Resized cover art. Safe to delete; it is rebuilt as needed.
+# Default: <data_dir>/artwork
+#artwork_cache_dir = "/var/cache/squeeze-rs/artwork"
+
+
+[network]
+# Address to listen on. "0.0.0.0" means every network this computer is on.
+#bind = "0.0.0.0"
+
+# Web app, Squeezebox apps (JSON-RPC) and audio streams to players.
+#http_port = 9000
+
+# Telnet command line, used by some apps and home-automation tools.
+#cli_port = 9090
+
+# How Squeezebox players connect and find the server. Players expect 3483.
+#slimproto_port = 3483
+
+# Which addresses may use this server at all: the web app, apps, players and
+# the command line. Each entry is "home" (private home networks: 10.x, 172.16-31.x,
+# 192.168.x, and local IPv6), a single address, or a range such as
+# "192.168.50.0/24". Use "any" to allow everyone, which is only sensible behind
+# another layer of protection such as a VPN.
+#allowed_networks = ["home"]
+
+# Names the web app may be reached by, besides IP addresses, "localhost" and
+# this computer's own name. Add any other name you use, e.g. a reverse proxy's.
+# Other names are refused to block DNS-rebinding attacks from web pages.
+#allowed_hosts = []
+
+# Other web apps that may control this server from a browser, as
+# "scheme://host:port", e.g. "http://dashboard.lan:8123". Commands from any
+# other website are refused.
+#allowed_origins = []
+
+# The address players and apps are told to use, when this computer has more
+# than one (e.g. a second address taken over from an old server). Discovery
+# replies are sent from it. Default: this computer's main address.
+#advertise = "192.168.1.50"
+
+# Reverse proxies in front of the web app (e.g. Caddy or nginx serving it at
+# https://music.example.com), as addresses or ranges like allowed_networks.
+# Requests from them are treated as coming from the address the proxy
+# reports in X-Forwarded-For, so allowed_networks and parental rules apply to
+# the real device. Remember to add the proxy's site name to allowed_hosts.
+#trusted_proxies = []
+
+
+[lyrics]
+# Look up missing lyrics on lrclib.net. Lyrics for songs in your library are
+# saved as .lrc files next to the music, so other apps can use them too.
+#fetch = true
+
+# Lyrics for songs that aren't in your library, such as songs on the radio.
+# Default: <data_dir>/lyrics
+#cache_dir = "/var/lib/squeeze-rs/lyrics"
+
+
+[podcasts]
+# Two-letter country code for the podcast charts and search, e.g. "gb", "us",
+# "ie". Default: the country in this computer's locale (en_GB gives "gb").
+#country = "gb"
+
+
+[toplists]
+# Artists' "top tracks" (their most-played songs worldwide). With a Last.fm
+# API key these use Last.fm's play counts; without one, Deezer's public
+# charts. A key is free: https://www.last.fm/api/account/create
+#lastfm_api_key = "your key"
+
+
+[radio]
+# How many seconds live radio reaches your speakers after it is broadcast.
+# Song titles and lyrics switch this long after the station says a song
+# started. Raise it if titles change before the song does.
+#delay_secs = 30
+
+
+[sync]
+# Players in a group are nudged back into step when they drift further apart
+# than this many milliseconds. Raised automatically for any player whose
+# timing reports are noisy.
+#threshold_ms = 10
+
+
+[cast]
+# Offer Chromecast and other Google Cast devices on the network as players.
+#enabled = true

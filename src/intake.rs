@@ -1,0 +1,443 @@
+//! Automated intake for new media. The normal scanner only sees published albums.
+
+mod media;
+mod research;
+
+use crate::library::Kind;
+use crate::server::Server;
+use parking_lot::Mutex;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+pub const INBOX: &str = "incoming";
+pub const WORK: &str = ".trill-import-work";
+pub const INFO: &str = "trill-metadata.nfo";
+const QUIET: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Metadata {
+    title: String,
+    artist: String,
+    year: Option<u16>,
+    narrator: String,
+    synopsis: String,
+    minimum_age: Option<u8>,
+    source: String,
+    source_url: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Review {
+    metadata: Metadata,
+    candidates: Vec<Metadata>,
+    issues: Vec<String>,
+    can_import: bool,
+    needs_order: bool,
+    approved: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Entry {
+    id: String,
+    path: PathBuf,
+    kind: Kind,
+    revision: String,
+    status: &'static str,
+    review: Option<Review>,
+}
+
+#[derive(Clone, Serialize)]
+struct Inbox {
+    path: PathBuf,
+    kind: Kind,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Queue {
+    inboxes: Mutex<Vec<Inbox>>,
+    entries: Mutex<HashMap<String, Entry>>,
+    wake: Notify,
+}
+
+#[derive(Deserialize)]
+pub struct Decision {
+    revision: String,
+    #[serde(default)]
+    retry: bool,
+    metadata: Option<Metadata>,
+    #[serde(default)]
+    filename_order: bool,
+    #[serde(default)]
+    leave_unrated: bool,
+}
+
+impl Queue {
+    pub fn status(&self, enabled: bool) -> serde_json::Value {
+        let mut entries: Vec<_> = self.entries.lock().values().cloned().collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        serde_json::json!({"enabled": enabled, "quiet_seconds": QUIET.as_secs(), "inboxes": self.inboxes.lock().clone(), "entries": entries})
+    }
+
+    fn update(&self, entry: &Entry) {
+        let mut entries = self.entries.lock();
+        // A review read just before a decision must not make the old form available again.
+        if entry.status == "review"
+            && entries
+                .get(&entry.id)
+                .is_some_and(|old| old.status == "queued" && old.revision == entry.revision)
+        {
+            return;
+        }
+        entries.insert(entry.id.clone(), entry.clone());
+    }
+}
+
+pub fn decide(server: &Server, id: &str, decision: Decision) -> Result<(), String> {
+    let mut entries = server.intake.entries.lock();
+    let entry = entries
+        .get_mut(id)
+        .ok_or("This item is no longer in the inbox")?;
+    if !matches!(entry.status, "review") || entry.revision != decision.revision {
+        return Err("The item has changed. Refresh the import list and try again.".into());
+    }
+    let review = entry
+        .review
+        .as_mut()
+        .ok_or("This item is still being checked")?;
+    if decision.retry {
+        server
+            .lib
+            .db
+            .write(|db| {
+                db.execute(
+                    "DELETE FROM intake_jobs WHERE id = ?1 AND revision = ?2",
+                    params![id, decision.revision],
+                )
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        let mut metadata = decision
+            .metadata
+            .ok_or("Enter the title and creator to import this item")?;
+        metadata.title = metadata.title.trim().to_owned();
+        metadata.artist = metadata.artist.trim().to_owned();
+        if metadata.title.is_empty()
+            || metadata.artist.is_empty()
+            || metadata.title.len() > 1024
+            || metadata.artist.len() > 1024
+        {
+            return Err("Enter a title and creator".into());
+        }
+        if metadata.synopsis.len() > 80_000 || metadata.narrator.len() > 2048 {
+            return Err("Shorten the description or narrator field".into());
+        }
+        if metadata.minimum_age.is_some_and(|age| age > 18)
+            || metadata
+                .year
+                .is_some_and(|year| !(1000..=2199).contains(&year))
+        {
+            return Err("Enter a valid year and an age between 0 and 18".into());
+        }
+        if !review.can_import {
+            return Err("Fix the files in the inbox before importing this item".into());
+        }
+        if review.needs_order && !decision.filename_order {
+            return Err("Confirm the filename order or number the tracks before importing".into());
+        }
+        if entry.kind == Kind::Music {
+            metadata.minimum_age = None;
+        } else if metadata.minimum_age.is_none() && !decision.leave_unrated {
+            return Err("Choose an age or confirm that this book should stay unrated".into());
+        }
+        metadata.source = "Household import review".into();
+        metadata.source_url = metadata
+            .source_url
+            .filter(|url| !url.trim().is_empty())
+            .map(|url| {
+                research::https_url(&url)
+                    .filter(|url| url.len() <= 2048)
+                    .ok_or("Enter an HTTPS source URL")
+            })
+            .transpose()?;
+        let mut next = review.clone();
+        next.approved = true;
+        next.metadata = metadata;
+        save(server, entry, &next)?;
+        entry.review = Some(next);
+    }
+    entry.status = "queued";
+    server.intake.wake.notify_one();
+    Ok(())
+}
+
+fn load(server: &Server, entry: &Entry) -> Option<Review> {
+    let json: String = server
+        .lib
+        .db
+        .read(|db| {
+            db.query_row(
+                "SELECT job FROM intake_jobs WHERE id = ?1 AND revision = ?2",
+                params![entry.id, entry.revision],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()?;
+    serde_json::from_str(&json).ok()
+}
+
+fn save(server: &Server, entry: &Entry, review: &Review) -> Result<(), String> {
+    let json = serde_json::to_string(review).map_err(|e| e.to_string())?;
+    server.lib.db.write(|db| db.execute(
+        "INSERT INTO intake_jobs(id, revision, job) VALUES(?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, job = excluded.job",
+        params![entry.id, entry.revision, json],
+    )).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn folder_paths(server: &Server) -> impl Iterator<Item = (&Path, Kind)> {
+    server
+        .cfg
+        .library
+        .music_dirs
+        .iter()
+        .map(|p| (p.as_path(), Kind::Music))
+        .chain(
+            server
+                .cfg
+                .library
+                .audiobook_dirs
+                .iter()
+                .map(|p| (p.as_path(), Kind::Audiobook)),
+        )
+}
+
+fn discover(roots: &[(PathBuf, Kind)]) -> (Vec<Inbox>, Vec<media::Drop>) {
+    let mut inboxes = Vec::new();
+    let mut drops = Vec::new();
+    let mut seen = HashSet::new();
+    for (root, kind) in roots {
+        let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let path = root.join(INBOX);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let result = media::inbox(&root, *kind);
+        let error = match result {
+            Ok(items) => {
+                drops.extend(items);
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        };
+        inboxes.push(Inbox {
+            path,
+            kind: *kind,
+            error,
+        });
+    }
+    drops.sort_by(|a, b| a.path.cmp(&b.path));
+    (inboxes, drops)
+}
+
+pub fn start(server: Arc<Server>) {
+    let roots: Vec<_> = folder_paths(&server)
+        .map(|(path, kind)| (path.to_owned(), kind))
+        .collect();
+    tokio::spawn(async move {
+        let roots = Arc::new(roots);
+        let mut observations = HashMap::<String, (String, Instant)>::new();
+        let catalogue = research::Catalogue::new();
+        let mut tick = tokio::time::interval(POLL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! { _ = tick.tick() => {}, _ = server.intake.wake.notified() => {} }
+            let roots = roots.clone();
+            let Ok((inboxes, drops)) = tokio::task::spawn_blocking(move || discover(&roots)).await
+            else {
+                continue;
+            };
+            *server.intake.inboxes.lock() = inboxes;
+            let seen: HashSet<_> = drops.iter().map(|drop| drop.id.as_str()).collect();
+            server
+                .intake
+                .entries
+                .lock()
+                .retain(|id, _| seen.contains(id.as_str()));
+            observations.retain(|id, _| seen.contains(id.as_str()));
+            for drop in drops {
+                let mut entry = Entry {
+                    id: drop.id.clone(),
+                    path: drop.path.clone(),
+                    kind: drop.kind,
+                    revision: drop.revision.clone(),
+                    status: "settling",
+                    review: None,
+                };
+                let observation = observations
+                    .entry(entry.id.clone())
+                    .or_insert_with(|| (entry.revision.clone(), Instant::now()));
+                if observation.0 != entry.revision {
+                    *observation = (entry.revision.clone(), Instant::now());
+                }
+                if observation.1.elapsed() < QUIET || drop.incomplete {
+                    server.intake.update(&entry);
+                    continue;
+                }
+                let previous = load(&server, &entry);
+                if let Some(review) = &previous
+                    && !review.approved
+                {
+                    entry.status = "review";
+                    entry.review = Some(review.clone());
+                    server.intake.update(&entry);
+                    continue;
+                }
+                let Ok((drop, writing)) = tokio::task::spawn_blocking(move || {
+                    let writing = media::writer_open(&drop);
+                    (drop, writing)
+                })
+                .await
+                else {
+                    continue;
+                };
+                if writing {
+                    observation.1 = Instant::now();
+                    server.intake.update(&entry);
+                    continue;
+                }
+                entry.status = if previous.is_some() {
+                    "importing"
+                } else {
+                    "researching"
+                };
+                server.intake.update(&entry);
+                if process(&server, &catalogue, &mut entry, drop, previous).await {
+                    server.intake.entries.lock().remove(&entry.id);
+                    observations.remove(&entry.id);
+                    server.rescan(false);
+                } else {
+                    server.intake.update(&entry);
+                }
+            }
+        }
+    });
+}
+
+async fn process(
+    server: &Server,
+    catalogue: &research::Catalogue,
+    entry: &mut Entry,
+    drop: media::Drop,
+    previous: Option<Review>,
+) -> bool {
+    let Ok((drop, inspected)) = tokio::task::spawn_blocking(move || {
+        let inspected = media::inspect(&drop);
+        (drop, inspected)
+    })
+    .await
+    else {
+        return false;
+    };
+    let mut inspected = match inspected {
+        Ok(inspected) => inspected,
+        Err(issue) => {
+            entry.status = "review";
+            let review = Review {
+                metadata: Metadata::default(),
+                candidates: vec![],
+                issues: vec![issue],
+                can_import: false,
+                needs_order: false,
+                approved: false,
+            };
+            let _ = save(server, entry, &review);
+            entry.review = Some(review);
+            return false;
+        }
+    };
+    let mut review = if let Some(previous) = previous {
+        previous
+    } else {
+        catalogue.enrich(entry.kind, &mut inspected).await;
+        Review {
+            metadata: inspected.metadata.clone(),
+            candidates: inspected.candidates.clone(),
+            issues: inspected.issues.clone(),
+            can_import: true,
+            needs_order: inspected.needs_order,
+            approved: inspected.issues.is_empty(),
+        }
+    };
+    if review.approved {
+        // Persist the chosen destination and its provenance before any filesystem changes.
+        if let Err(e) = save(server, entry, &review) {
+            review
+                .issues
+                .push(format!("Couldn’t save the import decision: {e}"));
+        } else {
+            entry.status = "importing";
+            server.intake.update(entry);
+            let metadata = review.metadata.clone();
+            match tokio::task::spawn_blocking(move || {
+                media::publish(&drop, inspected.tracks, &metadata)
+            })
+            .await
+            {
+                Ok(Ok(())) => {
+                    let _ = server.lib.db.write(|db| {
+                        db.execute(
+                            "DELETE FROM intake_jobs WHERE id = ?1 AND revision = ?2",
+                            params![entry.id, entry.revision],
+                        )
+                    });
+                    return true;
+                }
+                Ok(Err(media::PublishError::Changed)) => {
+                    entry.status = "settling";
+                    return false;
+                }
+                Ok(Err(media::PublishError::Review(issue))) => review.issues.push(issue),
+                Err(e) => review.issues.push(format!("Import worker failed: {e}")),
+            }
+        }
+    }
+    review.approved = false;
+    if let Err(e) = save(server, entry, &review) {
+        tracing::warn!("could not save import review: {e}");
+    }
+    entry.review = Some(review);
+    entry.status = "review";
+    false
+}
+
+fn digest(value: &[u8]) -> String {
+    Sha256::digest(value)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn apply_rating(
+    db: &rusqlite::Connection,
+    folder: &Path,
+    album_key: &str,
+) -> rusqlite::Result<()> {
+    if let Some((age, source, url)) = media::published_rating(folder) {
+        db.execute(
+            "INSERT OR IGNORE INTO book_age_ratings(album_key, minimum_age, source, source_url) VALUES(?1, ?2, ?3, ?4)",
+            params![album_key, age, source, url],
+        )?;
+    }
+    Ok(())
+}

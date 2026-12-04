@@ -1,0 +1,15 @@
+[Unit]
+Description=Trill music server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/trill --config /etc/squeeze-rs.toml
+DynamicUser=yes
+StateDirectory=squeeze-rs
+ReadOnlyPaths=/srv/music
+Restart=on-failure
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

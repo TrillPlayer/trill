@@ -1,0 +1,11 @@
+/target/
+/slimproto-player/target/
+__pycache__/
+*.pyc
+*.log
+*.db
+*.sqlite*
+.env*
+/DEPLOYMENT.local.md
+/deploy.local.sh
+/switchover-backup/

@@ -1,0 +1,3651 @@
+"use strict";
+// Trill web UI. Uses the same JSON-RPC API as Squeezebox apps, plus
+// /api/* for household settings. Hash routes: #/home, #/music/<tab>,
+// #/album/<id>, #/artist/<id>, #/books[/<author>], #/book/<id>, #/radio,
+// #/now, #/settings/<tab>, #/settings/players/<id>, #/search/<term>.
+
+const mobile = window.TrillAndroid;
+const webFetch = (...args) => mobile ? mobile.request(...args) : fetch(...args);
+
+const $ = (s, el = document) => el.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k.nodeType ? k : document.createTextNode(k));
+  return el;
+};
+const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const hh = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return hh ? `${hh}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
+const fmtMs = (ms) => fmt((ms || 0) / 1000);
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const sidebarToggle = $("#side-toggle");
+function setSidebar(collapsed) {
+  $(".app").classList.toggle("sidebar-collapsed", collapsed);
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggle.setAttribute("aria-label", label);
+  sidebarToggle.title = label;
+}
+setSidebar(store.get("sidebar_collapsed") === "1");
+sidebarToggle.addEventListener("click", () => {
+  const collapsed = !$(".app").classList.contains("sidebar-collapsed");
+  store.set("sidebar_collapsed", collapsed ? "1" : "0");
+  setSidebar(collapsed);
+});
+const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
+// Artwork for a queue item: library cover, or the radio programme/song image.
+const artOf = (it, size) => it?.artwork_url || (it && Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
+const enc = encodeURIComponent;
+
+const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
+
+async function rpc(player, cmd, retried) {
+  const headers = { "content-type": "application/json" };
+  const r = await webFetch("/jsonrpc.js", { method: "POST", headers, body: JSON.stringify({ id: 1, method: "slim.request", params: [player || "", cmd] }) });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error);
+  return j.result || {};
+}
+async function api(method, path, body) {
+  const headers = { "content-type": "application/json" };
+  let r = await webFetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 403) {
+    const j = await r.json().catch(() => ({}));
+    throw new Error(j.error || "Only an admin can do that");
+  }
+  return r.json();
+}
+const until = (ts) => {
+  const d = new Date(ts * 1000), now = new Date();
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate() + 1);
+  return d.toDateString() === now.toDateString() ? t : d.toDateString() === tomorrow.toDateString() ? `${t} tomorrow` : `${t} ${d.toLocaleDateString([], { weekday: "long" })}`;
+};
+const mins = (s) => (s < 60 ? "under a minute" : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
+const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); };
+const toastBox = $("#toast");
+let toastTimer;
+function raiseToast() {
+  const modals = document.querySelectorAll("dialog:modal");
+  const host = modals[modals.length - 1] || document.body;
+  if (toastBox.matches(":popover-open")) toastBox.hidePopover();
+  if (toastBox.parentNode !== host) host.append(toastBox);
+  toastBox.showPopover();
+}
+function toast(msg, err) {
+  toastBox.className = err ? "toast err" : "toast";
+  raiseToast();
+  toastBox.textContent = msg;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    toastBox.hidePopover();
+    document.body.append(toastBox);
+  }, 3200);
+}
+document.addEventListener("toggle", (e) => {
+  if (toastTimer && e.target instanceof HTMLDialogElement && e.newState === "open") raiseToast();
+}, true);
+document.addEventListener("close", (e) => {
+  if (toastTimer && e.target === toastBox.parentNode) raiseToast();
+}, true);
+const act = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message, true); } };
+// Commands are fire-and-forget: the server pushes the new state back over
+// /events. Without that connection, fetch it directly.
+const cmd = (c) => act(async () => {
+  const player = S.pid;
+  if (c[0] === "play") await mobile?.streamTo(player);
+  await rpc(player, c);
+  if (!S.live) await refreshStatus();
+})();
+function play(params, mode = "load", msg) {
+  return act(async () => {
+    const player = S.pid;
+    if (!player) throw new Error("Choose a player first");
+    if (mode === "load") await mobile?.streamTo(player);
+    const r = await rpc(player, ["playlistcontrol", `cmd:${mode}`, ...params]);
+    const kept = mode === "load" && S.status?.keep_queue && S.status?.playlist_tracks > 0;
+    toast(r.message || (kept ? "Added to the end of the kept queue" : msg || (mode === "load" ? (r.resumed_at ? `Resuming from ${r.resumed_at}` : "Playing") : mode === "add" ? "Added to the queue" : "Playing next")));
+    refreshStatus();
+  })();
+}
+// replaceChildren, but skipping empty values (which it would print as "null").
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+// The "explicit" mark: a small E badge, with the word for screen readers.
+const explicitMark = () => h("abbr", { class: "e-badge", title: "Explicit", "aria-label": "Explicit" }, "E");
+// Long text (show descriptions): a few lines, with "More" to expand.
+const clampText = (text, extra) => {
+  const p = h("p", { class: "desc clamped" }, text);
+  const tail = extra ? h("span", { class: "desc-extra", hidden: true }, extra) : null;
+  const more = h("button", { class: "linkish", onclick: () => { const c = p.classList.toggle("clamped"); more.textContent = c ? "More" : "Less"; if (tail) tail.hidden = c; } }, "More");
+  return h("div", { class: "desc-wrap" }, p, text.length > 180 ? more : null, tail);
+};
+const empty = (title, text) => h("div", { class: "empty" }, h("strong", {}, title), text);
+
+// ---------------------------------------------------------------- players
+let pstate = {};
+let waitingForPlayer = false;
+function setPickerStates(states) {
+  const now = performance.now();
+  const deadline = (seconds) => seconds == null ? null : now + seconds * 1000;
+  pstate = Object.fromEntries(Object.entries(states || {}).map(([id, state]) => [
+    id, { ...state, sleepUntil: deadline(state.sleep_in), bedtimeUntil: deadline(state.bedtime_in) },
+  ]));
+}
+const playerName = (id) => mobile?.isPhone(id) ? "This phone" : S.players.find((p) => p.playerid === id)?.name
+  || (id === store.get("player") ? store.get("player_name") : null) || id;
+function receivePlayers(players, states, local) {
+  S.players = players || [];
+  S.localPlayer = local;
+  setPickerStates(states);
+  const before = S.pid;
+  if (!S.pid) {
+    S.pid = mobile?.phoneId || S.players[0]?.playerid || null;
+    if (S.pid) store.set("player", S.pid);
+  }
+  const selected = S.players.find((p) => p.playerid === S.pid);
+  if (selected && S.pid === store.get("player") && selected.name !== store.get("player_name")) {
+    store.set("player_name", selected.name);
+  }
+  const wasWaiting = waitingForPlayer;
+  waitingForPlayer = !!S.pid && !mobile?.isPhone(S.pid) && S.pid !== WP.player && !selected;
+  for (const node of document.querySelectorAll("[data-room-network]")) {
+    const data = S.players.find((p) => p.playerid === node.dataset.roomNetwork)?.network;
+    node.textContent = roomNetworkText(data);
+    node.hidden = !node.textContent;
+  }
+  renderChip();
+  if (wasWaiting && !waitingForPlayer) refreshStatus();
+  return before !== S.pid;
+}
+let playersInFlight = null;
+function refreshPlayers() {
+  playersInFlight ??= refreshPlayersNow().finally(() => (playersInFlight = null));
+  return playersInFlight;
+}
+async function refreshPlayersNow() {
+  try {
+    const r = await rpc("", ["serverstatus", 0, 100, "local_player:1", "picker:1"]);
+    if (receivePlayers(r.players_loop, r.picker_states, r.local_player) && events) connectEvents();
+  } catch {
+    if (S.pid && !mobile?.isPhone(S.pid) && S.pid !== WP.player) waitingForPlayer = true;
+    renderChip();
+  }
+}
+function groupLabel(st) {
+  if (!st?.sync_master) return playerName(S.pid);
+  const ids = [st.sync_master, ...(st.sync_slaves || "").split(",")].filter(Boolean);
+  return ids.map(playerName).join(" + ");
+}
+const pickerOpen = () => $("#picker").open;
+function closePicker() { if (pickerOpen()) $("#picker").close(); }
+// How the audio reaches a player: straight from the file, or worked on by
+// the server first (and why).
+function streamText(sr, name = "the player") {
+  if (!sr?.how) return "";
+  const why = sr.why ? ` because ${sr.why}` : "";
+  return { direct: `Sent to ${name} as it is`, internet: `${name} fetches it from the internet itself`,
+    decoded: `Decoded by the server${why}`, converted: `Converted by the server${why}` }[sr.how] || "";
+}
+const streamPip = (sr, mode) => sr?.how && mode !== "stop"
+  ? h("i", { class: `pip ${sr.how === "direct" || sr.how === "internet" ? "as-is" : "worked"}`, title: streamText(sr), "aria-label": streamText(sr) }) : null;
+function renderChip() {
+  const name = mobile?.local ? "This phone" : S.pid ? (waitingForPlayer ? playerName(S.pid) : groupLabel(S.status)) : "No players yet";
+  $("#chip-name").textContent = waitingForPlayer && !mobile?.local ? `${name} · Reconnecting` : name;
+  $("#player-chip").setAttribute("aria-label", S.pid ? `Choose a player. Playing on ${name}` : "Choose a player");
+  if (mobile) $("#player-chip").classList.toggle("android-phone-chip", name === "This phone");
+  $("#player-chip .dot .pip")?.remove();
+  const pip = streamPip(S.status?.stream, S.status?.mode);
+  if (pip) $("#player-chip .dot").append(pip);
+  if (pickerOpen()) renderPicker();
+}
+function choosePlayer(id) {
+  if (mobile?.local && !mobile.isPhone(id)) mobile.control("stop").catch((e) => toast(e.message, true));
+  const name = playerName(id);
+  S.pid = id; store.set("player", id); store.set("player_name", name); waitingForPlayer = false;
+  S.lyrics = { id: null, data: null };
+  S.status = null; S.seeking = false; S.volDrag = false; renderBar();
+  closePicker();
+  connectEvents();
+  refreshStatus().then(route);
+}
+// ---------------------------------------------------------------- this browser as a player
+// "Play in this browser": the server makes this browser a player and
+// streams its queue as one MP3 stream. Only the tab that asked plays; if
+// another tab asks, this one lets go.
+const randomId = () => (crypto.randomUUID?.() || Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 10)).join("-"));
+const WP = { player: null, token: null, stream: null, es: null, audio: null, tab: randomId() };
+function browserLabel() {
+  const ua = navigator.userAgent;
+  const b = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "browser";
+  const os = /iPhone|iPad/.test(ua) ? "iPhone" : /Android/.test(ua) ? "Android" : /Mac OS/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${b} on ${os}` : b;
+}
+function wpAudio() {
+  if (WP.audio) return WP.audio;
+  const a = new Audio();
+  a.preload = "none";
+  a.addEventListener("error", () => {
+    // The stream dropped while it should be playing: reconnect.
+    if (WP.player && a.getAttribute("src") && S.status?.mode === "play" && S.pid === WP.player) setTimeout(() => wpConnect(), 1000);
+  });
+  // Tell the server when sound really starts or stalls, so the position
+  // (lyrics, progress, book places) matches what is heard.
+  const report = (playing) => {
+    if (!WP.player || !a.getAttribute("src") || a.src.startsWith("data:")) return;
+    webFetch(`/api/webplayer/${enc(WP.player)}/state?k=${enc(WP.token)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tab: WP.tab, playing }) }).catch(() => {});
+  };
+  a.addEventListener("playing", () => report(true));
+  for (const ev of ["waiting", "pause", "stalled", "emptied"]) a.addEventListener(ev, () => report(false));
+  WP.audio = a;
+  return a;
+}
+function wpConnect() {
+  const a = wpAudio();
+  a.src = `${WP.stream}&r=${Date.now()}`;
+  a.play().catch((e) => {
+    if (e.name !== "NotAllowedError") return;
+    toast("Tap anywhere to start the sound");
+    document.addEventListener("pointerdown", () => a.play().catch(() => {}), { once: true });
+  });
+}
+function wpLetGo(msg) {
+  WP.es?.close(); WP.es = null;
+  if (WP.audio) { WP.audio.pause(); WP.audio.removeAttribute("src"); WP.audio.load(); }
+  WP.player = null; WP.token = null; WP.stream = null;
+  try { sessionStorage.removeItem("playhere"); } catch {}
+  if (msg) toast(msg);
+  if (pickerOpen()) renderPicker();
+}
+async function playHere(auto, select = true) {
+  // Unlock audio while we still have the click (Safari needs this).
+  if (!auto) { const a = wpAudio(); a.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="; a.play().catch(() => {}); }
+  let device = store.get("device");
+  if (!device) { device = randomId(); store.set("device", device); }
+  const r = await api("POST", "/api/webplayer/claim", { device, tab: WP.tab, name: browserLabel() });
+  if (r.error) throw new Error(r.error);
+  WP.player = r.player; WP.token = r.token; WP.stream = r.stream;
+  try { sessionStorage.setItem("playhere", "1"); } catch {}
+  wpAudio().volume = r.volume ?? 1;
+  WP.es?.close();
+  const es = new EventSource(`/api/webplayer/${enc(r.player)}/control?k=${enc(r.token)}`);
+  WP.es = es;
+  es.onmessage = (e) => {
+    if (WP.es !== es) return;
+    const m = JSON.parse(e.data), a = wpAudio();
+    switch (m.op) {
+      case "hello": if (m.tab && m.tab !== WP.tab) wpLetGo("Playing in another tab now"); else if (m.volume != null) a.volume = m.volume; break;
+      case "claimed": if (m.tab !== WP.tab) wpLetGo(m.tab ? "Playing in another tab now" : null); break;
+      case "start": wpConnect(); break;
+      case "stop": a.pause(); a.removeAttribute("src"); a.load(); break;
+      case "pause": a.pause(); break;
+      case "play": if (!a.getAttribute("src") || a.src.startsWith("data:")) wpConnect(); else a.play().catch(() => {}); break;
+      case "volume": a.volume = Math.max(0, Math.min(1, m.volume)); break;
+    }
+  };
+  es.onerror = () => {
+    // The server restarted: the player is gone, so ask again.
+    if (WP.es === es && es.readyState === EventSource.CLOSED) setTimeout(() => WP.player && playHere(true).catch(() => wpLetGo()), 2000);
+  };
+  // Whatever is already playing there carries on here.
+  if (select) {
+    wpConnect();
+    if (S.pid !== WP.player) choosePlayer(WP.player); else closePicker();
+  }
+  return r.player;
+}
+async function stopHere() {
+  const id = WP.player;
+  wpLetGo();
+  if (id) await api("POST", "/api/webplayer/release", { player: id, tab: WP.tab }).catch(() => {});
+}
+function pickerBadge(icon, label, deadline, showMinutes = false) {
+  return h("span", { class: `pick-badge ${icon}`, role: "img", "aria-label": label, title: label,
+    "data-deadline": deadline, "data-timer-label": deadline == null ? null : label },
+  svgIcon(icon), showMinutes ? h("span", { class: "pick-minutes", "aria-hidden": "true" }) : null);
+}
+function updatePickerTimers(root) {
+  const now = performance.now();
+  for (const timer of root.querySelectorAll("[data-deadline]")) {
+    const minutes = Math.max(0, Math.ceil((Number(timer.dataset.deadline) - now) / 60_000));
+    const value = String(minutes);
+    if (timer.dataset.minutes === value) continue;
+    timer.dataset.minutes = value;
+    const label = `${timer.dataset.timerLabel}, ${value} ${minutes === 1 ? "minute" : "minutes"} left`;
+    timer.title = label;
+    timer.setAttribute("aria-label", label);
+    const text = $(".pick-minutes", timer);
+    if (text) text.textContent = `${value}m`;
+  }
+}
+const pickerPowerPending = new Set();
+let pickerMoving = false;
+async function movePlayback(from, name, prepare) {
+  if (pickerMoving || S.pid !== from) return;
+  const playing = S.status?.mode === "play";
+  pickerMoving = true;
+  renderPicker();
+  try {
+    const id = await prepare();
+    if (S.pid !== from) return;
+    await rpc(from, ["transfer", `to:${id}`]);
+    if (id === WP.player && playing && !WP.audio?.getAttribute("src")?.startsWith(WP.stream)) wpConnect();
+    toast(`Moved to ${name}`);
+    choosePlayer(id);
+  } finally {
+    pickerMoving = false;
+    if (pickerOpen()) renderPicker();
+  }
+}
+function renderPicker() {
+  const p = $("#picker");
+  $("#bedtime-settings").hidden = !S.me || mobile?.online === false;
+  if (mobile && !mobile.online) return mobile.offlinePicker(p);
+  const who = $(".who", p);
+  who.hidden = !S.me;
+  if (S.me) {
+    $(".avatar", who).textContent = S.me.name.slice(0, 1).toUpperCase();
+    $("b", who).textContent = S.me.name;
+  }
+  // The group the selected player is in (it can gather others from here).
+  const from = S.pid, st = S.status, group = new Set(st?.sync_master ? [st.sync_master, ...(st.sync_slaves || "").split(",")].filter(Boolean) : []);
+  const groupFor = (id) => pstate[id]?.sync_master || (group.has(id) ? st.sync_master : id);
+  const ib = (id, icon, label, onclick, pressed) => h("button", { type: "button", class: "pk-ico", title: label,
+    "aria-label": label, "aria-pressed": pressed == null ? null : String(pressed), "data-pick-key": `${id}:${icon}`, onclick }, svgIcon(icon));
+  const players = [...S.players];
+  // This tab is a player as soon as it asks; the list catches up a moment later.
+  if (WP.player && !players.some((pl) => pl.playerid === WP.player)) players.unshift({ playerid: WP.player, name: browserLabel(), power: 1, model: "webplayer" });
+  if (mobile?.phoneId && !players.some((pl) => mobile.isPhone(pl.playerid))) {
+    players.push({ playerid: mobile.phoneId, power: 0, connected: 0 });
+  }
+  const clusters = new Map();
+  for (const pl of players) {
+    const master = groupFor(pl.playerid);
+    if (!clusters.has(master)) clusters.set(master, []);
+    const members = clusters.get(master);
+    if (pl.playerid === master) members.unshift(pl); else members.push(pl);
+  }
+  const currentGroup = groupFor(from);
+  const currentFirst = players.some((pl) => pl.playerid === from) ? clusters.get(currentGroup) : null;
+  currentFirst?.sort((a, b) => Number(b.playerid === from) - Number(a.playerid === from));
+  if (currentFirst) clusters.delete(currentGroup);
+  const row = (pl) => {
+    const id = pl.playerid, mine = id === WP.player, cur = id === from;
+    const phone = mobile?.isPhone(id), connectPhone = phone && pl.connected === 0;
+    const name = mine ? "This browser" : playerName(id);
+    const target = mine ? "this browser" : name;
+    const ps = pstate[id] || {};
+    const mode = ps.mode || (cur ? st?.mode : null) || (pl.isplaying ? "play" : "stop");
+    const state = connectPhone ? pickerBadge("play", "Enable playback on this phone") : !pl.power ? null
+      : mode === "play" ? pickerBadge("play", "Playing")
+      : mode === "pause" ? pickerBadge("pause", "Paused") : pickerBadge("idle", "Idle");
+    const inGroup = !cur && groupFor(id) === currentGroup;
+    const canMove = !cur && !inGroup && !ps.power_blocked && (phone || pl.connected !== 0) && st?.playlist_tracks > 0;
+    const canGroup = !cur && !mine && pl.model !== "webplayer" && from !== WP.player && st &&
+      (inGroup || !ps.power_blocked && !pstate[from]?.power_blocked);
+    const wakePhone = async () => {
+      await mobile.streamTo(id);
+      if (S.pid === from && !S.players.find((player) => player.playerid === id)?.power) {
+        await rpc(id, ["power", "1"]);
+        await refreshPlayers();
+      }
+    };
+    const power = ib(id, "power", `Power for ${name}`, act(async () => {
+      if (pickerPowerPending.has(id)) return;
+      pickerPowerPending.add(id);
+      renderPicker();
+      try {
+        if (connectPhone) await mobile.streamTo(id);
+        await rpc(id, ["power", pl.power ? "0" : "1"]);
+        await refreshPlayers();
+      } finally {
+        pickerPowerPending.delete(id);
+        if (pickerOpen()) renderPicker();
+      }
+    }), Boolean(pl.power));
+    power.disabled = !pl.power && !!ps.power_blocked;
+    power.title = power.disabled ? ps.power_blocked : `Turn ${name} ${pl.power ? "off" : "on"}`;
+    if (pickerPowerPending.has(id)) power.setAttribute("aria-disabled", "true");
+    const move = canMove ? ib(id, "move", `Move what's playing on ${playerName(from)} to ${target}`, act(() => movePlayback(from, target, async () => {
+      if (phone) await wakePhone();
+      if (mine && !pl.power) await rpc(id, ["power", "1"]);
+      return id;
+    }))) : null;
+    if (move && pickerMoving) move.setAttribute("aria-disabled", "true");
+    return h("div", { class: "pick-row" },
+      h("button", { type: "button", class: "pick-main", "aria-current": String(cur), "data-pick-key": `${id}:select`, onclick: act(async () => {
+        if (connectPhone) await mobile.streamTo(id);
+        if (S.pid === from) choosePlayer(id);
+      }) },
+        h("b", { title: name }, name),
+        h("span", { class: "pick-status" }, state,
+          ps.profile ? pickerBadge("shield", `Parental controls, ${ps.profile}`) : null,
+          pl.power && ps.sleepUntil != null ? pickerBadge("moon", "Sleep timer", ps.sleepUntil) : null,
+          ps.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", ps.bedtimeUntil, true) : null)),
+      power,
+      canGroup ? ib(id, "link", inGroup ? `Take ${name} out of the group` : `Play ${name} together with ${playerName(from)}`, act(async () => {
+        if (inGroup) { await rpc(id, ["sync", "-"]); toast(`${name} left the group`); }
+        else {
+          if (phone) await wakePhone();
+          if (S.pid !== from) return;
+          await rpc(id, ["sync", from]);
+          toast(`${name} now plays with ${playerName(from)}`);
+        }
+        await refreshStatus(); renderPicker();
+      }), inGroup) : null,
+      move,
+      mine ? ib(id, "stop", "Stop playing in this tab", act(stopHere)) : null);
+  };
+  const list = $(".picker-players", p);
+  const scrollTop = list.scrollTop;
+  const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.pickKey : null;
+  const offerBrowser = !mobile && !WP.player && S.localPlayer === false;
+  const moveToBrowser = offerBrowser && from && st?.playlist_tracks > 0
+    ? ib("browser", "move", `Move what's playing on ${playerName(from)} to this browser`, act(() => movePlayback(from, "this browser", async () => {
+      const id = await playHere(false, false);
+      if (S.pid === from) await rpc(id, ["power", "1"]);
+      return id;
+    }))) : null;
+  if (moveToBrowser && pickerMoving) moveToBrowser.setAttribute("aria-disabled", "true");
+  fill(list,
+    ...Array.from(currentFirst ? [currentFirst, ...clusters.values()] : clusters.values(), (members) => members.length === 1 ? row(members[0])
+      : h("div", { class: "pick-grouped", role: "group", "aria-label": "Synced players" }, members.map(row))),
+    offerBrowser ? h("div", { class: "pick-row" }, h("button", { type: "button", class: "pick-main", "data-pick-key": "browser", onclick: act(() => playHere()) },
+      h("b", {}, "This browser"), pickerBadge("play", "Play through this tab's speakers")), moveToBrowser) : null,
+    players.length ? null : h("p", { class: "muted", style: "padding:8px 12px" }, "Switch on a Squeezebox or start squeezelite and it appears here."));
+  updatePickerTimers(list);
+  list.scrollTop = scrollTop;
+  if (focusKey) Array.from(list.querySelectorAll("button")).find((b) => b.dataset.pickKey === focusKey)?.focus({ preventScroll: true });
+}
+$("#picker .who button").addEventListener("click", () => { closePicker(); switchPerson(); });
+$("#picker .foot a").addEventListener("click", closePicker);
+$("#bedtime-settings").addEventListener("click", act(async () => {
+  closePicker();
+  const info = await rpc("", ["bedtime", "prompt"]);
+  const time = h("input", { class: "inp", type: "time", value: info.start, required: true });
+  const save = h("button", { class: "btn" }, "Save");
+  const dialog = h("dialog", { class: "dlg", "aria-label": "Bedtime settings", onclose: () => dialog.remove() },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Bedtime settings")),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        await rpc("", ["bedtime", "time", `at:${time.value}`]);
+        dialog.close();
+        refreshBedtimeBanner();
+      } finally { save.disabled = false; }
+    }) },
+    h("div", { class: "dlg-body" }, h("label", { class: "field" }, h("span", {}, "Show bedtime reminder from"), time)),
+    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save)));
+  document.body.append(dialog);
+  dialog.showModal();
+}));
+$("#player-chip").addEventListener("click", () => {
+  renderPicker();
+  const r = $("#player-chip").getBoundingClientRect(), p = $("#picker");
+  if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
+  else { p.style.top = ""; p.style.right = ""; }
+  p.showModal();
+  $(".picker-players").scrollTop = 0;
+});
+$("#picker").addEventListener("click", (e) => {
+  if (e.target !== e.currentTarget) return;
+  const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
+  if (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom) closePicker();
+});
+
+// ---------------------------------------------------------------- status & bar
+const TAGS = "tags:alcdJKeyoTIrEWs";
+let statusAt = 0;
+// A burst of refresh requests (e.g. timers firing together when a phone
+// wakes the page) shares one request instead of sending dozens.
+let statusInFlight = null;
+const podcastOf = (st) => {
+  const item = st?.playlist_loop?.[0];
+  return item?.podcast || item?.url?.startsWith("podcast:ep:") ? item : null;
+};
+function refreshStatus() {
+  if (!S.pid) { S.status = null; renderBar(); return Promise.resolve(); }
+  // A request for the player we just left isn't an answer for this one.
+  const pid = S.pid;
+  if (statusInFlight?.pid !== pid) {
+    const p = rpc(pid, ["status", "-", 1, TAGS])
+      .then((st) => { if (S.pid === pid && (!waitingForPlayer || st.player_connected !== 0)) applyStatus(st); }, () => {})
+      .finally(() => { if (statusInFlight === p) statusInFlight = null; });
+    p.pid = pid;
+    statusInFlight = p;
+  }
+  return statusInFlight;
+}
+function applyStatus(st) {
+  {
+    const was = S.status?.playlist_loop?.[0], now_ = st.playlist_loop?.[0];
+    const oldPodcast = podcastOf(S.status), newPodcast = podcastOf(st);
+    const changed = S.status?.playlist_timestamp !== st.playlist_timestamp || S.status?.playlist_cur_index !== st.playlist_cur_index
+      || S.status?.audiobook?.album_id !== st.audiobook?.album_id
+      || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
+      || was?.title !== now_?.title || was?.artist !== now_?.artist;
+    S.status = st; statusAt = performance.now();
+    renderBar(); renderChip();
+    if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
+  }
+}
+
+// ---------------------------------------------------------------- live updates
+// One Server-Sent Events connection: the selected player's status and every
+// player's summary arrive the moment anything changes. The browser
+// reconnects by itself if it drops.
+let events = null;
+function connectEvents() {
+  events?.close();
+  S.live = false;
+  if (mobile && !mobile.online) return;
+  const es = new EventSource(`/events?tags=${enc(TAGS)}${S.pid ? `&player=${enc(S.pid)}` : ""}`);
+  events = es;
+  es.addEventListener("open", () => (S.live = true));
+  es.addEventListener("error", () => {
+    if (events !== es) return;
+    S.live = false;
+    refreshPlayers();
+  });
+  es.addEventListener("status", (e) => {
+    if (events !== es || S.seeking) return;
+    const status = JSON.parse(e.data);
+    if (!waitingForPlayer || status.player_connected !== 0) applyStatus(status);
+  });
+  es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
+  es.addEventListener("players", (e) => {
+    if (events !== es) return;
+    const d = JSON.parse(e.data);
+    if (receivePlayers(d.players, d.states, d.local_player)) connectEvents();
+  });
+}
+// The sidebar's "what the server is doing": lookups, scans, artwork.
+let activityTimer = 0;
+function renderActivity(a) {
+  const box = $("#activity"); if (!box) return;
+  S.activity = a;
+  // Only while something is running, and for a few seconds after it ends.
+  const LINGER = 8000;
+  const row = (it, done) => h("div", { class: `act ${it.kind}${done ? " done" : ""}`, title: `${it.label}${it.detail ? `: ${it.detail}` : ""}` },
+    h("b", {}, it.label), it.detail ? h("small", {}, done ? "Done" : it.detail) : null);
+  const running = (a.running || []).filter((it) => it.kind !== "stream");
+  const recent = (a.recent || []).filter((it) => it.finished && Date.now() - it.finished < LINGER).slice(0, 2);
+  box.hidden = !running.length && !recent.length;
+  box.replaceChildren(h("h3", {}, running.length ? "Working on" : "Finished"), ...running.map((it) => row(it)), ...recent.map((it) => row(it, true)));
+  clearTimeout(activityTimer);
+  if (recent.length) activityTimer = setTimeout(() => renderActivity(S.activity), Math.max(500, LINGER - (Date.now() - Math.max(...recent.map((it) => it.finished)))));
+}
+const liveTime = () => {
+  const st = S.status; if (!st) return 0;
+  let t = st.time || 0;
+  if (st.mode === "play" && !waitingForPlayer) t += (performance.now() - statusAt) / 1000;
+  return Math.min(t, st.duration || t);
+};
+// Position within the song for lyrics: radio songs are timed from when they started.
+const lyricTime = () => {
+  const cur = S.status?.playlist_loop?.[0];
+  return cur?.song_start_ms ? (Date.now() - cur.song_start_ms) / 1000 : liveTime();
+};
+function volumeAvailable() {
+  const player = S.players.find((p) => p.playerid === S.pid), status = S.status;
+  if (!S.pid || mobile?.local || mobile?.isPhone(S.pid) || player?.local_volume || status?.local_volume ||
+      status?.digital_volume_control === 0 || status?.player_connected === 0 || player?.connected === 0) return false;
+  return !mobile || (mobile.online && status?.player_connected === 1 && status.digital_volume_control === 1);
+}
+function renderBar() {
+  mobile?.selectMediaPlayer(S.pid);
+  const volume = volumeAvailable();
+  $(".app").classList.toggle("remote-volume-unavailable", !volume);
+  if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
+  if (mobile?.paintBar()) return;
+  const st = S.status, cur = st?.playlist_loop?.[0];
+  $("#bar-title").textContent = cur ? cur.title : S.pid ? "Nothing playing" : "No player selected";
+  // Live radio: the song (if any) and always the programme.
+  const prog = st?.programme || cur?.programme;
+  // The artist and album open their pages (the bar itself opens Now Playing).
+  const book = !!st?.audiobook, local = cur && Number(cur.id) >= 0;
+  const subParts = !cur ? [] : prog
+    ? [[cur.title === prog.title ? [prog.station, prog.synopsis].filter(Boolean).join(": ") : [cur.artist, prog.title].filter(Boolean).join(", ")]]
+    : [[cur.artist, local && cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null],
+       [cur.album, local && cur.album_id ? (book ? `#/book/${cur.album_id}` : `#/album/${cur.album_id}`) : null]].filter((x) => x[0]);
+  const subKey = JSON.stringify(subParts);
+  const sub = $("#bar-sub");
+  if (sub.dataset.key !== subKey) {
+    sub.dataset.key = subKey;
+    sub.replaceChildren(...subParts.flatMap(([t, href], i) => [i ? ", " : "", href ? h("span", { class: "sub-link", role: "link", tabindex: "0", "data-href": href }, t) : t]));
+  }
+  const art = artOf(cur, 120);
+  if ($("#bar-art").getAttribute("src") !== art) $("#bar-art").src = art;
+  const playing = st?.mode === "play";
+  const spoken = !!(st?.audiobook || podcastOf(st));
+  $("#b-prev").hidden = $("#b-next").hidden = spoken;
+  $("#b-next").disabled = !S.pid;
+  for (const button of barSkipButtons) {
+    button.hidden = !spoken;
+    button.disabled = !st?.audiobook && !st?.can_seek;
+  }
+  $("#b-play").setAttribute("aria-label", playing ? "Pause" : "Play");
+  $("#i-play").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>';
+  paintProgress();
+  if (!S.volDrag) {
+    const v = selectedVolume();
+    $("#b-vol").value = v;
+    if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
+  }
+  const pb = $("[data-bind=play]");
+  if (pb) {
+    pb.setAttribute("aria-label", playing ? "Pause" : "Play");
+    pb.querySelector("svg").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>';
+  }
+  const notice = st?.parental_message || (st?.parental_stop_in != null ? `Stops in ${mins(st.parental_stop_in)}` : "");
+  $("#b-notice").hidden = !notice; $("#b-notice").textContent = notice;
+  document.title = cur && playing ? `${cur.title} on ${playerName(S.pid)}` : "Trill";
+}
+setInterval(() => {
+  if (pickerOpen()) updatePickerTimers($(".picker-players"));
+  const rooms = $(".rooms", view);
+  if (rooms) updatePickerTimers(rooms);
+  if (mobile?.local) return;
+  if (S.status?.mode !== "play") return;
+  if (!S.seeking) paintClock();
+  tickLyrics(lyricTime());
+  tickListening();
+}, 250);
+// Play/pause: show the new state at once; the server confirms a moment later.
+function togglePlay() {
+  if (mobile?.local) return act(() => mobile.control("toggle"))();
+  const playing = S.status?.mode === "play";
+  if (S.status) {
+    const time = liveTime();
+    const book = S.status.audiobook;
+    if (book?.position_ms != null) book.position_ms += (time - (S.status.time || 0)) * 1000;
+    S.status.time = time;
+    statusAt = performance.now();
+    S.status.mode = playing ? "pause" : "play";
+    renderBar();
+    tickListening();
+  }
+  cmd(playing ? ["pause", "1"] : ["play"]);
+}
+$("#b-play").onclick = togglePlay;
+$("#b-prev").onclick = () => mobile?.local ? act(() => mobile.control("previous"))() : cmd(["playlist", "index", "-1"]);
+$("#b-next").onclick = () => mobile?.local ? act(() => mobile.control("next"))() : cmd(["playlist", "index", "+1"]);
+
+// ---------------------------------------------------------------- progress
+// No slider: the player itself fills up as the track plays, and on tracks
+// that can seek you drag left or right across it. Live radio shows how far
+// through the programme you are.
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function progressInfo() {
+  const st = S.status; if (!st || st.mode === "stop" && !st.playlist_loop) return null;
+  const cur = st.playlist_loop?.[0];
+  const prog = st.programme || cur?.programme;
+  const dur = st.duration || 0;
+  if (st.remote && !dur && !podcastOf(st)) {
+    if (prog?.start_ms && prog.end_ms > prog.start_ms) {
+      const now = Date.now();
+      return { live: true, pos: Math.max(0, (now - prog.start_ms) / 1000), dur: (prog.end_ms - prog.start_ms) / 1000 };
+    }
+    return { live: true, pos: 0, dur: 0 };
+  }
+  return { pos: liveTime(), dur, seekable: !!st.can_seek && dur > 0 };
+}
+// The time labels: written only when the text actually changes.
+let clockText = "";
+function paintClock(preview) {
+  const p = progressInfo();
+  const at = preview != null && p ? preview * p.dur : p?.pos || 0;
+  // Live radio: how far into the programme, of its length (both tick like a
+  // song's); just "Live" without programme details; nothing when stopped.
+  const stopped = !S.status || S.status.mode === "stop";
+  const a = stopped ? "" : p?.live ? (p.dur ? fmt(at) : "Live") : fmt(at);
+  const b = stopped ? "" : p?.live ? (p.dur ? fmt(p.dur) : "") : fmt(p?.dur || 0);
+  const nc = $("#now-ctl");
+  if (`${a}|${b}|${!!nc}` === clockText) return;
+  clockText = `${a}|${b}|${!!nc}`;
+  document.querySelectorAll(".progress .sep").forEach((x) => (x.hidden = !a || !b));
+  $("#b-time").textContent = a; $("#b-dur").textContent = b;
+  $("#bar-time").textContent = a && b ? `${a} / ${b}` : a;
+  if (nc) { nc.querySelector("[data-bind=time]").textContent = a; nc.querySelector("[data-bind=dur]").textContent = b; }
+  const sl = $("#b-prog");
+  sl.setAttribute("aria-valuemin", "0"); sl.setAttribute("aria-valuemax", String(Math.round(p?.dur || 0)));
+  sl.setAttribute("aria-valuenow", String(Math.round(at))); sl.setAttribute("aria-valuetext", b ? `${a} of ${b}` : a || "Stopped");
+}
+// The progress fill. While playing it's one CSS animation from here to the
+// end of the track (the browser draws it; no script per frame), restarted
+// only when the real position drifts: pause, seek, a new track. A preview
+// (dragging) sets it directly, with no animation.
+function runFill(preview) {
+  const p = progressInfo();
+  const playing = S.status?.mode === "play" && !S.seeking;
+  const frac = preview != null ? preview : p && p.dur ? Math.min(1, Math.max(0, p.pos / p.dur)) : 0;
+  const remain = preview == null && playing && p?.dur ? Math.max(0, p.dur - p.pos) : 0;
+  const end = remain ? Date.now() + remain * 1000 : null;
+  for (const el of [$("#bar"), $("#now-ctl")]) {
+    if (!el) continue;
+    el.classList.toggle("seekable", !!p?.seekable);
+    // Already heading for the same finish: leave the animation alone.
+    if (end && el._end && Math.abs(el._end - end) < 500 && el.classList.contains("prog-run")) continue;
+    el.style.setProperty("--prog", frac.toFixed(5));
+    el.classList.remove("prog-run");
+    if (end) {
+      el.style.setProperty("--remain", `${remain.toFixed(2)}s`);
+      void el.offsetWidth; // restart the animation from the new position
+      el.classList.add("prog-run");
+    }
+    el._end = end;
+  }
+}
+function paintProgress(preview) { paintClock(preview); runFill(preview); }
+// Mouse: drag horizontally anywhere on `el` to seek. Touch: tap as normal,
+// press and hold to pick the bar up, then slide to seek. A plain click
+// still works either way.
+function attachScrub(el) {
+  let start = null, dragging = false, frac = 0, hold = null;
+  let startY = 0;
+  const fracAt = (x) => { const r = el.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
+  const begin = (e) => { dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); paintProgress(frac); };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest("button, input, select, [data-noscrub]")) return;
+    if (!progressInfo()?.seekable) return;
+    start = e.clientX; startY = e.clientY; dragging = false;
+    if (e.pointerType !== "mouse") {
+      clearTimeout(hold);
+      hold = setTimeout(() => { if (start != null) { navigator.vibrate?.(10); begin(e); } }, 380);
+    }
+  });
+  el.addEventListener("contextmenu", (e) => { if (dragging) e.preventDefault(); });
+  el.addEventListener("pointermove", (e) => {
+    if (start == null) return;
+    if (e.pointerType !== "mouse") {
+      // Moving before the hold completes is a scroll or swipe: let it be.
+      if (!dragging) { if (Math.hypot(e.clientX - start, e.clientY - startY) > 10) { clearTimeout(hold); start = null; } return; }
+    } else if (!dragging && Math.abs(e.clientX - start) > 8) begin(e);
+    if (dragging) { frac = fracAt(e.clientX); paintProgress(frac); }
+  });
+  const end = (e) => {
+    clearTimeout(hold);
+    if (start == null) return;
+    if (dragging) {
+      const p = progressInfo();
+      cmd(["time", (frac * (p?.dur || 0)).toFixed(1)]);
+      // Swallow the click that ends a drag (e.g. over the track's link).
+      el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
+      setTimeout(() => (S.seeking = false), 600);
+    }
+    start = null; dragging = false; el.classList.remove("scrubbing");
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+attachScrub($("#bar"));
+let barTouch = null;
+$("#bar").addEventListener("touchstart", (e) => {
+  barTouch = e.touches.length === 1 && matchMedia("(max-width: 860px)").matches ? e.touches[0] : null;
+}, { passive: true });
+$("#bar").addEventListener("touchcancel", () => { barTouch = null; });
+$("#bar").addEventListener("touchend", (e) => {
+  const start = barTouch;
+  barTouch = null;
+  if (!start || S.seeking) return;
+  const end = Array.from(e.changedTouches).find((touch) => touch.identifier === start.identifier);
+  if (end && start.clientY - end.clientY >= 38 && start.clientY - end.clientY > 1.3 * Math.abs(end.clientX - start.clientX)) {
+    e.preventDefault();
+    location.hash = "#/now";
+  }
+}, { passive: false });
+// Tapping anywhere on the player bar (not a button) opens Now Playing.
+// (The path is checked, not e.target: pressing play swaps the icon, so the
+// element tapped may no longer be inside its button by now.)
+$("#bar").addEventListener("click", (e) => {
+  if (e.composedPath().some((el) => el instanceof Element && el.matches("button, input, a, select, label"))) return;
+  location.hash = "#/now";
+});
+$("#b-prog").addEventListener("keydown", (e) => {
+  if (!progressInfo()?.seekable) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); cmd(["time", "+10"]); }
+  if (e.key === "ArrowLeft") { e.preventDefault(); cmd(["time", "-10"]); }
+});
+// Artist and album links inside the player bar (itself a link to Now Playing).
+$("#bar-sub").addEventListener("click", (e) => {
+  const l = e.target.closest("[data-href]"); if (!l) return;
+  e.preventDefault(); e.stopPropagation(); location.hash = l.dataset.href;
+}, true);
+$("#bar-sub").addEventListener("keydown", (e) => {
+  const l = e.target.closest("[data-href]"); if (!l || e.key !== "Enter") return;
+  e.preventDefault(); e.stopPropagation(); location.hash = l.dataset.href;
+});
+let volTimer, volumeTrigger;
+function selectedVolume() {
+  return Math.abs(S.status?.["mixer volume"] ?? 0);
+}
+function paintVolumePopup(v) {
+  $("#pv-range").value = v;
+  $("#pv-num").textContent = v;
+}
+// Every volume control goes through here: sent shortly after the last
+// change, and the other sliders follow at once.
+function setVol(v, done) {
+  if (!volumeAvailable()) return;
+  v = Math.max(0, Math.min(100, Math.round(v)));
+  S.volDrag = !done;
+  $("#b-vol").value = v;
+  if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
+  const player = S.pid;
+  if (S.status) S.status["mixer volume"] = v;
+  clearTimeout(volTimer); volTimer = setTimeout(() => rpc(player, ["mixer", "volume", v]).catch(() => {}), 80);
+  if (done) setTimeout(refreshStatus, 400);
+}
+$("#b-vol").addEventListener("input", (e) => setVol(e.target.value));
+$("#b-vol").addEventListener("change", (e) => setVol(e.target.value, true));
+function setPopupVolume(value, done) {
+  const control = volumeTrigger?.volumeControl;
+  if (!control) { setVol(value, done); return; }
+  const v = Math.max(0, Math.min(100, Math.round(value)));
+  paintVolumePopup(v);
+  control.value = v;
+  if (done) control.dispatchEvent(new Event("change"));
+}
+$("#pv-range").addEventListener("input", (e) => setPopupVolume(e.target.value));
+$("#pv-range").addEventListener("change", (e) => setPopupVolume(e.target.value, true));
+function stepPopupVolume(direction) {
+  setPopupVolume(Number($("#pv-range").value) + direction * 5, true);
+}
+$("#pv-down").addEventListener("click", () => stepPopupVolume(-1));
+$("#pv-up").addEventListener("click", () => stepPopupVolume(1));
+document.addEventListener("click", (e) => {
+  const trigger = e.target.closest('[popovertarget="volpop"]');
+  if (trigger) volumeTrigger = trigger;
+}, true);
+// Keep the shared vertical popover next to the button that opened it.
+$("#volpop").addEventListener("beforetoggle", (e) => {
+  if (e.newState !== "open") { volumeTrigger = null; return; }
+  const popup = e.currentTarget;
+  const trigger = e.source || volumeTrigger || $(".view.now .vol-btn, .view.now .book-volume") || $("#b-volbtn");
+  volumeTrigger = trigger;
+  paintVolumePopup(trigger.volumeControl?.value ?? selectedVolume());
+  const r = trigger.getBoundingClientRect();
+  const above = r.top - 16, below = innerHeight - r.bottom - 16;
+  const openAbove = above >= below;
+  const room = Math.max(above, below);
+  const fitsBesideButton = room >= 168;
+  popup.style.top = !fitsBesideButton ? "8px" : openAbove ? "" : `${r.bottom + 8}px`;
+  popup.style.bottom = fitsBesideButton && openAbove ? `${innerHeight - r.top + 8}px` : "";
+  popup.style.right = `${Math.max(8, innerWidth - r.right)}px`;
+  popup.style.maxHeight = `${fitsBesideButton ? room : innerHeight - 16}px`;
+});
+
+// ---------------------------------------------------------------- search
+let searchTimer;
+$("#search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !view.classList.contains("now")) { e.target.value = ""; e.target.blur(); if (location.hash.startsWith("#/search")) history.length > 1 ? history.back() : (location.hash = "#/music"); }
+});
+$("#search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  if (mobile?.offlineSearch()) return;
+  searchTimer = setTimeout(() => { const q = $("#search").value.trim(); location.hash = q ? `#/search/${enc(q)}` : "#/music"; }, 250);
+});
+
+// ---------------------------------------------------------------- routing
+const view = $("#view");
+// The Christmas menu shows from 1 December to Twelfth Night.
+{
+  const d = new Date(), m = d.getMonth();
+  const season = m === 11 || (m === 0 && d.getDate() <= 6);
+  document.querySelectorAll('[data-sec="christmas"]').forEach((a) => (a.hidden = !season));
+}
+function setSection(sec) {
+  document.querySelectorAll("[data-sec]").forEach((a) => a.setAttribute("aria-current", a.dataset.sec === sec ? "page" : "false"));
+}
+// ---------------------------------------------------------------- scroll memory
+// Pages scroll inside #view, so the browser can't restore the position on
+// Back. Each history entry gets an id; its scroll positions (the page, and
+// marked inner lists) are kept and put back once the page has rendered.
+const scrollMem = (() => { try { return JSON.parse(sessionStorage.getItem("scroll") || "{}"); } catch { return {}; } })();
+let routing = false, saveTimer = 0;
+function entryKey() {
+  if (!history.state?.k) history.replaceState({ ...(history.state || {}), k: randomId() }, "");
+  return history.state.k;
+}
+function saveScroll() {
+  if (routing || location.hash !== lastHash) return;
+  const pos = { view: view.scrollTop };
+  for (const el of view.querySelectorAll("[data-keep-scroll]")) pos[el.dataset.keepScroll] = el.scrollTop;
+  scrollMem[entryKey()] = pos;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const keys = Object.keys(scrollMem);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 100))) delete scrollMem[k];
+    try { sessionStorage.setItem("scroll", JSON.stringify(scrollMem)); } catch {}
+  }, 300);
+}
+view.addEventListener("scroll", saveScroll, { passive: true });
+view.addEventListener("scroll", (e) => { if (e.target !== view && e.target.dataset?.keepScroll) saveScroll(); }, { capture: true, passive: true });
+// Put a page's positions back; parts that load later make it taller, so
+// keep trying for a moment, unless the person starts scrolling themselves.
+let restoreStop = null;
+function restoreScroll(pos) {
+  restoreStop?.();
+  const apply = () => {
+    let done = true;
+    for (const [name, top] of Object.entries(pos || {})) {
+      const el = name === "view" ? view : view.querySelector(`[data-keep-scroll="${name}"]`);
+      if (!el) { done = false; continue; }
+      if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
+      if (Math.abs(el.scrollTop - top) > 1) done = false;
+    }
+    return done;
+  };
+  if (apply()) return;
+  const ro = new ResizeObserver(() => { if (apply()) stop(); });
+  const stop = () => { ro.disconnect(); clearTimeout(t); for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) view.removeEventListener(ev, stop); restoreStop = null; };
+  const t = setTimeout(stop, 3000);
+  for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) view.addEventListener(ev, stop, { passive: true });
+  for (const el of view.children) ro.observe(el);
+  for (const el of view.querySelectorAll("[data-keep-scroll], .shelf, .tiles")) ro.observe(el);
+  restoreStop = stop;
+}
+
+async function route() {
+  routing = true;
+  try { await routeNow(); } finally {
+    routing = false;
+    // A new page starts at the top; a page returned to is where it was left.
+    const saved = scrollMem[entryKey()];
+    restoreScroll(saved || { view: 0 });
+    const [, page, , section] = location.hash.split("/");
+    if (!saved && page === "search" && section) jumpToSearchSection(section);
+  }
+}
+async function routeNow() {
+  const [, top = "music", a, b] = (location.hash || "#/music").split("/");
+  const arg = a && decodeURIComponent(a);
+  view.className = "view";
+  if (mobile && (!mobile.online || top === "downloads" || (top === "now" && mobile.local))) {
+    setSection("downloads");
+    return mobile.render(top);
+  }
+  // Leaving the results clears the search box.
+  if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", now: "" }[top] ?? top;
+  setSection(sec);
+  try {
+    let content;
+    switch (top) {
+      case "home": location.replace("#/music"); return;
+      case "music": content = await musicView(arg || "featured"); break;
+      case "album": content = await albumView(arg, b); break;
+      case "artist": content = await artistView(arg, b); break;
+      case "search": content = await searchView(arg || ""); break;
+      case "books": content = await booksView(/^\d+$/.test(arg) ? arg : null); break;
+      case "book": content = await bookView(arg); break;
+      case "series": content = await seriesView(arg); break;
+      case "radio": location.replace(arg && arg.startsWith("show:") ? `#/bbc/${arg}` : "#/bbc"); return;
+      case "bbc": content = await bbcView(arg); break;
+      case "podcasts": content = await podcastsView(arg, b); break;
+      case "favourites": content = await favouritesView(); break;
+      case "christmas": content = await christmasView(); break;
+      case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
+      case "players": location.replace("#/settings/players"); return;
+      case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/players"); return;
+      case "household": location.replace("#/settings/parental"); return;
+      case "settings": content = await settingsView(arg || "players", arg === "players" && b ? decodeURIComponent(b) : null); break;
+      default: content = await musicView("featured");
+    }
+    const bedtime = top === "music" || (top === "books" && !arg);
+    view.replaceChildren(...(bedtime ? [h("div", { class: "bedtime-slot", hidden: true })] : []), content);
+    if (bedtime) refreshBedtimeBanner();
+  } catch (e) {
+    view.replaceChildren(empty("Something went wrong loading this page", e.message));
+  }
+}
+
+async function playBedtime(player, ...args) {
+  await mobile?.streamTo(player);
+  const result = await rpc(player, ["bedtime", ...args]);
+  toast(result.message || "Bedtime story started");
+  await refreshStatus();
+}
+
+async function refreshBedtimeBanner() {
+  const slot = $(".bedtime-slot", view);
+  if (!slot || document.hidden || (mobile && !mobile.online)) return;
+  const player = S.pid;
+  const { show, book } = await rpc(player, ["bedtime", "prompt"]).catch(() => ({}));
+  if (!slot.isConnected || S.pid !== player) return;
+  slot.hidden = !show;
+  if (!show) return;
+  const key = JSON.stringify([book?.id, book?.title, S.me?.id]);
+  if (slot.dataset.book === key) return;
+  slot.dataset.book = key;
+  const onBooks = location.hash.split("/")[1] === "books";
+  const start = book && player ? h("button", { type: "button", class: "btn", onclick: act(async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await playBedtime(player, `album_id:${book.id}`);
+      location.hash = "#/now";
+    } finally { button.disabled = false; }
+  }) }, svgIcon("play"), "Start bedtime book") : !onBooks
+    ? h("a", { class: "btn", href: "#/books" }, "Choose a bedtime book") : null;
+  fill(slot, h("section", { class: "bedtime-banner", "aria-label": "Bedtime" },
+    svgIcon("moon"),
+    h("div", { class: "bedtime-copy" }, h("b", {}, book?.title || "Bedtime"),
+      h("small", {}, book ? "Your bedtime book" : "Open an audiobook to make it your bedtime book.")),
+    start,
+    S.me ? h("button", { type: "button", class: "mini bedtime-dismiss", title: "Hide for tonight", "aria-label": "Hide bedtime reminder for tonight",
+      onclick: act(async () => {
+        await rpc("", ["bedtime", "dismiss"]);
+        slot.hidden = true;
+      }) }, "×") : null));
+}
+setInterval(refreshBedtimeBanner, 30_000);
+document.addEventListener("visibilitychange", refreshBedtimeBanner);
+// Moving through history closes menus and dialogs, as leaving a page
+// would. A dialog with unsaved changes asks first; if you stay, the
+// address goes back to where you were.
+let lastHash = location.hash;
+window.addEventListener("hashchange", () => {
+  const open = [...document.querySelectorAll("dialog[open]")];
+  if (open.some((d) => d.dataset.dirty) && !confirm("You have unsaved changes. Leave without saving them?")) {
+    history.pushState(null, "", lastHash || "#/music");
+    return;
+  }
+  for (const d of open) d.close();
+  for (const p of document.querySelectorAll(":popover-open:not(#toast)")) p.hidePopover();
+  if (location.hash.split("/")[1] === "now" && lastHash.split("/")[1] !== "now" && !history.state?.k) {
+    // Only go Back when this entry was opened from another page in the app.
+    history.replaceState({ ...history.state, k: randomId(), nowHasBack: true }, "");
+  }
+  lastHash = location.hash;
+  route();
+});
+function closeNowPlaying() {
+  clearTimeout(searchTimer);
+  if (history.state?.nowHasBack) history.back();
+  else location.replace(mobile?.local ? "#/downloads" : "#/music");
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.repeat || e.isComposing || e.defaultPrevented || !view.classList.contains("now")) return;
+  if (document.querySelector("dialog[open], :popover-open:not(#toast)")) return;
+  e.preventDefault();
+  closeNowPlaying();
+});
+
+// ---------------------------------------------------------------- shared pieces
+const ICONS = {
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  previous: '<path d="M6 5h2v14H6zM20 5v14L9 12z"/>',
+  nextTrack: '<path d="M16 5h2v14h-2zM4 5v14l11-7z"/>',
+  skip30: '<path d="M20.5 4v5h-5M20.2 8.8a9 9 0 1 0 .5 6.1"/><text x="12" y="15.5" text-anchor="middle">30</text>',
+  volume: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  queue: '<path d="M4 6h16M4 11h16M4 16h8m4-2v6l4-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+  favourite: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/>',
+  play: '<path d="M8 5v14l11-7z"/>',
+  pause: '<path d="M9 6v12m6-12v12"/>',
+  pausePlayback: '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
+  power: '<path d="M12 3v8m5.7-4.7a8 8 0 1 1-11.4 0"/>',
+  idle: '<circle cx="12" cy="12" r="3"/>',
+  moon: '<path d="M20.4 15.5A8 8 0 0 1 8.5 3.6a8.5 8.5 0 1 0 11.9 11.9Z"/>',
+  hourglass: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
+  next: '<path d="M4 6h10M4 11h10M4 16h6M16 13v8M12 17h8"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+  add: '<path d="M12 5v14M5 12h14"/>',
+  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
+  move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
+  repeat: '<path d="M19 9H7a4 4 0 0 0-4 4v1m12-9 4 4-4 4M5 17h12a4 4 0 0 0 4-4v-1M9 13l-4 4 4 4"/>',
+  repeatOne: '<path d="M19 7H7a4 4 0 0 0-4 4v1m12-9 4 4-4 4M5 18h12a4 4 0 0 0 4-4v-1m-12 1-4 4 4 4m3-12 1-1v5"/>',
+  baby: '<path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/>',
+  save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
+  speaker: '<use href="#nav-players"/>',
+  settings: '<use href="#nav-settings"/>',
+};
+const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
+// Play / play next / add-to-queue buttons laid over a tile's artwork.
+function tileActions(params, title, resumeLabel) {
+  const b = (icon, label, mode, cls) => h("button", { class: `ta ${cls || ""}`, title: label, "aria-label": `${label}: ${title}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); play(params, mode); } }, svgIcon(icon));
+  return h("div", { class: "tile-acts" }, b("play", resumeLabel || "Play", "load", "main"), b("next", "Play next", "insert"), b("add", "Add to queue", "add"));
+}
+function albumTile(a, href) {
+  return h("div", { class: "tile" },
+    h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}` },
+      h("span", { class: "art" }, h("img", { src: cover(a.artwork_track_id), alt: "", loading: "lazy" })),
+      h("b", {}, a.album)),
+    h("small", {}, a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
+    a.explicit ? h("span", { class: "flag" }, explicitMark()) : null,
+    tileActions([`album_id:${a.id}`], a.album));
+}
+// A series on the shelf: the book you're on (or the first), how far along.
+function seriesTile(se, prog) {
+  const cur = se.books.find((b) => prog[b.album_id]) || se.books[0];
+  const artwork = cur.artwork_track_id ?? se.books.find((b) => b.artwork_track_id != null)?.artwork_track_id;
+  const p = prog[cur.album_id];
+  const note = p ? `${cur.part ? `Book ${cur.part}` : cur.title} under way` : `${se.count} ${se.count === 1 ? "book" : "books"}`;
+  return h("div", { class: "tile series-tile" },
+    h("a", { class: "tile-link", href: `#/series/${enc(se.name)}` },
+      h("span", { class: "art" }, h("img", { src: cover(artwork), alt: "", loading: "lazy" }),
+        p ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
+      h("b", {}, se.name), h("small", {}, note)),
+    tileActions([`album_id:${cur.album_id}`], cur.title, p ? "Continue" : "Play"));
+}
+// Christmas: the albums, the stray songs, and two ways to just put it on.
+async function christmasView() {
+  const P = S.pid;
+  const x = await rpc(P, ["christmas"]);
+  if (!x.count) return empty("No Christmas music found", "Songs show up here when their genre is Christmas or Holiday, their album is called Christmas, or the title is a carol.");
+  const go = (mode, msg) => act(async () => {
+    await mobile?.streamTo(P);
+    await rpc(P, ["christmas", "play", `mode:${mode}`]);
+    toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Added the mix to the kept queue" : msg);
+    await refreshStatus();
+  });
+  const songs = x.titles_loop || [];
+  return h("div", { class: "christmas" },
+    h("header", { class: "head christmas-head" },
+      h("h1", {}, "Christmas!"),
+      h("span", { class: "muted" }, `${x.albums_loop.length} albums and ${x.count} songs`),
+      h("div", { class: "bar-row" },
+        h("button", { class: "btn", onclick: go("best", "Playing the best of Christmas") }, "Best of Christmas"),
+        h("button", { class: "btn quiet", onclick: go("mix", "Playing a Christmas mix") }, "Christmas mix"))),
+    h("div", { class: "grid" }, x.albums_loop.map((a) => albumTile(a))),
+    songs.length ? [h("h2", {}, "Christmas songs on other albums"),
+      trackList(songs, (t, i) => play([`track_id:${songs.slice(i).map((s) => s.id).join(",")}`]), { meta: true, numbers: false })] : null);
+}
+function bookAgeLabel(book) {
+  const age = book.minimum_age;
+  if (book.age_band) return book.age_band === "18+" ? "18+" : `Ages ${book.age_band}`;
+  return age == null ? "Unrated" : age === 0 ? "All ages" : `Ages ${age}+`;
+}
+async function seriesView(name) {
+  const P = S.pid;
+  const [all, inprog] = await Promise.all([rpc(P, ["books", "series"]), P ? rpc(P, ["books", "inprogress"]).catch(() => ({ books_loop: [] })) : { books_loop: [] }]);
+  const se = (all.series_loop || []).find((x) => x.name === name);
+  if (!se) return empty("No such series", "It may have been renamed, or none of its books can play on this player.");
+  const prog = Object.fromEntries((inprog.books_loop || []).map((b) => [b.album_id, b]));
+  const cur = se.books.find((b) => prog[b.album_id]) || se.books[0];
+  const authors = [...new Map(se.books.filter((b) => b.author).map((b) => [b.author, b.author_id])).entries()];
+  const about = h("div", { class: "synopsis" });
+  rpc(P, ["books", "seriesinfo", `name:${name}`]).then((x) => {
+    if (x.text) about.replaceChildren(clampText(x.text, h("a", { href: x.url, target: "_blank", rel: "noopener" }, `Read more on ${x.source}`)));
+  }).catch(() => {});
+  const books = se.books.map((b) => ({ ...b, position_ms: prog[b.album_id]?.position_ms, label: b.part ? `Book ${b.part}` : null }));
+  return h("div", {},
+    h("div", { class: "series-head" },
+      h("h1", {}, se.name),
+      h("p", {}, authors.map(([a, id], i) => [i ? ", " : "", id ? h("a", { href: `#/books/${id}` }, a) : a]), `, ${se.count} ${se.count === 1 ? "book" : "books"}`),
+      about,
+      h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([`album_id:${cur.album_id}`]) },
+        prog[cur.album_id] ? `Continue ${cur.part ? `book ${cur.part}` : cur.title}` : `Start ${cur.part ? `book ${cur.part}` : cur.title}`))),
+    grid(books, (b) => bookTile(b), ["", ""]));
+}
+function bookTile(b) {
+  const id = b.album_id ?? b.id;
+  const started = b.position_ms != null && b.position_ms > 0;
+  const pct = b.duration_ms ? Math.min(100, (100 * (b.position_ms || 0)) / b.duration_ms) : 0;
+  return h("div", { class: "tile" },
+    h("a", { class: "tile-link", href: `#/book/${id}` },
+      h("span", { class: "art" }, h("img", { src: cover(b.artwork_track_id), alt: "", loading: "lazy" }),
+        started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
+      h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
+    tileActions([`album_id:${id}`], b.title || b.album, started ? "Continue" : "Play"));
+}
+async function forgetBook(id, title) {
+  if (!confirm(`Forget your place in ${title}?`)) return;
+  await rpc(S.pid, ["books", "forget", `album_id:${id}`]);
+  toast(`Forgot your place in ${title}`);
+}
+function grid(items, tile, emptyMsg) {
+  return items.length ? h("div", { class: "grid" }, items.map(tile)) : empty(...emptyMsg);
+}
+function names(items, label, href) {
+  let last = "";
+  return h("div", { class: "names" }, items.flatMap((it) => {
+    const k = (it.textkey || label(it)[0] || "#").toUpperCase(); const out = [];
+    if (k !== last) { out.push(h("div", { class: "key" }, k)); last = k; }
+    out.push(h("a", { href: href(it) }, label(it)));
+    return out;
+  }));
+}
+// Small row button: icon and label; phones show just the icon.
+const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", title: title || label, "aria-label": title || label, onclick }, svgIcon(icon), h("span", {}, label));
+const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
+function trackList(tracks, onplay, opts = {}) {
+  if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
+  const numbered = opts.numbers !== false;
+  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null },
+    numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
+    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.title)),
+      h("small", {}, ...[t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist, t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
+      : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.title)),
+    h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
+    h("span", { class: "bar-row" }, miniBtn("next", "Next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add", () => play([`track_id:${t.id}`], "add")),
+      mobile?.downloadButton("track", t.id, t.title, true)))));
+}
+
+// ---------------------------------------------------------------- home
+const RAIL_BATCH = 8;
+
+function musicRail(title, initial, tile, fetchPage) {
+  const track = h("div", { class: "music-rail-track" });
+  const viewport = h("div", { class: "music-rail-window" }, track);
+  const back = h("button", { type: "button", class: "rail-arrow prev", "aria-label": `Previous in ${title}`, hidden: true, onclick: () => move(-columns) }, svgIcon("chevron"));
+  const forward = h("button", { type: "button", class: "rail-arrow next", "aria-label": `Next in ${title}`, hidden: true, onclick: () => move(columns) }, svgIcon("chevron"));
+  const rail = h("div", { class: "music-rail" }, viewport, back, forward);
+  let start = 0, columns = 1, step = 0, more = false, pending = false, revision = 0;
+  let gesture = null, suppressClick = false;
+  let wheelDistance = 0, lastWheelAt = -Infinity;
+  const limit = () => Math.max(0, track.childElementCount - columns);
+  const position = (drag = 0) => {
+    const offset = Math.min(limit() * step, Math.max(0, start * step - drag));
+    track.style.transform = `translateX(${-offset}px)`;
+  };
+  const render = () => {
+    start = Math.min(start, limit());
+    position();
+    const focused = document.activeElement;
+    back.hidden = start === 0;
+    forward.hidden = start >= limit() && !more;
+    if (focused === back && back.hidden && !forward.hidden) forward.focus({ preventScroll: true });
+    if (focused === forward && forward.hidden && !back.hidden) back.focus({ preventScroll: true });
+    Array.from(track.children).forEach((item, i) => { item.inert = i < start || i >= start + columns; });
+  };
+  const reset = (page) => {
+    revision++;
+    start = 0;
+    wheelDistance = 0;
+    more = page.more;
+    pending = false;
+    forward.removeAttribute("aria-busy");
+    track.replaceChildren(...page.items.map(tile));
+    render();
+  };
+  async function move(amount) {
+    if (!amount || pending) return;
+    const target = Math.max(0, start + amount);
+    if (target > limit() && more) {
+      const current = revision;
+      pending = true;
+      forward.setAttribute("aria-busy", "true");
+      try {
+        const page = await fetchPage(track.childElementCount);
+        if (revision !== current || !rail.isConnected) return;
+        track.append(...page.items.map(tile));
+        more = page.more && page.items.length > 0;
+      } catch (e) {
+        if (revision === current && rail.isConnected) toast(e.message, true);
+        return;
+      } finally {
+        if (revision === current) {
+          pending = false;
+          forward.removeAttribute("aria-busy");
+        }
+      }
+    }
+    start = target;
+    render();
+  }
+  const ro = new ResizeObserver(() => {
+    if (!viewport.isConnected) { ro.disconnect(); return; }
+    const width = viewport.clientWidth;
+    if (!width) return;
+    const gap = parseFloat(getComputedStyle(track).columnGap);
+    const minWidth = width < 600 ? 128 : 160;
+    columns = Math.min(RAIL_BATCH, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
+    step = (width + gap) / columns;
+    rail.style.setProperty("--rail-columns", columns);
+    rail.style.setProperty("--rail-arrow-top", `${(step - gap) / 2}px`);
+    render();
+  });
+  ro.observe(viewport);
+  rail.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || gesture?.dragging || !step) return;
+    const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2;
+    const delta = sideways ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+    if (!delta || (delta < 0 ? start === 0 : start >= limit() && !more)) {
+      wheelDistance = 0;
+      return;
+    }
+    if (e.cancelable) e.preventDefault();
+    if (pending) return;
+    if (e.timeStamp - lastWheelAt > 160 || Math.sign(delta) !== Math.sign(wheelDistance)) wheelDistance = 0;
+    lastWheelAt = e.timeStamp;
+    wheelDistance += delta * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientWidth : 1);
+    const threshold = Math.max(40, step * .35);
+    const count = Math.min(columns, Math.floor(Math.abs(wheelDistance) / threshold));
+    if (count) {
+      wheelDistance = Math.sign(delta) * (Math.abs(wheelDistance) % threshold);
+      move(Math.sign(delta) * count);
+    }
+  }, { passive: false });
+
+  viewport.addEventListener("dragstart", (e) => e.preventDefault());
+  viewport.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    suppressClick = false;
+    gesture = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
+  });
+  viewport.addEventListener("pointermove", (e) => {
+    if (gesture?.id !== e.pointerId) return;
+    const dx = e.clientX - gesture.x;
+    if (!gesture.dragging) {
+      const dy = Math.abs(e.clientY - gesture.y);
+      if (dy > 8 && dy > Math.abs(dx)) { gesture = null; return; }
+      if (Math.abs(dx) < 8) return;
+      gesture.dragging = true;
+      suppressClick = true;
+      viewport.setPointerCapture(e.pointerId);
+      track.classList.add("dragging");
+    }
+    position(dx);
+  });
+  const finish = (e) => {
+    if (gesture?.id !== e.pointerId) return;
+    const { x, dragging } = gesture;
+    gesture = null;
+    if (!dragging) return;
+    track.classList.remove("dragging");
+    position();
+    const dx = x - e.clientX;
+    if (e.type === "pointerup" && Math.abs(dx) >= 32) move(Math.sign(dx) * Math.max(1, Math.round(Math.abs(dx) / step)));
+  };
+  viewport.addEventListener("pointerup", finish);
+  viewport.addEventListener("pointercancel", finish);
+  viewport.addEventListener("pointerleave", () => { if (!gesture?.dragging) gesture = null; });
+  viewport.addEventListener("click", (e) => {
+    if (suppressClick && e.detail) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressClick = false;
+    }
+  }, true);
+  reset(initial);
+  return { rail, reset };
+}
+
+// Featured: what to play next (books under way, suggestions, new arrivals).
+async function featuredBody() {
+  const P = S.pid;
+  const shuffleSeed = () => Math.floor(Math.random() * 2 ** 32);
+  const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSE", `sort:${sort}`, ...tags]);
+  const inProgress = (start = 0) => P ? rpc(P, ["books", "inprogress", start, RAIL_BATCH]) : Promise.resolve({});
+  const asPage = (data, key, start = 0) => {
+    const items = data[key] || [];
+    return { items, more: data.has_more ?? (start + items.length < data.count) };
+  };
+  const similarTags = [`shuffle_seed:${shuffleSeed()}`];
+  let randomTags = [`shuffle_seed:${shuffleSeed()}`];
+  const [books, fresh, favs, similar, random] = await Promise.all([
+    inProgress().catch(() => ({})),
+    albums("new"),
+    rpc(P, ["favorites", "items", 0, 12]).catch(() => ({ loop_loop: [] })),
+    albums("similar", 0, similarTags).catch(() => ({})),
+    albums("random", 0, randomTags).catch(() => ({})),
+  ]);
+  const albumRail = (title, initial, sort, tags) => musicRail(title, asPage(initial, "albums_loop"), (a) => albumTile(a),
+    async (start) => asPage(await albums(sort, start, tags()), "albums_loop", start));
+  const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
+  if (similar.recent_albums?.length) similarTags.push(`recent_albums:${similar.recent_albums.join(",")}`);
+  const randomRail = random.albums_loop?.length ? albumRail("Random picks", random, "random", () => randomTags) : null;
+  const reshuffle = act(async () => {
+    shuffleButton.disabled = true;
+    const tags = [`shuffle_seed:${shuffleSeed()}`];
+    try {
+      const r = await albums("random", 0, tags);
+      randomTags = tags;
+      randomRail.reset(asPage(r, "albums_loop"));
+    } finally {
+      shuffleButton.disabled = false;
+    }
+  });
+  const shuffleButton = h("button", { class: "btn quiet", onclick: reshuffle }, "Shuffle again");
+  return h("div", { class: "music-featured" },
+    books.books_loop?.length ? [h("h2", {}, "Continue listening"), musicRail("Continue listening", asPage(books, "books_loop"), (b) => bookTile(b),
+      async (start) => asPage(await inProgress(start), "books_loop", start)).rail] : null,
+    similar.albums_loop?.length ? [h("h2", {}, similarTitle), albumRail(similarTitle, similar, "similar", () => similarTags).rail] : null,
+    h("h2", {}, "Recently added"), fresh.albums_loop?.length ? albumRail("Recently added", fresh, "new", () => []).rail
+      : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
+    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), shuffleButton), randomRail.rail] : null,
+    P || S.me ? [h("div", { class: "head" }, h("h2", {}, "Favourites"), h("a", { class: "btn quiet", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
+      favs.loop_loop?.length ? h("div", { class: "bar-row" }, favs.loop_loop.map((f) => favouriteItem(f, P, "btn quiet", f.name))) : null] : null);
+}
+
+// ---------------------------------------------------------------- music
+const MUSIC_TABS = [["featured", "Featured"], ["albums", "Albums"], ["artists", "Artists"], ["genres", "Genres"], ["years", "Years"], ["playlists", "Playlists"]];
+async function musicView(tab) {
+  if (!MUSIC_TABS.some(([k]) => k === tab)) tab = "featured";
+  const P = S.pid;
+  const sort = store.get("albumSort") || "album";
+  let body;
+  if (tab === "featured") {
+    body = await featuredBody();
+  } else if (tab === "playlists") {
+    body = await savedPlaylistsView();
+  } else if (tab === "albums") {
+    const r = await rpc(P, ["albums", 0, 5000, "tags:lyjaSE", `sort:${sort}`]);
+    body = grid(r.albums_loop, albumTile, ["No albums yet", "Add music to your music folder and it will be picked up automatically."]);
+  } else if (tab === "artists") {
+    // Album artists only (the default) leaves out everyone who only guests.
+    const onlyAA = store.get("albumArtistsOnly") !== "0";
+    const r = await rpc(P, ["artists", 0, 20000, ...(onlyAA ? ["role_id:ALBUMARTIST"] : [])]);
+    body = h("div", {},
+      h("label", { class: "switch", style: "margin-bottom:14px" }, h("input", { type: "checkbox", checked: onlyAA ? true : null, onchange: (e) => { store.set("albumArtistsOnly", e.target.checked ? "1" : "0"); route(); } }), `Only album artists (${r.count})`),
+      names(r.artists_loop, (a) => a.artist, (a) => `#/artist/${a.id}`));
+  } else if (tab === "genres") {
+    const r = await rpc(P, ["genres", 0, 2000]);
+    body = h("div", { class: "chips" }, r.genres_loop.map((g) => h("a", { class: "chip", href: `#/artist/genre:${g.id}/${enc(g.genre)}` }, g.genre)));
+  } else {
+    const r = await rpc(P, ["years", 0, 500]);
+    const decades = new Map();
+    for (const { year } of r.years_loop) {
+      const decade = Math.floor(year / 10) * 10;
+      if (!decades.has(decade)) decades.set(decade, []);
+      decades.get(decade).push(year);
+    }
+    body = h("div", { class: "year-list" }, [...decades].map(([decade, years]) => h("section", {},
+      h("div", { class: "head" }, h("h2", {}, decade ? `${decade}s` : "Other years"),
+        decade ? eraMixButton("decade", decade) : null),
+      h("div", { class: "chips" }, years.map((y) => h("a", { class: "chip", href: `#/artist/year:${y}/${y || "Unknown year"}` }, String(y || "Unknown")))))));
+  }
+  return h("div", {},
+    h("div", { class: "head" }, h("h1", {}, "Music"),
+      h("div", { class: "seg", role: "tablist" }, MUSIC_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/music/${k}`) }, l))),
+      tab === "albums" ? h("select", { class: "inp", style: "width:auto;margin-left:auto", "aria-label": "Sort albums", onchange: (e) => { store.set("albumSort", e.target.value); route(); } },
+        [["album", "By title"], ["artistalbum", "By artist"], ["yearalbum", "By year"], ["new", "Recently added"], ["random", "Shuffled"]].map(([v, l]) => h("option", { value: v, selected: v === sort ? true : null }, l))) : null),
+    body);
+}
+
+function eraMixButton(period, year) {
+  const label = `Best of ${year}${period === "decade" ? "s" : ""} mix`;
+  return h("button", { type: "button", class: "btn quiet", onclick: act(async (event) => {
+    const player = S.pid, button = event.currentTarget;
+    if (!player) throw new Error("Choose a player first");
+    button.disabled = true;
+    try {
+      await mobile?.streamTo(player);
+      await rpc(player, ["era", "play", `${period}:${year}`]);
+      toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Added the mix to the kept queue" : `Playing ${label}`);
+      await refreshStatus();
+    } finally { button.disabled = false; }
+  }) }, label);
+}
+
+async function savedPlaylistsView() {
+  if (!S.me) return empty("Sign in to save playlists");
+  const { playlists } = await rpc("", ["savedplaylists", "list"]);
+  if (!playlists.length) return empty("No saved playlists", "Use Save playlist in the Now Playing queue to keep it here.");
+  return h("ul", { class: "saved-playlists" }, playlists.map(({ id, name, count }) => {
+    const restore = h("button", { type: "button", class: "btn", onclick: act(async () => {
+      const player = S.pid;
+      if (!player) throw new Error("Choose a player first");
+      restore.disabled = true;
+      try {
+        await mobile?.streamTo(player);
+        if (S.pid !== player) return;
+        const st = await rpc(player, ["status", "-", 1]);
+        if (st.playlist_tracks && !confirm(`Replace the current queue with “${name}”?`)) return;
+        const result = await rpc(player, ["savedplaylists", "restore", `id:${id}`, `queue_stamp:${st.playlist_timestamp}`]);
+        toast(result.missing ? `Restored ${result.count} tracks. ${result.missing} unavailable.` : `Restored ${name} to the queue`);
+        await refreshStatus();
+      } finally { restore.disabled = false; }
+    }) }, "Restore");
+    return h("li", {},
+      h("div", {}, h("b", {}, name), h("small", { class: "muted" }, `${count} ${count === 1 ? "item" : "items"}`)),
+      restore,
+      h("button", { type: "button", class: "btn quiet", "aria-label": `Delete ${name}`, onclick: act(async () => {
+        if (!confirm(`Delete the saved playlist “${name}”?`)) return;
+        await rpc("", ["savedplaylists", "delete", `id:${id}`]);
+        await route();
+      }) }, "Delete"));
+  }));
+}
+
+function savePlaylistDialog(player, stamp) {
+  const name = h("input", { class: "inp", type: "text", maxlength: 100, required: true, autofocus: true });
+  const save = h("button", { type: "submit", class: "btn" }, "Save");
+  const dialog = h("dialog", { class: "dlg", "aria-label": "Save playlist", onclose: () => dialog.remove() },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Save playlist")),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        await rpc(player, ["savedplaylists", "save", `name:${name.value.trim()}`, ...stamp]);
+        dialog.close();
+        toast(`Saved ${name.value.trim()} to Music → Playlists`);
+      } finally { save.disabled = false; }
+    }) },
+    h("div", { class: "dlg-body" }, h("label", { class: "field" }, h("span", {}, "Playlist name"), name)),
+    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+// A main button with a ▾ menu of related actions (a popover, so it closes
+// on outside clicks and Escape).
+function splitButton(label, main, items) {
+  const menu = h("div", { class: "menu", popover: "" },
+    items.filter(Boolean).map((it) => h("button", { onclick: () => { menu.hidePopover(); it.run(); } }, h("b", {}, it.label), it.note ? h("small", {}, it.note) : null)));
+  const caret = h("button", { class: "btn split-caret", "aria-label": "More ways to play", "aria-haspopup": "menu", onclick: () => {
+    const r = caret.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 6}px`; menu.style.left = `${Math.max(8, Math.min(r.left - 180, window.innerWidth - 300))}px`;
+    menu.togglePopover();
+  } }, "▾");
+  return h("span", { class: "split" }, h("button", { class: "btn", onclick: main }, svgIcon("play"), h("span", {}, label)), caret, menu);
+}
+
+// A searchable multi-select dialog. Resolves to the chosen names, or null
+// if cancelled.
+function pickMany(title, names, chosen) {
+  return new Promise((resolve) => {
+    const sel = new Set(chosen);
+    const list = h("div", { class: "pick-list many" });
+    const MAX = 300;
+    const draw = (q) => {
+      const ql = q.trim().toLowerCase();
+      // Chosen first, then matches; long lists show the first few hundred.
+      const matches = names.filter((n) => !ql || n.toLowerCase().includes(ql));
+      const ordered = [...matches.filter((n) => sel.has(n)), ...matches.filter((n) => !sel.has(n))];
+      list.replaceChildren(...ordered.slice(0, MAX).map((n) => h("label", { class: "pick" },
+        h("input", { type: "checkbox", checked: sel.has(n) ? true : null, onchange: (e) => (e.target.checked ? sel.add(n) : sel.delete(n)) }), h("span", {}, n))),
+        ordered.length > MAX ? h("p", { class: "muted" }, `${ordered.length - MAX} more: type to narrow the list.`) : "",
+        !ordered.length ? h("p", { class: "muted" }, "Nothing matches.") : "");
+    };
+    const search = h("input", { type: "search", class: "inp", placeholder: "Search", oninput: () => draw(search.value) });
+    const finish = (v) => { dlg.close(); resolve(v); };
+    const dlg = h("dialog", { class: "dlg", "aria-label": title },
+      h("div", { class: "dlg-head" }, h("h2", {}, title), search),
+      h("div", { class: "dlg-body" }, list),
+      h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => finish(null) }, "Cancel"), h("button", { type: "button", class: "btn", onclick: () => finish([...sel].sort((a, b) => a.localeCompare(b))) }, "Done")));
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(null); });
+    document.body.append(dlg);
+    draw("");
+    dlg.showModal();
+    search.focus();
+  });
+}
+
+// ---------------------------------------------------------------- people
+// Once the household has people, each browser says who's using it (once;
+// remembered until "Switch"). Their audiobook places, podcasts and
+// favourites follow them from player to player.
+function setAdmin(admin) {
+  S.admin = !!admin;
+}
+
+async function whoIsListening(force) {
+  const r = await webFetch("/api/people", { cache: "no-store" }).then((x) => x.json()).catch(() => ({ people: [] }));
+  if (r.server_name) $("#server-name").textContent = r.server_name;
+  S.canSetPlayers = r.player_settings;
+  setAdmin(r.admin);
+  S.people = (r.people || []).filter((p) => !mobile || ["admin", "adult"].includes(p.role));
+  S.me = S.people.find((p) => p.id === r.me) || null;
+  if (!S.people.length || (S.me && !force)) return;
+  await new Promise((done) => {
+    const pinBox = h("form", { class: "who-pin", hidden: true });
+    const dlg = h("dialog", { class: "dlg who-dlg", "aria-label": "Who's listening?" },
+      h("div", { class: "dlg-head" }, h("h2", {}, "Who's listening?")),
+      h("div", { class: "dlg-body" },
+        h("div", { class: "who-grid" }, S.people.map((p) => h("button", { class: "who-card", onclick: () => choose(p) },
+          h("span", { class: "avatar big" }, p.name.slice(0, 1).toUpperCase()), h("b", {}, p.name), h("small", {}, { admin: "Admin", adult: "", child: "" }[p.role] || "")))),
+        pinBox));
+    const signIn = async (p, pin) => {
+      const res = await webFetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user_id: p.id, pin: pin || "" }) }).then((x) => x.json());
+      if (res.error) throw new Error(res.error);
+      S.me = p;
+      S.canSetPlayers = p.role !== "child";
+      setAdmin(res.user?.role === "admin" || res.admin);
+      dlg.close(); done();
+    };
+    const choose = (p) => {
+      if (!p.has_pin) return act(() => signIn(p))();
+      pinBox.hidden = false;
+      pinBox.replaceChildren(h("label", {}, `${p.name}'s PIN`), h("input", { class: "inp", name: "pin", type: "password", inputmode: "numeric", autocomplete: "current-password" }), h("button", { class: "btn" }, "Sign in"));
+      pinBox.onsubmit = (e) => { e.preventDefault(); act(() => signIn(p, pinBox.pin.value))(); };
+      pinBox.pin.focus();
+    };
+    if (mobile) $(".dlg-body", dlg).append(h("button", { class: "btn quiet", onclick: () => { dlg.close(); done(); mobile.setup(); } }, "Change server"));
+    dlg.addEventListener("cancel", (e) => e.preventDefault()); // someone has to be chosen
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+async function switchPerson() {
+  await webFetch("/api/logout", { method: "POST" }).catch(() => {});
+  S.me = null;
+  setAdmin(false);
+  await whoIsListening(true);
+  connectEvents(); refreshStatus(); route();
+}
+
+async function peopleTab(house) {
+  const data = await api("GET", "/api/people");
+  if (data.error) throw new Error(data.error);
+  if (!data.admin) throw new Error("Sign in as an admin to manage people");
+  const people = data.people;
+  const rules = Object.keys(house.profiles || {});
+  const recent = (house.callers || []).filter((c) => c.via !== "web");
+  const clients = recent.filter((c, i) => recent.findIndex((x) => x.ip === c.ip) === i);
+  const roles = { admin: "Admin", adult: "Adult", child: "Child" };
+  const columns = ["Name", "Role", "Rule set", "PIN", "Control app IPs", "Favourites", "Actions"];
+  const field = (label, input) => {
+    input.setAttribute("aria-label", label);
+    return h("label", { class: "person-field" }, h("span", {}, label), input);
+  };
+  const cell = (label, content) => h("div", { class: "person-cell" }, h("span", {}, label), content);
+  const button = (label, onclick, style = "quiet") => h("button", { type: "button", class: `btn ${style}`, onclick }, label);
+  const actions = (...items) => h("div", { class: "person-actions" }, items);
+  const form = (u, close, favorites) => {
+    const name = h("input", { class: "inp", name: "pname", value: u?.name || "", required: true });
+    const role = h("select", { class: "inp", name: "role", onchange: updateRole },
+      Object.entries(roles).map(([value, label]) => h("option", { value, selected: value === (u?.role || (people.length ? "adult" : "admin")) }, label)));
+    const profile = h("select", { class: "inp", name: "profile" },
+      h("option", { value: "" }, rules.length ? "Choose a rule set" : "Create a rule set first"),
+      rules.map((value) => h("option", { value, selected: u?.profile === value }, value)));
+    const bookAge = h("input", { class: "inp", type: "number", min: 0, max: 18, step: 1, placeholder: "Use rule set", value: u?.book_age ?? "" });
+    const bookAgeField = field("Audiobook listening age", bookAge);
+    const pin = h("input", { class: "inp", name: "pin", type: "password", inputmode: "numeric", autocomplete: "new-password",
+      placeholder: u?.has_pin ? "Keep PIN" : "Optional" });
+    function updateRole() {
+      profile.disabled = role.value !== "child";
+      profile.required = !profile.disabled;
+      bookAgeField.hidden = bookAge.disabled = profile.disabled;
+      pin.required = role.value === "admin" && !u?.has_pin;
+      if (!u?.has_pin) pin.placeholder = pin.required ? "Required" : "Optional";
+    }
+    updateRole();
+
+    const addresses = h("textarea", { class: "inp", rows: 2, placeholder: "One address per line", autocomplete: "off", spellcheck: "false" },
+      (u?.control_ips || []).join("\n"));
+    const splitAddresses = () => addresses.value.split(/[\s,]+/).filter(Boolean);
+    const recentClients = clients.length ? h("select", { class: "inp", "aria-label": "Add a recent control client", onchange: (e) => {
+      const ips = splitAddresses();
+      if (e.target.value && !ips.includes(e.target.value)) ips.push(e.target.value);
+      addresses.value = ips.join("\n");
+      e.target.value = "";
+    } },
+    h("option", { value: "" }, "Add a recent client…"),
+    clients.map((c) => h("option", { value: c.ip }, `${c.ip} · ${c.user_agent || (c.via === "cli" ? "Telnet CLI" : "Control app")} · ${ago(c.last_seen)}`))) : null;
+    const save = h("button", { class: "btn" }, u ? "Save" : "Add person");
+    const error = h("p", { class: "person-error", role: "alert", hidden: true });
+    return h("form", { class: "person-row person-form", onsubmit: act(async (e) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      error.hidden = true;
+      const body = { name: name.value, role: role.value, profile: profile.disabled ? "" : profile.value, control_ips: splitAddresses() };
+      if (!bookAge.disabled) body.books = { maximum_age: bookAge.value === "" ? null : Number(bookAge.value) };
+      if (pin.value) body.pin = pin.value;
+      try {
+        const result = u ? await api("PUT", `/api/people/${u.id}`, body) : await api("POST", "/api/people", body);
+        if (result.error) throw new Error(result.error);
+      } catch (e) {
+        error.hidden = false;
+        error.textContent = e.message;
+        return;
+      } finally {
+        save.disabled = false;
+      }
+      close();
+      if (!S.me || u?.id === S.me.id) await whoIsListening();
+      toast(u ? "Saved" : `Added ${body.name}`);
+      route();
+    }) },
+    field("Name", name), field("Role", role), field("Rule set", profile), bookAgeField, field("PIN", pin),
+    h("div", { class: "person-addresses" }, field("Control app IPs", addresses), recentClients),
+    favorites, error, actions(save, button("Cancel", close)));
+  };
+
+  const row = (u) => {
+    const item = h("li", { class: "person-entry" });
+    const count = h("div", {}, String(u.favorite_count ?? 0));
+    const edit = button("Edit", () => openPerson(u, (value) => { count.textContent = value; }));
+    edit.setAttribute("aria-label", `Edit ${u.name}`);
+    const remove = button("Remove", act(async () => {
+      if (!confirm(`Remove ${u.name}? Their audiobook places and podcasts stay in the database but won't be used.`)) return;
+      const result = await api("DELETE", `/api/people/${u.id}`);
+      if (result.error) throw new Error(result.error);
+      if (u.id === S.me?.id) await whoIsListening();
+      toast(`Removed ${u.name}`);
+      route();
+    }), "quiet danger");
+    remove.setAttribute("aria-label", `Remove ${u.name}`);
+    const summary = h("div", { class: "person-row" },
+      cell("Name", h("div", {}, h("b", {}, u.name, S.me?.id === u.id ? " (you)" : ""),
+        u.players?.length ? h("small", { class: "muted" }, `Usually on ${u.players.map(playerName).join(", ")}`) : null)),
+      cell("Role", roles[u.role]), cell("Rule set", u.profile || "—"), cell("PIN", u.has_pin ? "Set" : "—"),
+      cell("Control app IPs", u.control_ips.length
+        ? h("div", { class: "person-ips" }, u.control_ips.map((ip) => h("code", {}, ip))) : "—"),
+      cell("Favourites", count),
+      actions(edit, remove));
+    item.append(summary);
+    return item;
+  };
+  const addLabel = people.length ? "Add person" : "Add yourself";
+  const openPerson = (u, setCount) => {
+    const title = u ? `Edit ${u.name}` : addLabel;
+    const list = h("ul", { class: "person-favorites-list" });
+    const message = h("p", { class: "muted", role: "status" }, "Loading favourites…");
+    const favorites = u ? h("section", { class: "person-favorites" }, h("h3", {}, "Favourites"), message, list) : null;
+    const dlg = h("dialog", { class: "dlg", "aria-label": title },
+      h("div", { class: "dlg-head" }, h("h2", {}, title),
+        people.length ? null : h("p", { class: "muted" }, "You'll be the first admin. Admins need a PIN.")),
+      h("div", { class: "dlg-body" }, form(u, () => dlg.close(), favorites)));
+    dlg.addEventListener("close", () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    dlg.querySelector("input")?.focus();
+    if (!u) return;
+    const path = `/api/people/${u.id}/favorites`;
+    const renderFavorites = (items) => {
+      setCount(items.length);
+      message.textContent = items.length ? "" : "No personal favourites.";
+      fill(list, items.map((favorite) => {
+        const { index, title, url } = favorite;
+        const remove = button("Remove", async () => {
+          if (!confirm(`Remove "${title}" from ${u.name}'s favourites?`)) return;
+          list.inert = true;
+          try {
+            const result = await api("DELETE", `${path}/${index}`, { title, url });
+            if (result.favorites) renderFavorites(result.favorites);
+            if (result.error) throw new Error(result.error);
+          } catch (e) {
+            message.textContent = e.message;
+          } finally {
+            list.inert = false;
+          }
+        }, "quiet danger");
+        remove.setAttribute("aria-label", `Remove favourite ${title}`);
+        return h("li", {}, h("div", {}, h("b", {}, title), title !== url ? h("small", { class: "muted" }, url) : null), remove);
+      }));
+    };
+    api("GET", path).then((result) => {
+      if (result.error) throw new Error(result.error);
+      renderFavorites(result.favorites);
+    }).catch((e) => { message.textContent = e.message; });
+  };
+  return h("section", { class: "card people-card" },
+    h("div", { class: "card-head" }, h("h2", {}, "People"), button(addLabel, () => openPerson())),
+    people.length ? h("div", { class: "people-grid" },
+      h("div", { class: "person-row people-head", "aria-hidden": "true" }, columns.map((label) => h("span", {}, label))),
+      h("ul", {}, people.map(row)),
+      h("p", { class: "muted people-note" }, "Link a control app to a listener using a fixed IP or DHCP reservation.")) : null);
+}
+
+// ---------------------------------------------------------------- album editor
+// Edits the tags in the files themselves (then the library rescans them),
+// and uploads cover art.
+async function editAlbum(id) {
+  const d = await api("GET", `/api/albums/${id}/details`);
+  if (d.error) throw new Error(d.error);
+  const a = d.album, book = a.kind === "audiobook";
+  let albumId = id;
+  const field = (name, label, value, attrs = {}) => h("label", { class: "ed-field" }, h("span", {}, label), h("input", { class: "inp", name, value: value ?? "", ...attrs }));
+  // The cover: click it to change it (its own dialog, saved straight away).
+  const preview = h("img", { src: cover(d.tracks[0]?.id, 300), alt: "" });
+  const refreshCover = () => { S.coverBust = Date.now(); preview.src = cover(d.tracks[0]?.id, 300); };
+  const coverBtn = h("button", { type: "button", class: "ed-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: () => coverDialog(id, a, refreshCover) }, preview, h("span", {}, "Change"));
+  const rows = d.tracks.map((t) => h("tr", { "data-id": t.id },
+    h("td", {}, h("input", { class: "inp num", name: "track", value: t.track || "", inputmode: "numeric", "aria-label": "Track number" })),
+    h("td", {}, h("input", { class: "inp", name: "title", value: t.title, "aria-label": "Title" })),
+    h("td", {}, h("input", { class: "inp", name: "artist", value: t.artist, "aria-label": book ? "Author or narrator" : "Artist" })),
+    h("td", {}, h("input", { class: "inp num", name: "disc", value: t.disc || "", inputmode: "numeric", "aria-label": "Disc" }))));
+  const form = h("form", { class: "dlg-body ed" },
+    h("div", { class: "ed-top" },
+      coverBtn,
+      h("div", { class: "ed-fields" },
+        field("album", book ? "Title" : "Album", a.title),
+        field("album_artist", book ? "Author" : "Album artist", a.album_artist),
+        field("year", "Year", a.year, { inputmode: "numeric", style: "max-width:120px" }),
+        field("genre", "Genre", a.genre),
+        book ? field("minimum_age", "Minimum listening age", a.age_rating?.minimum_age, { type: "number", min: 0, max: 18, step: 1, placeholder: "Unrated", title: "Sets the age band and the exact minimum age for playback" }) : null,
+        a.age_rating?.source ? h("small", { class: "muted" }, a.age_rating.source_url
+          ? h("a", { href: a.age_rating.source_url, target: "_blank", rel: "noopener noreferrer" }, a.age_rating.source) : a.age_rating.source) : null,
+        book ? h("div", { class: "ed-pair" }, field("series", "Series", a.series, { placeholder: "None" }),
+          field("series_part", "Number", a.series_part, { inputmode: "numeric", style: "max-width:90px" })) : null,
+        book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"))),
+    h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"))), h("tbody", {}, rows)));
+  const status = h("span", { class: "muted" }, "Saving writes these tags into the files.");
+  const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Edit album" },
+    h("div", { class: "dlg-head" }, h("h2", {}, book ? "Edit book details" : "Edit album details")),
+    form,
+    h("div", { class: "dlg-foot" }, status,
+      h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"),
+      h("button", { class: "btn", onclick: act(async (e) => {
+        const btn = e.target.closest("button"); btn.disabled = true; status.textContent = "Saving…";
+        try {
+          if (!form.reportValidity()) { status.textContent = ""; btn.disabled = false; return; }
+          const f = new FormData(form);
+          const changed = (k, was) => { const v = String(f.get(k) ?? "").trim(); return v === String(was ?? "").trim() ? undefined : v; };
+          const album = { album: changed("album", a.title), album_artist: changed("album_artist", a.album_artist), year: changed("year", a.year), genre: changed("genre", a.genre) };
+          if (book) { album.series = changed("series", a.series); album.series_part = changed("series_part", a.series_part); }
+          if (!book) { const c = !!form.compilation.checked; if (c !== !!a.compilation) album.compilation = c; }
+          const tracks = [];
+          for (const [i, tr] of rows.entries()) {
+            const t = d.tracks[i], q = (n) => tr.querySelector(`[name=${n}]`).value.trim();
+            const e2 = { id: t.id };
+            if (q("title") !== t.title) e2.title = q("title");
+            if (q("artist") !== t.artist) e2.artist = q("artist");
+            if (Number(q("track") || 0) !== Number(t.track || 0)) e2.track = Number(q("track") || 0);
+            if (Number(q("disc") || 0) !== Number(t.disc || 0)) e2.disc = Number(q("disc") || 0);
+            if (Object.keys(e2).length > 1) tracks.push(e2);
+          }
+          if (Object.values(album).some((v) => v !== undefined) || tracks.length) {
+            status.textContent = "Writing tags…";
+            const r = await api("PUT", `/api/albums/${albumId}/details`, { album, tracks });
+            if (r.error) throw new Error(r.error);
+            albumId = r.album_id ?? albumId;
+          }
+          const age = book ? changed("minimum_age", a.age_rating?.minimum_age) : undefined;
+          if (age !== undefined) {
+            const r = await api("PUT", `/api/books/${albumId}/age-rating`, { minimum_age: age === "" ? null : Number(age) });
+            if (!r.ok) throw new Error(r.error || "Couldn't save the age rating");
+          }
+          delete dlg.dataset.dirty; dlg.close(); toast("Saved");
+          location.hash = `#/${book ? "book" : "album"}/${albumId}`;
+          route();
+        } catch (err) { status.textContent = ""; btn.disabled = false; throw err; }
+      }) }, "Save")));
+  // Paste an image anywhere in the editor: open the cover dialog with it.
+  dlg.addEventListener("paste", (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+    if (item) { e.preventDefault(); coverDialog(id, a, refreshCover, item.getAsFile()); }
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  form.addEventListener("input", () => (dlg.dataset.dirty = "1"));
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// Change an album's cover: online options, the previous cover, or an image
+// pasted, dropped or chosen. "Use this cover" saves it at once.
+// `saveOnClose`: closing the dialog (Done, Escape, Back) keeps what was
+// chosen, for working through a list of albums.
+function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
+  let chosen = null, saved = false; // chosen: { file } or { url } or { restore: true }
+  const big = h("img", { class: "cv-preview", src: document.querySelector(".ed-cover-btn img")?.src || "/imageproxy/none", alt: "" });
+  const use = h("button", { class: "btn", disabled: true }, "Use this cover");
+  const select = (c, src, card) => {
+    chosen = c; big.src = src; use.disabled = false;
+    dlg.querySelectorAll(".cover-opt").forEach((x) => x.setAttribute("aria-pressed", String(x === card)));
+  };
+  const useFile = (file) => { if (file && file.type.startsWith("image/")) select({ file }, URL.createObjectURL(file), null); };
+  const pick = h("input", { type: "file", accept: "image/*", hidden: true, onchange: () => useFile(pick.files[0]) });
+  const online = h("div", { class: "cover-options" }, h("p", { class: "muted" }, "Searching…"));
+  const previous = h("div", { class: "cover-options" });
+  if (a.has_previous_cover) {
+    const src = `/api/albums/${id}/cover/previous?t=${Date.now()}`;
+    const card = h("button", { type: "button", class: "cover-opt", onclick: () => select({ restore: true }, src, card) }, h("img", { src, alt: "" }), h("small", {}, "Previous cover"));
+    previous.append(card);
+  }
+  // Search online; the words can be changed (only for this search, not the tags).
+  const term = h("input", { class: "inp", type: "search", value: [a.album_artist && a.album_artist !== "Various Artists" ? a.album_artist : null, a.title].filter(Boolean).join(" "), "aria-label": "Search for covers" });
+  let searchNo = 0;
+  const search = (q) => { const n = ++searchNo; online.replaceChildren(h("p", { class: "muted" }, "Searching…"));
+  api("GET", `/api/albums/${id}/cover/options${q ? `?q=${enc(q)}` : ""}`).then((r) => {
+    if (n !== searchNo) return;
+    const opts = r.options || [];
+    online.replaceChildren(...(opts.length ? opts.map((o) => {
+      const img = h("img", { src: o.thumb, alt: "", loading: "lazy" });
+      const card = h("button", { type: "button", class: "cover-opt", title: `${o.title}, ${o.artist}${o.year ? `, ${o.year}` : ""} (${o.source})`, onclick: () => select({ url: o.url }, o.thumb, card) },
+        img, h("small", {}, `${o.source}${o.year ? `, ${o.year}` : ""}`));
+      img.onerror = () => card.remove();
+      return card;
+    }) : [h("p", { class: "muted" }, "Nothing found online. Try different words above.")]));
+  }).catch(() => online.replaceChildren(h("p", { class: "muted" }, "Couldn't search online right now."))); };
+  search();
+  const searchForm = h("form", { class: "cv-search", onsubmit: (e) => { e.preventDefault(); search(term.value.trim()); } }, term, h("button", { class: "btn quiet", type: "submit" }, "Search"));
+  const drop = h("div", { class: "cv-drop", tabindex: 0 }, "Paste an image, drop one here, or ", h("button", { type: "button", class: "linkish", onclick: () => pick.click() }, "choose a file"), pick);
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); useFile(e.dataTransfer.files[0]); });
+  const status = h("span", { class: "muted" });
+  const save = async () => {
+      let r;
+      if (chosen.restore) r = await api("POST", `/api/albums/${id}/cover/restore`);
+      else if (chosen.file) r = await webFetch(`/api/albums/${id}/cover`, { method: "POST", headers: { "content-type": chosen.file.type || "application/octet-stream" }, body: chosen.file }).then((x) => x.json());
+      else r = await webFetch(`/api/albums/${id}/cover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: chosen.url }) }).then((x) => x.json());
+      if (r.error || r.ok === false) throw new Error(r.error || "Couldn't save the cover");
+      saved = true; toast("Cover changed"); onSaved();
+  };
+  use.onclick = act(async () => {
+    use.disabled = true; status.textContent = "Saving…";
+    try { await save(); dlg.close(); } catch (err) { status.textContent = ""; use.disabled = false; throw err; }
+  });
+  if (saveOnClose) { use.textContent = "Done"; use.disabled = false; use.onclick = () => dlg.close(); }
+  const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Change the cover" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Change the cover")),
+    h("div", { class: "dlg-body cv-body" },
+      h("div", { class: "cv-left" }, big, drop),
+      h("div", { class: "cv-right" },
+        h("h3", {}, "Online"), searchForm, online,
+        a.has_previous_cover ? [h("h3", {}, "Previous"), previous] : null)),
+    h("div", { class: "dlg-foot" }, status, saveOnClose ? null : h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"), use));
+  dlg.addEventListener("paste", (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+    if (item) { e.preventDefault(); e.stopPropagation(); useFile(item.getAsFile()); }
+  });
+  dlg.addEventListener("close", () => { dlg.remove(); if (saveOnClose && chosen && !saved) act(save)(); });
+  if (a.title) dlg.querySelector(".dlg-head h2").textContent = `Cover for ${a.title}`;
+  document.body.append(dlg);
+  dlg.showModal();
+  if (initialFile) useFile(initialFile);
+}
+
+// `onlyArtist`: arriving from an artist's page at a compilation, show just
+// their songs first (with a way to see the whole album).
+async function albumView(id, onlyArtist, showAll) {
+  const P = S.pid;
+  const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaW", "sort:tracknum"]),
+    onlyArtist ? rpc(P, ["titles", 0, 500, `album_id:${id}`, `artist_id:${onlyArtist}`, "tags:a"]) : null]);
+  const a = al.albums_loop?.[0];
+  if (!a) return empty("That album isn't available", "It may have been removed, or it's blocked for this player.");
+  const all = tr.titles_loop;
+  const mineIds = new Set((mine?.titles_loop || []).map((t) => t.id));
+  const filtered = mineIds.size && mineIds.size < all.length && !showAll;
+  const tracks = all;
+  const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  return h("div", {},
+    h("div", { class: "hero" }, h("img", { src: cover(a.artwork_track_id, 440), alt: "" }),
+      h("div", {}, h("h1", {}, a.album),
+        h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join("")),
+        h("div", { class: "bar-row hero-acts" },
+          h("button", { class: "btn", onclick: () => play([`album_id:${id}`]), title: "Play album" }, svgIcon("play"), h("span", {}, "Play album")),
+          h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "insert"), title: "Play next" }, svgIcon("next"), h("span", {}, "Play next")),
+          h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "add"), title: "Add to queue" }, svgIcon("add"), h("span", {}, "Add to queue")),
+          favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet favourite-toggle", text: true }),
+          mobile?.downloadButton("album", id, a.album),
+          h("button", { class: "btn quiet", onclick: () => editAlbum(id), title: "Edit album details" }, svgIcon("edit"), h("span", {}, "Edit"))))),
+    filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
+      h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
+      h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
+    trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null }));
+}
+async function artistView(id, label) {
+  const P = S.pid;
+  let filter, title;
+  if (id.startsWith("genre:")) { filter = `genre_id:${id.slice(6)}`; title = decodeURIComponent(label || "Genre"); }
+  else if (id.startsWith("year:")) { filter = `year:${id.slice(5)}`; title = decodeURIComponent(label || "Year"); }
+  else {
+    filter = `artist_id:${id}`;
+    title = null;
+  }
+  const r = await rpc(P, ["albums", 0, 1000, filter, "tags:lyjaSE", filter.startsWith("artist") ? "sort:yearalbum" : "sort:album"]);
+  if (!title) title = r.albums_loop.find((a) => String(a.artist_id) === id)?.artist || (await rpc(P, ["titles", 0, 1, filter, "tags:a"])).titles_loop?.[0]?.artist || "Artist";
+  const isArtist = filter.startsWith("artist");
+  // Bio, top tracks and related artists come from outside services: the
+  // page shows straight away and these fill in when they arrive.
+  const bioBox = h("div", { class: "artist-bio" });
+  const topBox = h("section", { class: "top-tracks" });
+  const relBox = h("section", { class: "related" });
+  if (isArtist) {
+    rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
+      if (info.bio) bioBox.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
+        clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null));
+      if (info.related?.length) relBox.replaceChildren(h("h3", {}, "Related artists"),
+        h("div", { class: "chips" }, info.related.slice(0, 16).map((x) => x.artist_id
+          ? h("a", { class: "chip", href: `#/artist/${x.artist_id}` }, x.name)
+          : h("span", { class: "chip missing", title: "Not in your library" }, x.name))));
+    }).catch(() => {});
+    rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => {
+      const items = t.items || [];
+      if (!items.length) return;
+      const have = items.filter((i) => i.track_id);
+      let showAll = false;
+      const list = h("ol", { class: "list tops with-track-art" });
+      const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
+      const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
+        ? h("li", {}, lead(i),
+            h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.title), h("small", {}, i.local_album || "")),
+            h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
+            h("span", { class: "bar-row" }, miniBtn("next", "Next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add", () => play([`track_id:${i.track_id}`], "add"))))
+        : h("li", { class: "missing" }, lead(i),
+            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.title), h("small", {}, i.album || "Not in your library")))));
+      draw();
+      topBox.replaceChildren(
+        h("div", { class: "head" }, h("h2", {}, "Top tracks"),
+          have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
+        list,
+        items.length > 5 ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
+    }).catch(() => {});
+  }
+  // Their own albums, then everything they appear on (compilations, other
+  // artists' records).
+  const own = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) === id) : r.albums_loop;
+  const guest = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) !== id) : [];
+  const tile = (a) => albumTile(a, isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
+  return h("div", {},
+    h("div", { class: "head" }, h("h1", {}, title),
+      h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
+        filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null)),
+    // About (bio, related artists) beside the top tracks; stacked on phones.
+    isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, bioBox, relBox), topBox) : null,
+    isArtist && own.length ? h("h2", {}, "Albums") : null,
+    own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
+    guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null);
+}
+async function searchView(term) {
+  if ($("#search").value.trim() !== term) $("#search").value = term;
+  const P = S.pid;
+  const [ar, al, tr, bk, sr] = await Promise.all([
+    rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSE"]),
+    rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
+    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
+  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+  const series = (sr.series_loop || []).filter((se) => words.every((w) => se.name.toLowerCase().includes(w)));
+  const sections = [
+    ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => h("a", { href: `#/artist/${a.id}` }, a.artist)))],
+    ["albums", al.count, "Album", "Albums", () => grid(al.albums_loop, albumTile, ["", ""])],
+    ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, (t) => play([`track_id:${t.id}`]), { meta: true, numbers: false })],
+    ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, {}), ["", ""])],
+    ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
+  ].filter(([, count]) => count > 0);
+  if (!sections.length) return empty(`Nothing matches "${term}"`, "Try fewer words, or part of a name.");
+  return h("div", {},
+    h("nav", { class: "chips search-summary", "aria-label": "Search results" }, sections.map(([key, count, singular, plural]) =>
+      h("a", { class: "chip", href: `#/search/${enc(term)}/${key}`, onclick: (e) => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        jumpToSearchSection(key);
+      } }, `${Number(count).toLocaleString()} ${Number(count) === 1 ? singular : plural}`))),
+    sections.map(([key, , , title, results]) =>
+      h("section", {}, h("h2", { id: `search-${key}`, class: "search-section-title", tabindex: "-1" }, title), results())));
+}
+function jumpToSearchSection(key) {
+  const heading = document.getElementById(`search-${key}`);
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: "start" });
+}
+
+// ---------------------------------------------------------------- audiobooks
+async function booksView(authorId) {
+  const P = S.pid;
+  const [books, inprog, series] = await Promise.all([
+    rpc(P, ["albums", 0, 5000, "tags:lyjaSd", "library_id:audiobooks", "book_ages:1", ...(authorId ? [`artist_id:${authorId}`, "sort:yearalbum"] : [])]),
+    P ? rpc(P, ["books", "inprogress"]).catch(() => ({ books_loop: [] })) : { books_loop: [] },
+    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
+  const all = books.albums_loop || [];
+  if (!authorId && !all.length) {
+    const restricted = S.me?.role === "child" || pstate[P]?.profile;
+    return h("div", {}, h("h1", {}, "Audiobooks"), restricted
+      ? empty("No audiobooks available", "The current rules don’t allow any books.")
+      : empty("No audiobooks yet", "Start the server with --audiobooks <folder> to add an audiobook library."));
+  }
+  const prog = Object.fromEntries((inprog.books_loop || []).map((b, i) => [b.album_id, { ...b, rank: i }]));
+  const toBook = (a) => ({ ...a, title: a.album, author: a.artist, duration_ms: (a.duration || 0) * 1000, position_ms: prog[a.id]?.position_ms });
+  const rankOf = (ids) => Math.min(...ids.map((id) => prog[id]?.rank ?? 1e9));
+  function groupSeries(albums) {
+    const ids = new Set(albums.map((a) => a.id));
+    const grouped = new Set();
+    const seriesTiles = (series.series_loop || []).flatMap((se) => {
+      const books = se.books.filter((b) => ids.has(b.album_id));
+      if (books.length < 2) return [];
+      for (const b of books) grouped.add(b.album_id);
+      return [{ series: { ...se, books, count: books.length }, name: se.name, rank: rankOf(books.map((b) => b.album_id)) }];
+    });
+    return { seriesTiles, loose: albums.filter((a) => !grouped.has(a.id)) };
+  }
+
+  if (authorId) {
+    // An author: photo and bio, their series, then their other books by year.
+    const { seriesTiles, loose } = groupSeries(all);
+    const name = all[0]?.artist || "";
+    const about = h("div", { class: "author-about" });
+    rpc(P, ["artistinfo", `artist_id:${authorId}`, "kind:author"]).then((info) => {
+      if (!info.bio && !info.image) return;
+      about.replaceChildren(info.image ? h("img", { src: info.image, alt: "" }) : null,
+        h("div", {}, info.bio ? clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null) : null));
+    }).catch(() => {});
+    if (!all.length) return empty("No books by this author", "None of their books can play on this player.");
+    return h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/books" }, "Audiobooks")), h("h1", {}, name), about,
+      seriesTiles.length ? [h("h2", {}, "Series"), grid(seriesTiles, (t) => seriesTile(t.series, prog), ["", ""])] : null,
+      loose.length ? [seriesTiles.length ? h("h2", {}, "Other books") : null, grid(loose.map(toBook), bookTile, ["", ""])] : null);
+  }
+
+  function shelfTiles(albums) {
+    const { seriesTiles, loose } = groupSeries(albums);
+    const byAuthor = new Map();
+    for (const a of loose) {
+      const k = a.artist_id ? `author:${a.artist_id}` : `book:${a.id}`;
+      if (!byAuthor.has(k)) byAuthor.set(k, []);
+      byAuthor.get(k).push(a);
+    }
+    const tiles = [...seriesTiles];
+    for (const bs of byAuthor.values()) {
+      if (bs.length === 1) tiles.push({ book: toBook(bs[0]), name: bs[0].album, rank: rankOf([bs[0].id]) });
+      else tiles.push({ author: { id: bs[0].artist_id, name: bs[0].artist, books: bs.map(toBook) }, name: bs[0].artist, rank: rankOf(bs.map((b) => b.id)) });
+    }
+    const sortName = (n) => (n || "").replace(/^(the|a|an)\s+/i, "").toLowerCase();
+    return tiles.sort((x, y) => x.rank - y.rank || sortName(x.name).localeCompare(sortName(y.name)));
+  }
+  return h("div", {}, h("h1", {}, "Audiobooks"),
+    grid(shelfTiles(all), (t) => t.series ? seriesTile(t.series, prog) : t.author ? authorTile(t.author, prog) : bookTile(t.book), ["", ""]));
+}
+// An author's books outside any series: a mosaic of covers.
+function authorTile(au, prog) {
+  const cur = au.books.find((b) => prog[b.id]);
+  const covers = au.books.slice(0, 4);
+  return h("div", { class: "tile author-tile" },
+    h("a", { class: "tile-link", href: `#/books/${au.id}` },
+      h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { src: cover(b.artwork_track_id, 150), alt: "", loading: "lazy" }))),
+      h("b", {}, au.name), h("small", {}, cur ? `${cur.title} under way` : `${au.books.length} books`)));
+}
+async function bookView(id) {
+  const P = S.pid;
+  if (!P) return empty("Choose a player first", "Book positions are remembered separately for each player.");
+  const b = await rpc(P, ["bookinfo", `album_id:${id}`]);
+  const pos = b.position_ms || 0;
+  const pct = b.duration_ms ? (100 * pos) / b.duration_ms : 0;
+  const recapFrom = Math.max(0, pos - b.bedtime_recap_min * 60000);
+  const bedtime = (from) => act(() => playBedtime(P, `album_id:${id}`, ...(from != null ? [`from_ms:${from}`] : [])))();
+  const partAt = (ms) => { let n = 0; for (const p of b.parts) { if (ms >= p.start_ms) n++; } return b.parts[Math.max(0, n - 1)]?.title || ""; };
+  // The synopsis: from the files, else looked up (Apple) after the page shows.
+  const synopsisBox = h("div", { class: "synopsis" }, b.synopsis ? clampText(b.synopsis) : "");
+  if (!b.synopsis) rpc(P, ["bookextra", `album_id:${id}`]).then((x) => { if (x.synopsis) synopsisBox.replaceChildren(clampText(x.synopsis)); }).catch(() => {});
+  return h("div", {},
+    h("div", { class: "hero book-hero" }, h("img", { src: cover(b.artwork_track_id, 440), alt: "" }),
+      h("div", {}, h("h1", {}, b.title),
+        h("p", {}, b.author_id ? h("a", { href: `#/books/${b.author_id}` }, b.author) : b.author, `, ${fmtMs(b.duration_ms)}`),
+        b.age_rating?.minimum_age != null ? h("p", { class: "read-by" },
+          bookAgeLabel({ ...b.age_rating, age_band: b.age_band }),
+          b.age_band && b.age_band !== "18+" ? ` · Minimum age ${b.age_rating.minimum_age}` : "") : null,
+        b.series ? h("p", { class: "read-by" }, b.series.part ? `Book ${b.series.part} of ` : "Part of ", h("a", { href: `#/series/${enc(b.series.name)}` }, b.series.name)) : null,
+        b.current_bedtime_book ? h("p", { class: "read-by" }, "Current bedtime book") : null,
+        b.narrators?.length ? h("p", { class: "read-by" }, `Read by ${b.narrators.length > 4 ? `${b.narrators.slice(0, 4).join(", ")} and ${b.narrators.length - 4} more` : b.narrators.join(", ")}`) : null,
+        synopsisBox,
+        h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })),
+          h("span", {}, pos ? `${S.me ? "You stopped" : `${playerName(P)} stopped`} at ${fmtMs(pos)}, ${partAt(pos)}${b.updated ? `, ${ago(b.updated)}` : ""}` : S.me ? "Not started yet" : `Not started on ${playerName(P)}`)),
+        // One way in (Continue / Play); the other ways to start live under ▾.
+        h("div", { class: "bar-row hero-acts" },
+          splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`]), [
+            { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
+            b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
+              await rpc(P, ["bedtime", "select", `album_id:${id}`]);
+              toast(`Set ${b.title} as your bedtime book`);
+              route();
+            }) },
+            pos ? { label: "Start over", run: () => play([`album_id:${id}`, "restart:1"], "load", "Playing from the beginning") } : null,
+            pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
+            canEditPlayer(P) ? { label: "Bedtime minutes…", run: () => (location.hash = playerSettingsUrl(P)) } : null,
+          ]),
+          mobile?.downloadButton("album", id, b.title),
+          !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))))),
+    b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Resume from an earlier night"),
+      h("ol", { class: "list nights" }, b.nights.map((n) => h("li", {},
+        h("span", { class: "main-col" }, h("b", {}, ago(n.ended)), h("small", {}, `${fmtMs(n.start_ms)} to ${fmtMs(n.end_ms)}, ${partAt(n.start_ms)}`)),
+        h("button", { class: "mini", onclick: () => bedtime(n.end_ms) }, "Bedtime from here"))))) : null,
+    h("h2", {}, "Chapters"),
+    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"])));
+}
+
+// ---------------------------------------------------------------- BBC Sounds
+const playUrl = (url, title) => act(async () => {
+  const player = S.pid;
+  if (!player) throw new Error("Choose a player first");
+  await mobile?.streamTo(player);
+  await rpc(player, ["playlist", "play", url, title]);
+  toast(`Playing ${title}`);
+  refreshStatus();
+})();
+const NATIONAL = /^bbc_(radio_one|1xtra|radio_two|radio_three|radio_four|radio_five|6music|asian_network|world_service|radio_scotland|radio_wales|radio_cymru|radio_ulster|radio_foyle|radio_nan_gaidheal)/;
+async function bbcView(arg) {
+  if (arg && arg.startsWith("show:")) return bbcShowView(arg.slice(5));
+  const P = S.pid;
+  const [bbc, saved] = await Promise.all([rpc(P, ["bbc", "stations"]).catch(() => null), savedFavourites(P)]);
+  if (bbc?.blocked) return empty(bbc.blocked, "");
+  const live = bbc?.stations_loop || [];
+  const national = live.filter((s) => NATIONAL.test(s.id)), localSt = live.filter((s) => !NATIONAL.test(s.id));
+  const stationRow = (st) => {
+    const track = h("span", { class: "st-track", hidden: true });
+    rpc(P, ["bbc", "track", `id:${st.id}`]).then((r) => {
+      if (r.track) { track.textContent = `Now playing: ${r.track.artist}, ${r.track.title}`; track.hidden = false; }
+    }).catch(() => {});
+    const url = `bbc:live:${st.id}`;
+    const play = h("button", { class: "station", onclick: () => playUrl(url, st.title), "aria-label": `Play ${st.title}` },
+      h("span", { class: "st-art" },
+        h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
+        st.logo ? h("img", { class: "st-logo", src: st.logo, alt: "", loading: "lazy" }) : null),
+      h("span", { class: "st-text" },
+        h("span", { class: "st-name" }, st.title),
+        h("b", { class: "st-prog" }, st.on_now || st.title),
+        h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
+        st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
+        track));
+    return h("div", { class: "station-card" }, play,
+      favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`], st.title,
+        { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }));
+  };
+  const results = h("div", { style: "margin-top:14px" });
+  const search = h("form", { class: "bar-row", onsubmit: act(async (e) => {
+    e.preventDefault();
+    const q = e.target.q.value.trim(); if (!q) return;
+    const r = await rpc(P, ["bbc", "search", `term:${q}`]);
+    results.replaceChildren(r.count ? h("div", { class: "grid" }, r.shows_loop.map((sh) => h("a", { class: "tile", href: `#/bbc/show:${sh.id}` },
+      h("img", { src: sh.image || "/imageproxy/none", alt: "", loading: "lazy" }), h("b", {}, sh.title), h("small", {}, sh.network)))) : empty(`No BBC programmes match "${q}"`, "Try the programme's name, e.g. Desert Island Discs."));
+  }) }, h("input", { name: "q", class: "inp", placeholder: "Find a BBC programme" }), h("button", { class: "btn quiet" }, "Search"));
+  return h("div", {},
+    h("div", { class: "head" }, h("h1", {}, "BBC Sounds"), h("span", { class: "grow" }), S.admin ? h("button", { class: "btn quiet", onclick: () => stationChooser() }, "Choose stations") : null),
+    h("h2", {}, "Live radio"),
+    live.length ? h("div", { class: "stations" }, national.map(stationRow)) : empty(bbc ? "No stations chosen" : "BBC Sounds isn't reachable right now", bbc ? (S.admin ? "Choose stations to pick which ones appear here." : "") : "Check this server's internet connection."),
+    localSt.length ? h("div", {}, h("h2", {}, "Local radio"), h("div", { class: "stations" }, localSt.map(stationRow))) : null,
+    h("h2", {}, "Programmes"), search, results);
+}
+async function bbcShowView(pid) {
+  const r = await rpc(S.pid, ["bbc", "episodes", `pid:${pid}`]);
+  if (r.blocked) return empty(r.blocked, "");
+  return h("div", {}, h("div", { class: "head" }, h("h1", {}, r.title), h("a", { href: "#/bbc" }, "Back to BBC Sounds")),
+    r.count ? h("ol", { class: "list unnumbered" }, r.episodes_loop.slice(0, 200).map((e) => h("li", {},
+      h("button", { class: "main-col", onclick: () => playUrl(e.url, e.title) }, h("b", {}, e.title), h("small", {}, [e.published.replace(/ \d\d:\d\d:\d\d.*$/, ""), e.description].filter(Boolean).join(". "))),
+      h("span", { class: "d" }, /^\d+$/.test(e.duration) ? fmt(Number(e.duration)) : e.duration),
+      h("button", { class: "mini", onclick: act(async () => { await rpc(S.pid, ["playlist", "add", e.url, e.title]); toast("Added to the queue"); }) }, "Add")))) : empty("No episodes", ""));
+}
+// A dialog listing every station: tick the ones to show, search as you type.
+async function stationChooser() {
+  const r = await rpc("", ["bbc", "stations", "all:1"]);
+  const all = r.stations_loop || [];
+  const shown = new Set(all.filter((s) => !s.hidden).map((s) => s.id));
+  // "All"/"None" act on the stations currently shown by the search.
+  const setAll = (sec, on) => sec.querySelectorAll("label.pick:not([hidden])").forEach((l) => { l.querySelector("input").checked = on; on ? shown.add(l.dataset.id) : shown.delete(l.dataset.id); });
+  const row = (s) => h("label", { class: "pick", "data-name": s.title.toLowerCase(), "data-id": s.id },
+    h("input", { type: "checkbox", checked: shown.has(s.id) ? true : null, onchange: (e) => (e.target.checked ? shown.add(s.id) : shown.delete(s.id)) }),
+    s.logo ? h("img", { src: s.logo, alt: "", loading: "lazy" }) : h("span", { class: "pick-ph" }), h("span", {}, s.title));
+  const group = (title, list) => h("section", { class: "pick-group" },
+    h("div", { class: "pick-head" }, h("h3", {}, title),
+      h("button", { type: "button", class: "mini", onclick: (e) => setAll(e.target.closest("section"), true) }, "All"),
+      h("button", { type: "button", class: "mini", onclick: (e) => setAll(e.target.closest("section"), false) }, "None")),
+    h("div", { class: "pick-list" }, list.map(row)));
+  const nat = all.filter((s) => NATIONAL.test(s.id)), loc = all.filter((s) => !NATIONAL.test(s.id));
+  const body = h("div", { class: "dlg-body" }, group("National stations", nat), group("Local stations", loc));
+  const filter = h("input", { type: "search", class: "inp", placeholder: "Find a station", "aria-label": "Find a station", oninput: () => {
+    const q = filter.value.trim().toLowerCase();
+    body.querySelectorAll("label.pick").forEach((l) => (l.hidden = q && !l.dataset.name.includes(q)));
+    body.querySelectorAll("section").forEach((sec) => (sec.hidden = !sec.querySelector("label.pick:not([hidden])")));
+  } });
+  const dlg = h("dialog", { class: "dlg", "aria-label": "Choose BBC stations" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Choose stations"), h("p", { class: "muted" }, "Ticked stations appear in BBC Sounds on every player and app."), filter),
+    body,
+    h("div", { class: "dlg-foot" },
+      h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"),
+      h("button", { class: "btn", onclick: act(async () => {
+        const hidden = all.filter((s) => !shown.has(s.id)).map((s) => s.id);
+        const res = await api("PUT", "/api/bbc/hidden", hidden);
+        if (!res.ok) throw new Error(res.error || "Couldn't save");
+        dlg.close(); toast(`Showing ${shown.size} ${shown.size === 1 ? "station" : "stations"}`); route();
+      }) }, "Save")));
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  filter.focus();
+}
+
+// ---------------------------------------------------------------- podcasts
+// Subscriptions and listening progress belong to the person listening (the
+// signed-in browser's person), like audiobook places; the player only plays.
+const epPlay = (e, mode = "play", restart) => act(async () => {
+  if (!S.pid) throw new Error("Choose a player first");
+  const r = await rpc(S.pid, ["podcasts", "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
+  toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
+  refreshStatus();
+})();
+function episodeRow(e, opts = {}) {
+  const started = e.position_ms && !e.finished;
+  const pct = started && e.duration_ms ? Math.min(100, (100 * e.position_ms) / e.duration_ms) : 0;
+  const when = e.published ? new Date(e.published * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : null;
+  const status = e.finished ? "Played" : started && e.duration_ms ? `${fmtMs(e.duration_ms - e.position_ms)} left` : e.duration_ms ? fmtMs(e.duration_ms) : "";
+  return h("li", { class: `ep${e.finished ? " played" : ""}` },
+    opts.art ? h("img", { src: e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
+    h("button", { class: "main-col", onclick: () => epPlay(e) },
+      h("b", {}, e.explicit && !opts.showExplicit ? [explicitMark(), " "] : null, e.title),
+      h("small", {}, [opts.art ? e.show : null, when, opts.art ? null : e.description].filter(Boolean).join(". ")),
+      started ? h("span", { class: "ep-meter" }, h("span", { style: `width:${pct}%` })) : null),
+    h("span", { class: "d" }, status),
+    h("span", { class: "bar-row" },
+      favouriteToggle("episode", [`id:${e.id}`], e.title,
+        { class: "ico favourite-toggle episode-favourite", saved: opts.saved?.has(`podcast:ep:${e.id}`) ?? null }),
+      miniBtn("next", "Next", () => epPlay(e, "insert")),
+      miniBtn("add", "Add", () => epPlay(e, "add")),
+      miniBtn("check", e.finished || started ? "Unplayed" : "Played", act(async () => { await rpc(S.pid, ["podcasts", "played", `id:${e.id}`, `played:${e.finished || started ? 0 : 1}`]); route(); }), e.finished || started ? "Mark as not played" : "Mark as played")));
+}
+function podcastSearch(P, into) {
+  return h("form", { class: "bar-row", onsubmit: act(async (e) => {
+    e.preventDefault();
+    const q = e.target.q.value.trim(); if (!q) return;
+    into.replaceChildren(h("p", { class: "muted" }, "Searching…"));
+    const r = await rpc(P, ["podcasts", "search", `term:${q}`]);
+    into.replaceChildren(r.count ? h("div", { class: "grid" }, r.results.map((f) => showTile(f))) : empty(`No podcasts match "${q}"`, "Try the show's name or its host."));
+  }) }, h("input", { name: "q", class: "inp", placeholder: "Find a podcast" }), h("button", { class: "btn quiet" }, "Search"));
+}
+// A show from the charts or a search: open it to look, or subscribe straight away.
+function showTile(f) {
+  const open = act(async () => { const r = await rpc(S.pid, ["podcasts", "open", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]); location.hash = `#/podcasts/${r.id}`; });
+  const sub = (e) => { e.preventDefault(); e.stopPropagation(); act(async () => {
+    if (!S.pid) throw new Error("Choose a player first");
+    await rpc(S.pid, ["podcasts", "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]);
+    toast(`Subscribed to ${f.title}`); e.target.closest("button").replaceWith(h("span", { class: "ta done", title: "Subscribed" }, "✓"));
+  })(); };
+  return h("div", { class: "tile" },
+    h("a", { class: "tile-link", href: "#", onclick: (e) => { e.preventDefault(); open(); } },
+      h("span", { class: "art" }, h("img", { src: f.image || "/imageproxy/none", alt: "", loading: "lazy" }), f.rank ? h("span", { class: "rank" }, String(f.rank)) : null),
+      h("b", {}, f.explicit ? [explicitMark(), " "] : null, f.title), h("small", {}, f.author)),
+    h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: "Subscribe", "aria-label": `Subscribe to ${f.title}`, onclick: sub }, svgIcon("add"))));
+}
+async function podcastsView(arg, sub) {
+  const P = S.pid;
+  if (arg && arg !== "browse") return podcastShowView(arg);
+  const tabs = h("div", { class: "seg", role: "tablist" },
+    h("button", { role: "tab", "aria-pressed": String(arg !== "browse"), onclick: () => (location.hash = "#/podcasts") }, "Your podcasts"),
+    h("button", { role: "tab", "aria-pressed": String(arg === "browse"), onclick: () => (location.hash = "#/podcasts/browse") }, "Browse"));
+  const head = h("div", { class: "head" }, h("h1", {}, "Podcasts"), tabs);
+  const results = h("div", { style: "margin-top:14px" });
+  if (arg === "browse") {
+    const genre = sub ? Number(sub) : null;
+    const [genres, chart] = await Promise.all([rpc(P, ["podcasts", "genres"]), rpc(P, ["podcasts", "chart", ...(genre ? [`genre:${genre}`] : [])])]);
+    if (chart.blocked) return h("div", {}, head, empty(chart.blocked, ""));
+    return h("div", {}, head,
+      podcastSearch(P, results), results,
+      h("div", { class: "chips", style: "margin:18px 0" },
+        h("a", { class: "chip", href: "#/podcasts/browse", "aria-pressed": String(!genre) }, "Top podcasts"),
+        (genres.genres || []).map((g) => h("a", { class: "chip", href: `#/podcasts/browse/${g.id}`, "aria-pressed": String(g.id === genre) }, g.name))),
+      chart.count ? h("div", { class: "grid" }, chart.results.map(showTile)) : empty("The charts aren't available right now", "Check this server's internet connection."));
+  }
+  const [mine, prog, saved] = await Promise.all([rpc(P, ["podcasts", "shows"]), P ? rpc(P, ["podcasts", "inprogress"]) : { episodes: [] }, savedFavourites(P)]);
+  if (mine.blocked) return h("div", {}, h("h1", {}, "Podcasts"), empty(mine.blocked, ""));
+  return h("div", {}, head,
+    prog.episodes?.length ? [h("h2", {}, "Continue listening"), h("ol", { class: "list eps" }, prog.episodes.map((e) => episodeRow(e, { art: true, saved })))] : null,
+    h("h2", {}, "Your podcasts"),
+    mine.count ? h("div", { class: "grid" }, mine.shows.map((sh) => h("a", { class: "tile", href: `#/podcasts/${sh.id}` },
+      h("span", { class: "art" }, h("img", { src: sh.image || "/imageproxy/none", alt: "", loading: "lazy" }), sh.new_episodes ? h("span", { class: "badge", title: `${sh.new_episodes} new` }, String(sh.new_episodes)) : null),
+      h("b", {}, sh.explicit ? [explicitMark(), " "] : null, sh.title), h("small", {}, sh.latest ? `Latest ${ago(sh.latest)}` : sh.author))))
+      : empty("No podcasts yet", h("span", {}, "Find shows in ", h("a", { href: "#/podcasts/browse" }, "Browse"), " or search below.")),
+    h("h2", {}, "Find podcasts"), podcastSearch(P, results), results,
+    h("details", { class: "local-st" }, h("summary", {}, "Add a feed by its address"),
+      h("form", { class: "bar-row", onsubmit: act(async (e) => {
+        e.preventDefault();
+        const url = e.target.url.value.trim(); if (!url) return;
+        const res = await rpc(P, ["podcasts", "subscribe", `url:${url}`]);
+        location.hash = `#/podcasts/${res.id}`;
+      }) }, h("input", { name: "url", class: "inp", placeholder: "https://example.com/feed.xml" }), h("button", { class: "btn quiet" }, "Subscribe"))));
+}
+async function podcastShowView(id) {
+  const P = S.pid;
+  const [r, saved] = await Promise.all([rpc(P, ["podcasts", "episodes", `id:${id}`]), savedFavourites(P)]);
+  if (r.blocked) return empty(r.blocked, "");
+  const sh = r.show;
+  const latest = r.episodes?.[0];
+  return h("div", {},
+    h("div", { class: "hero" }, h("img", { src: sh.image || "/imageproxy/none", alt: "" }),
+      h("div", {}, h("h1", {}, sh.title), h("p", {}, sh.author),
+        sh.explicit ? h("p", { class: "show-flag" }, explicitMark(), " This show is marked explicit by its publisher.") : null,
+        sh.description ? clampText(sh.description) : null,
+        h("div", { class: "bar-row hero-acts" },
+          latest ? h("button", { class: "btn", onclick: () => epPlay(latest) }, svgIcon("play"), h("span", {}, latest.position_ms && !latest.finished ? "Continue latest" : "Play latest")) : null,
+          favouriteToggle("show", [`id:${id}`], sh.title, { class: "btn quiet favourite-toggle", text: true,
+            saved: saved?.has(`podcast:show:${id}`) ?? null }),
+          h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
+            onclick: act(async () => {
+              await rpc(P, ["podcasts", sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
+              toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
+            }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
+    r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
+}
+
+// ---------------------------------------------------------------- favourites
+async function savedFavourites(player) {
+  try {
+    const result = await rpc(player, ["favorites", "items", 0, 500]);
+    return new Set((result.loop_loop || []).filter((f) => f.personal).map((f) => f.url));
+  } catch {
+    return null;
+  }
+}
+
+function favouriteItem(f, player, style, ...label) {
+  if (f.url?.startsWith("podcast:show:")) {
+    return h("a", { class: style, href: `#/podcasts/${enc(f.url.slice("podcast:show:".length))}` }, label);
+  }
+  return h("button", { class: style, onclick: act(async () => {
+    if (!player) throw new Error("Choose a player first");
+    await rpc(player, ["favorites", "playlist", "play", `item_id:${f.id}`]);
+    toast(`Playing ${f.name}`);
+    refreshStatus();
+  }) }, label);
+}
+async function favouritesView() {
+  const P = S.pid;
+  const fav = await rpc(P, ["favorites", "items", 0, 500]);
+  const add = h("form", { class: "bar-row", onsubmit: act(async (e) => {
+    e.preventDefault();
+    const url = e.target.url.value.trim(), title = e.target.title.value.trim();
+    if (!url) return;
+    await rpc(P, ["favorites", "add", `url:${url}`, `title:${title || url}`, ...(e.target.everyone.checked ? ["everyone:1"] : [])]);
+    toast("Saved"); route();
+  }) }, h("input", { name: "title", class: "inp", placeholder: "Name, e.g. Radio Paradise", style: "max-width:240px" }), h("input", { name: "url", class: "inp", placeholder: "Stream address (http…)" }),
+    h("label", { class: "switch" }, h("input", { type: "checkbox", name: "everyone" }), "For every player"), h("button", { class: "btn" }, "Save"));
+  const items = fav.loop_loop || [];
+  return h("div", {}, h("h1", {}, "Favourites"),
+    h("p", { class: "muted" }, "Favourites you add are yours unless you share them with everyone."),
+    items.length ? h("ul", { class: "list" }, items.map((f) => h("li", {}, h("span", { class: "n" }),
+      favouriteItem(f, P, "main-col", h("b", {}, f.name), h("small", {}, !f.player ? "Everyone" : f.player.startsWith("u:") ? "Just you" : `Only on ${playerName(f.player)}`)),
+      h("button", { class: "mini", onclick: act(async () => { await rpc(P, ["favorites", "share", `item_id:${f.id}`, `everyone:${f.player ? 1 : 0}`]); route(); }) }, f.player ? "Share with everyone" : "Just for me"),
+      h("button", { class: "mini", onclick: act(async () => { await rpc(P, ["favorites", "delete", `item_id:${f.id}`]); route(); }) }, "Remove")))) : empty("No favourites yet", "Save a stream below, or add favourites from a Squeezebox."),
+    h("h2", {}, "Add an internet radio station"), h("section", { class: "card" }, add));
+}
+
+// ---------------------------------------------------------------- now playing
+function showNowPane(which) {
+  store.set("nowPane", which);
+  view.classList.toggle("show-words", which === "words");
+  view.classList.toggle("show-queue", which === "queue");
+  const toggle = $(".now-pane-toggle", view);
+  if (toggle) {
+    const label = which === "queue" ? "Show lyrics" : "Show queue";
+    toggle.setAttribute("aria-pressed", String(which === "queue"));
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+  }
+  if (which === "queue") {
+    const items = $("#queue .queue-items"), cur = queueState?.cur ?? -1;
+    if (items && cur >= 0) items.scrollTop = Math.max(0, cur * QROW - items.clientHeight / 3);
+    queueState?.onScroll?.();
+  } else tickLyrics(lyricTime(), true);
+}
+
+let nowTouch;
+view.addEventListener("touchstart", (event) => {
+  nowTouch = null;
+  if (event.touches.length !== 1 || !view.classList.contains("now") || !matchMedia("(max-width: 860px)").matches) return;
+  const target = event.target;
+  const inPane = !view.classList.contains("now-listening") && target.closest("#lyrics, #queue .queue-items");
+  const onHeader = view.scrollTop === 0 && target.closest(".now-text, .book-cover, .book-identity")
+    && !target.closest("button, a, input");
+  if ((!inPane && !onHeader) || target.closest(".queue-drag, .x, input, .scrub")) return;
+  const { identifier, clientX, clientY } = event.touches[0];
+  nowTouch = { identifier, clientX, clientY, at: performance.now(), inPane };
+}, { passive: true });
+view.addEventListener("touchcancel", () => { nowTouch = null; });
+view.addEventListener("touchend", (event) => {
+  const start = nowTouch;
+  nowTouch = null;
+  if (!start || performance.now() - start.at > 450 || !view.classList.contains("now")) return;
+  const end = Array.from(event.changedTouches).find((touch) => touch.identifier === start.identifier);
+  if (!end) return;
+  const dx = Math.abs(end.clientX - start.clientX), dy = end.clientY - start.clientY;
+  if (start.inPane && dx >= 48 && dx > Math.abs(dy) * 1.4) {
+    event.preventDefault();
+    showNowPane(view.classList.contains("show-queue") ? "words" : "queue");
+  } else if (!start.inPane && dy >= 58 && dy > dx * 1.4 && view.scrollTop === 0) {
+    event.preventDefault();
+    closeNowPlaying();
+  }
+}, { passive: false });
+
+function renderNow() {
+  const st = S.status, cur = st?.playlist_loop?.[0];
+  const podcast = podcastOf(st);
+  if (st?.audiobook || podcast) { renderListeningNow(st.audiobook, podcast); return; }
+  view.classList.remove("now-listening", "show-words", "show-queue");
+  if (!st) { view.replaceChildren(h("div", { class: "now-main" }, h("p", {}, "Choose a player to see what's playing."))); return; }
+  const pane = store.get("nowPane") === "queue" ? "queue" : "words";
+  view.classList.add(`show-${pane}`);
+  const paneToggle = nowButton("queue", pane === "queue" ? "Show lyrics" : "Show queue",
+    () => showNowPane(view.classList.contains("show-queue") ? "words" : "queue"),
+    { class: "ico now-pane-toggle", "aria-controls": "queue lyrics", "aria-pressed": String(pane === "queue") });
+  const controls = h("div", { class: "now-controls", id: "now-ctl" },
+    h("div", { class: "scrub", "aria-hidden": "true" }, h("span")),
+    h("div", { class: "progress" }, h("span", { class: "t", "data-bind": "time" }, "0:00"), h("span", { class: "t", "data-bind": "dur" }, "0:00")),
+    h("div", { class: "now-control-row" }, h("div", { class: "buttons" },
+      nowButton("previous", "Previous", () => cmd(["playlist", "index", "-1"])),
+      nowPlayButton(),
+      nowButton("nextTrack", "Next", () => cmd(["playlist", "index", "+1"]))),
+      paneToggle, nowVolumeButton("vol-btn")));
+  fill(view,
+    h("section", { class: "now-main" },
+      h("div", { class: "now-art" }, h("img", { src: artOf(cur, 600), alt: "" }),
+        h("div", { class: "now-text", style: `--now-art: url("${artOf(cur, 200)}")` },
+        h("div", { class: "now-heading" }, h("h1", {}, cur ? cur.title : "Nothing playing"),
+          cur?.url?.startsWith("bbc:live:")
+            ? favouriteToggle("station", [`id:${cur.url.slice("bbc:live:".length)}`, `title:${st.programme?.station || cur.artist || cur.title}`], "BBC station")
+            : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title) : null),
+        h("p", { class: "now-by" }, nowBy(st, cur)),
+        (st.programme || cur?.programme) ? (() => { const pg = st.programme || cur.programme; return h("div", { class: "prog-info" },
+          h("span", { class: "prog-when" }, `${pg.station}, ${clock(pg.start_ms)} to ${clock(pg.end_ms)}`),
+          pg.title !== cur.title ? h("b", {}, pg.title) : null,
+          pg.synopsis ? h("p", {}, pg.synopsis) : null); })() : null)),
+      h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
+      controls),
+    h("aside", { class: "queue", id: "queue", "aria-label": "Queue" }));
+  attachScrub($("#now-ctl").querySelector(".scrub")); paintProgress();
+  loadLyrics(cur);
+  loadQueue();
+}
+function updateNow() {
+  tickLyrics(lyricTime());
+  tickListening();
+  if (queueState?.player === S.pid && queueState.root.isConnected) queueState.updateModes?.(S.status);
+}
+const nowButton = (icon, label, onclick, options = {}) => h("button", {
+  type: "button", class: "ico", "aria-label": label, title: label, onclick, ...options,
+}, svgIcon(icon));
+const nowPlayButton = () => nowButton("play", "Play", togglePlay, { class: "ico main", "data-bind": "play" });
+const nowVolumeButton = (style, label = "Volume") => nowButton("volume", label, null, { class: `ico ${style}`, popovertarget: "volpop" });
+function skipSecondsButton(direction) {
+  const back = direction < 0;
+  return nowButton("skip30", back ? "Back 30 seconds" : "Forward 30 seconds", () => {
+    const st = S.status;
+    if (st?.audiobook) cmd(["bookseek", back ? "-30000" : "+30000"]);
+    else if (podcastOf(st) && st.can_seek && st.duration > 0) {
+      const destination = Math.max(0, Math.min(st.duration - .001, liveTime() + direction * 30));
+      cmd(["time", String(destination)]);
+    }
+  }, { class: `ico skip-seconds${back ? " back" : ""}` });
+}
+const barSkipButtons = [-1, 1].map(skipSecondsButton);
+for (const button of barSkipButtons) button.hidden = true;
+$("#b-play").before(barSkipButtons[0]);
+$("#b-play").after(barSkipButtons[1]);
+
+function favouriteToggle(kind, tags, title, options = {}) {
+  const player = S.pid;
+  const request = (save) => rpc(player, ["favorites", kind, ...tags, ...(save == null ? [] : [`save:${save}`])]);
+  let saved = options.saved;
+  const label = options.text ? h("span") : null;
+  const update = (value) => {
+    saved = value;
+    const action = saved ? `Remove ${title} from favourites` : `Add ${title} to favourites`;
+    button.setAttribute("aria-pressed", String(saved));
+    button.setAttribute("aria-label", action);
+    button.title = action;
+    if (label) label.textContent = saved ? "Favourited" : "Favourite";
+    button.disabled = false;
+  };
+  const button = nowButton("favourite", `Add ${title} to favourites`, act(async () => {
+    button.disabled = true;
+    try {
+      const result = await request(saved ? 0 : 1);
+      update(result.saved);
+      toast(saved ? "Added to favourites" : "Removed from favourites");
+    } finally {
+      button.disabled = false;
+    }
+  }), { class: options.class ?? "ico favourite-toggle now-favourite", "aria-pressed": "false", disabled: true });
+  if (label) button.append(label);
+  if (saved != null) update(saved);
+  else request().then((result) => update(result.saved)).catch(() => { button.hidden = true; });
+  return button;
+}
+
+function renderListeningNow(book, podcast) {
+  const player = S.pid;
+  const key = JSON.stringify([player, book?.album_id, podcast?.url, podcast?.title, podcast?.artist, podcast?.artwork_url]);
+  view.classList.remove("show-words", "show-queue");
+  view.classList.add("now-listening");
+  const current = $("#book-now");
+  if (current?.dataset.book === key) {
+    tickListening();
+    const queue = $("#queue");
+    if (!queue.hidden && queue.dataset.timestamp !== String(S.status.playlist_timestamp)) loadQueue();
+    return;
+  }
+  const scrub = h("input", { id: "chapter-scrub", type: "range", min: 0, max: 0, step: "any", "aria-label": book ? "Chapter position" : "Episode position",
+    oninput: () => { scrub.dataset.preview = ""; tickListening(); },
+    onchange: act(async () => {
+      try {
+        await rpc(player, ["time", String(Math.min(Number(scrub.value), Math.max(0, Number(scrub.max) - .001)))]);
+        await refreshStatus();
+      } finally {
+        delete scrub.dataset.preview;
+        tickListening();
+      }
+    }) });
+  const chapters = book ? h("div", { class: "book-chapters", id: "book-chapters" }, h("p", {}, "Loading chapters…")) : null;
+  const queue = h(book ? "div" : "aside", { class: "queue", id: "queue", "aria-label": "Queue", hidden: !!book });
+  const tabs = book ? h("div", { class: "seg", role: "group", "aria-label": "Audiobook navigation" },
+    ["Chapters", "Queue"].map((label) => h("button", { type: "button", "aria-pressed": String(label === "Chapters"), onclick: (e) => {
+      queue.hidden = label !== "Queue";
+      chapters.hidden = !queue.hidden;
+      for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab === e.currentTarget));
+      if (!queue.hidden) loadQueue();
+    } }, label))) : null;
+  const previous = nowButton("previous", book ? "Previous chapter" : "Previous in queue", () => jump(-1), { disabled: true });
+  const next = nowButton("nextTrack", book ? "Next chapter" : "Next in queue", () => jump(1), { disabled: true });
+  let parts = [];
+  const seek = (part) => cmd(["bookseek", String(part.start_ms)]);
+  const jump = (by) => {
+    if (!book) { cmd(["playlist", "index", by < 0 ? "-1" : "+1"]); return; }
+    const part = parts[(S.status?.audiobook?.chapter || 1) - 1 + by];
+    if (part) seek(part);
+  };
+  const skips = [-1, 1].map(skipSecondsButton);
+  const author = book ? book.author : podcast.artist;
+  const panel = h("section", { id: "book-now", class: "book-now", "data-book": key },
+    h("img", { class: "book-cover", src: artOf(S.status.playlist_loop?.[0], 600), alt: "" }),
+    h("div", { class: "book-listening" },
+      h("div", { class: "book-identity" },
+        h("div", { class: "now-heading" },
+          h("h1", {}, book ? h("a", { href: `#/book/${book.album_id}` }, book.title) : podcast.title),
+          podcast ? favouriteToggle("episode", [`id:${podcast.url?.slice("podcast:ep:".length)}`], podcast.title) : null),
+        author ? h("p", {}, author) : null),
+      h("div", { class: "book-chapter" },
+        book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
+        scrub,
+        h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" }))),
+      h("div", { class: "book-transport now-control-row" },
+        h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next),
+        nowVolumeButton("book-volume")),
+      book ? h("div", { class: "book-overall" },
+        h("div", { class: "book-times" }, h("span", {}, "Book progress"), h("span", { id: "book-left" })),
+        h("progress", { id: "book-progress", max: book.duration_ms || 1, value: 0, "aria-label": "Book progress" })) : null));
+  panel.updateTransport = (st) => {
+    if (book) return;
+    previous.disabled = Number(st.playlist_cur_index) <= 0;
+    next.disabled = Number(st.playlist_cur_index) + 1 >= Number(st.playlist_tracks);
+    for (const button of skips) button.disabled = !st.can_seek || !st.duration;
+  };
+  panel.updateChapters = (chapter) => {
+    previous.disabled = !parts[chapter - 2];
+    next.disabled = !parts[chapter];
+    chapters.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+    const active = chapters.querySelector(`[data-chapter="${chapter}"]`);
+    if (active) {
+      active.setAttribute("aria-current", "true");
+      if (chapters.scrollHeight > chapters.clientHeight && chapters.clientHeight) {
+        chapters.scrollTop += active.getBoundingClientRect().top - chapters.getBoundingClientRect().top - chapters.clientHeight / 2 + active.offsetHeight / 2;
+      }
+    }
+  };
+  view.replaceChildren(panel, book ? h("aside", { class: "book-navigation" }, tabs, chapters, queue) : queue);
+  renderBar();
+  tickListening();
+  if (!book) { loadQueue(); return; }
+  rpc(player, ["bookinfo", `album_id:${book.album_id}`]).then((info) => {
+    if (!panel.isConnected) return;
+    parts = info.parts || [];
+    fill(chapters, parts.length ? h("ol", {}, parts.map((part, i) => h("li", {},
+      h("button", { type: "button", "data-chapter": i + 1, onclick: () => seek(part) },
+        h("span", { class: "chapter-index" }, String(i + 1)), h("b", {}, part.title), h("span", { class: "chapter-length" }, fmtMs(part.duration_ms))))))
+      : h("p", {}, "No chapters available."));
+    panel.updateChapters(S.status.audiobook.chapter);
+  }).catch((e) => { chapters.textContent = e.message; });
+}
+
+function tickListening() {
+  const st = S.status, book = st?.audiobook, panel = $("#book-now");
+  if (!panel || !(book || podcastOf(st))) return;
+  const scrub = $("#chapter-scrub");
+  const segment = String(book ? book.chapter : st.playlist_cur_index);
+  if (panel.dataset.chapter !== segment) {
+    panel.dataset.chapter = segment;
+    delete scrub.dataset.preview;
+    if (book) {
+      $("#chapter-number").textContent = `Chapter ${book.chapter} of ${book.chapters}`;
+      panel.updateChapters(book.chapter);
+    }
+  }
+  if (book) {
+    const title = st.playlist_loop?.[0]?.title || "";
+    const heading = $("#chapter-title");
+    heading.hidden = !title || title === book.title;
+    if (heading.textContent !== title) heading.textContent = title;
+  }
+  panel.updateTransport(st);
+  const duration = st.duration || 0;
+  const elapsed = Math.min(duration, liveTime());
+  scrub.disabled = !st.can_seek || !duration;
+  if (Number(scrub.max) !== duration) scrub.max = duration;
+  const preview = "preview" in scrub.dataset;
+  if (!preview) scrub.value = elapsed;
+  const position = preview ? Number(scrub.value) : elapsed;
+  $("#chapter-elapsed").textContent = fmt(position);
+  $("#chapter-left").textContent = duration ? `${fmt(Math.max(0, duration - position))} left in ${book ? "chapter" : "episode"}` : "";
+  if (!book) return;
+  const whole = Math.min(book.duration_ms, Math.max(0, (book.position_ms ?? 0) + (position - (st.time || 0)) * 1000));
+  $("#book-progress").value = whole;
+  $("#book-left").textContent = `${fmtMs(book.duration_ms - whole)} left in book`;
+}
+// The queue can grow to thousands of songs, so it's a virtual list: the
+// full scroll height is kept, but only rows near the screen exist, and their
+// data is fetched a page at a time.
+const QROW = 52, QPAGE = 100;
+let queueState = null;
+async function loadQueue() {
+  const q = $("#queue"), player = S.pid; if (!q || !player) return;
+  const st = await rpc(player, ["status", "-", 1]).catch(() => null);
+  if (!st || !q.isConnected || S.pid !== player) return;
+  q.dataset.timestamp = String(st.playlist_timestamp);
+  const n = Number(st.playlist_tracks || 0), cur = Number(st.playlist_cur_index ?? -1);
+  const pages = new Map(), loading = new Set();
+  const list = h("ol", { class: "vlist", style: `height:${n * QROW}px` });
+  const items = h("div", { class: "queue-items" }, n ? list : h("p", { class: "queue-empty" }, "The queue is empty."));
+  const nodes = new Map();
+  queueState = { n, cur, list, player, root: q };
+  const stamp = st.playlist_timestamp == null ? [] : [`queue_stamp:${st.playlist_timestamp}`];
+  const jump = (i, title) => act(async () => {
+    const status = S.pid === player && S.status ? S.status : st;
+    const current = Number(status.playlist_cur_index ?? cur);
+    const skip = i - current;
+    const guard = [];
+    if ((status.keep_queue ?? st.keep_queue) && current >= 0 && skip > 0) {
+      if (!confirm(`Skip ahead ${skip} ${skip === 1 ? "track" : "tracks"} and play “${title}”?`)) return;
+      guard.push(`from_index:${current}`);
+    }
+    try { await rpc(player, ["playlist", "index", i, ...stamp, ...guard]); }
+    catch (error) {
+      if (S.pid === player) await refreshStatus();
+      throw error;
+    }
+    if (!S.live && S.pid === player) await refreshStatus();
+  })();
+  // On phones the audiobook and podcast queues can scroll with the page.
+  const scroller = () => getComputedStyle(items).overflowY === "auto" ? items : view;
+  // Drag a row by its artwork to move it; the rows it passes make room.
+  const startDrag = (e, i, li) => {
+    if (e.button || !e.isPrimary) return;
+    e.preventDefault();
+    const grip = e.currentTarget, sc = scroller();
+    const grabOff = e.clientY - li.getBoundingClientRect().top;
+    let to = i, y = e.clientY, raf = 0;
+    try { grip.setPointerCapture(e.pointerId); } catch {}
+    li.classList.add("dragging");
+    const place = () => {
+      const top = Math.max(0, Math.min((n - 1) * QROW, y - list.getBoundingClientRect().top - grabOff));
+      li.style.top = `${top}px`;
+      to = Math.max(0, Math.min(n - 1, Math.round(top / QROW)));
+      for (const [j, el] of nodes) if (el !== li) {
+        const s = i < to && j > i && j <= to ? -1 : to < i && j >= to && j < i ? 1 : 0;
+        el.style.transform = s ? `translateY(${s * QROW}px)` : "";
+      }
+    };
+    // Near the top or bottom edge, the list scrolls along.
+    const tick = () => {
+      const r = sc === view ? { top: 0, bottom: innerHeight } : sc.getBoundingClientRect();
+      const d = y < r.top + 56 ? -12 : y > r.bottom - 56 ? 12 : 0;
+      if (d) { sc.scrollTop += d; render(); place(); }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const move = (ev) => { y = ev.clientY; place(); };
+    const end = act(async (ev) => {
+      cancelAnimationFrame(raf);
+      for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(event, end);
+      grip.removeEventListener("pointermove", move);
+      li.classList.remove("dragging");
+      li.style.top = `${i * QROW}px`;
+      for (const el of nodes.values()) el.style.transform = "";
+      if (ev.type !== "pointerup" || to === i || !list.isConnected || S.pid !== player) return;
+      try {
+        await rpc(player, ["playlist", "move", i, to, ...stamp]);
+      } finally {
+        if (S.pid === player) await loadQueue();
+      }
+    });
+    grip.addEventListener("pointermove", move);
+    for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(event, end);
+  };
+  // Long-press a row (phones), or use its ⋯ button, for queue actions.
+  const pressFor = (it) => {
+    let t = 0, x0 = 0, y0 = 0;
+    return {
+      onpointerdown: (e) => { if (e.pointerType === "mouse" || e.target.closest(".queue-drag, .x")) return; x0 = e.clientX; y0 = e.clientY; t = setTimeout(() => { t = 0; navigator.vibrate?.(10); moreMenu(e.target.closest("li"), it, player); }, 500); },
+      onpointermove: (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) { clearTimeout(t); t = 0; } },
+      onpointerup: () => { clearTimeout(t); t = 0; }, onpointercancel: () => { clearTimeout(t); t = 0; },
+      oncontextmenu: (e) => { if (e.pointerType !== "mouse" && Number(it.id) >= 0) e.preventDefault(); },
+    };
+  };
+  const row = (i, it) => h("li", { class: i === cur ? "cur" : "", style: `top:${i * QROW}px`, ...(Number(it.id) >= 0 ? pressFor(it) : {}) },
+    h("img", { class: "queue-drag", src: artOf(it, 80), alt: "", loading: "lazy", draggable: "false",
+      title: "Drag to move", onpointerdown: (e) => startDrag(e, i, e.currentTarget.parentNode) }),
+    h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.title)),
+      h("small", {}, it.artist_id && Number(it.id) >= 0 ? h("a", { href: `#/artist/${it.artist_id}` }, it.artist) : it.artist || "")),
+    Number(it.id) >= 0 ? h("button", { class: "x", title: "Queue item options", "aria-label": `Options for ${it.title}`, onclick: (e) => moreMenu(e.currentTarget, it, player) }, "⋯") : h("span"),
+    h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(async () => { await rpc(S.pid, ["playlist", "delete", i]); loadQueue(); }) }, "×"));
+  const fetchPage = async (pg) => {
+    if (pages.has(pg) || loading.has(pg)) return;
+    loading.add(pg);
+    const r = await rpc(player, ["status", pg * QPAGE, QPAGE, "tags:adlcKseS"]).catch(() => null);
+    loading.delete(pg);
+    if (!r || queueState?.list !== list || S.pid !== player || !list.isConnected) return;
+    if (r.playlist_timestamp !== st.playlist_timestamp) { loadQueue(); return; }
+    pages.set(pg, r.playlist_loop || []);
+    render();
+  };
+  const render = () => {
+    if (!list.isConnected) return;
+    const sc = scroller();
+    const top = sc.scrollTop - (list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop);
+    const first = Math.max(0, Math.floor(top / QROW) - 15), last = Math.min(n, Math.ceil((top + sc.clientHeight) / QROW) + 15);
+    for (const [i, el] of nodes) if ((i < first || i >= last) && !el.classList.contains("dragging")) { el.remove(); nodes.delete(i); }
+    for (let i = first; i < last; i++) {
+      if (nodes.has(i)) continue;
+      const pg = Math.floor(i / QPAGE), it = pages.get(pg)?.[i - pg * QPAGE];
+      if (!it) { fetchPage(pg); continue; }
+      const el = row(i, it); nodes.set(i, el); list.append(el);
+    }
+  };
+  // "Keep queue": playing something adds it to the end instead of replacing all this.
+  const keepButton = h("button", { type: "button", class: "keepq", role: "switch", "aria-checked": String(!!(st.keep_queue ?? S.status?.keep_queue)),
+    title: "Add what you play to the end of the queue", onclick: act(async () => {
+      const keep = keepButton.getAttribute("aria-checked") !== "true";
+      keepButton.disabled = true;
+      try {
+        const result = await api("PUT", `/api/players/${enc(player)}/prefs`, { keep_queue: keep });
+        if (!result.ok) throw new Error(result.error || "Couldn't update Keep Queue");
+        keepButton.setAttribute("aria-checked", String(keep));
+        if (S.pid === player && S.status) S.status.keep_queue = keep;
+        await refreshStatus();
+      } finally { keepButton.disabled = false; }
+    }) }, "Keep Queue");
+  const clear = h("button", { type: "button", class: "pill", disabled: !n, onclick: act(async () => {
+    if (!confirm("Clear the queue and stop playback?")) return;
+    clear.disabled = true;
+    try {
+      await rpc(player, ["playlist", "clear"]);
+      await refreshStatus();
+      if (q.isConnected) await loadQueue();
+    } finally { clear.disabled = false; }
+  }) }, "Clear Queue");
+  let repeat = Number(st["playlist repeat"] ?? 0);
+  const repeatButtons = [[1,"repeatOne","Repeat Current"], [2,"repeat","Repeat All"]].map(([mode, icon, name]) => {
+    return nowButton(icon, name, act(async () => {
+      for (const button of repeatButtons) button.disabled = true;
+      try {
+        const next = repeat === mode ? 0 : mode;
+        await rpc(player, ["playlist", "repeat", next]);
+        updateRepeat(next);
+        if (S.pid === player) await refreshStatus();
+      } finally {
+        for (const button of repeatButtons) button.disabled = false;
+      }
+    }), { disabled: !n, "aria-pressed": String(repeat === mode) });
+  });
+  const updateRepeat = (mode) => {
+    repeat = mode;
+    repeatButtons.forEach((button, i) => button.setAttribute("aria-pressed", String(mode === i + 1)));
+  };
+  const modeButton = (label, title, pref, target, active, icon) => h("button", {
+    class: "ico queue-mode", type: "button", title,
+    "aria-label": `${label} mode`, "aria-description": icon ? title : null,
+    "aria-pressed": String(active), disabled: !canEditPlayer(target),
+    onclick: act(async (event) => {
+      const button = event.currentTarget;
+      const enabled = button.getAttribute("aria-pressed") !== "true";
+      button.disabled = true;
+      try {
+        if (pref === "dstm") {
+          await rpc(player, ["playlist", "mode", enabled ? "on" : "off"]);
+        } else {
+          const result = await api("PUT", `/api/players/${enc(target)}/prefs`, { [pref]: enabled });
+          if (!result.ok) throw new Error(result.error || `Couldn't change ${label} mode`);
+        }
+        button.setAttribute("aria-pressed", String(enabled));
+        if (S.pid === player) await refreshStatus();
+      } finally { button.disabled = !canEditPlayer(target); }
+    })
+  }, icon ? svgIcon(icon) : label);
+  const dj = modeButton("DJ", "Keep playing similar music in this queue", "dstm", st.sync_master || player, st["playlist mode"] === "on");
+  const baby = modeButton("Baby", "Remove explicit tracks from this queue and keep them out of automatic selections.", "baby_mode", player, !!st.baby_mode, "baby");
+  queueState.updateModes = (status) => {
+    updateRepeat(Number(status?.["playlist repeat"] ?? repeat));
+    if (status?.["playlist mode"]) dj.setAttribute("aria-pressed", String(status["playlist mode"] === "on"));
+    if (status?.baby_mode != null) baby.setAttribute("aria-pressed", String(status.baby_mode));
+  };
+  fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
+    h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
+    items, h("footer", { class: "queue-footer" }, keepButton, clear));
+  let raf = 0;
+  const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
+  items.onscroll = onScroll;
+  if (!view._queueScroll) { view._queueScroll = true; view.addEventListener("scroll", () => queueState?.onScroll?.(), { passive: true }); }
+  queueState.onScroll = onScroll;
+  // Open the panel around the current song (not on phones, where the queue
+  // sits below the lyrics and the page shouldn't jump).
+  if (cur >= 0 && scroller() === items) items.scrollTop = Math.max(0, cur * QROW - items.clientHeight / 3);
+  await fetchPage(Math.floor(Math.max(cur, 0) / QPAGE));
+  render();
+}
+async function loadLyrics(cur) {
+  const box = $("#lyrics"); if (!box || !cur) return;
+  const remote = Number(cur.id) < 0;
+  if (remote && !cur.song_start_ms) { box.className = "lyrics"; box.replaceChildren(h("p", { class: "none" }, "")); return; }
+  const key = remote ? `${cur.artist}\n${cur.title}` : cur.id;
+  if (S.lyrics.id !== key) {
+    S.lyrics = { id: key, data: null };
+    S.lyrics.data = await rpc("", remote ? ["lyrics", `artist:${cur.artist}`, `title:${cur.title}`] : ["lyrics", `track_id:${cur.id}`]).catch(() => null);
+    if (S.lyrics.id !== key) return;
+  }
+  const d = S.lyrics.data;
+  if (!d || (!d.synced?.length && !d.plain)) { box.className = "lyrics"; box.replaceChildren(h("p", { class: "none" }, "No lyrics for this song.")); return; }
+  if (d.synced?.length) {
+    box.className = "lyrics"; box.replaceChildren(...d.synced.map((l) => h("p", { "data-ms": l.ms }, l.text || "♪"))); tickLyrics(lyricTime(), true);
+    // Radio: the delay before audio reaches you can't be measured exactly,
+    // so it can be tuned by ear. It's remembered for every station.
+    if (remote) $("#sync-nudge")?.remove(), box.after(h("div", { class: "sync-nudge", id: "sync-nudge" }, h("span", {}, "Lyrics out of time?"),
+      h("button", { onclick: () => nudgeLyrics(1000) }, "They're early"), h("button", { onclick: () => nudgeLyrics(-1000) }, "They're late")));
+  }
+  else { box.className = "lyrics plain"; box.replaceChildren(...d.plain.split("\n").map((l) => h("p", {}, l || " "))); }
+}
+// "Artist, Album" under the title, each linking to its page (library items;
+// audiobooks go to the book and the author's shelf).
+function moreMenu(anchor, it, player) {
+  let m = $("#moremenu");
+  if (!m) { m = h("div", { id: "moremenu", class: "moremenu", popover: "" }); document.body.append(m); }
+  const go = (how, label) => h("button", { onclick: act(async () => {
+    m.hidePopover();
+    const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
+    toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the end of the queue`);
+    loadQueue();
+  }) }, label);
+  const remove = (key, id, name) => h("button", { onclick: act(async () => {
+    m.hidePopover();
+    const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`]);
+    toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
+    if (S.pid === player) {
+      await refreshStatus();
+      if ($("#queue")) await loadQueue();
+    }
+  }) }, `Remove all from ${name}`);
+  const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
+  const removals = artists.map(([id, name]) => remove("artist_id", id, name));
+  if (it.album_id && it.album) removals.push(remove("album_id", it.album_id, it.album));
+  fill(m, h("p", {}, "More like ", h("b", {}, it.title)),
+    it.artist ? go("artist", `By ${it.artist}`) : null,
+    go("similar", "From similar artists"),
+    go("genre", "In the same genre"),
+    go("era", "From around the same time"),
+    removals.length ? [h("hr"), removals] : null);
+  m.showPopover();
+  const r = anchor.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
+  m.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - mh - 8))}px`;
+  m.style.left = `${Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8))}px`;
+}
+function nowBy(st, cur) {
+  if (!cur) return "";
+  const book = !!st.audiobook, local = Number(cur.id) >= 0;
+  const link = (text, href) => (text && local && href ? h("a", { href }, text) : text);
+  const parts = [
+    link(cur.artist, cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null),
+    link(cur.album, cur.album_id ? (book ? `#/book/${cur.album_id}` : `#/album/${cur.album_id}`) : null),
+  ].filter(Boolean);
+  return parts.flatMap((x, i) => (i ? [", ", x] : [x]));
+}
+function nudgeLyrics(ms) {
+  const cur = S.status?.playlist_loop?.[0];
+  if (cur?.song_start_ms) cur.song_start_ms += ms; // early -> the song really started later
+  tickLyrics(lyricTime(), true);
+  rpc("", ["radiosync", `adjust:${ms}`]).catch(() => {});
+}
+let lastLine = -1;
+function tickLyrics(t, force) {
+  const box = $("#lyrics"); if (!box || box.classList.contains("plain")) return;
+  const lines = box.querySelectorAll("p[data-ms]"); if (!lines.length) return;
+  const ms = t * 1000; let on = -1;
+  lines.forEach((p, i) => { if (Number(p.dataset.ms) <= ms) on = i; });
+  if (on === lastLine && !force) return;
+  lastLine = on;
+  lines.forEach((p, i) => { p.className = i === on ? "on" : i < on ? "past" : ""; });
+  if (on >= 0) box.scrollTo({ top: lines[on].offsetTop - box.clientHeight / 2 + lines[on].offsetHeight / 2, behavior: force ? "instant" : "smooth" });
+}
+
+// ---------------------------------------------------------------- players & groups
+const playerSettingsUrl = (id) => `#/settings/players/${enc(id)}`;
+function roomNetworkText(network) {
+  if (!network) return "";
+  const parts = [
+    network.wifi_percent != null ? `Wi-Fi ${network.wifi_percent}%` : null,
+    network.rtt_ms != null ? `${network.rtt_ms} ms` : null,
+    network.weak ? "Unstable link" : null,
+    network.reconnecting ? "Reconnecting" : network.buffering ? "Buffering" : null,
+    network.target_ms ? `${fmtMs(network.buffered_ms)} buffered · ${fmtMs(network.target_ms)} target`
+      : network.buffer_percent != null ? `Buffer ${network.buffer_percent}%` : null,
+    network.throughput_kbps ? `${(network.throughput_kbps / 1000).toFixed(1)} Mbps received` : null,
+    network.stream_kbps ? `${network.stream_kbps} kbps audio` : null,
+    network.limit_kbps ? `${(network.limit_kbps / 1000).toFixed(2)} Mbps transfer limit` : null,
+    network.low_bandwidth_next ? "Low bandwidth on next track" : null,
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+function roomNetworkStatus(id, data) {
+  const status = roomNetworkText(data);
+  return h("small", { class: "room-network", "data-room-network": id, hidden: !status }, status);
+}
+const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S.me?.role !== "child" && !pstate[id]?.settings_locked);
+
+async function playersView() {
+  const players = [...S.players];
+  const selected = S.pid;
+  if (mobile?.phoneId && !players.some((p) => mobile.isPhone(p.playerid))) {
+    players.push({ playerid: mobile.phoneId, name: "This phone", connected: 0, power: 0, modelname: "Trill Android", dormant: true });
+  }
+  const [sync, statuses] = await Promise.all([
+    api("GET", "/api/sync").catch(() => ({ groups: [] })),
+    Promise.all(players.map((p) => p.connected === 0 ? {} : rpc(p.playerid, ["status", "-", 1, "tags:a"]).catch(() => ({})))),
+  ]);
+  const byId = new Map(players.map((p, index) => [p.playerid, { ...p, st: statuses[index] }]));
+  const grouped = new Set();
+  const canGroup = (id) => S.admin || !pstate[id]?.settings_locked;
+  function roomRow(p, group) {
+    const id = p.playerid, active = id === selected, info = p.st || {}, state = pstate[id] || {};
+    const name = id === WP.player ? "This browser" : mobile?.isPhone(id) ? "This phone" : p.name;
+    const mode = info.mode || state.mode;
+    const status = p.connected === 0 ? (p.dormant ? "Ready to connect" : "Disconnected") : !p.power ? "Off"
+      : mode === "play" ? "Playing" : mode === "pause" ? "Paused" : "Idle";
+    const source = byId.get(selected);
+    const syncMaster = (player) => pstate[player]?.sync_master || player;
+    const linked = !active && syncMaster(id) === syncMaster(selected);
+    const canLink = !active && source && p.connected !== 0 && source.connected !== 0
+      && p.model !== "webplayer" && source.model !== "webplayer" && canGroup(id)
+      && (linked || canGroup(selected) && !state.power_blocked && !pstate[selected]?.power_blocked);
+    const song = !group && p.power && (mode === "play" || mode === "pause") ? info.playlist_loop?.[0] : null;
+    const volume = h("input", { type: "range", min: 0, max: 100, value: Math.abs(info["mixer volume"] ?? 0), "aria-label": `${name} volume`,
+      onchange: act((event) => rpc(id, ["mixer", "volume", event.target.value])) });
+    const popup = nowVolumeButton("vol-btn", `${name} volume`);
+    popup.volumeControl = volume;
+    const power = nowButton("power", `Turn ${name} ${p.power ? "off" : "on"}`, act(async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await rpc(id, ["power", p.power ? 0 : 1]);
+        await refreshPlayers();
+        route();
+      } finally { button.disabled = false; }
+    }), { "aria-pressed": String(!!p.power), disabled: !p.power && !!state.power_blocked });
+    if (power.disabled) power.title = state.power_blocked;
+    return h("li", { class: `room-row${active ? " current" : ""}` },
+      h("div", { class: "room-icon" }, song ? h("img", { src: artOf(song, 100), alt: "" }) : svgIcon("speaker")),
+      h("div", { class: "room-name" },
+        h("div", {}, h("b", {}, name), active && group ? h("span", { class: "room-current" }, "Selected") : null),
+        h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : p.modelname || p.model || ""),
+        roomNetworkStatus(id, p.network)),
+      h("div", { class: "room-status" }, h("span", { class: mode === "play" && p.power && p.connected !== 0 ? "playing" : null }, status),
+        state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
+        state.sleepUntil != null ? pickerBadge("moon", "Sleep timer", state.sleepUntil) : null,
+        state.profile ? pickerBadge("shield", `Parental controls, ${state.profile}`) : null),
+      p.connected !== 0 && !p.local_volume && !info.local_volume ? h("div", { class: "room-volume" }, volume, popup) : null,
+      h("div", { class: "room-actions" },
+        p.dormant ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+          await mobile.streamTo(id);
+          choosePlayer(id);
+        }) }, "Connect")
+          : !active && p.connected !== 0 ? h("button", { type: "button", class: "btn quiet", onclick: () => choosePlayer(id) }, "Select") : null,
+        p.connected !== 0 ? power : null,
+        canEditPlayer(id) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
+        canLink ? nowButton("link", linked ? `Take ${name} out of the group` : `Play ${name} together with ${playerName(selected)}`, act(async () => {
+          await rpc(id, ["sync", linked ? "-" : selected]);
+          await refreshPlayers();
+          route();
+        }), { "aria-pressed": String(linked) }) : null));
+  }
+  const groups = (sync.groups || []).map((group) => {
+    const members = group.members.map((p) => byId.get(p.id) || { playerid: p.id, name: p.name, modelname: p.model, connected: Number(p.connected), power: p.power });
+    for (const p of members) grouped.add(p.playerid);
+    members.sort((a, b) => Number(b.playerid === selected) - Number(a.playerid === selected));
+    const current = members[0]?.playerid === selected;
+    const track = byId.get(group.master)?.st?.playlist_loop?.[0];
+    const errors = group.members.filter((p) => p.error_ms != null).map((p) => Math.abs(p.error_ms));
+    const timing = group.playing ? (errors.length ? `In sync within ${Math.max(...errors, 1)} ms` : "Getting in sync") : null;
+    return { current, element: h("section", { class: `room-group${current ? " current" : ""}` },
+      h("div", { class: "room-group-head" }, svgIcon("link"),
+        h("div", {}, h("h3", {}, group.members.map((p) => byId.get(p.id)?.name || p.name).join(" + ")),
+          timing || (group.playing && track?.title) ? h("small", {}, [group.playing && track?.title, timing].filter(Boolean).join(" · ")) : null),
+        group.members.every((p) => canGroup(p.id)) ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+          for (const p of group.members) if (p.id !== group.master) await rpc(p.id, ["sync", "-"]);
+          await refreshPlayers();
+          route();
+        }) }, "Ungroup") : null),
+      h("ul", { class: "room-list" }, members.map((p) => roomRow(p, group)))) };
+  });
+  const currentGroup = groups.find((g) => g.current);
+  const current = !currentGroup && byId.get(selected);
+  const solo = [...byId.values()].filter((p) => !grouped.has(p.playerid) && p !== current).sort((a, b) => a.name.localeCompare(b.name));
+  const otherGroups = groups.filter((g) => !g.current);
+  const board = h("div", { class: "rooms" },
+    h("div", { class: "head" }, h("h2", {}, "Players"),
+      players.length ? h("span", { class: "muted" }, `${players.filter((p) => p.connected !== 0).length} connected`) : null),
+    currentGroup || current ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Current player"),
+      currentGroup?.element || h("ul", { class: "room-list" }, roomRow(current))) : null,
+    otherGroups.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Sync groups"), otherGroups.map((g) => g.element)) : null,
+    solo.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, current || currentGroup ? "Other players" : "Available players"),
+      h("ul", { class: "room-list" }, solo.map((p) => roomRow(p)))) : null,
+    !players.length && !groups.length ? empty("No players connected", "Switch on a player or start Trill on another device to connect it.") : null);
+  updatePickerTimers(board);
+  return board;
+}
+
+// ---------------------------------------------------------------- player settings
+async function playerView(id) {
+  if (!canEditPlayer(id)) return empty("Player settings are locked", "An admin can change this player’s settings.");
+  const prefsUrl = `/api/players/${enc(id)}/prefs`;
+  const house = S.admin ? await api("GET", "/api/state") : null;
+  const pr = house?.prefs?.[id] || await api("GET", prefsUrl);
+  if (pr.error) throw new Error(pr.error);
+  const p = S.players.find((x) => x.playerid === id) || house?.players?.find((x) => x.id === id) || {};
+  const network = p.network;
+  const name = p.name || pr.name || id;
+  const st = await rpc(id, ["status", "-", 1]).catch(() => ({}));
+  const save = (patch, msg = "Saved") => act(async () => {
+    const result = await api("PUT", prefsUrl, patch);
+    if (result.error) throw new Error(result.error);
+    toast(msg);
+  })();
+  return h("div", {},
+    h("p", { class: "crumb" }, h("a", { href: "#/settings/players" }, "All players")),
+    h("h2", {}, name),
+    h("section", { class: "card" }, h("p", {}, [p.modelname || p.model, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
+      h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); })() })),
+      h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
+      h("label", { class: "field" }, h("span", {}, "Sync delay", h("small", {}, "Milliseconds this player's speakers lag, e.g. Bluetooth.")), h("input", { type: "number", value: pr.sync_delay_ms ?? 0, step: 10, onchange: (e) => save({ sync_delay_ms: Number(e.target.value) }) })),
+      h("label", { class: "field" }, h("span", {}, "Volume levelling"), h("select", { onchange: (e) => save({ replay_gain: Number(e.target.value) }) }, ["Off", "Per track", "Per album", "Smart"].map((n, i) => h("option", { value: i, selected: (pr.replay_gain ?? 3) === i ? true : null }, n)))),
+      h("label", { class: "field" }, h("span", {}, "Crossfade"), h("select", { onchange: (e) => save({ crossfade_secs: Number(e.target.value) }) }, [0, 2, 4, 6, 8, 10].map((s) => h("option", { value: s, selected: (pr.crossfade_secs ?? 0) === s ? true : null }, s ? `${s} seconds` : "Off")))),
+      h("div", { class: "field" }, h("span", {}, "When the queue ends"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr.dstm ? true : null, onchange: (e) => save({ dstm: e.target.checked }) }), "Keep playing similar music")),
+      h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
+    network?.native || network?.can_lower_bandwidth ? h("section", { class: "card" },
+      h("h2", {}, "Network playback"),
+      roomNetworkStatus(id, network),
+      h("label", { class: "field" }, h("span", {}, network.native ? "Adaptive buffering" : "Bandwidth",
+        h("small", {}, network.native ? "Build up a reserve for solo playback when the connection is unreliable."
+          : "A weak connection can use a lower-bitrate stream for the next library track.")),
+        h("select", { onchange: (e) => save({ network_mode: Number(e.target.value) }) },
+          (network.native ? ["Off", "Automatic"] : ["Off", "Automatic", "Low bandwidth"]).map((label, i) =>
+            h("option", { value: i, selected: (pr.network_mode ?? 1) === i }, label)))),
+      network.native ? h("label", { class: "field" }, h("span", {}, "Maximum buffer",
+        h("small", {}, "Applies to music, books and podcast episodes. Sync groups and live radio use a shorter buffer.")),
+        h("select", { onchange: (e) => save({ network_buffer_secs: Number(e.target.value) }) },
+          [15, 30, 60, 120, 300].map((seconds) => h("option",
+            { value: seconds, selected: (pr.network_buffer_secs ?? 300) === seconds }, `${seconds >= 60 ? seconds / 60 : seconds} ${seconds === 60 ? "minute" : seconds > 60 ? "minutes" : "seconds"}`)))) : null) : null,
+    h("section", { class: "card" }, h("h2", {}, "Sound"), h("p", {}, "For listening to voices, e.g. audiobooks at night. Changes apply straight away."),
+      h("label", { class: "field" }, h("span", {}, "Soften voices", h("small", {}, "Takes the edge off harsh or hissy speech, without muffling it.")),
+        h("select", { onchange: (e) => save({ soften: Number(e.target.value) }) }, ["Off", "A little", "More", "Most"].map((n, i) => h("option", { value: i, selected: (pr.soften ?? 0) === i ? true : null }, n)))),
+      h("label", { class: "field" }, h("span", {}, "Even out the volume", h("small", {}, "Quiet passages louder, loud ones quieter, so you can listen low.")),
+        h("select", { onchange: (e) => save({ even_out: Number(e.target.value) }) }, ["Off", "Gently", "Strongly"].map((n, i) => h("option", { value: i, selected: Number(pr.even_out ?? 0) === i ? true : null }, n)))),
+      (() => {
+        const out = h("output", {}), bal = Number(pr.balance ?? 0);
+        const say = (v) => (out.textContent = v === 0 ? "Centre" : v < 0 ? `Right side ${v <= -100 ? "silent" : `at ${100 + v}%`}` : `Left side ${v >= 100 ? "silent" : `at ${100 - v}%`}`);
+        say(bal);
+        return h("div", { class: "field" }, h("span", {}, "Balance", h("small", {}, "Turn one side down, e.g. so one side of the bed stays quiet.")),
+          h("div", { class: "balance" }, h("small", {}, "L"),
+            h("input", { type: "range", min: -100, max: 100, step: 10, value: bal, "aria-label": "Balance", oninput: (e) => say(Number(e.target.value)), onchange: (e) => save({ balance: Number(e.target.value) }) }),
+            h("small", {}, "R"), out));
+      })(),
+      h("label", { class: "field" }, h("span", {}, "Use for"), h("select", { onchange: (e) => save({ sound_all: e.target.value === "1" }) },
+        h("option", { value: "0", selected: pr.sound_all ? null : true }, "Audiobooks only"), h("option", { value: "1", selected: pr.sound_all ? true : null }, "Everything")))),
+    h("section", { class: "card" }, h("h2", {}, "Bedtime story"), h("p", {}, "For audiobooks: replay a little of what played last time, carry on, then fade out and switch off."),
+      h("label", { class: "field" }, h("span", {}, "Replay from last time"), h("select", { onchange: (e) => save({ bedtime_recap_min: Number(e.target.value) }) }, [0, 5, 10, 15, 20, 30].map((m) => h("option", { value: m, selected: (pr.bedtime_recap_min ?? 20) === m ? true : null }, m ? `${m} minutes` : "Nothing")))),
+      h("label", { class: "field" }, h("span", {}, "Then play for"), h("select", { onchange: (e) => save({ bedtime_new_min: Number(e.target.value) }) }, [15, 30, 45, 60, 90, 100, 120, 180].map((m) => h("option", { value: m, selected: (pr.bedtime_new_min ?? 100) === m ? true : null }, `${m} minutes`))))),
+    house ? h("section", { class: "card rules" }, h("h2", {}, "Parental rules"), h("p", {}, "Rules are enforced by the server for this player, whichever app controls it."),
+      (house.people || []).length ? h("label", { class: "field" }, h("span", {}, "Usually listened to by", h("small", {}, "Their audiobook places and podcasts are used when someone plays from this player itself or an app.")),
+        h("select", { onchange: (e) => save({ assumed_user: Number(e.target.value) || 0 }, "Saved") },
+          h("option", { value: "0" }, "Whoever last played here"),
+          house.people.map((u) => h("option", { value: u.id, selected: pr.assumed_user === u.id ? true : null }, u.name)))) : null,
+      h("label", { class: "field" }, h("span", {}, "Rule set"), h("select", { onchange: (e) => save({ profile: e.target.value || null }, e.target.value ? `Applied ${e.target.value}` : "Rules removed") }, h("option", { value: "" }, "No restrictions"), Object.keys(house.profiles).map((n) => h("option", { value: n, selected: pr.profile === n ? true : null }, n)))),
+      h("div", { class: "field" }, h("span", {}, "Listened today"), h("span", {}, `${house.players.find((x) => x.id === id)?.listened_today_min ?? 0} minutes`)),
+      stopTimer(pr, id),
+      h("div", { class: "field" }, h("span", {}), h("a", { href: "#/settings/parental" }, "Edit rule sets in Settings"))) : null,
+    house ? h("section", { class: "card" }, h("h2", {}, "Remove this player"), h("p", {}, "Blocking disconnects it and stops it joining again until you unblock it in Settings, Security."),
+      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/players"; }) }, "Block this player")) : null);
+}
+
+// ---------------------------------------------------------------- settings
+// Read-only view of settings that live in the config file.
+function configCard(house, title, intro, rows, section) {
+  const c = house.config, file = house.config_file;
+  const where = file ? `Set${section ? ` in [${section}]` : ""} in ${file}. Edit it and restart the server to change them.` : "Built-in defaults. Start the server with --config <file> to get a documented file you can edit.";
+  return h("section", { class: "card" }, h("h2", {}, title), intro ? h("p", {}, intro) : null,
+    h("dl", { class: "conf" }, rows.flatMap(([k, f]) => [h("dt", {}, k), h("dd", {}, String(f(c) ?? ""))])),
+    h("p", { class: "muted", style: "margin-top:12px" }, where),
+    (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
+}
+const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["artwork", "Artwork"], ["security", "Security"]];
+async function settingsView(tab, player) {
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake"].includes(tab)) tab = "players";
+  const house = tab === "players" ? null : await api("GET", "/api/state");
+  let body;
+  if (tab === "players") body = player ? await playerView(player) : await playersView();
+  else if (tab === "parental") body = parentalTab(house);
+  else if (tab === "security" || tab === "people") {
+    // People and parental rule sets live under Security.
+    body = h("div", {}, await peopleTab(house), parentalTab(house), securityTab(house));
+    tab = "security";
+  }
+  else if (tab === "intake") {
+    body = h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/settings/library" }, "Library")), intakeTab());
+    tab = "library";
+  }
+  else if (tab === "artwork") body = artworkTab();
+  else body = await libraryTab(house);
+  return h("div", {},
+    h("div", { class: "head" }, h("h1", {}, "Settings"),
+      S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null),
+    body);
+}
+
+async function libraryTab(house) {
+  const [scan, intake] = await Promise.all([webFetch("/api/scan").then((r) => r.json()), api("GET", "/api/intake").catch(() => null)]);
+  const reviews = intake?.entries?.filter((entry) => entry.status === "review").length || 0;
+  const pending = (intake?.entries?.length || 0) - reviews;
+  const importStatus = [pending ? `${pending} pending` : null, reviews ? `${reviews} to review` : null].filter(Boolean).join(" · ") || "No imports waiting.";
+  const folders = [...(house.server.music_dirs || []).map((d) => ["Music", d]), ...(house.server.audiobook_dirs || []).map((d) => ["Audiobooks", d])];
+  return h("div", {},
+    h("section", { class: "card" }, h("h2", {}, "Folders"),
+      folders.length ? h("ul", { class: "list folder-list" }, folders.map(([k, d]) =>
+        h("li", {}, h("span", { class: "main-col" }, h("b", {}, d), h("small", {}, k))))) : h("p", {}, "No folders configured yet."),
+      h("p", { class: "muted" }, "Folders are set in [library] in the config file, or with --music and --audiobooks. Changes inside them are picked up automatically.")),
+    intake?.enabled ? h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Imports"),
+      h("span", { class: reviews ? "warn" : "muted" }, importStatus), h("span", { class: "grow" }),
+      h("a", { href: "#/settings/intake", class: "btn quiet" }, "View imports")),
+      h("p", {}, "Drop an audiobook or music release into an incoming folder to add it to the library.")) : null,
+    h("section", { class: "card" }, h("h2", {}, "Scanning"),
+      h("div", { class: "stats", style: "margin:10px 0 14px" }, stat(scan.tracks, "songs"), stat(scan.albums, "albums"), stat(scan.artists, "artists"), stat(scan.audiobooks ?? 0, "audiobooks"), stat(`${(scan.rss_kib / 1024).toFixed(0)} MB`, "server memory")),
+      h("div", { class: "bar-row" },
+        scan.running ? h("span", {}, `Scanning: ${scan.phase}, ${scan.read} of ${scan.to_read} files`) : h("span", { class: "muted" }, "Up to date."),
+        h("span", { class: "grow" }),
+        h("button", { class: "btn quiet", onclick: act(async () => { await api("POST", "/api/scan"); toast("Looking for new and changed files"); setTimeout(route, 1200); }) }, "Scan for changes"),
+        h("button", { class: "btn quiet", onclick: act(async () => { if (!confirm("Re-read every file? This takes much longer.")) return; await api("POST", "/api/scan?full=1"); toast("Full rescan started"); }) }, "Full rescan"))),
+    configCard(house, "Lyrics, radio and caches", null, [
+      ["Look up missing lyrics", (c) => (c.lyrics.fetch ? "Yes, from lrclib.net" : "No"), "lyrics"],
+      ["Lyrics for radio songs", () => house.lyrics_cache_dir, "lyrics"],
+      ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
+      ["Artwork cache", () => house.artwork_cache_dir, "library"],
+      ["Data", (c) => c.data_dir],
+    ]));
+}
+
+function intakeTab() {
+  const box = h("section", { class: "card intake" }, h("h2", {}, "Incoming media"), h("p", { class: "muted" }, "Loading imports…"));
+  let timer;
+  const draw = async () => {
+    clearTimeout(timer);
+    try {
+      const intake = await api("GET", "/api/intake");
+      if (intake.error) throw new Error(intake.error);
+      const labels = { settling: "Waiting for files to finish", researching: "Checking metadata", queued: "Queued", importing: "Importing", review: "Needs review" };
+      fill(box, h("h2", {}, "Incoming media"), intake.enabled ? [
+        h("p", {}, `Place each book or release in its own folder, or drop in a single audio file. Trill waits for ${intake.quiet_seconds} seconds of quiet before importing.`),
+        h("ul", { class: "list folder-list" }, intake.inboxes.map((inbox) => h("li", {}, h("span", { class: "main-col" }, h("b", {}, inbox.path), h("small", {}, inbox.error || (inbox.kind === "Audiobook" ? "Audiobooks" : "Music")))))),
+        intake.entries.length ? h("ul", { class: "list folder-list" }, intake.entries.map((entry) => h("li", {},
+          h("span", { class: "main-col" }, h("b", {}, entry.review?.metadata?.title || entry.path.split("/").at(-1)),
+            h("small", {}, `${labels[entry.status] || entry.status}${entry.review?.issues?.length ? ` · ${entry.review.issues[0]}` : ""}`)),
+          entry.status === "review" ? h("button", { class: "btn quiet", type: "button", onclick: () => intakeReview(entry, draw) }, "Review") : null)))
+          : h("p", { class: "muted" }, "No imports waiting."),
+      ] : h("p", {}, "Automatic imports are turned off in the server configuration."));
+    } catch (e) {
+      fill(box, h("h2", {}, "Incoming media"), h("p", { role: "alert" }, e.message));
+    } finally {
+      if (box.isConnected) timer = setTimeout(draw, 5000);
+    }
+  };
+  timer = setTimeout(draw, 0);
+  return box;
+}
+
+function intakeReview(entry, refresh) {
+  const review = entry.review;
+  const book = entry.kind === "Audiobook";
+  const field = (label, name, attrs = {}) => h("label", { class: "field" }, h("span", {}, label), h("input", { name, ...attrs }));
+  const notes = h("ul", { class: "intake-notes" }, review.issues.map((issue) => h("li", {}, issue)));
+  const error = h("p", { class: "rules-error", role: "alert" });
+  const form = h("form", { class: "dlg-body", onsubmit: (e) => {
+    e.preventDefault();
+    const fields = form.elements;
+    const minimum_age = book && fields.age.value !== "unrated" ? Number(fields.age.value) : null;
+    send({ metadata: {
+      title: fields.title.value, artist: fields.artist.value, year: fields.year.value ? Number(fields.year.value) : null,
+      narrator: fields.narrator?.value || "", synopsis: fields.synopsis?.value || "", source_url: fields.source.value || null, minimum_age,
+    }, filename_order: fields.filenameOrder?.checked || false, leave_unrated: book && fields.age.value === "unrated" });
+  } },
+  h("p", { class: "muted intake-path" }, entry.path), notes,
+  review.candidates.length ? h("label", { class: "field" }, h("span", {}, "Catalogue suggestions"), h("select", { class: "inp", onchange: (e) => {
+    const match = review.candidates[e.target.value];
+    if (match) setFields(match);
+  } }, h("option", { value: "" }, "Choose a suggestion"), review.candidates.map((match, i) =>
+    h("option", { value: String(i) }, [match.title, match.artist, match.year, match.minimum_age != null ? `Ages ${match.minimum_age}+` : null].filter(Boolean).join(" · "))))) : null,
+  field("Title", "title", { required: true, maxlength: 1024 }), field(book ? "Author" : "Album artist", "artist", { required: true, maxlength: 1024 }),
+  field("Release year", "year", { type: "number", min: 1000, max: 2199 }),
+  book ? field("Narrator", "narrator", { maxlength: 2048 }) : null,
+  book ? h("label", { class: "field" }, h("span", {}, "Minimum listening age"), h("select", { name: "age", class: "inp", required: true },
+    h("option", { value: "" }, "Choose an age"), h("option", { value: "unrated" }, "Leave unrated"),
+    Array.from({ length: 19 }, (_, age) => h("option", { value: String(age) }, age === 0 ? "All ages" : `Ages ${age}+`)))) : null,
+  field("Metadata source URL", "source", { type: "url", maxlength: 2048, placeholder: "https://…" }),
+  book ? h("label", { class: "field" }, h("span", {}, "Description"), h("textarea", { name: "synopsis", rows: 4, maxlength: 80000 })) : null,
+  review.needs_order ? h("label", { class: "switch" }, h("input", { name: "filenameOrder", type: "checkbox", required: true }), "Use filename order for these tracks") : null);
+  const approve = h("button", { class: "btn", type: "submit", disabled: !review.can_import }, "Import");
+  const retry = h("button", { class: "btn quiet", type: "button", onclick: () => send({ retry: true }) }, "Recheck files and metadata");
+  const close = h("button", { class: "btn quiet", type: "button", onclick: () => dlg.close() }, "Cancel");
+  const dlg = h("dialog", { class: "dlg dlg-wide intake-review", "aria-labelledby": "import-title" },
+    h("div", { class: "dlg-head" }, h("h2", { id: "import-title" }, "Review import")), form,
+    h("div", { class: "dlg-foot" }, error, retry, close, approve));
+  form.id = "intake-review-form";
+  approve.setAttribute("form", form.id);
+  function setFields(info) {
+    const fields = form.elements;
+    fields.title.value = info.title || "";
+    fields.artist.value = info.artist || "";
+    fields.year.value = info.year ?? "";
+    fields.source.value = info.source_url || "";
+    if (book) {
+      fields.age.value = info.minimum_age ?? "";
+      fields.narrator.value = info.narrator || "";
+      fields.synopsis.value = info.synopsis || "";
+    }
+  }
+  async function send(payload) {
+    retry.disabled = approve.disabled = true;
+    error.textContent = "";
+    try {
+      const result = await api("POST", `/api/intake/${enc(entry.id)}`, { revision: entry.revision, ...payload });
+      if (!result.ok) throw new Error(result.error || "Couldn’t update the import");
+      dlg.close();
+      toast(payload.retry ? "Queued for rechecking" : "Queued for import");
+      refresh();
+    } catch (e) {
+      error.textContent = e.message;
+    } finally {
+      retry.disabled = false;
+      approve.disabled = !review.can_import;
+    }
+  }
+  setFields(review.metadata);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// Finding cover art runs as a background job on the server; this card
+// follows its progress while it's open.
+function artworkTab() {
+  const box = h("div", {});
+  let timer;
+  const draw = async () => {
+    clearTimeout(timer);
+    if (!box.isConnected && box.dataset.drawn) return;
+    box.dataset.drawn = "1";
+    const st = await webFetch("/api/artwork").then((r) => r.json()).catch(() => null);
+    if (!st) return;
+    const start = (upgrade) => act(async () => { const r = await api("POST", "/api/artwork", { upgrade }); if (!r.ok) throw new Error(r.error || "Couldn't start"); toast("Looking for artwork"); draw(); });
+    const pct = st.total ? Math.round((100 * st.checked) / st.total) : 0;
+    const label = { added: "Added", upgraded: "Upgraded", "not found": "Not found", "no bigger art found": "No bigger art found", "couldn't save": "Couldn't save" };
+    fill(box,
+      h("section", { class: "card" }, h("h2", {}, "Find album artwork"),
+        h("p", {}, "Looks up albums and audiobooks that have no cover art, first in Apple's catalogue, then MusicBrainz's Cover Art Archive. Covers are saved as cover.jpg in the album's folder, so other apps see them too."),
+        h("p", { class: "muted" }, `Upgrading also replaces art smaller than 600 pixels when a cover at least half as big again is found. The old file is kept as cover.previous.jpg. The search is spaced out to be polite to these services, so a big library takes a while; it carries on in the background.`),
+        st.running ? h("div", {},
+          h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })), h("span", {}, `${st.checked} of ${st.total} albums checked`)),
+          h("p", { class: "muted" }, `Checking ${st.current || "…"}`),
+          h("button", { class: "btn quiet", onclick: act(async () => { await api("DELETE", "/api/artwork"); toast("Stopping"); setTimeout(draw, 800); }) }, "Stop"))
+          : h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: start(false) }, "Find missing artwork"), h("button", { class: "btn quiet", onclick: start(true) }, "Find missing and upgrade small artwork")),
+        st.started ? h("div", { class: "stats", style: "margin-top:14px" }, stat(st.added, "added"), stat(st.upgraded, "upgraded"), stat(st.not_found, "not found"),
+          st.finished && !st.running ? stat(ago(st.finished), "finished") : null) : null),
+      st.recent?.length ? h("section", { class: "card" }, h("h2", {}, "Results"),
+        h("ul", { class: "list" }, st.recent.slice(0, 100).map((o) => h("li", {}, h("span", { class: "n" }),
+          h("a", { class: "main-col", href: `#/album/${o.album_id}` }, h("b", {}, o.album), h("small", {}, [o.artist, o.source, o.size ? `${o.size[0]}×${o.size[1]}` : null, o.previous && o.result === "upgraded" ? `was ${o.previous[0]}×${o.previous[1]}` : null].filter(Boolean).join(", "))),
+          h("span", { class: o.result === "added" || o.result === "upgraded" ? "tag" : "muted" }, label[o.result] || o.result), h("span"))))) : null);
+    if (st.running) timer = setTimeout(draw, 2000);
+  };
+  draw();
+  // Albums with no cover at all: click one to give it a cover.
+  const missing = h("section", { class: "card" }, h("h2", {}, "Albums without artwork"), h("p", { class: "muted" }, "Looking through the library…"));
+  const list = async () => {
+    const r = await api("GET", "/api/artwork/missing").catch(() => null);
+    if (!r || !missing.isConnected && missing.dataset.drawn) return;
+    missing.dataset.drawn = "1";
+    const al = r.albums || [];
+    fill(missing, h("h2", {}, `Albums without artwork (${al.length})`),
+      al.length ? [h("p", { class: "muted" }, "Click an album to choose a cover. It's saved when you close the window."),
+        h("ul", { class: "list" }, al.map((a) => h("li", {}, h("span", { class: "n" }),
+          h("button", { class: "main-col", onclick: act(async () => {
+            const d = await api("GET", `/api/albums/${a.id}/details`);
+            if (d.error) throw new Error(d.error);
+            coverDialog(a.id, d.album, list, null, true);
+          }) }, h("b", {}, a.title || "Untitled"), h("small", {}, [a.book ? "Audiobook" : null, a.artist, a.year || null].filter(Boolean).join(", "))),
+          h("a", { class: "mini", href: `#/${a.book ? "book" : "album"}/${a.id}` }, "Open"), h("span"))))]
+        : h("p", {}, "Every album has a cover."));
+  };
+  list();
+  return h("div", {}, box, missing);
+}
+
+function parentalTab(house) {
+  const profiles = Object.entries(house.profiles).sort(([a], [b]) => a.localeCompare(b));
+  const rows = profiles.map(([name, profile]) => h("tr", {},
+    h("th", { scope: "row" }, name),
+    h("td", {}, profile.block_explicit ? "Blocked" : "Allowed"),
+    h("td", {}, profile.daily_limit_min == null ? "None" : `${profile.daily_limit_min} min`),
+    h("td", {}, h("button", {
+      type: "button", class: "btn quiet", "aria-label": `Edit ${name}`,
+      onclick: () => profileEditor(house, name),
+    }, "Edit"))));
+  return h("section", { class: "card rules" },
+    h("div", { class: "card-head" }, h("h2", {}, "Rule sets"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => profileEditor(house) }, "New rule set")),
+    h("p", {}, "Assign rule sets in People or Player Settings."),
+    rows.length ? h("table", { class: "rules-table", "aria-label": "Rule sets" },
+      h("thead", {}, h("tr", {}, ["Name", "Explicit music", "Daily limit", "Actions"].map((label) => h("th", { scope: "col" }, label)))),
+      h("tbody", {}, rows))
+      : empty("No rule sets yet", "Choose New rule set to create one."));
+}
+
+function securityTab(house) {
+  const sec = house.security || {};
+  const me = house.me || {};
+  const pending = Object.entries(sec.pending_players || {});
+  const save = (patch, msg) => act(async () => { const r = await api("PUT", "/api/security", patch); if (r.error) throw new Error(r.error); toast(msg); route(); })();
+  const playerAction = (id, what, msg) => act(async () => { const r = await api(what === "dismiss" ? "DELETE" : "POST", what === "dismiss" ? `/api/security/pending/${enc(id)}` : `/api/players/${enc(id)}/${what}`); if (r.error) throw new Error(r.error); toast(msg); route(); })();
+  const known = (id) => house.players.find((p) => p.id === id)?.name || id;
+  return h("div", {},
+
+    h("section", { class: "card" }, h("h2", {}, "Players"),
+      h("div", { class: "field" }, h("span", {}, "New players", h("small", {}, "Players already known keep working.")),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: sec.player_approval ? true : null, onchange: (e) => save({ player_approval: e.target.checked }, e.target.checked ? "New players now need approval" : "New players can join freely") }), "Ask before new players can join")),
+      pending.length ? h("div", { class: "field" }, h("span", {}, "Waiting for approval"),
+        h("ul", { class: "list" }, pending.map(([id, p]) => h("li", {}, h("span", { class: "n" }), h("span", { class: "main-col" }, h("b", {}, p.model || "Player"), h("small", {}, `${id}, ${p.ip}, ${ago(p.seen)}`)),
+          h("button", { class: "mini", onclick: () => playerAction(id, "approve", "Approved. It joins next time it connects.") }, "Approve"),
+          h("span", { class: "bar-row" }, h("button", { class: "mini", onclick: () => playerAction(id, "block", "Blocked") }, "Block"), h("button", { class: "mini", onclick: () => playerAction(id, "dismiss", "Dismissed") }, "Dismiss")))))) : null,
+      h("div", { class: "field" }, h("span", {}, "Blocked players"),
+        (sec.blocked_players || []).length ? h("ul", { class: "list" }, sec.blocked_players.map((id) => h("li", {}, h("span", { class: "n" }), h("span", { class: "main-col" }, h("b", {}, known(id)), h("small", {}, id)), h("span"),
+          h("button", { class: "mini", onclick: () => playerAction(id, "approve", "Unblocked") }, "Unblock")))) : h("span", { class: "muted" }, "None. Block a player from the list above, or from its settings page."))),
+    configCard(house, "Network access", "Who can reach this server at all: the web app, Squeezebox apps, players and the command line.", [
+      ["Allowed networks", (c) => c.network.allowed_networks.join(", ") || "Everyone"],
+      ["Extra host names", (c) => c.network.allowed_hosts.join(", ") || "None. Addresses, localhost and this computer's name work."],
+      ["Other web apps", (c) => c.network.allowed_origins.join(", ") || "None"],
+    ], "network"));
+}
+
+// A parent's one-off "stop playing" timer for the selected player.
+function stopTimer(pr, id) {
+  const set = (body, msg) => act(async () => {
+    // The player whose page this is, not necessarily the one selected.
+    const r = await api("POST", `/api/players/${encodeURIComponent(id)}/timer`, body);
+    if (r.error) throw new Error(r.error);
+    toast(msg); refreshStatus(); route();
+  })();
+  const keep = h("input", { type: "time", value: "06:00", "aria-label": "Can play again from" });
+  const at = h("input", { type: "time", value: "20:00", "aria-label": "Stop at" });
+  const timeStyle = "padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--alloy)";
+  keep.style.cssText = at.style.cssText = timeStyle;
+  if (pr.stop_at) {
+    return h("div", { class: "field" }, h("span", {}, "Stop playing", h("small", {}, "Set by a parent. The player switches off and stays off until then.")),
+      h("div", { class: "bar-row", style: "margin:0" },
+        h("span", {}, `${pr.stop_at * 1000 > Date.now() ? `Stops at ${until(pr.stop_at)}` : "Stopped"}, can play again at ${until(pr.resume_at)}`),
+        h("button", { class: "btn danger", onclick: () => set({ clear: true }, "Timer cancelled") }, "Cancel timer")));
+  }
+  return h("div", { class: "field" }, h("span", {}, "Stop playing", h("small", {}, "Fades out and switches the player off. Apps can't cancel it.")),
+    h("div", { style: "display:flex;flex-direction:column;gap:8px" },
+      h("div", { class: "bar-row", style: "margin:0" },
+        [15, 30, 60].map((m) => h("button", { class: "btn quiet", onclick: () => set({ minutes: m, until: keep.value }, `Stops in ${m} minutes`) }, m < 60 ? `In ${m} min` : "In 1 hour")),
+        h("span", {}, "or at"), at, h("button", { class: "btn quiet", onclick: () => set({ at: at.value, until: keep.value }, `Stops at ${at.value}`) }, "Set")),
+      h("label", { class: "bar-row", style: "margin:0" }, "Keep it off until", keep)));
+}
+
+
+const DAYS = ["M", "T", "W", "T", "F", "S", "S"];
+
+const stat = (v, l) => h("div", { class: "stat" }, h("b", {}, String(v)), h("span", {}, l));
+
+function profileEditor(house, name) {
+  const creating = name === undefined;
+  const draft = creating ? { block_explicit: true, allow_remote: false } : structuredClone(house.profiles[name]);
+  draft.schedule ||= []; draft.blocked_genres ||= []; draft.allowed_genres ||= []; draft.allowed_artists ||= []; draft.blocked_artists ||= [];
+  // "Only allow" / "Never allow": a mixed list of artists and tags.
+  const ruleList = (artistsKey, tagsKey, emptyText) => {
+    const box = h("div", { class: "chips rule-list" });
+    const draw = () => box.replaceChildren(
+      ...draft[artistsKey].map((a) => h("span", { class: "chip mixed" }, a, h("small", {}, "artist"),
+        h("button", { type: "button", "aria-label": `Remove ${a}`, onclick: () => { draft[artistsKey] = draft[artistsKey].filter((x) => x !== a); draw(); } }, "×"))),
+      ...draft[tagsKey].map((g) => h("span", { class: "chip mixed tag" }, g, h("small", {}, "tag"),
+        h("button", { type: "button", "aria-label": `Remove ${g}`, onclick: () => { draft[tagsKey] = draft[tagsKey].filter((x) => x !== g); draw(); } }, "×"))),
+      !draft[artistsKey].length && !draft[tagsKey].length ? h("span", { class: "muted" }, emptyText) : "",
+      h("button", { type: "button", class: "mini", onclick: async () => {
+        try {
+          const r = await rpc(S.pid, ["artists", 0, 20000, "role_id:ALBUMARTIST"]);
+          if (!dlg.open || save.disabled) return;
+          const picked = await pickMany("Select artists", (r.artists_loop || []).map((a) => a.artist), draft[artistsKey]);
+          if (picked) { draft[artistsKey] = picked; draw(); }
+        } catch (e) {
+          showError(e.message);
+        }
+      } }, "Select artists…"),
+      h("button", { type: "button", class: "mini", onclick: act(async () => {
+        const picked = await pickMany("Select tags", house.genres, draft[tagsKey]);
+        if (picked) { draft[tagsKey] = picked; draw(); }
+      }) }, "Select tags…"));
+    draw();
+    return box;
+  };
+  const winBox = h("div", { class: "windows" });
+  const drawWins = () => winBox.replaceChildren(...draft.schedule.map((w, wi) => h("div", { class: "win" },
+    h("div", { class: "days", role: "group", "aria-label": "Days" }, DAYS.map((d, di) => { const b = h("button", { type: "button", "aria-pressed": String(!w.days?.length || w.days.includes(di)), "aria-label": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][di] }, d); b.onclick = () => { w.days = w.days?.length ? w.days : [0, 1, 2, 3, 4, 5, 6]; const i = w.days.indexOf(di); i >= 0 ? w.days.splice(i, 1) : w.days.push(di); drawWins(); }; return b; })),
+    h("input", { type: "time", value: w.start, "aria-label": "From", onchange: (e) => (w.start = e.target.value) }), "to", h("input", { type: "time", value: w.end, "aria-label": "Until", onchange: (e) => (w.end = e.target.value) }),
+    h("button", { type: "button", class: "mini", onclick: () => { draft.schedule.splice(wi, 1); drawWins(); } }, "Remove"))),
+    h("button", { type: "button", class: "mini", style: "justify-self:start", onclick: () => { draft.schedule.push({ days: [], start: "07:00", end: "19:30" }); drawWins(); } }, draft.schedule.length ? "Add another time" : "Limit listening times"));
+  drawWins();
+  const maxVol = h("input", { type: "range", min: 5, max: 100, value: draft.max_volume ?? 100, style: "max-width:300px" });
+  const maxVolLabel = h("span", { class: "t", style: "color:var(--ink-2)" }, draft.max_volume ? `${draft.max_volume}` : "No limit");
+  maxVol.oninput = () => { const v = Number(maxVol.value); draft.max_volume = v >= 100 ? null : v; maxVolLabel.textContent = draft.max_volume ?? "No limit"; };
+  const nameInput = h("input", { type: "text", required: true, autofocus: true, value: name ?? "" });
+  const bookMode = draft.block_audiobooks ? "none" : draft.all_audiobooks && draft.maximum_book_age == null ? "all" : "age";
+  const bookAge = h("input", { class: "inp", type: "number", name: "maximum_book_age", min: 0, max: 18, step: 1,
+    value: draft.maximum_book_age ?? "", placeholder: "Use listener age", disabled: bookMode !== "age", "aria-label": "Maximum audiobook age" });
+  const ageField = h("label", { class: "switch", hidden: bookMode !== "age" }, "Maximum age", bookAge);
+  const form = h("form", { class: "dlg-body", id: "rule-set-form", onsubmit: (e) => {
+    e.preventDefault();
+    const ruleName = nameInput.value.trim();
+    if (!ruleName || (ruleName !== name && Object.hasOwn(house.profiles, ruleName))) {
+      showError(ruleName ? "A rule set with that name already exists." : "Enter a name for the rule set.");
+      nameInput.focus();
+      return;
+    }
+    const f = form.elements;
+    draft.block_explicit = f.explicit.checked; draft.allow_remote = f.remote.checked;
+    draft.allow_podcasts = f.podcasts.checked; draft.block_explicit_podcasts = f.explicit_podcasts.checked;
+    draft.daily_limit_min = f.limit.value ? Number(f.limit.value) : null;
+    draft.block_audiobooks = f.books.value === "none";
+    draft.all_audiobooks = f.books.value === "all";
+    draft.maximum_book_age = f.books.value === "age" && bookAge.value !== "" ? Number(bookAge.value) : null;
+    draft.power_off = f.poweroff.checked; draft.fade_secs = Number(f.fade.value); draft.lock_settings = f.lock.checked;
+    changeProfile("PUT", creating ? ruleName : name, `${creating ? "Created" : "Saved"} ${ruleName}`, {
+      ...draft, create_only: creating, rename_to: !creating && ruleName !== name ? ruleName : undefined,
+    });
+  } },
+    h("label", { class: "field" }, h("span", {}, "Name"), nameInput),
+    h("div", { class: "field" }, h("span", {}, "Explicit content"), h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit", checked: draft.block_explicit ? true : null }), "Block songs tagged explicit")),
+    h("div", { class: "field" }, h("span", {}, "Only allow", h("small", {}, "Music by any of these artists or with any of these tags. Empty allows everything.")), ruleList("allowed_artists", "allowed_genres", "Everything")),
+    h("div", { class: "field" }, h("span", {}, "Never allow", h("small", {}, "Music by any of these artists or with any of these tags.")), ruleList("blocked_artists", "blocked_genres", "Nothing")),
+    h("div", { class: "field" }, h("span", {}, "Maximum volume"), h("div", { class: "bar-row", style: "margin:0" }, maxVol, maxVolLabel)),
+    h("div", { class: "field" }, h("span", {}, "Listening times", h("small", {}, "Outside these times playback stops and won't start.")), winBox),
+    h("label", { class: "field" }, h("span", {}, "Daily limit", h("small", {}, "Minutes per day. Empty for no limit.")), h("input", { type: "number", name: "limit", min: 0, step: 5, value: draft.daily_limit_min ?? "" })),
+    h("div", { class: "field" }, h("span", {}, "Audiobooks", h("small", {}, "The lower of the listener’s age and the rule set’s maximum applies. If neither age is set, age-limited rules allow all-ages books.")),
+      h("div", { class: "rule-switches" }, h("select", { name: "books", "aria-label": "Audiobook rules", class: "inp", style: "width:auto",
+        onchange: (e) => { ageField.hidden = bookAge.disabled = e.target.value !== "age"; } },
+        [["age", "Limit by age"], ["all", "All audiobooks"], ["none", "No audiobooks"]].map(([v, l]) => h("option", { value: v, selected: bookMode === v }, l))), ageField)),
+    h("div", { class: "field" }, h("span", {}, "Radio", h("small", {}, "BBC Sounds live stations and programmes, plus other internet radio streams.")),
+      h("label", { class: "switch" }, h("input", { type: "checkbox", name: "remote", checked: draft.allow_remote }), "Allow BBC Sounds and internet radio")),
+    h("div", { class: "field" }, h("span", {}, "Podcasts", h("small", {}, "Applies to shows and episodes in the Podcasts section, including BBC shows added there.")),
+      h("div", { class: "rule-switches" },
+        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "podcasts", checked: draft.allow_podcasts ?? draft.allow_remote }), "Allow podcasts"),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit_podcasts", checked: draft.block_explicit_podcasts ?? draft.block_explicit }), "Block podcasts marked explicit"))),
+    h("div", { class: "field" }, h("span", {}, "When time is up", h("small", {}, "Applies to listening times, the daily limit and stop timers.")),
+      h("div", { style: "display:flex;flex-direction:column;gap:8px" },
+        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "poweroff", checked: draft.power_off ? true : null }), "Switch the player off, and keep it off"),
+        h("label", { class: "switch" }, "Fade out over", h("select", { name: "fade", style: "width:auto" }, [0, 5, 10, 30, 60].map((s) => h("option", { value: s, selected: (draft.fade_secs || 0) === s ? true : null }, s ? `${s} seconds` : "No fade")))))),
+    h("div", { class: "field" }, h("span", {}, "Player settings", h("small", {}, "Then only an admin can rename these players or group them.")),
+      h("label", { class: "switch" }, h("input", { type: "checkbox", name: "lock", checked: draft.lock_settings ? true : null }), "Lock renaming and grouping")));
+  const error = h("p", { class: "rules-error", role: "alert" });
+  const showError = (message) => { error.textContent = message; };
+  const save = h("button", { type: "submit", form: form.id, class: "btn" }, creating ? "Create" : "Save");
+  const cancel = h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Cancel");
+  const remove = creating ? null : h("button", { type: "button", class: "btn danger", onclick: () => {
+    if (confirm(`Delete the rule set "${name}"? Players using it become unrestricted.`)) {
+      changeProfile("DELETE", name, `Deleted ${name}`);
+    }
+  } }, "Delete rule set");
+  const title = creating ? "New rule set" : `Edit ${name}`;
+  const dlg = h("dialog", { class: "dlg dlg-wide rules-dlg", "aria-label": title },
+    form,
+    h("div", { class: "dlg-foot" }, error, remove, cancel, save));
+  const buttons = [save, cancel, remove].filter(Boolean);
+  async function changeProfile(method, ruleName, message, body) {
+    if (save.disabled) return;
+    showError("");
+    form.inert = true;
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const result = await api(method, `/api/profiles/${enc(ruleName)}`, body);
+      if (result.error) throw new Error(result.error);
+      dlg.close();
+      toast(message);
+      route();
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      form.inert = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+  dlg.addEventListener("cancel", (e) => { if (save.disabled) e.preventDefault(); });
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+
+// ---------------------------------------------------------------- boot
+(async function boot() {
+  const openLibrary = async () => {
+    if (mobile && !mobile.online) {
+      connectEvents();
+      S.status = null;
+      renderBar();
+      await route();
+      return;
+    }
+    await whoIsListening();
+    await refreshPlayers();
+    // Resume a browser player after reload only when this device has no player of its own.
+    try {
+      if (!mobile && S.localPlayer === false && sessionStorage.getItem("playhere")) {
+        playHere(true).catch(() => wpLetGo());
+      }
+    } catch {}
+    await refreshStatus();
+    await route();
+    connectEvents();
+  };
+  if (mobile) await mobile.init(openLibrary);
+  else await openLibrary();
+  // Only a safety net now: if the live connection is down, catch up slowly.
+  setInterval(() => {
+    if (document.hidden || (mobile && !mobile.online)) return;
+    if (!S.live) refreshStatus();
+    if (!S.live || location.hash.startsWith("#/settings/players")) refreshPlayers();
+  }, 3000);
+  // Back from the background: one catch-up, and reconnect the live channel.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || (mobile && !mobile.online)) return;
+    if (!S.live) connectEvents();
+    refreshStatus();
+  });
+})();

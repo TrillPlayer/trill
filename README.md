@@ -1,0 +1,232 @@
+# Trill
+
+Trill is a self-hosted music server written in Rust. It serves local music
+and audiobooks to compatible Squeezebox players, browsers, and Trill clients.
+The library, user settings, and listening progress are stored in SQLite.
+Trill watches library folders and scans changed files incrementally.
+
+- [Web app](web/README.md)
+- [Android](https://github.com/TrillPlayer/trill-android)
+- [Android TV](https://github.com/TrillPlayer/trill-android-tv)
+- [Standalone Linux player](slimproto-player/README.md)
+- [Project website source](https://github.com/TrillPlayer/trill-website)
+
+## Quick start
+
+```sh
+cargo build --release --locked
+./target/release/trill --music /srv/music --audiobooks /srv/audiobooks
+```
+
+Open `http://<host>:9000/`. Squeezebox hardware and squeezelite find the
+server via discovery; apps (Squeezer, iPeng, Orange Squeeze, Squeeze Ctrl,
+SqueezePlay/Touch/Radio) connect to port 9000 as they would to LMS.
+
+| Port | Purpose |
+|------|---------|
+| 3483 TCP/UDP | SlimProto player control + discovery |
+| 9000 TCP | Web UI, JSON-RPC (`/jsonrpc.js`), Cometd (`/cometd`), audio streams, artwork |
+| 9090 TCP | Telnet CLI |
+
+Options: `trill --help`. Settings live in a config file
+(`--config /etc/squeeze-rs.toml`). If the file doesn't exist it is created
+with every setting documented and commented out at its default; uncomment only
+what you want to change, and you'll keep getting improved defaults in later
+versions. `trill --config <file> --check-config` shows every setting in
+effect, where it came from, and any typos or renamed settings;
+`trill --print-config` prints the documented file for the version you're
+running. See [`contrib/squeeze-rs.toml`](contrib/squeeze-rs.toml) and the systemd unit in
+[`contrib/trill.service`](contrib/trill.service).
+
+When upgrading an existing systemd install, disable and stop
+`squeeze-rs.service` before enabling `trill.service`. Use the existing
+configuration and data directory to carry over the library and player settings.
+
+`ffmpeg` is optional: it's needed for BBC live radio (HLS), WavPack/APE, and
+Opus on players without an Opus decoder. Everything else is decoded in-process.
+
+Upgrading from an earlier build imports the old `library.bin` and
+`state.json` automatically (and renames them `*.imported`).
+
+## What's built in (no plugins)
+
+* **Parental controls per player**: rule sets with explicit-content blocking,
+  genre block/allow lists, artist blocks, maximum volume, listening schedules,
+  daily limits, audiobook age ratings, podcast and radio controls, and
+  scheduled off-times. Locked
+  players can only be changed by an admin.
+* **People**: admins, adults and children. Each browser says who is using it
+  (picker, optional PIN); audiobook places, podcasts and favourites belong to
+  the person, whichever player they use. In Settings → Security → People, an
+  admin can link several fixed IP addresses to a person, including addresses
+  chosen from recent control clients. JSON-RPC, Cometd and CLI requests from
+  a linked address use that person when there is no signed-in session. Admin
+  permissions require sign-in.
+* **Multi-room sync** with lock-step starts, clock estimation from round
+  trips, and drift correction. Groups persist across restarts, and there's a
+  per-room delay for outputs with extra latency. Trill players report their
+  output cursor so the server can compensate for clock drift and stalls.
+* **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
+* **DJ Mode** adds similar songs as the queue runs low. Each queue can
+  override the player default. Baby Mode removes explicit songs from the
+  current queue when enabled and keeps them out of automatic selections.
+* **Play counts and ratings** stored by path, so they survive rescans.
+* **Favourites**, including internet radio (playlists `.pls`/`.m3u` resolved).
+* **Audiobooks** as a separate library (never mixed into music), grouped into
+  series (from the files' own series tags) and authors, with synopses,
+  narrators and author bios. Each person's place in every book is kept, and
+  each listening session, so you can resume from an earlier night.
+* **Bedtime story**: one action (in the web UI, or on a Squeezebox Touch/Radio
+  /iPeng home menu) replays the last 20 minutes from last time, plays on for
+  100 more, then fades out and switches the player off. Both are adjustable per
+  player.
+* **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.
+  Trill can look up missing or untimed lyrics on LRCLIB and save the result
+  alongside the music.
+* **BBC Sounds**: all BBC live stations with what's on now, and BBC podcasts
+  (search, episodes), in the web UI and on SqueezePlay/iPeng menus. Uses the
+  public BBC Sounds API, the openly published live streams and podcast RSS
+  feeds; no sign-in, no catch-up.
+* **Chromecast / Google Cast devices as players**: found automatically and
+  shown alongside Squeezeboxes in every app, with their own queue, volume and
+  parental rules. They can't join sync groups (Cast has no sample-accurate
+  timing).
+* **Shared buffering for internet sources**: a group fetches each radio
+  stream or podcast once; every member plays from the same buffer, so grouped
+  radio is genuinely in sync and late joiners come in at the right moment.
+* **Podcasts** from Apple's directory, subscribed per person, with progress.
+* **Play in this browser**: any browser tab can become a player.
+* **Sound settings per player** for speech (soften voices, even out the
+  volume, balance), for audiobooks only or everything.
+* **Displays**: a tiny plain-HTTP feed (`/board/<player>/…`) for
+  microcontroller lyric boards.
+* A modern **web UI**: library, audiobooks, radio, podcasts, now playing with
+  synced lyrics and a reorderable queue, players and groups (with sync
+  health), player settings, people and household rules, and a tag/cover editor
+  that writes to the files.
+
+## How parental controls are enforced
+
+Rules attach to a *player*, not an app, so a child can't get around them by
+switching apps:
+
+1. **Hard enforcement (server side).** Every item is checked against the
+   rule sets of every player in the group right before it is streamed.
+   Blocked items are skipped; if nothing is allowed, playback stops with a
+   message. Volume is clamped at the server. Outside allowed hours, or past
+   the daily limit, playback stops and won't start.
+2. **Soft filtering.** Library requests that identify the player (all
+   Squeezebox apps send the player id) get a filtered view, so blocked music
+   doesn't appear in browse or search results at all.
+
+A synced group is held to the strictest rules of its members: a kid's room
+joined to the living room will never receive blocked music.
+
+## Compatibility
+
+Tested end to end (see `scripts/smoke-test.py`) with squeezelite 1.9.9:
+discovery, playback, seek, pause, gapless, multi-player sync, volume,
+JSON-RPC, telnet CLI (incl. `listen`/`subscribe`), Cometd long-polling and
+streaming, and the Jive `menu`/`browselibrary`/`status menu:menu` API used by
+SqueezePlay devices and menu-driven apps.
+
+| Area | Status |
+|------|--------|
+| squeezelite, piCorePlayer, WiiM/other squeezelite-based players | Supported |
+| Squeezebox Radio, Controller (SqueezePlay) | In daily use (Cometd + Jive menus). Touch untested |
+| Squeezebox Boom | Streaming, sync, front-panel and remote navigation, VFD menus and Now Playing |
+| Squeezebox 2/3 (Classic) | Remote navigation, VFD menus and Now Playing. Display protocol tested with a simulated player |
+| Squeezebox Receiver | Streaming, sync and volume |
+| Orange Squeeze | In daily use |
+| Squeezer, iPeng, Squeeze Ctrl | Should work via JSON-RPC/Cometd/Jive; not individually verified |
+| Home Assistant (Squeezebox integration) | In daily use |
+| Material Skin | Not supported (it's an LMS plugin) — use the built-in web UI |
+
+### Not implemented yet
+
+* Transporter display and menus.
+* LMS playlist commands (`playlists`, `playlist save/load`), alarms and LMS plugins.
+  The web app supports per-user saved playlists.
+* Cast devices play tracks one at a time (a short gap between tracks).
+* ICY "now playing" titles for radio streams; MP3/Ogg started part-way
+  through are decoded to PCM (FLAC and AAC are passed through).
+
+## Architecture
+
+```
+src/
+  library/      SQLite library (WAL, pooled readers, FTS5 search), parallel scanner
+                (lofty), parental views, audiobooks and series (books.rs), lyrics,
+                artwork, tag editing (tagedit.rs), import from the old format
+  core.rs       single actor owning all player state: playback, gapless, sync groups,
+                drift correction, parental enforcement, timers, persistence
+  slimproto.rs  player protocol + UDP discovery
+  stream.rs     per-player format negotiation; direct passthrough, symphonia
+                decode + rubato resampling to PCM, ffmpeg fallback
+  commands.rs   LMS command dispatcher shared by JSON-RPC, CLI and Cometd
+  jive.rs       SqueezePlay/Jive menu API
+  cometd.rs     Bayeux long-polling/streaming with event-driven subscriptions
+  parental.rs   rule sets, schedules, stop timers
+  access.rs     who is asking: signed-in person, child devices, locked players
+  users.rs      people, sessions, and whose data is whose ("listener keys")
+  security.rs   allowed networks/hosts, trusted proxies, player approval
+  podcasts.rs   podcast directory, feeds, episodes and progress
+  toplists.rs   artist top tracks, bios, series and book info (Last.fm, Wikipedia, Apple)
+  artfetch.rs   finding missing cover art (Apple, Cover Art Archive)
+  webplayer.rs  "play in this browser": a tab presented to the core as a player
+  board.rs      the /board feed for little displays
+  activity.rs   what the server is busy with (the web app's sidebar)
+  watch.rs      folder watching and debounced rescans
+  queue.rs      play queue with LMS shuffle semantics
+  fields.rs     LMS `tags:` field rendering
+  state.rs      player settings, rule sets, favourites (saved to the database)
+  legacy/       the earlier in-memory library format, kept for importing
+  bbc.rs        BBC Sounds live radio and podcasts
+  cast.rs       Chromecast bridge: a Cast device presented to the core as a player
+  shared.rs     one-fetch-per-group buffer for internet sources
+  core/         sync engine (sync.rs), audiobooks and bedtime (books.rs)
+  http.rs       axum router, admin API, artwork
+web/            the web UI and menu icons (embedded in the binary; no build step)
+```
+
+Design choices for speed and memory:
+
+* The library is SQLite in WAL mode: reads never wait for a scan, memory stays
+  small whatever the library size, and changes are transactional.
+* Parental views are materialised once per rule set into an `allowed` table
+  (for browsing queries) plus an in-memory bitset (for the instant check
+  before anything is streamed).
+* All player logic runs on one actor task, so sync decisions see a consistent
+  view of every member and there's no lock ordering to get wrong. Player
+  timestamps are taken at socket read time, not processing time.
+* Audio is streamed with bounded buffers (backpressure from the player's
+  socket), so memory per stream is a few hundred KB regardless of file size.
+* The system allocator is the default; enable the `mimalloc` feature if you
+  prefer throughput over ~10 MB of idle RSS.
+
+## Development
+
+```sh
+cargo test --locked
+node --check web/app.js
+scripts/smoke-test.py --quick target/release/trill
+scripts/smoke-test.py target/release/trill
+```
+
+Quick smoke tests cover library scanning, player connections, CLI, CometD and
+Jive menus. The full run also checks playback timing, sync and parental controls.
+
+For frontend work, start a development instance once, then reload the page after
+editing the HTML, CSS or JavaScript:
+
+```sh
+dev_dir=$(mktemp -d)
+printf '[cast]\nenabled = false\n' > "$dev_dir/squeeze-rs.toml"
+cargo run --locked -- --web-dir web --bind 127.0.0.1 \
+  --config "$dev_dir/squeeze-rs.toml" --data-dir "$dev_dir" \
+  --http-port 19000 --cli-port 19090 --slimproto-port 13483
+```
+
+The default release profile uses incremental compilation. To build with full
+link-time optimisation, use `cargo build --locked --profile release-lto`.
+That binary is written to `target/release-lto/trill`.

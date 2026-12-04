@@ -1,0 +1,214 @@
+//! Play queue with LMS semantics: positions are in *play order*; when shuffle
+//! is on, `order` is a permutation of the canonical `items`.
+
+use crate::library::TrackId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Item {
+    Track(TrackId),
+    Url { url: String, title: String },
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Queue {
+    items: Vec<Item>,
+    order: Vec<u32>,
+    shuffled: bool,
+}
+
+impl Queue {
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+    pub fn get(&self, pos: usize) -> Option<&Item> {
+        self.order.get(pos).map(|i| &self.items[*i as usize])
+    }
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Item> + ExactSizeIterator {
+        self.order.iter().map(|i| &self.items[*i as usize])
+    }
+    #[allow(dead_code)]
+    pub fn shuffled(&self) -> bool {
+        self.shuffled
+    }
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.order.clear();
+    }
+
+    fn insert_one(&mut self, pos: usize, item: Item) {
+        let pos = pos.min(self.order.len());
+        let canon = if self.shuffled { self.items.len() } else { pos };
+        self.items.insert(canon, item);
+        for o in self.order.iter_mut() {
+            if *o as usize >= canon {
+                *o += 1;
+            }
+        }
+        self.order.insert(pos, canon as u32);
+    }
+
+    pub fn insert(&mut self, pos: usize, items: impl IntoIterator<Item = Item>) -> usize {
+        let mut p = pos.min(self.len());
+        let start = p;
+        for it in items {
+            self.insert_one(p, it);
+            p += 1;
+        }
+        p - start
+    }
+
+    pub fn append(&mut self, items: impl IntoIterator<Item = Item>) -> usize {
+        let l = self.len();
+        self.insert(l, items)
+    }
+
+    pub fn remove(&mut self, pos: usize) -> Option<Item> {
+        if pos >= self.order.len() {
+            return None;
+        }
+        let canon = self.order.remove(pos) as usize;
+        let it = self.items.remove(canon);
+        for o in self.order.iter_mut() {
+            if *o as usize > canon {
+                *o -= 1;
+            }
+        }
+        Some(it)
+    }
+
+    pub fn move_item(&mut self, from: usize, to: usize) {
+        if from >= self.len() || to >= self.len() || from == to {
+            return;
+        }
+        if self.shuffled {
+            let c = self.order.remove(from);
+            self.order.insert(to, c);
+        } else {
+            let it = self.items.remove(from);
+            self.items.insert(to, it);
+        }
+    }
+
+    /// Turn shuffle on/off. `keep` is the play position that should become
+    /// position 0 (when enabling) or whose item position is returned (when
+    /// disabling). Returns the new position of the kept item.
+    pub fn set_shuffle(&mut self, on: bool, keep: Option<usize>) -> Option<usize> {
+        let kept = keep.and_then(|k| self.order.get(k).copied());
+        if on {
+            self.shuffled = true;
+            fastrand::shuffle(&mut self.order);
+            if let Some(c) = kept {
+                let i = self.order.iter().position(|o| *o == c).unwrap();
+                self.order.swap(0, i);
+                return Some(0);
+            }
+            None
+        } else {
+            self.shuffled = false;
+            for (i, o) in self.order.iter_mut().enumerate() {
+                *o = i as u32;
+            }
+            kept.map(|c| c as usize)
+        }
+    }
+
+    /// Reshuffle everything after `pos` (used when repeat-all wraps with shuffle).
+    pub fn reshuffle(&mut self) {
+        if self.shuffled {
+            fastrand::shuffle(&mut self.order);
+        }
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&Item) -> bool) -> Vec<usize> {
+        let mut remap = Vec::with_capacity(self.items.len());
+        let mut kept = 0;
+        self.items.retain(|item| {
+            let keep = keep(item);
+            remap.push(keep.then_some(kept));
+            kept += u32::from(keep);
+            keep
+        });
+        let mut removed = Vec::new();
+        let mut p = 0;
+        self.order.retain_mut(|index| {
+            let pos = p;
+            p += 1;
+            if let Some(new_index) = remap[*index as usize] {
+                *index = new_index;
+                true
+            } else {
+                removed.push(pos);
+                false
+            }
+        });
+        removed
+    }
+
+    pub fn from_items(items: Vec<Item>) -> Self {
+        let order = (0..items.len() as u32).collect();
+        Queue { items, order, shuffled: false }
+    }
+
+    pub fn canonical(&self) -> &[Item] {
+        &self.items
+    }
+    pub fn order(&self) -> &[u32] {
+        &self.order
+    }
+    pub fn restore(items: Vec<Item>, order: Vec<u32>, shuffled: bool) -> Self {
+        let valid = order.len() == items.len() && {
+            let mut s = order.clone();
+            s.sort_unstable();
+            s.iter().enumerate().all(|(i, v)| i as u32 == *v)
+        };
+        if valid {
+            Queue { items, order, shuffled }
+        } else {
+            Self::from_items(items)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn t(i: u32) -> Item {
+        Item::Track(i)
+    }
+    fn ids(q: &Queue) -> Vec<u32> {
+        q.iter()
+            .map(|i| match i {
+                Item::Track(t) => *t,
+                _ => 999,
+            })
+            .collect()
+    }
+    #[test]
+    fn ops() {
+        let mut q = Queue::default();
+        q.append([t(1), t(2), t(3)]);
+        q.insert(1, [t(9)]);
+        assert_eq!(ids(&q), vec![1, 9, 2, 3]);
+        q.remove(0);
+        assert_eq!(ids(&q), vec![9, 2, 3]);
+        q.move_item(0, 2);
+        assert_eq!(ids(&q), vec![2, 3, 9]);
+        let p = q.set_shuffle(true, Some(1));
+        assert_eq!(p, Some(0));
+        assert_eq!(ids(&q)[0], 3);
+        q.insert(1, [t(7)]);
+        assert_eq!(ids(&q)[1], 7);
+        assert_eq!(q.len(), 4);
+        q.remove(1);
+        let p = q.set_shuffle(false, Some(0));
+        assert_eq!(ids(&q), vec![2, 3, 9]);
+        assert_eq!(p, Some(1));
+        let removed = q.retain(|i| *i != t(3));
+        assert_eq!(removed, vec![1]);
+        assert_eq!(ids(&q), vec![2, 9]);
+    }
+}

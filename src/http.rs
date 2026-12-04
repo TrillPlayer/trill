@@ -1,0 +1,1874 @@
+//! HTTP server: JSON-RPC, Cometd, audio streams, artwork, web UI and the
+//! admin API (parental controls, player settings).
+
+use crate::access;
+use crate::commands;
+use crate::parental::Profile;
+use crate::server::Server;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use std::net::SocketAddr;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+mod mobile;
+
+type S = State<Arc<Server>>;
+
+pub fn router(server: Arc<Server>) -> Router {
+    Router::new()
+        .route("/", get(ui_index))
+        .route("/ui/{file}", get(ui_asset))
+        .route("/icons/{file}", get(ui_icon))
+        .route("/jsonrpc.js", post(jsonrpc))
+        .route("/cometd", post(crate::cometd::handle))
+        .route("/stream.mp3", get(stream))
+        .route("/music/{id}/{file}", get(artwork))
+        .route("/imageproxy/{*rest}", get(imageproxy))
+        .route("/board/{player}/events", get(board_events))
+        .route("/board/{player}/lyrics", get(board_lyrics))
+        .route("/board/{player}/cover", get(board_cover))
+        .route("/api/state", get(api_state))
+        .route("/api/profiles/{name}", put(api_put_profile).delete(api_delete_profile))
+        .route("/api/players/{id}/prefs", get(api_get_player_prefs).put(api_player_prefs))
+        .route("/api/players/{id}/timer", post(api_player_timer))
+        .route("/api/scan", get(api_scan).post(api_rescan))
+        .route("/api/intake", get(api_intake))
+        .route("/api/intake/{id}", post(api_intake_decide))
+        .route("/api/stats", get(api_stats))
+        .route("/api/sync", get(api_sync))
+        .route("/api/rate", post(api_rate))
+        .route("/api/security", put(api_put_security))
+        .route("/api/books/{id}/child-safe", put(api_child_safe))
+        .route("/api/books/{id}/age-rating", put(api_book_age_rating))
+        .route("/api/book-shelves", get(api_book_shelves))
+        .route("/api/book-shelves/{band}", put(api_book_shelf_set))
+        .route("/api/books/child-safe", get(api_child_safe_list))
+        .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
+        .route("/api/albums/{id}/cover", post(api_album_cover).layer(axum::extract::DefaultBodyLimit::max(30 << 20)))
+        .route("/api/albums/{id}/cover/restore", post(api_album_cover_restore))
+        .route("/api/albums/{id}/cover/previous", get(api_album_cover_previous))
+        .route("/api/albums/{id}/cover/options", get(api_cover_options))
+        .route("/api/bbc/hidden", put(api_bbc_hidden))
+        .route("/events", get(events))
+        .route("/api/webplayer/claim", post(api_webplayer_claim))
+        .route("/api/webplayer/release", post(api_webplayer_release))
+        .route("/api/webplayer/{id}/control", get(api_webplayer_control))
+        .route("/api/webplayer/{id}/state", post(api_webplayer_state))
+        .route("/webplayer/{id}/stream.mp3", get(webplayer_stream))
+        .route("/api/people", get(api_people).post(api_person_create))
+        .route("/api/people/{id}", put(api_person_update).delete(api_person_delete))
+        .route("/api/people/{id}/favorites", get(api_person_favorites))
+        .route("/api/people/{id}/favorites/{index}", axum::routing::delete(api_person_favorite_delete))
+        .route("/api/login", post(api_login))
+        .route("/api/mobile/v1/download/{kind}/{id}", get(mobile::manifest))
+        .route("/api/mobile/v1/media/{id}", get(mobile::media))
+        .route("/api/mobile/v1/books/{id}/position", put(mobile::book_position))
+        .route("/api/logout", post(api_logout))
+        .route("/api/artwork", get(api_artwork_status).post(api_artwork_start).delete(api_artwork_cancel))
+        .route("/api/artwork/missing", get(api_artwork_missing))
+        .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
+        .route("/api/players/{id}/approve", post(api_approve_player))
+        .route("/api/players/{id}/block", post(api_block_player))
+        .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+        .with_state(server)
+}
+
+// ------------------------------------------------------------------ request guard
+
+fn deny(msg: &str) -> Response {
+    (StatusCode::FORBIDDEN, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], msg.to_string()).into_response()
+}
+
+/// Network allow-list, Host check (DNS rebinding), cross-site request
+/// blocking (CSRF), and CORS for origins listed in Settings.
+async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    // Behind a trusted reverse proxy, everything below (allow-list, parental
+    // rules, who is asking) uses the real device's address.
+    let xff = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    let addr = SocketAddr::new(server.cfg.network.client_ip(peer.ip(), xff), peer.port());
+    if addr != peer {
+        req.extensions_mut().insert(ConnectInfo(addr));
+    }
+    let machine = server.machine_name();
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let net = &server.cfg.network;
+    let (ip_ok, host_ok, cross_ok) = (net.ip_allowed(addr.ip()), net.host_allowed(host.as_deref(), &machine), origin.as_deref().map(|o| net.origin_allowed(o)).unwrap_or(false));
+    if !ip_ok {
+        return deny("This network isn't allowed to use this server. See allowed_networks in the [network] section of the config file.");
+    }
+    if !host_ok {
+        return deny("This server can't be reached by that name. Add it to allowed_hosts in the [network] section of the config file.");
+    }
+    let same_origin = match (&origin, &host) {
+        (Some(o), Some(h)) => o.split_once("://").map(|(_, rest)| rest.eq_ignore_ascii_case(h)).unwrap_or(false),
+        (None, _) => true,
+        _ => false,
+    };
+    let method = req.method().clone();
+    if method == axum::http::Method::OPTIONS && origin.is_some() {
+        if !cross_ok {
+            return deny("Cross-site requests aren't allowed");
+        }
+        let mut r = StatusCode::NO_CONTENT.into_response();
+        cors_headers(r.headers_mut(), origin.as_deref().unwrap());
+        return r;
+    }
+    let safe = matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if !safe && !same_origin && !cross_ok {
+        return deny("Cross-site requests aren't allowed. Add the site to allowed_origins in the [network] section of the config file.");
+    }
+    let (method_s, uri_s) = (method.to_string(), req.uri().to_string());
+    let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let mut resp = next.run(req).await;
+    // What apps ask for, for debugging compatibility (`--log info,wire=debug`).
+    if !uri_s.starts_with("/events") && !uri_s.starts_with("/ui/") {
+        tracing::debug!(target: "wire", "{} {method_s} {uri_s} -> {} ({ua})", addr.ip(), resp.status().as_u16());
+    }
+    if cross_ok {
+        cors_headers(resp.headers_mut(), origin.as_deref().unwrap());
+    }
+    resp
+}
+
+fn cors_headers(h: &mut HeaderMap, origin: &str) {
+    if let Ok(v) = HeaderValue::from_str(origin) {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
+    }
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, x-admin-pin"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"));
+}
+
+// ------------------------------------------------------------------ security & server settings
+
+/// Which live BBC stations to hide (the household's choice).
+async fn api_bbc_hidden(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(ids): axum::Json<Vec<String>>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    server.lib.db.set_setting("bbc_hidden_stations", Some(&serde_json::to_string(&ids).unwrap_or_default()));
+    axum::Json(json!({"ok": true, "hidden": ids.len()})).into_response()
+}
+
+async fn api_artwork_missing(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let list = tokio::task::spawn_blocking(move || crate::artfetch::missing(&lib)).await.unwrap_or_default();
+    let albums: Vec<Value> = list
+        .into_iter()
+        .map(|(id, title, artist, kind, year)| json!({"id": id, "title": title, "artist": artist, "book": kind == crate::library::Kind::Audiobook, "year": year}))
+        .collect();
+    axum::Json(json!({"albums": albums})).into_response()
+}
+
+async fn api_artwork_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    axum::Json(crate::artfetch::status()).into_response()
+}
+
+#[derive(Deserialize)]
+struct ArtStart {
+    #[serde(default)]
+    upgrade: bool,
+}
+
+async fn api_artwork_start(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(b): axum::Json<ArtStart>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let started = crate::artfetch::start(server.lib.clone(), server.cfg.artwork_cache(), b.upgrade);
+    axum::Json(json!({"ok": started, "error": if started { None } else { Some("A search is already running.") }})).into_response()
+}
+
+async fn api_artwork_cancel(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    crate::artfetch::cancel();
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+// ------------------------------------------------------------------ album editing
+
+/// An album's tags as they are in its files (first file for album fields).
+async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
+    let lib = server.lib.clone();
+    let r = tokio::task::spawn_blocking(move || -> Option<Value> {
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::{Accessor, ItemKey};
+        let al = lib.album(id)?;
+        let infos = lib.tracks_info(&lib.album_track_ids(id));
+        let mut album = json!({"title": al.title, "album_artist": "", "year": if al.year > 0 { al.year.to_string() } else { String::new() },
+            "genre": "", "compilation": al.compilation, "kind": if al.kind == crate::library::Kind::Audiobook { "audiobook" } else { "music" },
+            "shared_folder": lib.album_folder_shared(id),
+            "has_previous_cover": album_cover_path(&lib, id).map(|c| c.with_file_name("cover.previous.jpg").exists()).unwrap_or(false)});
+        if al.kind == crate::library::Kind::Audiobook {
+            album["age_rating"] = json!(lib.book_age_rating(id));
+            album["child_safe"] = json!(lib.book_child_safe(id));
+        }
+        let mut tracks = vec![];
+        for (i, t) in infos.iter().enumerate() {
+            let tf = lofty::read_from_path(&t.path).ok();
+            let tag = tf.as_ref().and_then(|f| f.primary_tag().or(f.first_tag()));
+            let text = |k: ItemKey| tag.and_then(|t| t.get_string(&k)).map(|s| s.to_string());
+            if i == 0 {
+                album["album_artist"] = json!(text(ItemKey::AlbumArtist).or(al_artist(&al)).unwrap_or_default());
+                album["genre"] = json!(tag.and_then(|t| t.genre()).map(|g| g.to_string()).unwrap_or_default());
+                album["series"] = json!(text(ItemKey::Movement).unwrap_or_default());
+                album["series_part"] = json!(text(ItemKey::MovementNumber).unwrap_or_default());
+                if let Some(a) = text(ItemKey::AlbumTitle) {
+                    album["title"] = json!(a);
+                }
+            }
+            tracks.push(json!({"id": t.id, "file": t.path.file_name().map(|f| f.to_string_lossy().to_string()),
+                "title": tag.and_then(|g| g.title()).map(|s| s.to_string()).unwrap_or_else(|| t.title.clone()),
+                "artist": text(ItemKey::TrackArtist).unwrap_or_else(|| t.artist_names()),
+                "track": t.track_no, "disc": t.disc}));
+        }
+        Some(json!({"album": album, "tracks": tracks}))
+    })
+    .await
+    .ok()
+    .flatten();
+    match r {
+        Some(v) => axum::Json(v).into_response(),
+        None => (StatusCode::NOT_FOUND, axum::Json(json!({"error": "unknown album"}))).into_response(),
+    }
+}
+
+fn al_artist(al: &crate::library::AlbumInfo) -> Option<String> {
+    (al.artist != "Various Artists" && al.artist != "No Artist").then(|| al.artist.clone())
+}
+
+#[derive(Deserialize)]
+struct AlbumEdit {
+    #[serde(default)]
+    album: crate::library::tagedit::TagChanges,
+    #[serde(default)]
+    tracks: Vec<TrackEdit>,
+}
+
+#[derive(Deserialize)]
+struct TrackEdit {
+    id: u32,
+    #[serde(flatten)]
+    changes: crate::library::tagedit::TagChanges,
+}
+
+/// Rescan for changed files and wait for it, so the reply reflects the edit.
+async fn rescan_and_wait(server: &Arc<Server>) {
+    let mut bus = server.events.subscribe();
+    server.rescan(false);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    while server.scan.running.load(std::sync::atomic::Ordering::SeqCst) {
+        if tokio::time::timeout_at(deadline, bus.recv()).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Write edited tags into the album's files, rescan, and return the album's
+/// (possibly new) id.
+async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(e): axum::Json<AlbumEdit>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(usize, u32), String> {
+        let ids = lib.album_track_ids(id);
+        let first = *ids.first().ok_or("unknown album")?;
+        let mut written = 0;
+        for t in &ids {
+            let path = lib.track_path(*t).ok_or("track missing")?;
+            let mut c = e.album.clone();
+            if let Some(te) = e.tracks.iter().find(|x| x.id == *t) {
+                let tc = &te.changes;
+                c.title = tc.title.clone().or(c.title);
+                c.artist = tc.artist.clone().or(c.artist);
+                c.track = tc.track.or(c.track);
+                c.disc = tc.disc.or(c.disc);
+            }
+            // Album-wide title changes go to the album field, not track titles.
+            crate::library::tagedit::write_tags(&path, &c)?;
+            written += 1;
+        }
+        Ok((written, first))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok((n, first)) => {
+            rescan_and_wait(&server).await;
+            let album = server.lib.track(first).and_then(|t| t.album_id);
+            axum::Json(json!({"ok": true, "files": n, "album_id": album})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// Where an album's folder cover lives (None when the folder holds other
+/// albums too).
+fn album_cover_path(lib: &crate::library::Library, id: u32) -> Option<std::path::PathBuf> {
+    if lib.album_folder_shared(id) {
+        return None;
+    }
+    let al = lib.album(id)?;
+    let first = *lib.album_track_ids(id).first()?;
+    let dir = al.dir_id.and_then(|d| lib.dir(d)).map(|d| d.path).or_else(|| lib.track_path(first).and_then(|p| p.parent().map(|p| p.to_path_buf())))?;
+    Some(dir.join("cover.jpg"))
+}
+
+fn clear_art_cache(cache: &std::path::Path, id: u32) {
+    if let Ok(rd) = std::fs::read_dir(cache) {
+        let prefix = format!("{id}_");
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Save a cover: cover.jpg in the album's folder (the old one kept as
+/// cover.previous.jpg), or inside each file when the folder holds other
+/// albums too.
+fn save_cover(lib: &crate::library::Library, cache: &std::path::Path, id: u32, bytes: &[u8]) -> Result<&'static str, String> {
+    let jpeg = crate::library::tagedit::to_jpeg(bytes)?;
+    let ids = lib.album_track_ids(id);
+    if ids.is_empty() {
+        return Err("unknown album".into());
+    }
+    let how = match album_cover_path(lib, id) {
+        None => {
+            for t in &ids {
+                crate::library::tagedit::embed_cover(&lib.track_path(*t).ok_or("track missing")?, &jpeg)?;
+            }
+            "embedded"
+        }
+        Some(cover) => {
+            let prev = cover.with_file_name("cover.previous.jpg");
+            if cover.exists() {
+                std::fs::rename(&cover, &prev).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&cover, &jpeg).map_err(|e| format!("couldn't save {}: {e}", cover.display()))?;
+            "folder"
+        }
+    };
+    clear_art_cache(cache, id);
+    Ok(how)
+}
+
+#[derive(Deserialize)]
+struct CoverUrl {
+    url: String,
+}
+
+/// Upload a cover (image bytes), or pick one found online (JSON {"url"}).
+async fn api_album_cover(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, body: axum::body::Bytes) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let is_json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(|c| c.contains("json")).unwrap_or(false);
+    let bytes = if is_json {
+        let Ok(c) = serde_json::from_slice::<CoverUrl>(&body) else {
+            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "expected {\"url\": ...}"}))).into_response();
+        };
+        if !c.url.starts_with("https://") && !c.url.starts_with("http://") {
+            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "not a web address"}))).into_response();
+        }
+        match crate::artfetch::fetch_image(&c.url).await {
+            Some(b) => bytes::Bytes::from(b),
+            None => return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": "couldn't download that cover"}))).into_response(),
+        }
+    } else {
+        body
+    };
+    let (lib, cache) = (server.lib.clone(), server.cfg.artwork_cache());
+    let res = tokio::task::spawn_blocking(move || save_cover(&lib, &cache, id, &bytes)).await.unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(how) => {
+            if how == "embedded" {
+                rescan_and_wait(&server).await;
+            }
+            axum::Json(json!({"ok": true, "saved": how})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// Put back the cover that was replaced (swapping, so it can be undone too).
+async fn api_album_cover_restore(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let (lib, cache) = (server.lib.clone(), server.cfg.artwork_cache());
+    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let cover = album_cover_path(&lib, id).ok_or("this album's cover is stored in its files; there's no earlier cover to restore")?;
+        let prev = cover.with_file_name("cover.previous.jpg");
+        if !prev.exists() {
+            return Err("there's no earlier cover to restore".into());
+        }
+        let tmp = cover.with_file_name("cover.swap.jpg");
+        if cover.exists() {
+            std::fs::rename(&cover, &tmp).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&prev, &cover).map_err(|e| e.to_string())?;
+        if tmp.exists() {
+            std::fs::rename(&tmp, &prev).map_err(|e| e.to_string())?;
+        }
+        clear_art_cache(&cache, id);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// The cover that was replaced (cover.previous.jpg), to look at before restoring.
+async fn api_album_cover_previous(State(server): S, headers: HeaderMap, Path(id): Path<u32>) -> Response {
+    let lib = server.lib.clone();
+    let bytes = tokio::task::spawn_blocking(move || album_cover_path(&lib, id).and_then(|c| std::fs::read(c.with_file_name("cover.previous.jpg")).ok())).await.ok().flatten();
+    match bytes {
+        Some(b) => image_response(&headers, b, "image/jpeg"),
+        None => (StatusCode::NOT_FOUND, "no previous cover").into_response(),
+    }
+}
+
+/// Covers found online for an album, to pick from.
+#[derive(Deserialize)]
+struct CoverSearch {
+    q: Option<String>,
+}
+
+async fn api_cover_options(State(server): S, Path(id): Path<u32>, Query(cs): Query<CoverSearch>) -> Response {
+    let Some(al) = server.lib.album(id) else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "unknown album"}))).into_response();
+    };
+    let artist = if al.artist == "No Artist" { String::new() } else { al.artist.clone() };
+    let opts = crate::artfetch::options(&al.title, &artist, al.kind == crate::library::Kind::Audiobook, cs.q.as_deref()).await;
+    axum::Json(json!({"options": opts})).into_response()
+}
+
+async fn api_child_safe_list(State(server): S) -> Response {
+    let lib = server.lib.clone();
+    let ids = tokio::task::spawn_blocking(move || lib.child_safe_books()).await.unwrap_or_default();
+    axum::Json(json!({"ids": ids})).into_response()
+}
+
+#[derive(Deserialize)]
+struct ChildSafe {
+    safe: bool,
+}
+
+/// Mark an audiobook safe (or not) for players with parental rules.
+async fn api_child_safe(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(b): axum::Json<ChildSafe>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let ok = tokio::task::spawn_blocking(move || lib.set_book_child_safe(id, b.safe)).await.unwrap_or(false);
+    server.invalidate_views();
+    axum::Json(json!({"ok": ok})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BookAgeEdit {
+    minimum_age: Option<u8>,
+}
+
+async fn api_book_age_rating(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(edit): axum::Json<BookAgeEdit>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    if edit.minimum_age.is_some_and(|age| age > 18) {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Choose a minimum age from 0 to 18"}))).into_response();
+    }
+    let lib = server.lib.clone();
+    match tokio::task::spawn_blocking(move || lib.set_book_age_rating(id, edit.minimum_age)).await {
+        Ok(Ok(true)) => {
+            server.invalidate_views();
+            axum::Json(json!({"ok": true})).into_response()
+        }
+        Ok(Ok(false)) => (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Unknown audiobook"}))).into_response(),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": "Couldn't save the age rating"}))).into_response(),
+    }
+}
+
+async fn api_book_shelves(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let Some(user) = caller.user else { return StatusCode::UNAUTHORIZED.into_response() };
+    let shelves = server.lib.db.read(|db| {
+        let mut query = db.prepare_cached("SELECT band FROM collapsed_book_shelves WHERE user_id = ?1 ORDER BY band")?;
+        query.query_map([user.id], |row| row.get::<_, u8>(0))?.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    match shelves {
+        Ok(collapsed) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({"collapsed": collapsed}))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct BookShelfEdit { collapsed: bool }
+
+async fn api_book_shelf_set(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(band): Path<u8>, axum::Json(edit): axum::Json<BookShelfEdit>) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let Some(user) = caller.user else { return StatusCode::UNAUTHORIZED.into_response() };
+    if !crate::library::books::BOOK_AGE_BANDS.iter().any(|age| age.min == band) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let sql = if edit.collapsed {
+        "INSERT OR IGNORE INTO collapsed_book_shelves(user_id, band) VALUES(?1, ?2)"
+    } else {
+        "DELETE FROM collapsed_book_shelves WHERE user_id = ?1 AND band = ?2"
+    };
+    match server.lib.db.write(|db| db.execute(sql, rusqlite::params![user.id, band])) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SecurityPatch {
+    player_approval: Option<bool>,
+}
+
+async fn api_put_security(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(p): axum::Json<SecurityPatch>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let connected: Vec<String> = server.call(|c| c.connected_ids()).await;
+    let mut st = server.state.lock();
+    let mut sec = st.security.clone();
+    if let Some(on) = p.player_approval {
+        if on && !sec.player_approval {
+            // Everything already known or connected stays allowed.
+            for id in st.players.keys().cloned().chain(connected) {
+                if !sec.approved_players.contains(&id) {
+                    sec.approved_players.push(id);
+                }
+            }
+        }
+        sec.player_approval = on;
+    }
+    st.security = sec;
+    drop(st);
+    server.mark_dirty();
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_approve_player(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let id = id.to_ascii_lowercase();
+    {
+        let mut st = server.state.lock();
+        st.security.pending_players.remove(&id);
+        st.security.blocked_players.retain(|m| *m != id);
+        if !st.security.approved_players.contains(&id) {
+            st.security.approved_players.push(id);
+        }
+    }
+    server.mark_dirty();
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_block_player(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let id = id.to_ascii_lowercase();
+    {
+        let mut st = server.state.lock();
+        st.security.pending_players.remove(&id);
+        st.security.approved_players.retain(|m| *m != id);
+        if !st.security.blocked_players.contains(&id) {
+            st.security.blocked_players.push(id.clone());
+        }
+    }
+    server.mark_dirty();
+    server.call(move |c| c.kick(&id)).await;
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_dismiss_pending(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    server.state.lock().security.pending_players.remove(&id.to_ascii_lowercase());
+    server.mark_dirty();
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+
+// ------------------------------------------------------------------ web UI
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const APP_CSS: &str = include_str!("../web/app.css");
+
+/// Menu icons for Squeezebox apps and controllers (the Jive menus).
+const ICONS: &[(&str, &[u8])] = &[
+    ("albums", include_bytes!("../web/icons/albums.png")),
+    ("artists", include_bytes!("../web/icons/artists.png")),
+    ("audiobooks", include_bytes!("../web/icons/audiobooks.png")),
+    ("bbc", include_bytes!("../web/icons/bbc.png")),
+    ("bedtime", include_bytes!("../web/icons/bedtime.png")),
+    ("best", include_bytes!("../web/icons/best.png")),
+    ("christmas", include_bytes!("../web/icons/christmas.png")),
+    ("continue", include_bytes!("../web/icons/continue.png")),
+    ("favorites", include_bytes!("../web/icons/favorites.png")),
+    ("folder", include_bytes!("../web/icons/folder.png")),
+    ("genres", include_bytes!("../web/icons/genres.png")),
+    ("live", include_bytes!("../web/icons/live.png")),
+    ("mymusic", include_bytes!("../web/icons/mymusic.png")),
+    ("new", include_bytes!("../web/icons/new.png")),
+    ("podcasts", include_bytes!("../web/icons/podcasts.png")),
+    ("random", include_bytes!("../web/icons/random.png")),
+    ("search", include_bytes!("../web/icons/search.png")),
+    ("years", include_bytes!("../web/icons/years.png")),
+];
+
+/// `/icons/<name>.png`, or `/icons/<name>_<w>x<h>[_m].png` as SqueezePlay
+/// asks for icons at its own size.
+async fn ui_icon(Path(file): Path<String>) -> Response {
+    let stem = file.trim_end_matches(".png");
+    let (name, size) = match stem.split_once('_') {
+        Some((n, rest)) => (n, rest.split(['x', '_']).next().and_then(|w| w.parse::<u32>().ok())),
+        None => (stem, None),
+    };
+    let Some((_, png)) = ICONS.iter().find(|(n, _)| *n == name) else { return StatusCode::NOT_FOUND.into_response() };
+    let bytes = match size.filter(|s| (8..256).contains(s)) {
+        Some(s) => match image::load_from_memory(png) {
+            Ok(img) => {
+                let mut out = std::io::Cursor::new(Vec::new());
+                if img.resize(s, s, image::imageops::FilterType::Lanczos3).write_to(&mut out, image::ImageFormat::Png).is_err() {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                out.into_inner()
+            }
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        None => png.to_vec(),
+    };
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
+}
+
+async fn ui_index(State(server): S) -> Response {
+    ui_file(&server, "index.html", "text/html; charset=utf-8", INDEX_HTML).await
+}
+
+async fn ui_asset(State(server): S, Path(file): Path<String>) -> Response {
+    let (content_type, bytes): (&str, &[u8]) = match file.as_str() {
+        "app.js" => return ui_file(&server, "app.js", "text/javascript; charset=utf-8", APP_JS).await,
+        "app.css" => return ui_file(&server, "app.css", "text/css; charset=utf-8", APP_CSS).await,
+        "fonts.css" => ("text/css; charset=utf-8", include_bytes!("../branding/fonts/fonts.css")),
+        "Nunito.ttf" => ("font/ttf", include_bytes!("../branding/fonts/Nunito.ttf")),
+        "OFL.txt" => ("text/plain; charset=utf-8", include_bytes!("../branding/fonts/OFL.txt")),
+        "trill-bird-light.png" => ("image/png", include_bytes!("../branding/light/icon-64-transparent.png")),
+        "trill-bird-dark.png" => ("image/png", include_bytes!("../branding/dark/icon-64-transparent.png")),
+        "trill-icon-light.png" => ("image/png", include_bytes!("../branding/light/icon-32-transparent.png")),
+        "trill-icon-dark.png" => ("image/png", include_bytes!("../branding/dark/icon-32-transparent.png")),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
+}
+
+async fn ui_file(server: &Server, file: &str, content_type: &'static str, embedded: &'static str) -> Response {
+    if let Some(dir) = &server.cfg.web_dir {
+        let path = dir.join(file);
+        return match tokio::fs::read(&path).await {
+            Ok(bytes) => ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-store")], bytes).into_response(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND.into_response(),
+            Err(e) => {
+                tracing::warn!("cannot read web asset {}: {e}", path.display());
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        };
+    }
+    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], embedded).into_response()
+}
+
+// ------------------------------------------------------------------ JSON-RPC
+
+/// The web session token, from the session cookie.
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    crate::users::token_from_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+}
+
+pub(crate) async fn identify_http(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap, via: access::Via) -> access::Caller {
+    let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
+    access::identify(server, addr.ip(), via, session_token(headers).as_deref(), user_agent).await
+}
+
+// ------------------------------------------------------------------ people & sign-in
+
+/// Everyone in the household, for the "Who's listening?" picker (names
+/// only; no secrets), with the players that assume each person.
+async fn api_people(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let mut control_ips = if me.admin {
+        match crate::users::control_ips(&server.lib.db) {
+            Ok(ips) => ips,
+            Err(e) => {
+                tracing::error!("read linked control IPs: {e}");
+                return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": "Couldn't load linked control IP addresses"}))).into_response();
+            }
+        }
+    } else {
+        HashMap::new()
+    };
+    let (assumed, favorite_counts) = {
+        let state = server.state.lock();
+        let assumed: Vec<_> = state.players.iter().filter_map(|(id, p)| p.assumed_user.map(|u| (id.clone(), u))).collect();
+        let mut counts = HashMap::new();
+        if me.admin {
+            for owner in state.favorites.iter().filter_map(|f| f.player.as_deref()) {
+                *counts.entry(owner.to_string()).or_insert(0) += 1;
+            }
+        }
+        (assumed, counts)
+    };
+    let people: Vec<Value> = crate::users::list(&server.lib.db)
+        .into_iter()
+        .map(|u| {
+            let players: Vec<&String> = assumed.iter().filter(|(_, x)| *x == u.id).map(|(p, _)| p).collect();
+            let mut person = json!({"id": u.id, "name": u.name, "role": u.role, "profile": u.profile, "has_pin": u.has_pin(), "google": u.google.is_some(), "players": players});
+            if me.admin {
+                person["book_age"] = json!(u.book_age);
+                person["control_ips"] = json!(control_ips.remove(&u.id).unwrap_or_default());
+                person["favorite_count"] = json!(favorite_counts.get(&u.key()).copied().unwrap_or_default());
+            }
+            person
+        })
+        .collect();
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({
+        "people": people, "me": me.user.map(|u| u.id), "admin": me.admin, "player_settings": me.admin || me.restriction.is_none(),
+        "server_name": server.cfg.name
+    }))).into_response()
+}
+
+async fn api_person_create(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(e): axum::Json<crate::users::UserEdit>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    match crate::users::save(&server.lib.db, None, &e) {
+        Ok(id) => axum::Json(json!({"ok": true, "id": id})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_person_update(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>, axum::Json(e): axum::Json<crate::users::UserEdit>) -> Response {
+    // People may change their own PIN; everything else is for admins.
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let own_pin_only = me.user.as_ref().map(|u| u.id == id).unwrap_or(false)
+        && e.name.is_none() && e.role.is_none() && e.profile.is_none() && e.control_ips.is_none() && e.books.is_none();
+    if !own_pin_only && let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    match crate::users::save(&server.lib.db, Some(id), &e) {
+        Ok(id) => {
+            server.invalidate_views();
+            axum::Json(json!({"ok": true, "id": id})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_person_delete(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    match crate::users::delete(&server.lib.db, id) {
+        Ok(()) => {
+            let mut st = server.state.lock();
+            for p in st.players.values_mut() {
+                if p.assumed_user == Some(id) {
+                    p.assumed_user = None;
+                }
+                if p.listener == Some(id) {
+                    p.listener = None;
+                }
+            }
+            drop(st);
+            server.mark_dirty();
+            axum::Json(json!({"ok": true})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+fn person_favorites(state: &crate::state::Persisted, owner: &str) -> Vec<Value> {
+    state.favorites.iter().enumerate().filter(|(_, f)| f.player.as_deref() == Some(owner))
+        .map(|(index, f)| json!({"index": index, "title": f.title, "url": f.url})).collect()
+}
+
+async fn api_person_favorites(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let favorites = person_favorites(&server.state.lock(), &crate::users::user_key(id));
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({"favorites": favorites}))).into_response()
+}
+
+#[derive(Deserialize)]
+struct FavoriteIdentity {
+    title: String,
+    url: String,
+}
+
+async fn api_person_favorite_delete(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path((id, index)): Path<(i64, usize)>, axum::Json(expected): axum::Json<FavoriteIdentity>,
+) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let owner = crate::users::user_key(id);
+    let mut state = server.state.lock();
+    let matches = state.favorites.get(index).is_some_and(|f| f.player.as_deref() == Some(&owner)
+        && f.title == expected.title && f.url == expected.url);
+    if matches {
+        state.favorites.remove(index);
+    }
+    let favorites = person_favorites(&state, &owner);
+    drop(state);
+    if matches {
+        server.mark_dirty();
+        axum::Json(json!({"favorites": favorites})).into_response()
+    } else {
+        (StatusCode::CONFLICT, axum::Json(json!({"favorites": favorites, "error": "Favourites changed. Check the updated list and try again."}))).into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginReq {
+    user_id: i64,
+    #[serde(default)]
+    pin: String,
+}
+
+/// Sign this browser in as someone (checking their PIN, if they have one).
+/// The session lasts until signed out.
+async fn api_login(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(r): axum::Json<LoginReq>) -> Response {
+    let Some(u) = crate::users::get(&server.lib.db, r.user_id) else {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "unknown person"}))).into_response();
+    };
+    if !u.pin_ok(&r.pin) {
+        // Slow down guessing.
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "That PIN didn't match"}))).into_response();
+    }
+    let device = format!("{} {}", addr.ip(), headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(""));
+    match crate::users::new_session(&server.lib.db, u.id, &device) {
+        Ok(token) => {
+            let cookie = format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000", crate::users::SESSION_COOKIE);
+            ([(header::SET_COOKIE, cookie)], axum::Json(json!({"ok": true, "user": u}))).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_logout(State(server): S, headers: HeaderMap) -> Response {
+    if let Some(t) = session_token(&headers) {
+        crate::users::end_session(&server.lib.db, &t);
+    }
+    let cookie = format!("{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0", crate::users::SESSION_COOKIE);
+    ([(header::SET_COOKIE, cookie)], axum::Json(json!({"ok": true}))).into_response()
+}
+
+// ------------------------------------------------------------------ push updates
+
+#[derive(Deserialize)]
+struct WebClaim {
+    device: String,
+    tab: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// "Play here": this browser's player, held by this tab.
+async fn api_webplayer_claim(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(c): axum::Json<WebClaim>) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    // Name it after the person, if signed in.
+    let name = match (&caller.user, c.name.trim()) {
+        (Some(u), n) if !n.is_empty() => format!("{}'s {n}", u.name),
+        (Some(u), _) => format!("{}'s browser", u.name),
+        (None, n) => n.to_string(),
+    };
+    match crate::webplayer::claim(&server, &c.device, &c.tab, &name) {
+        Ok(h) => {
+            // Give the player time to appear before the UI selects it.
+            let mut connected = false;
+            for _ in 0..20 {
+                let id = h.mac.clone();
+                if server.call(move |c| c.connected(&id)).await {
+                    connected = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if !connected {
+                return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"error": "The browser player could not connect"}))).into_response();
+            }
+            if let Some(u) = &caller.user {
+                server.set_listener(&h.mac, Some(u.id));
+            }
+            axum::Json(json!({"player": h.mac, "token": h.token, "stream": format!("/webplayer/{}/stream.mp3?k={}", h.mac, h.token), "volume": h.volume()})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WebRelease {
+    player: String,
+    tab: String,
+}
+
+async fn api_webplayer_release(State(server): S, axum::Json(r): axum::Json<WebRelease>) -> Response {
+    crate::webplayer::release(&server, &r.player, &r.tab).await;
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+struct WebKey {
+    k: String,
+}
+
+fn web_handle(id: &str, k: &str) -> Option<std::sync::Arc<crate::webplayer::Handle>> {
+    crate::webplayer::get(id).filter(|h| h.token == k)
+}
+
+/// What the playing tab must do now: pause, play, start (reconnect), stop,
+/// volume, or "claimed" (another tab took over).
+async fn api_webplayer_control(Path(id): Path<String>, Query(q): Query<WebKey>) -> Response {
+    use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+    let Some(h) = web_handle(&id, &q.k) else { return (StatusCode::NOT_FOUND, "no such player").into_response() };
+    let rx = h.control.subscribe();
+    let first = SseEvent::default().data(json!({"op": "hello", "tab": h.tab(), "volume": h.volume()}).to_string());
+    let rest = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(v) => return Some((Ok::<_, std::convert::Infallible>(SseEvent::default().data(v.to_string())), rx)),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    let stream = futures_util::StreamExt::chain(futures_util::stream::once(async move { Ok(first) }), rest);
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15))).into_response()
+}
+
+#[derive(Deserialize)]
+struct WebState {
+    tab: String,
+    playing: bool,
+}
+
+/// The tab's audio started or stalled: keeps the position true to what is heard.
+async fn api_webplayer_state(Path(id): Path<String>, Query(q): Query<WebKey>, axum::Json(s): axum::Json<WebState>) -> Response {
+    match web_handle(&id, &q.k) {
+        Some(h) => {
+            h.audible(&s.tab, s.playing);
+            axum::Json(json!({"ok": true})).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "no such player").into_response(),
+    }
+}
+
+/// The playing tab's audio: one endless MP3 stream.
+async fn webplayer_stream(Path(id): Path<String>, Query(q): Query<WebKey>) -> Response {
+    let Some(h) = web_handle(&id, &q.k) else { return (StatusCode::NOT_FOUND, "no such player").into_response() };
+    let rx = h.listen();
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx)) }));
+    Response::builder()
+        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap()
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    player: Option<String>,
+    tags: Option<String>,
+}
+
+/// Server-Sent Events for the web UI: the selected player's full status,
+/// and a summary of every player, pushed the moment anything changes, so
+/// the page never polls. (Apps keep using JSON-RPC/Cometd; players use
+/// SlimProto.) A burst of changes is coalesced into one update.
+async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<EventsQuery>) -> Response {
+    use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(16);
+    let mut bus = server.events.subscribe();
+    let tags = q.tags.unwrap_or_else(|| "tags:alcdJKeyoTIrEW".into());
+    tokio::spawn(async move {
+        let status = |player: String| {
+            let (server, caller, tags) = (server.clone(), caller.clone(), tags.clone());
+            async move {
+                let cmd = vec!["status".to_string(), "-".into(), "1".into(), tags];
+                crate::commands::execute(&server, &caller, Some(&player), &cmd).await.ok()
+            }
+        };
+        let players = || {
+            let (server, caller) = (server.clone(), caller.clone());
+            async move {
+                let cmd = ["serverstatus".into(), "0".into(), "100".into(), "local_player:1".into(), "picker:1".into()];
+                let list = crate::commands::execute(&server, &caller, None, &cmd).await.ok()?;
+                Some(json!({"players": list["players_loop"], "states": list["picker_states"], "local_player": list["local_player"]}))
+            }
+        };
+        let send = |name: &'static str, v: Value| SseEvent::default().event(name).data(v.to_string());
+        if let Some(v) = players().await
+            && tx.send(send("players", v)).await.is_err()
+        {
+            return;
+        }
+        if let Some(p) = q.player.clone()
+            && let Some(v) = status(p).await
+            && tx.send(send("status", v)).await.is_err()
+        {
+            return;
+        }
+        let mut act = crate::activity::CHANGED.subscribe();
+        let activity = |server: Arc<Server>| {
+            let (running, recent) = crate::activity::snapshot();
+            let mut running: Vec<Value> = running.iter().map(|i| json!(i)).collect();
+            // Scans and the artwork job report their own progress.
+            if server.scan.running.load(std::sync::atomic::Ordering::Relaxed) {
+                let (read, to_read) = (server.scan.read.load(std::sync::atomic::Ordering::Relaxed), server.scan.to_read.load(std::sync::atomic::Ordering::Relaxed));
+                let phase = server.scan.phase.lock().clone();
+                running.insert(0, json!({"kind": "scan", "label": "Scanning the library", "detail": if to_read > 0 { format!("{phase}: {read} of {to_read} files") } else { phase }}));
+            }
+            let art = crate::artfetch::status();
+            if art.running {
+                running.insert(0, json!({"kind": "artwork", "label": "Finding artwork", "detail": format!("{} of {}: {}", art.checked, art.total, art.current)}));
+            }
+            json!({"running": running, "recent": recent})
+        };
+        if tx.send(send("activity", activity(server.clone()))).await.is_err() {
+            return;
+        }
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut was_busy = false;
+        loop {
+            // Wait for something to happen, then let the burst settle.
+            tokio::select! {
+                ev = bus.recv() => match ev {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => return,
+                },
+                ch = act.changed() => {
+                    if ch.is_err() { return; }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    act.mark_unchanged();
+                    if tx.send(send("activity", activity(server.clone()))).await.is_err() { return; }
+                    continue;
+                }
+                _ = tick.tick() => {
+                    // Progress of a scan or the artwork job.
+                    let busy = server.scan.running.load(std::sync::atomic::Ordering::Relaxed) || crate::artfetch::status().running;
+                    if (busy || was_busy) && tx.send(send("activity", activity(server.clone()))).await.is_err() { return; }
+                    was_busy = busy;
+                    continue;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            while bus.try_recv().is_ok() {}
+            if let Some(p) = q.player.clone()
+                && let Some(v) = status(p).await
+                && tx.send(send("status", v)).await.is_err()
+            {
+                return;
+            }
+            if let Some(v) = players().await
+                && tx.send(send("players", v)).await.is_err()
+            {
+                return;
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (Ok::<_, std::convert::Infallible>(e), rx)) });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(20))).into_response()
+}
+
+async fn jsonrpc(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let req: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad json: {e}")).into_response(),
+    };
+    let caller = identify_http(&server, addr, &headers, access::Via::JsonRpc).await;
+    tracing::debug!(target: "wire", "{} jsonrpc {}", addr.ip(), req.get("params").map(|p| p.to_string()).unwrap_or_default().chars().take(300).collect::<String>());
+    let resp = handle_rpc(&server, &caller, req).await;
+    axum::Json(resp).into_response()
+}
+
+pub async fn handle_rpc(server: &Arc<Server>, caller: &access::Caller, mut req: Value) -> Value {
+    let params = req.get("params").cloned().unwrap_or(json!([]));
+    let player = params.get(0).and_then(|p| p.as_str()).map(|s| s.to_string());
+    let cmd: Vec<String> = params
+        .get(1)
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().map(value_to_arg).collect())
+        .unwrap_or_default();
+    let result = commands::execute(server, caller, player.as_deref(), &cmd).await;
+    match result {
+        Ok(r) => {
+            req["result"] = r;
+        }
+        Err(e) => {
+            req["result"] = json!({});
+            req["error"] = json!(e);
+        }
+    }
+    req
+}
+
+pub fn value_to_arg(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+// ------------------------------------------------------------------ streaming
+
+#[derive(Deserialize)]
+struct StreamQ {
+    player: String,
+    seq: u32,
+    /// Wrap raw PCM in a WAV header (for Cast devices).
+    wav: Option<u8>,
+    native: Option<String>,
+    offset: Option<u64>,
+}
+
+async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
+    let player = q.player.to_ascii_lowercase();
+    let seq = q.seq;
+    let framed = q.native.is_some();
+    let offset = q.offset.unwrap_or(0);
+    let token = q.native;
+    let plan = server.call(move |c| match token {
+        Some(token) => c.native_media(&player, seq, &token),
+        None => c.plan_for(&player, seq),
+    }).await;
+    let Some(plan) = plan else {
+        return (StatusCode::NOT_FOUND, "no such stream").into_response();
+    };
+    tracing::debug!("serving stream {} seq {}: {:?}", q.player, q.seq, plan);
+    let paced = matches!(plan, crate::stream::Plan::LowBandwidth { .. });
+    if framed {
+        let frame_bytes = crate::stream::pcm_format(&plan).map(|(_, bits, channels)| u64::from(bits / 8) * u64::from(channels));
+        if !matches!(plan, crate::stream::Plan::Pcm { .. } | crate::stream::Plan::Ffmpeg { pcm: true, .. })
+            || frame_bytes.is_none_or(|width| !offset.is_multiple_of(width)) || q.wav.is_some()
+        {
+            return (StatusCode::BAD_REQUEST, "invalid native PCM request").into_response();
+        }
+    } else if offset != 0 {
+        return (StatusCode::BAD_REQUEST, "PCM resume requires a native stream").into_response();
+    }
+    let wav = if q.wav == Some(1) { crate::stream::pcm_format(&plan) } else { None };
+    match crate::stream::open(plan, server.ffmpeg()).await {
+        Ok((mime, len, rx)) => {
+            let (mime, rx) = match wav {
+                Some((rate, bits, ch)) if mime.starts_with("audio/L") => ("audio/wav".to_string(), crate::stream::with_wav_header(rx, rate, bits, ch)),
+                _ => (mime, rx),
+            };
+            let body = if framed {
+                use futures_util::StreamExt;
+                let chunks = crate::stream::resume_pcm(rx, offset).map(|part| part.map(|bytes| {
+                    use bytes::BufMut;
+                    let mut frame = bytes::BytesMut::with_capacity(4 + bytes.len());
+                    frame.put_u32(bytes.len() as u32);
+                    frame.extend_from_slice(&bytes);
+                    frame.freeze()
+                }));
+                Body::from_stream(chunks.chain(futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>(bytes::Bytes::from_static(&[0; 4]))
+                })))
+            } else if paced {
+                Body::from_stream(crate::stream::pace_mp3(rx))
+            } else {
+                Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("audio/flac")));
+            headers.insert(header::SERVER, HeaderValue::from_static(crate::PRODUCT_NAME));
+            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+            if framed {
+                headers.insert("x-trill-pcm", HeaderValue::from_static("framed"));
+            } else if let Some(l) = len {
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(l));
+            }
+            (StatusCode::OK, headers, body).into_response()
+        }
+        Err(e) => {
+            tracing::warn!("stream open failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+        }
+    }
+}
+
+// ------------------------------------------------------------------ artwork
+
+/// Artwork is sent with a fingerprint (ETag) and "check before reuse", so a
+/// changed cover shows straight away everywhere, while an unchanged one costs
+/// only a tiny "not modified" reply.
+fn image_response(headers: &HeaderMap, bytes: Vec<u8>, mime: &'static str) -> Response {
+    use sha2::{Digest, Sha256};
+    let tag = format!("\"{}\"", Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
+    let fresh = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.split(',').any(|t| t.trim() == tag)).unwrap_or(false);
+    if fresh {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag), (header::CACHE_CONTROL, "no-cache".to_string())]).into_response();
+    }
+    ([(header::CONTENT_TYPE, mime.to_string()), (header::CACHE_CONTROL, "no-cache".to_string()), (header::ETAG, tag)], bytes).into_response()
+}
+
+async fn artwork(State(server): S, headers: HeaderMap, Path((id, file)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let track: Option<u32> = if id == "current" {
+        let player = q.get("player").cloned().unwrap_or_default().to_ascii_lowercase();
+        server
+            .call(move |c| {
+                let m = c.master_of(&player);
+                let p = c.players.get(&m)?;
+                let idx = p.cur.as_ref().map(|x| x.pos).unwrap_or(p.index);
+                match p.queue.get(idx)? {
+                    crate::queue::Item::Track(t) => Some(*t),
+                    _ => None,
+                }
+            })
+            .await
+    } else {
+        id.parse().ok()
+    };
+    let spec = crate::library::artwork::parse_spec(&file);
+    let Some(track) = track else {
+        // Radio, podcasts: the programme's, station's or episode's own image.
+        if id == "current"
+            && let Some(player) = q.get("player")
+            && let Some(bytes) = crate::board::current_cover(&server, &player.to_ascii_lowercase()).await
+            && let Some(img) = tokio::task::spawn_blocking(move || crate::board::resized(&bytes, spec.w, spec.h)).await.ok().flatten()
+        {
+            return image_response(&headers, img, "image/jpeg");
+        }
+        return placeholder();
+    };
+    let lib = server.lib.clone();
+    let cache = server.cfg.artwork_cache();
+    // Resizing decodes the full-size image; bound how many run at once.
+    static RESIZE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = RESIZE.acquire().await;
+    let res = tokio::task::spawn_blocking(move || {
+        let r = crate::library::artwork::get(&lib, track, spec, &cache);
+        crate::mem::trim();
+        r
+    })
+    .await
+    .ok()
+    .flatten();
+    match res {
+        Some((bytes, mime)) => image_response(&headers, bytes, mime),
+        None => placeholder(),
+    }
+}
+
+/// Internet artwork for Squeezebox controllers, as Lyrion serves it:
+/// `/imageproxy/<url-escaped address>/image_300x300_m.png`.
+async fn imageproxy(headers: HeaderMap, Path(rest): Path<String>) -> Response {
+    let Some((url, file)) = rest.rsplit_once('/') else { return placeholder() };
+    let url = percent_encoding::percent_decode_str(url).decode_utf8_lossy().to_string();
+    let spec = crate::library::artwork::parse_spec(file);
+    let Some(bytes) = crate::board::remote_image(&url).await else { return placeholder() };
+    match tokio::task::spawn_blocking(move || crate::board::resized(&bytes, spec.w, spec.h)).await.ok().flatten() {
+        Some(img) => image_response(&headers, img, "image/jpeg"),
+        None => placeholder(),
+    }
+}
+
+/// A little display following a player: a line per change, and every 5 s.
+async fn board_events(State(server): S, Path(player): Path<String>) -> Response {
+    let player = player.to_ascii_lowercase();
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(4);
+    let mut bus = server.events.subscribe();
+    tokio::spawn(async move {
+        let mut beat = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut last = String::new();
+        loop {
+            tokio::select! {
+                _ = beat.tick() => {}
+                ev = bus.recv() => match ev {
+                    Ok(e) if e.player.as_deref().map(|p| p == player).unwrap_or(true) => {
+                        // Let a burst of changes settle; skip repeats between beats.
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        while bus.try_recv().is_ok() {}
+                        let line = crate::board::event_line(&server, &player).await;
+                        if line == last {
+                            continue;
+                        }
+                        last = line.clone();
+                        if tx.send(line.into()).await.is_err() { return; }
+                        continue;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                },
+            }
+            let line = crate::board::event_line(&server, &player).await;
+            last = line.clone();
+            if tx.send(line.into()).await.is_err() {
+                return;
+            }
+        }
+    });
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx)) }));
+    Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8").header(header::CACHE_CONTROL, "no-store").body(body).unwrap()
+}
+
+async fn board_lyrics(State(server): S, Path(player): Path<String>) -> Response {
+    match crate::board::lyrics_tsv(&server, &player.to_ascii_lowercase()).await {
+        Some(t) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response(),
+        None => (StatusCode::NOT_FOUND, "no synced lyrics").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct BoardCover {
+    size: Option<u32>,
+    dim: Option<u32>,
+}
+
+async fn board_cover(State(server): S, Path(player): Path<String>, Query(q): Query<BoardCover>) -> Response {
+    let (size, dim) = (q.size.unwrap_or(32).clamp(1, 64), q.dim.unwrap_or(100).min(100));
+    let Some(bytes) = crate::board::current_cover(&server, &player.to_ascii_lowercase()).await else {
+        return (StatusCode::NOT_FOUND, "no cover").into_response();
+    };
+    match tokio::task::spawn_blocking(move || crate::board::raw_rgb(&bytes, size, dim)).await.ok().flatten() {
+        Some(raw) => ([(header::CONTENT_TYPE, "application/octet-stream")], raw).into_response(),
+        None => (StatusCode::BAD_GATEWAY, "unreadable cover").into_response(),
+    }
+}
+
+fn placeholder() -> Response {
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#103B5C"/><g opacity=".48"><circle cx="50" cy="50" r="30" fill="none" stroke="#DCEFF8" stroke-width="4"/><circle cx="50" cy="50" r="6" fill="#DCEFF8"/></g></svg>"##;
+    // Not cached: an album that gets its first cover should show it at once.
+    ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-cache")], SVG).into_response()
+}
+
+// ------------------------------------------------------------------ admin API
+
+/// Require a signed-in admin after the household has been set up.
+async fn check_admin(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap) -> Result<access::Caller, Response> {
+    let caller = identify_http(server, addr, headers, access::Via::Web).await;
+    if caller.admin {
+        return Ok(caller);
+    }
+    let msg = if crate::users::list(&server.lib.db).is_empty() { "This device can't change household settings" } else { "Only an admin can do that: switch to an admin from the player menu" };
+    Err((StatusCode::FORBIDDEN, axum::Json(json!({"error": msg}))).into_response())
+}
+
+async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(r) => return r,
+    };
+    let players = server
+        .call(|c| {
+            c.players
+                .values()
+                .map(|p| {
+                    json!({
+                        "id": p.id, "name": p.name, "model": p.model_name, "connected": p.conn.is_some(),
+                        "ip": p.conn.as_ref().map(|c| c.ip.to_canonical().to_string()),
+                        "profile": p.prefs.profile, "denied": p.denied,
+                        "listened_today_min": p.prefs.listened.1 / 60,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+    let genres: Vec<String> = server.lib.genres(None, None, 0, usize::MAX).1.into_iter().map(|g| g.1).collect();
+    let callers: Vec<access::Seen> = server.callers.lock().iter().take(30).cloned().collect();
+    let now = chrono::Utc::now().timestamp();
+    let st = server.state.lock();
+    let prefs: serde_json::Map<String, Value> = st
+        .players
+        .iter()
+        .map(|(k, v)| {
+            let active = v.stop_at.is_some() && v.resume_at.map(|r| r > now).unwrap_or(true);
+            (
+                k.clone(),
+                json!({"profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
+                       "bedtime_recap_min": v.bedtime_recap_min, "bedtime_new_min": v.bedtime_new_min,
+                       "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue,
+                       "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
+                       "assumed_user": v.assumed_user, "stop_at": if active { v.stop_at } else { None }, "resume_at": if active { v.resume_at } else { None },
+                       "locked": v.profile.as_ref().and_then(|p| st.profiles.get(p)).map(|p| p.lock_settings).unwrap_or(false)}),
+            )
+        })
+        .collect();
+    let response = axum::Json(json!({
+        "server": {"name": server.cfg.name, "version": env!("CARGO_PKG_VERSION"), "music_dirs": server.cfg.library.music_dirs, "audiobook_dirs": server.cfg.library.audiobook_dirs, "ffmpeg": server.cfg.ffmpeg.is_some()},
+        "players": players,
+        "prefs": prefs,
+        "profiles": st.profiles,
+        "security": st.security,
+        "config": server.cfg,
+        "config_file": server.cfg.source,
+        "config_warnings": server.cfg.warnings,
+        "lyrics_cache_dir": server.cfg.lyrics_cache(),
+        "artwork_cache_dir": server.cfg.artwork_cache(),
+        "genres": genres,
+        "people": crate::users::list(&server.lib.db),
+        "me": {"ip": me.ip.map(|i| i.to_string()), "mac": me.mac, "admin": me.admin, "user": me.user,
+               "restricted_to": me.restriction.as_ref().map(|r| r.profile.clone()),
+               "players": me.restriction.as_ref().map(|r| r.players.clone())},
+        "callers": callers,
+    }));
+    ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
+#[derive(Deserialize)]
+struct ProfileEdit {
+    #[serde(flatten)]
+    profile: Profile,
+    rename_to: Option<String>,
+    #[serde(default)]
+    create_only: bool,
+}
+
+async fn api_put_profile(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(name): Path<String>, axum::Json(edit): axum::Json<ProfileEdit>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let ProfileEdit { profile: mut p, rename_to, create_only } = edit;
+    if p.maximum_book_age.is_some_and(|age| age > 18) {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Choose a maximum audiobook age from 0 to 18"}))).into_response();
+    }
+    p.controllers = p.controllers.iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+    let result = server.call(move |c| {
+        let new_name = rename_to.as_deref().unwrap_or(&name).trim();
+        if new_name.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "Enter a name for the rule set."));
+        }
+        let renaming = rename_to.is_some() && new_name != name;
+        {
+            let mut state = c.server.state.lock();
+            if renaming && !state.profiles.contains_key(&name) {
+                return Err((StatusCode::NOT_FOUND, "That rule set no longer exists."));
+            }
+            if (renaming || create_only) && state.profiles.contains_key(new_name) {
+                return Err((StatusCode::CONFLICT, "A rule set with that name already exists."));
+            }
+            if renaming {
+                let mut updated = state.clone();
+                updated.profiles.remove(&name);
+                updated.profiles.insert(new_name.to_owned(), p);
+                for prefs in updated.players.values_mut() {
+                    if prefs.profile.as_deref() == Some(&name) {
+                        prefs.profile = Some(new_name.to_owned());
+                    }
+                }
+                if let Err(e) = updated.save_with_profile_rename(&c.server.lib.db, Some((&name, new_name))) {
+                    tracing::error!("renaming rule set: {e}");
+                    return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not rename the rule set."));
+                }
+                *state = updated;
+            } else {
+                state.profiles.insert(name, p);
+                c.server.mark_dirty();
+            }
+        }
+        c.server.invalidate_views();
+        for id in c.players.keys().cloned().collect::<Vec<_>>() {
+            c.reload_prefs(&id);
+        }
+        Ok(())
+    }).await;
+    if let Err((status, message)) = result {
+        return (status, axum::Json(json!({"error": message}))).into_response();
+    }
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_delete_profile(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(name): Path<String>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    {
+        let mut st = server.state.lock();
+        st.profiles.remove(&name);
+        for p in st.players.values_mut() {
+            if p.profile.as_deref() == Some(&name) {
+                p.profile = None;
+            }
+        }
+    }
+    server.mark_dirty();
+    server.invalidate_views();
+    reapply_all(&server).await;
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn reapply_all(server: &Arc<Server>) {
+    server
+        .call(|c| {
+            let ids: Vec<String> = c.players.keys().cloned().collect();
+            for id in ids {
+                c.reload_prefs(&id);
+            }
+        })
+        .await;
+}
+
+#[derive(Deserialize)]
+struct PrefsPatch {
+    #[serde(default, deserialize_with = "double_option")]
+    profile: Option<Option<String>>,
+    sync_delay_ms: Option<i32>,
+    replay_gain: Option<u8>,
+    dstm: Option<bool>,
+    crossfade_secs: Option<u8>,
+    bedtime_recap_min: Option<u32>,
+    bedtime_new_min: Option<u32>,
+    soften: Option<u8>,
+    even_out: Option<u8>,
+    balance: Option<i8>,
+    sound_all: Option<bool>,
+    keep_queue: Option<bool>,
+    baby_mode: Option<bool>,
+    network_mode: Option<u8>,
+    network_buffer_secs: Option<u16>,
+    /// Person this player is usually listened to by (0 = nobody).
+    assumed_user: Option<i64>,
+}
+
+fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
+async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let id = id.to_ascii_lowercase();
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let locked = server.profile_for_player(&id).is_some_and(|(_, profile)| profile.lock_settings);
+    if !caller.admin && (caller.restriction.is_some() || locked) {
+        return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Only an admin can change this player's settings"}))).into_response();
+    }
+    let Some(p) = server.state.lock().players.get(&id).cloned() else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Unknown player"}))).into_response();
+    };
+    axum::Json(json!({
+        "name": p.name, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
+        "bedtime_recap_min": p.bedtime_recap_min, "bedtime_new_min": p.bedtime_new_min,
+        "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue,
+        "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
+    })).into_response()
+}
+
+async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>, axum::Json(p): axum::Json<PrefsPatch>) -> Response {
+    let id = id.to_ascii_lowercase();
+    let locked = server.profile_for_player(&id).map(|(_, pr)| pr.lock_settings).unwrap_or(false);
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    // Rule assignment and locked players need an admin; children can't change any room settings.
+    if (p.profile.is_some() || p.assumed_user.is_some() || locked || caller.restriction.is_some())
+        && let Err(r) = check_admin(&server, addr, &headers).await
+    {
+        return r;
+    }
+    {
+        let mut st = server.state.lock();
+        let e = st.players.entry(id.clone()).or_default();
+        if let Some(pr) = p.profile {
+            e.profile = pr.filter(|s| !s.is_empty());
+        }
+        if let Some(v) = p.sync_delay_ms {
+            e.sync_delay_ms = v.clamp(-2000, 2000);
+        }
+        if let Some(v) = p.replay_gain {
+            e.replay_gain = v.min(3);
+        }
+        if let Some(v) = p.dstm {
+            e.dstm = v;
+        }
+        if let Some(v) = p.crossfade_secs {
+            e.crossfade_secs = v.min(15);
+        }
+        if let Some(v) = p.bedtime_recap_min {
+            e.bedtime_recap_min = v.min(120);
+        }
+        if let Some(v) = p.bedtime_new_min {
+            e.bedtime_new_min = v.clamp(1, 600);
+        }
+        if let Some(u) = p.assumed_user {
+            e.assumed_user = (u > 0).then_some(u);
+            e.listener = e.assumed_user;
+        }
+        if let Some(v) = p.soften {
+            e.soften = v.min(3);
+        }
+        if let Some(v) = p.even_out {
+            e.even_out = v.min(2);
+        }
+        if let Some(v) = p.balance {
+            e.balance = v.clamp(-100, 100);
+        }
+        if let Some(v) = p.sound_all {
+            e.sound_all = v;
+        }
+        if let Some(v) = p.keep_queue {
+            e.keep_queue = v;
+        }
+        if let Some(v) = p.baby_mode {
+            e.baby_mode = v;
+        }
+        if let Some(v) = p.network_mode {
+            e.network_mode = v.min(2);
+        }
+        if let Some(v) = p.network_buffer_secs {
+            e.network_buffer_secs = v.clamp(3, 300);
+        }
+    }
+    server.mark_dirty();
+    let id2 = id.clone();
+    server.call(move |c| c.reload_prefs(&id2)).await;
+    // Sound changes apply at once: restart what's playing from where it is.
+    if p.soften.is_some() || p.even_out.is_some() || p.balance.is_some() || p.sound_all.is_some() {
+        let caller = access::Caller::default();
+        if let Ok(st) = crate::commands::execute(&server, &caller, Some(&id), &["status".into(), "-".into(), "1".into()]).await
+            && st["mode"] == "play"
+            && let Some(t) = st["time"].as_f64()
+        {
+            let _ = crate::commands::execute(&server, &caller, Some(&id), &["time".into(), format!("{t:.2}")]).await;
+        }
+    }
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+struct TimerReq {
+    /// Stop in this many minutes (or seconds)...
+    minutes: Option<u32>,
+    seconds: Option<u32>,
+    /// ...or at this local time ("HH:MM", today or tomorrow).
+    at: Option<String>,
+    /// Keep the player off until this local time ("HH:MM"); default 06:00 next morning.
+    until: Option<String>,
+    /// Remove the timer.
+    #[serde(default)]
+    clear: bool,
+}
+
+fn next_local(hm: &str, after: i64) -> Option<i64> {
+    use chrono::{Local, NaiveTime, TimeZone};
+    let t = NaiveTime::parse_from_str(hm.trim(), "%H:%M").ok()?;
+    let base = Local.timestamp_opt(after, 0).single()?;
+    let mut d = base.date_naive();
+    loop {
+        let cand = Local.from_local_datetime(&d.and_time(t)).earliest()?.timestamp();
+        if cand > after {
+            return Some(cand);
+        }
+        d = d.succ_opt()?;
+    }
+}
+
+async fn api_player_timer(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>, axum::Json(r): axum::Json<TimerReq>) -> Response {
+    if let Err(resp) = check_admin(&server, addr, &headers).await {
+        return resp;
+    }
+    let id = id.to_ascii_lowercase();
+    let now = chrono::Utc::now().timestamp();
+    let (stop_at, resume_at) = if r.clear {
+        (None, None)
+    } else {
+        let stop = match (r.minutes.map(|m| m as i64 * 60).or(r.seconds.map(|s| s as i64)), r.at.as_deref()) {
+            (Some(secs), _) => now + secs,
+            (None, Some(at)) => match next_local(at, now) {
+                Some(t) => t,
+                None => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Use HH:MM for the stop time"}))).into_response(),
+            },
+            _ => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Give minutes or a stop time"}))).into_response(),
+        };
+        let resume = match r.until.as_deref() {
+            Some(u) => match next_local(u, stop) {
+                Some(t) => t,
+                None => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Use HH:MM for the time it may play again"}))).into_response(),
+            },
+            None => crate::parental::next_morning(stop),
+        };
+        (Some(stop), Some(resume))
+    };
+    {
+        let mut st = server.state.lock();
+        let e = st.players.entry(id.clone()).or_default();
+        e.stop_at = stop_at;
+        e.resume_at = resume_at;
+    }
+    server.mark_dirty();
+    let id2 = id.clone();
+    server.call(move |c| c.reload_prefs(&id2)).await;
+    axum::Json(json!({"ok": true, "stop_at": stop_at, "resume_at": resume_at})).into_response()
+}
+
+
+async fn api_intake(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_admin(&server, addr, &headers).await { return resp; }
+    axum::Json(server.intake.status(server.cfg.library.intake)).into_response()
+}
+
+async fn api_intake_decide(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>, axum::Json(decision): axum::Json<crate::intake::Decision>) -> Response {
+    if let Err(resp) = check_admin(&server, addr, &headers).await { return resp; }
+    match tokio::task::spawn_blocking(move || crate::intake::decide(&server, &id, decision)).await {
+        Ok(Ok(())) => axum::Json(json!({"ok": true})).into_response(),
+        Ok(Err(e)) => (StatusCode::CONFLICT, axum::Json(json!({"error": e}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn api_scan(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    use std::sync::atomic::Ordering::Relaxed;
+    let c = server.lib.counts(crate::library::Kind::Music);
+    let db_kib = std::fs::metadata(server.cfg.data_dir.join("squeeze-rs.db")).map(|m| m.len() / 1024).unwrap_or(0);
+    axum::Json(json!({
+        "running": server.scan.running.load(Relaxed),
+        "phase": server.scan.phase.lock().clone(),
+        "found": server.scan.found.load(Relaxed),
+        "read": server.scan.read.load(Relaxed),
+        "to_read": server.scan.to_read.load(Relaxed),
+        "tracks": c.tracks,
+        "albums": c.albums,
+        "artists": c.artists,
+        "audiobooks": c.books,
+        "db_kib": db_kib,
+        "rss_kib": rss_kib(),
+    }))
+    .into_response()
+}
+
+async fn api_rescan(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    server.rescan(q.get("full").map(|v| v == "1").unwrap_or(false));
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_stats(State(server): S) -> Response {
+    let lib = server.lib.clone();
+    let top = lib.top_played(50);
+    let ids: Vec<u32> = top.iter().map(|t| t.0).collect();
+    let infos: HashMap<u32, crate::library::TrackInfo> = lib.tracks_info(&ids).into_iter().map(|t| (t.id, t)).collect();
+    let items: Vec<Value> = top
+        .iter()
+        .filter_map(|(id, plays, last)| {
+            let t = infos.get(id)?;
+            let mut f = crate::fields::track(t, "alc", lib.stats_for(&t.path));
+            f.insert("plays".into(), json!(plays));
+            f.insert("last_played".into(), json!(last));
+            Some(Value::Object(f))
+        })
+        .collect();
+    axum::Json(json!({"top": items})).into_response()
+}
+
+#[derive(Deserialize)]
+struct RateReq {
+    track_id: u32,
+    rating: u8,
+}
+
+async fn api_rate(State(server): S, axum::Json(r): axum::Json<RateReq>) -> Response {
+    let Some(path) = server.lib.track_path(r.track_id) else { return StatusCode::NOT_FOUND.into_response() };
+    server.lib.set_rating(&path, r.rating);
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn api_sync(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let mut report = server.call(|c| c.sync_report()).await;
+    if let Some(rule) = caller.restriction
+        && let Some(groups) = report["groups"].as_array_mut()
+    {
+        groups.retain(|group| group["members"].as_array().is_some_and(|members| {
+            members.iter().all(|member| member["id"].as_str().is_some_and(|id| rule.players.iter().any(|player| player == id)))
+        }));
+    }
+    axum::Json(report).into_response()
+}
+
+pub fn rss_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()))
+        .unwrap_or(0)
+}
+
+pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind((server.cfg.network.bind, server.cfg.network.http_port)).await?;
+    tracing::info!("http listening on http://{}", listener.local_addr()?);
+    let app = router(server);
+    // Wire debugging (`--log ...,wire=debug`): log each new connection from
+    // another machine and the first bytes it sends.
+    let wire = tracing::enabled!(target: "wire", tracing::Level::DEBUG);
+    loop {
+        let (sock, peer) = match listener.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::warn!("http accept: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let _ = sock.set_nodelay(true);
+        if wire && !peer.ip().is_loopback() {
+            use std::os::fd::AsFd;
+            if let Ok(fd) = sock.as_fd().try_clone_to_owned() {
+                std::thread::spawn(move || {
+                    let s = std::net::TcpStream::from(fd);
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut buf = [0u8; 2048];
+                    match s.peek(&mut buf) {
+                        Ok(n) => tracing::debug!(target: "wire", "{peer} new connection, first {n} bytes: {:?}", String::from_utf8_lossy(&buf[..n])),
+                        Err(e) => tracing::debug!(target: "wire", "{peer} new connection, sent nothing ({e})"),
+                    }
+                });
+            }
+        }
+        let svc = app.clone().layer(axum::Extension(ConnectInfo(peer)));
+        tokio::spawn(async move {
+            // Title-Case header names ("Content-Length"), as LMS sends:
+            // Orange Squeeze's hand-written HTTP client needs them.
+            let conn = hyper::server::conn::http1::Builder::new()
+                .title_case_headers(true)
+                .keep_alive(true)
+                .serve_connection(hyper_util::rt::TokioIo::new(sock), hyper_util::service::TowerToHyperService::new(svc))
+                .with_upgrades();
+            if let Err(e) = conn.await {
+                tracing::trace!("http connection {peer}: {e}");
+            }
+        });
+    }
+}

@@ -1,0 +1,2832 @@
+//! The player core: a single actor task owning all player runtime state.
+//!
+//! Everything that touches playback — slimproto events, commands from apps,
+//! timers — is serialized through this actor, so there is no lock ordering to
+//! get wrong and sync-group logic sees a consistent picture of every member.
+
+use crate::library::{Library, TrackId};
+use crate::parental::Denied;
+use crate::queue::{Item, Queue};
+use crate::server::Server;
+use crate::slimproto::{self, ClientMsg, Helo, Stat, Strm, StrmFormat};
+use crate::state::{PlayerPrefs, SavedItem};
+use crate::stream::{Caps, Plan, SourceInfo};
+use bytes::Bytes;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+pub enum CoreMsg {
+    Connect { helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr },
+    Disconnect { mac: String, conn_id: u64 },
+    Slim { mac: String, conn_id: u64, msg: ClientMsg, at: Instant },
+    Call(Box<dyn FnOnce(&mut Core) + Send>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Stop,
+    Play,
+    Pause,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Stop => "stop",
+            Mode::Play => "play",
+            Mode::Pause => "pause",
+        }
+    }
+}
+
+pub struct Conn {
+    pub id: u64,
+    pub tx: mpsc::UnboundedSender<Bytes>,
+    pub ip: IpAddr,
+}
+
+pub(crate) mod books;
+mod display;
+mod network;
+mod sync;
+mod vfd;
+use sync::{Clock, SyncState};
+
+pub struct Transport {
+    pub sent: VecDeque<u32>,
+    pub playing_seq: Option<u32>,
+    decoded_seq: Option<u32>,
+    pub elapsed_ms: u32,
+    pub stat_at: Instant,
+    pub jiffies: u32,
+    pub stream_buf: (u32, u32),
+    pub output_buf: (u32, u32),
+    pub ready: bool,
+    pub paused: bool,
+    pub clock: Clock,
+    pub sync: SyncState,
+    /// Seek offset (ms) each stream started at, by seq.
+    pub offsets: VecDeque<(u32, u32)>,
+    pub signal: u16,
+    pub last_status_req: Instant,
+    network: network::LinkHealth,
+}
+
+impl Transport {
+    fn new() -> Self {
+        let now = Instant::now();
+        Transport {
+            sent: VecDeque::new(),
+            playing_seq: None,
+            decoded_seq: None,
+            elapsed_ms: 0,
+            stat_at: now,
+            jiffies: 0,
+            stream_buf: (0, 0),
+            output_buf: (0, 0),
+            ready: false,
+            paused: false,
+            clock: Clock::default(),
+            sync: SyncState::default(),
+            offsets: VecDeque::new(),
+            signal: 0,
+            last_status_req: now - Duration::from_secs(10),
+            network: network::LinkHealth::default(),
+        }
+    }
+    fn reset_stream(&mut self) {
+        self.sent.clear();
+        self.playing_seq = None;
+        self.decoded_seq = None;
+        self.ready = false;
+        self.paused = false;
+        self.elapsed_ms = 0;
+        self.offsets.clear();
+        self.sync.clear_samples();
+        self.sync.rejoin_at = None;
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Playing {
+    pub seq: u32,
+    pub pos: usize,
+    pub item: Item,
+    pub offset_ms: u32,
+    pub duration_ms: u32,
+    pub started: bool,
+    pub started_at: Option<Instant>,
+    /// For remote streams: resolved URL + format once known.
+    pub remote: Option<(String, StrmFormat)>,
+    /// Audiobook part: (book, ms of the book before this part).
+    pub book: Option<(u32, u64)>,
+    /// Remote files (podcast episodes): where the fetch starts, so resuming
+    /// or seeking an hour in doesn't download the first hour.
+    pub from_ms: u32,
+}
+
+pub struct PlayerRt {
+    pub id: String,
+    pub name: String,
+    pub conn: Option<Conn>,
+    pub helo: Helo,
+    pub model: String,
+    pub model_name: String,
+    pub firmware: String,
+    display: Option<display::LegacyDisplay>,
+    pub caps: Caps,
+    pub power: bool,
+    pub volume: u8,
+    pub muted: bool,
+    pub master: Option<String>,
+    // group playback state (meaningful on group master / standalone)
+    pub queue: Queue,
+    pub index: usize,
+    pub mode: Mode,
+    pub repeat: u8,
+    pub shuffle: u8,
+    dj_last_attempt: Option<(u32, Instant)>,
+    pub cur: Option<Playing>,
+    pub next: Option<Playing>,
+    pub sync_wait: Option<Instant>,
+    // per-player transport
+    pub tr: Transport,
+    pub plans: VecDeque<(u32, Plan)>,
+    pub sleep_at: Option<Instant>,
+    /// When this player (on, connected) last stopped playing; it switches
+    /// itself off after IDLE_OFF.
+    pub idle_since: Option<Instant>,
+    /// The last `seq_no` a SqueezePlay device (Radio, Touch, Controller)
+    /// attached to a change it made. Status must echo it back, or the device
+    /// assumes its change was missed and sends it again, forever.
+    pub seq_no: u32,
+    pub playlist_ts: f64,
+    pub remote_title: Option<String>,
+    /// What's on a live BBC station right now, as heard.
+    pub radio: Option<crate::bbc::Heard>,
+    pub denied: Option<String>,
+    pub prefs: PlayerPrefs,
+    pub last_account: Instant,
+    /// Current audiobook listening session: (id, book, last update).
+    pub book_session: Option<(i64, u32, Instant)>,
+    pub bedtime_end: Option<Instant>,
+    bedtime_volume_active: bool,
+    /// Book time where the current listening began (for sessions).
+    pub book_listen_from: Option<u64>,
+}
+
+impl PlayerRt {
+    pub fn local_volume(&self) -> bool {
+        self.helo.cap("LocalVolume") == Some("1")
+    }
+
+    pub fn listening_volume(&self) -> u8 {
+        if self.bedtime_volume_active {
+            self.prefs.bedtime_volume.unwrap_or(self.volume)
+        } else {
+            self.volume
+        }
+    }
+}
+
+fn device_model(id: u8) -> (&'static str, &'static str) {
+    match id {
+        2 => ("squeezebox", "Squeezebox"),
+        3 => ("softsqueeze", "SoftSqueeze"),
+        4 => ("squeezebox2", "Squeezebox 2/3"),
+        5 => ("transporter", "Transporter"),
+        6 => ("softsqueeze3", "SoftSqueeze 3"),
+        7 => ("receiver", "Squeezebox Receiver"),
+        8 => ("squeezeslave", "SqueezeSlave"),
+        9 => ("controller", "Squeezebox Controller"),
+        10 => ("boom", "Squeezebox Boom"),
+        11 => ("softboom", "Softboom"),
+        12 => ("squeezeplay", "SqueezePlay"),
+        _ => ("unknown", "Unknown player"),
+    }
+}
+
+fn caps_for(helo: &Helo) -> Caps {
+    let mut formats: Vec<String> = helo.caps.clone();
+    let mut max_rate: u32 = helo.cap("MaxSampleRate").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut max_bits = 24;
+    if formats.is_empty() {
+        // Hardware players don't advertise codecs; use known capabilities.
+        formats = ["flc", "pcm", "mp3", "ogg", "aif", "wma"].iter().map(|s| s.to_string()).collect();
+        max_bits = 16;
+        if max_rate == 0 {
+            max_rate = if helo.device_id == 5 { 96000 } else { 48000 };
+        }
+    }
+    if max_rate == 0 {
+        max_rate = 48000;
+    }
+    Caps { formats, max_rate, max_bits }
+}
+
+/// How long a player may sit on and not playing before it switches off.
+const IDLE_OFF: Duration = Duration::from_secs(10 * 60);
+
+fn server_ms32(server: &Server, at: Instant) -> u32 {
+    server.ms_at(at) as u32
+}
+
+pub struct Core {
+    pub server: Arc<Server>,
+    pub players: BTreeMap<String, PlayerRt>,
+    seq: u32,
+    dirty: HashSet<String>,
+    ir_last: std::collections::HashMap<String, (u32, Instant)>,
+    fades: std::collections::HashMap<String, Fade>,
+}
+
+/// Why a player has to stop, and how.
+pub struct TimeUp {
+    pub denied: Denied,
+    pub power_off: bool,
+    pub fade_secs: u8,
+}
+
+/// A parental fade-out in progress (keyed by group master).
+pub struct Fade {
+    start: Instant,
+    secs: f32,
+    targets: Vec<(String, u8)>,
+    power_off: Vec<String>,
+    whole_group: bool,
+    msg: String,
+}
+
+pub async fn run(server: Arc<Server>, mut rx: mpsc::UnboundedReceiver<CoreMsg>) {
+    let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: fastrand::u32(1..1 << 20), dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default() };
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut n: u64 = 0;
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(msg) = msg else { break };
+                core.handle(msg);
+            }
+            _ = tick.tick() => {
+                n += 1;
+                core.tick(n);
+            }
+        }
+        core.flush_dirty();
+    }
+}
+
+impl Core {
+    fn handle(&mut self, msg: CoreMsg) {
+        match msg {
+            CoreMsg::Connect { helo, conn_id, tx, ip } => self.on_connect(helo, conn_id, tx, ip),
+            CoreMsg::Disconnect { mac, conn_id } => self.on_disconnect(&mac, conn_id),
+            CoreMsg::Slim { mac, conn_id, msg, at } => {
+                if self.players.get(&mac).and_then(|p| p.conn.as_ref()).map(|c| c.id) != Some(conn_id) {
+                    return;
+                }
+                self.on_slim(&mac, msg, at)
+            }
+            CoreMsg::Call(f) => f(self),
+        }
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn notify(&self, id: &str, cmd: &[&str]) {
+        self.server.emit(Some(id), cmd);
+    }
+
+    fn mark(&mut self, id: &str) {
+        self.dirty.insert(id.to_string());
+    }
+
+    fn send(&self, id: &str, b: Bytes) {
+        if let Some(c) = self.players.get(id).and_then(|p| p.conn.as_ref()) {
+            let _ = c.tx.send(b);
+        }
+    }
+
+    pub fn connected(&self, id: &str) -> bool {
+        self.players.get(id).map(|p| p.conn.is_some()).unwrap_or(false)
+    }
+
+    /// The id of the group master for a player (itself when not synced).
+    pub fn master_of(&self, id: &str) -> String {
+        match self.players.get(id).and_then(|p| p.master.clone()) {
+            Some(m) if self.players.contains_key(&m) => m,
+            _ => id.to_string(),
+        }
+    }
+
+    /// All group members (master first) regardless of connection state.
+    pub fn group(&self, m: &str) -> Vec<String> {
+        let mut v = vec![m.to_string()];
+        for (id, p) in &self.players {
+            if p.master.as_deref() == Some(m) && id != m {
+                v.push(id.clone());
+            }
+        }
+        v
+    }
+
+    /// Members that should currently produce audio.
+    fn active_members(&self, m: &str) -> Vec<String> {
+        self.group(m).into_iter().filter(|id| self.players.get(id).map(|p| p.conn.is_some() && p.power).unwrap_or(false)).collect()
+    }
+
+    fn new_seq(&mut self) -> u32 {
+        self.seq = self.seq.wrapping_add(1).max(1);
+        self.seq
+    }
+
+    fn lib(&self) -> Arc<Library> {
+        self.server.lib.clone()
+    }
+
+    fn listened_today(&self, id: &str) -> u32 {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        self.players.get(id).map(|p| if p.prefs.listened.0 == today { p.prefs.listened.1 } else { 0 }).unwrap_or(0)
+    }
+
+    /// Parental time checks for all active members.
+    /// Is this player allowed to play right now? On denial, also returns
+    /// whether it should be switched off and how long to fade out.
+    fn player_time_check(&self, id: &str) -> Result<(), TimeUp> {
+        let prof = self.server.profile_for_player(id).map(|(_, p)| p);
+        let now = chrono::Utc::now().timestamp();
+        let denied = self.server.state.lock().players.get(id).and_then(|p| {
+            if crate::parental::timer_blocks(p.stop_at, p.resume_at, now) {
+                Some(Denied::Timer)
+            } else if p.bedtime_off_until.is_some_and(|until| now < until) {
+                Some(Denied::Bedtime)
+            } else {
+                None
+            }
+        });
+        if let Some(denied) = denied {
+            return Err(TimeUp { denied, power_off: true, fade_secs: prof.as_ref().map(|p| p.fade_secs).unwrap_or(10) });
+        }
+        if let Some(prof) = prof {
+            prof.check_time(self.listened_today(id))
+                .map_err(|d| TimeUp { denied: d, power_off: prof.power_off, fade_secs: prof.fade_secs })?;
+        }
+        Ok(())
+    }
+
+    pub fn check_power_on(&self, id: &str) -> Result<(), &'static str> {
+        match self.player_time_check(id) {
+            Err(t) if t.power_off => Err(t.denied.message()),
+            _ => Ok(()),
+        }
+    }
+
+    fn time_check(&self, m: &str) -> Result<(), (String, Denied)> {
+        for id in self.active_members(m) {
+            self.player_time_check(&id).map_err(|t| (id.clone(), t.denied))?;
+        }
+        Ok(())
+    }
+
+    fn item_allowed(&self, item: &Item, members: &[String]) -> Result<(), Denied> {
+        for id in members {
+            match item {
+                Item::Url { url, .. } => {
+                    let Some((_, prof)) = self.server.profile_for_player(id) else { continue };
+                    if let Some(ep) = crate::podcasts::episode_id(url) {
+                        if !prof.allows_podcasts() {
+                            return Err(Denied::Podcasts);
+                        }
+                        if prof.blocks_explicit_podcasts()
+                            && crate::podcasts::episode_source(&self.lib(), ep).is_none_or(|s| s.1)
+                        {
+                            return Err(Denied::Content);
+                        }
+                    } else if !prof.allow_remote {
+                        return Err(Denied::Remote);
+                    }
+                }
+                Item::Track(t) => {
+                    if let Some(v) = self.server.view_for_player(id)
+                        && !v.tracks.get(*t) {
+                            return Err(Denied::Content);
+                        }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn item_title(&self, item: &Item) -> String {
+        match item {
+            Item::Track(t) => {
+                self.lib().track(*t).map(|tr| tr.title).unwrap_or_default()
+            }
+            Item::Url { title, url } => if title.is_empty() { url.clone() } else { title.clone() },
+        }
+    }
+
+    // ------------------------------------------------------------ connection lifecycle
+
+    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr) {
+        let mac = helo.mac.clone();
+        let (model, model_name) = device_model(helo.device_id);
+        let model = helo.cap("Model").map(|s| s.to_string()).unwrap_or_else(|| model.to_string());
+        let model_name = helo.cap("ModelName").map(|s| s.to_string()).unwrap_or_else(|| model_name.to_string());
+        let firmware = helo.cap("Firmware").map(|s| s.to_string()).unwrap_or_else(|| helo.revision.to_string());
+        let caps = caps_for(&helo);
+        let lib = self.lib();
+        let is_new = !self.players.contains_key(&mac);
+        if is_new {
+            let prefs = self.server.state.lock().players.get(&mac).cloned().unwrap_or_default();
+            let items: Vec<Item> = prefs
+                .queue
+                .iter()
+                .filter_map(|s| s.to_item(&lib))
+                .collect();
+            let complete = items.len() == prefs.queue.len();
+            let queue = if complete {
+                Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0)
+            } else {
+                Queue::from_items(items)
+            };
+            let name = prefs.name.clone().unwrap_or_else(|| {
+                let short = mac.replace(':', "");
+                format!("{} {}", model_name, &short[short.len().saturating_sub(4)..])
+            });
+            let p = PlayerRt {
+                id: mac.clone(),
+                name,
+                conn: None,
+                helo: helo.clone(),
+                model: model.clone(),
+                model_name: model_name.clone(),
+                firmware: firmware.clone(),
+                display: None,
+                caps: caps.clone(),
+                power: prefs.power,
+                volume: prefs.volume,
+                muted: prefs.muted,
+                master: prefs.sync_master.clone(),
+                index: prefs.index.min(queue.len().saturating_sub(1)),
+                queue,
+                mode: Mode::Stop,
+                repeat: prefs.repeat,
+                shuffle: prefs.shuffle,
+                dj_last_attempt: None,
+                cur: None,
+                next: None,
+                sync_wait: None,
+                tr: Transport::new(),
+                plans: VecDeque::new(),
+                sleep_at: None,
+                idle_since: None,
+                seq_no: 0,
+                playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+                remote_title: None,
+                radio: None,
+                denied: None,
+                prefs,
+                last_account: Instant::now(),
+                book_session: None,
+                bedtime_end: None,
+                bedtime_volume_active: false,
+                book_listen_from: None,
+            };
+            self.players.insert(mac.clone(), p);
+        }
+        let resume = self.can_resume_native(&mac, &helo);
+        let p = self.players.get_mut(&mac).unwrap();
+        p.conn = Some(Conn { id: conn_id, tx, ip });
+        p.display = display::LegacyDisplay::for_device(helo.device_id);
+        p.helo = helo;
+        p.model = model;
+        p.model_name = model_name;
+        p.firmware = firmware;
+        p.caps = caps;
+        if resume {
+            p.tr.network.disconnected = None;
+        } else {
+            let clock_drift_ppm = p.tr.sync.clock_drift_ppm;
+            p.tr = Transport::new();
+            p.tr.sync.clock_drift_ppm = clock_drift_ppm;
+        }
+        if let Err(msg) = self.check_power_on(&mac) {
+            let p = self.players.get_mut(&mac).unwrap();
+            p.power = false;
+            p.denied = Some(msg.into());
+            self.mark(&mac);
+        }
+        let p = &self.players[&mac];
+        let (power, name) = (p.power, p.prefs.name.clone());
+        let vol = self.output_volume(&mac);
+        // Initial handshake.
+        self.send(&mac, slimproto::vers(crate::LMS_VERSION));
+        if !resume {
+            if !is_new && self.master_of(&mac) == mac && self.group(&mac).len() == 1
+                && self.players[&mac].cur.is_some()
+            {
+                self.stop_group(&mac);
+            } else {
+                self.send(&mac, Strm::simple(b'q', 0).encode());
+            }
+        }
+        self.send(&mac, slimproto::setd_query(0));
+        self.send(&mac, slimproto::aude(power));
+        self.send(&mac, slimproto::audg(vol, true));
+        if let Some(name) = name {
+            self.send(&mac, slimproto::setd_name(&name));
+        }
+        self.send(&mac, Strm::simple(b't', server_ms32(&self.server, Instant::now())).encode());
+        self.send_network_settings(&mac, true);
+        self.paint_display(&mac);
+        self.notify(&mac, &["client", if is_new { "new" } else { "reconnect" }]);
+        // If this player belongs to a playing group, the sync tick re-joins it.
+    }
+
+    fn on_disconnect(&mut self, mac: &str, conn_id: u64) {
+        let keep = self.native_buffer_seconds(mac) > 0 && self.players.get(mac).is_some_and(|p| {
+            p.mode == Mode::Play && !p.tr.network.ending && p.tr.sent.back().is_some()
+        });
+        let Some(p) = self.players.get_mut(mac) else { return };
+        if p.conn.as_ref().map(|c| c.id) != Some(conn_id) {
+            return;
+        }
+        tracing::info!("player {mac} disconnected");
+        p.conn = None;
+        if keep {
+            p.tr.network.disconnected = Some(Instant::now());
+            self.notify(mac, &["client", "disconnect"]);
+            return;
+        }
+        p.tr.reset_stream();
+        let solo = self.group(mac).len() == 1 && self.master_of(mac) == mac;
+        let p = self.players.get_mut(mac).unwrap();
+        if solo && p.mode != Mode::Stop {
+            p.mode = Mode::Stop;
+            p.cur = None;
+            p.next = None;
+        }
+        self.notify(mac, &["client", "disconnect"]);
+    }
+
+    // ------------------------------------------------------------ slimproto events
+
+    fn on_slim(&mut self, mac: &str, msg: ClientMsg, at: Instant) {
+        match msg {
+            ClientMsg::Stat(s) => self.on_stat(mac, s, at),
+            ClientMsg::NativeStat { serial, stat } => {
+                if let Some(p) = self.players.get_mut(mac).filter(|p| p.native_session().is_some()) {
+                    if serial > p.tr.network.last_event {
+                        p.tr.network.last_event = serial;
+                        self.on_stat(mac, stat, at);
+                    }
+                    self.send(mac, slimproto::frame(b"nack", &serial.to_be_bytes()));
+                }
+            }
+            ClientMsg::NativeNetwork { buffered_ms, target_ms, throughput_kbps, limit_kbps, flags } => {
+                if let Some(p) = self.players.get_mut(mac).filter(|p| p.native_session().is_some()) {
+                    p.tr.network.native = Some(network::NativeReport {
+                        at, buffered_ms, target_ms, throughput_kbps, limit_kbps, flags,
+                    });
+                }
+            }
+            ClientMsg::NativeSync { seq, jiffies, position_ms, output_ms, flags } => {
+                self.sync_on_native(mac, sync::NativeSample { seq, jiffies, position_ms, output_ms, flags, at });
+            }
+            ClientMsg::NativeEnd => {
+                if let Some(p) = self.players.get_mut(mac).filter(|p| p.native_session().is_some()) {
+                    p.tr.network.ending = true;
+                }
+            }
+            ClientMsg::Setd { id: 0, data } => {
+                let name = String::from_utf8_lossy(&data).trim_end_matches('\0').to_string();
+                if !name.is_empty() {
+                    let has_pref = self.players.get(mac).map(|p| p.prefs.name.is_some()).unwrap_or(true);
+                    if !has_pref
+                        && let Some(p) = self.players.get_mut(mac) {
+                            p.name = name;
+                            self.mark(mac);
+                        }
+                }
+            }
+            ClientMsg::Ir { code } => self.on_ir(mac, code),
+            ClientMsg::Butn { button } => {
+                if let Some(key) = display::Key::front_panel(button)
+                    && self.players.get(mac).is_some_and(|p| p.display.is_some())
+                {
+                    self.display_key(mac, key);
+                }
+            }
+            ClientMsg::Knob { position } => self.display_knob(mac, position),
+            ClientMsg::Resp(_) | ClientMsg::Meta(_) | ClientMsg::Dsco(_) => {}
+            other => tracing::trace!("{mac}: {:?}", other),
+        }
+    }
+
+    fn on_stat(&mut self, mac: &str, s: Stat, at: Instant) {
+        let now32 = server_ms32(&self.server, at);
+        let ev = s.event_str().to_string();
+        let fresh;
+        {
+            let Some(p) = self.players.get_mut(mac) else { return };
+            fresh = s.jiffies != p.tr.jiffies;
+            p.tr.elapsed_ms = s.elapsed_ms;
+            p.tr.jiffies = s.jiffies;
+            p.tr.stat_at = at;
+            p.tr.stream_buf = (s.stream_buffer_size, s.stream_buffer_fullness);
+            p.tr.output_buf = (s.output_buffer_size, s.output_buffer_fullness);
+            p.tr.signal = s.signal_strength;
+        }
+        self.clock_sample(mac, &s, now32);
+        self.sample_link_health(mac, &s, at);
+        if ev != "STMt" {
+            tracing::debug!("{mac} {ev} elapsed={} out={}/{}", s.elapsed_ms, s.output_buffer_fullness, s.output_buffer_size);
+        }
+        let m = self.master_of(mac);
+        match ev.as_str() {
+            "STMs" => self.on_track_started(&m, mac, s.elapsed_ms),
+            "STMd" => {
+                if let Some(p) = self.players.get_mut(mac) { p.tr.decoded_seq = p.tr.sent.back().copied(); }
+                self.queue_next(&m, mac);
+            }
+            "STMu" => self.on_underrun(&m, mac),
+            "STMl" => {
+                if let Some(p) = self.players.get_mut(mac) {
+                    p.tr.ready = true;
+                }
+                if !self.rejoin_ready(mac) {
+                    self.check_sync_start(&m, Some(mac));
+                }
+            }
+            "STMn" => {
+                tracing::warn!("{mac}: player could not decode stream");
+                if mac == m || !self.connected(&m) {
+                    self.skip_forward(&m);
+                }
+            }
+            "STMo" => tracing::debug!("{mac}: output underrun (rebuffering)"),
+            _ => {}
+        }
+        if fresh && matches!(ev.as_str(), "STMt" | "STMs") {
+            self.sync_on_status(mac);
+        }
+    }
+
+    fn on_track_started(&mut self, m: &str, mac: &str, elapsed_ms: u32) {
+        let Some(p) = self.players.get_mut(mac) else { return };
+        // A real "track started" arrives as the new stream begins. Some players
+        // repeat it later (e.g. after rebuffering); treating that as the next
+        // track starting would advance the queue early and send a stream on
+        // top of the one the player is still playing.
+        if p.tr.playing_seq.is_some() && elapsed_ms > 3000 {
+            tracing::info!("{mac}: ignoring repeated track-started report ({elapsed_ms} ms into the stream)");
+            return;
+        }
+        // Which stream started: the one after the currently playing, else the first sent.
+        let seq = match p.tr.playing_seq {
+            Some(cur) => {
+                let i = p.tr.sent.iter().position(|s| *s == cur);
+                i.and_then(|i| p.tr.sent.get(i + 1)).copied().unwrap_or(cur)
+            }
+            None => p.tr.sent.front().copied().unwrap_or(0),
+        };
+        if p.tr.playing_seq != Some(seq) {
+            tracing::info!("{mac}: track change to stream {seq} (sent {:?}, output buffer {}/{} bytes)", p.tr.sent, p.tr.output_buf.1, p.tr.output_buf.0);
+        }
+        p.tr.playing_seq = Some(seq);
+        while p.tr.sent.len() > 2 && p.tr.sent.front() != Some(&seq) {
+            p.tr.sent.pop_front();
+        }
+        let Some(mp) = self.players.get_mut(m) else { return };
+        if mp.next.as_ref().map(|n| n.seq) == Some(seq) {
+            mp.cur = mp.next.take();
+        }
+        let mut newsong = None;
+        if let Some(cur) = mp.cur.as_mut()
+            && cur.seq == seq && !cur.started {
+                cur.started = true;
+                cur.started_at = Some(Instant::now());
+                mp.index = cur.pos;
+                mp.remote_title = None;
+                mp.radio = None;
+                newsong = Some((cur.item.clone(), cur.pos));
+            }
+        if let Some((item, pos)) = newsong {
+            let title = self.item_title(&item);
+            self.record_play(&item);
+            self.mark(m);
+            for id in self.group(m) {
+                self.notify(&id, &["playlist", "newsong", &title, &pos.to_string()]);
+            }
+        }
+    }
+
+    fn record_play(&self, item: &Item) {
+        if let Item::Track(t) = item
+            && let Some(path) = self.lib().track_path(*t) {
+                self.lib().record_play(&path);
+            }
+    }
+
+    fn on_underrun(&mut self, m: &str, mac: &str) {
+        let Some(mp) = self.players.get(m) else { return };
+        if mp.mode != Mode::Play || mp.next.is_some() {
+            return;
+        }
+        let Some(cur) = &mp.cur else { return };
+        let Some(p) = self.players.get(mac) else { return };
+        if p.tr.playing_seq != Some(cur.seq) && p.tr.sent.back() != Some(&cur.seq) {
+            return;
+        }
+        // Only end when the reference player (master, or first active) drains.
+        let reference = self.active_members(m).first().cloned().unwrap_or_else(|| m.to_string());
+        if reference != mac {
+            return;
+        }
+        let finite = matches!(&cur.item, Item::Track(_))
+            || matches!(&cur.item, Item::Url { url, .. } if crate::podcasts::episode_id(url).is_some());
+        if finite {
+            self.fill_dj_queue(m, false);
+            if let Some(pos) = self.next_queue_position(m) {
+                let _ = self.start_item(m, pos, 0);
+                return;
+            }
+        }
+        tracing::info!("{m}: end of playlist");
+        let members = self.group(m);
+        let mp = self.players.get_mut(m).unwrap();
+        mp.mode = Mode::Stop;
+        mp.cur = None;
+        mp.next = None;
+        mp.index = 0;
+        for id in &members {
+            if let Some(p) = self.players.get_mut(id) {
+                p.tr.reset_stream();
+            }
+            self.restore_bedtime_volume(id);
+        }
+        self.mark(m);
+        for id in members {
+            self.notify(&id, &["playlist", "stop"]);
+        }
+    }
+
+    fn on_ir(&mut self, mac: &str, code: u32) {
+        let now = Instant::now();
+        let repeat = matches!(self.ir_last.get(mac), Some((c, t)) if *c == code && now.duration_since(*t) < Duration::from_millis(350));
+        self.ir_last.insert(mac.to_string(), (code, now));
+        if self.players.get(mac).is_some_and(|p| p.display.is_some())
+            && let Some(key) = display::Key::infrared(code)
+        {
+            if !repeat || key.repeats() { self.display_key(mac, key); }
+            return;
+        }
+        let id = mac.to_string();
+        match code {
+            0x7689807f => self.cmd_volume_rel(&id, 2),
+            0x768900ff => self.cmd_volume_rel(&id, -2),
+            _ if repeat => {}
+            0x768910ef => self.cmd_play(&id),
+            0x768920df => self.cmd_pause(&id, None),
+            0x7689a05f => self.cmd_jump_rel(&id, 1),
+            0x7689c03f => self.cmd_jump_rel(&id, -1),
+            0x768940bf => {
+                let on = self.players.get(&id).map(|p| !p.power).unwrap_or(true);
+                let _ = self.cmd_power(&id, on);
+            }
+            _ => tracing::debug!("{mac}: IR {code:08x}"),
+        }
+    }
+
+    // ------------------------------------------------------------ streaming
+
+    fn make_playing(&mut self, pos: usize, item: Item, seek_ms: u32) -> Playing {
+        let seq = self.new_seq();
+        let (duration_ms, book) = match &item {
+            Item::Track(t) => (self.lib().track(*t).map(|t| t.duration_ms).unwrap_or(0), self.lib().book_of_track(*t)),
+            _ => (0, None),
+        };
+        // Podcast episodes are files: fetch from the wanted point. Live
+        // streams have no "point", so they always start at the live edge.
+        let (duration_ms, from_ms) = match &item {
+            Item::Url { url, .. } => match crate::podcasts::episode_id(url) {
+                Some(ep) => (crate::podcasts::episode_duration_ms(&self.lib(), ep) as u32, seek_ms),
+                None => (duration_ms, 0),
+            },
+            _ => (duration_ms, 0),
+        };
+        Playing { seq, pos, item, offset_ms: seek_ms, duration_ms, started: false, started_at: None, remote: None, book, from_ms }
+    }
+
+    fn replay_gain_param(&self, id: &str, t: TrackId) -> u32 {
+        let lib = self.lib();
+        let Some(tr) = lib.track(t) else { return 0 };
+        let mode = self.players.get(id).map(|p| p.prefs.replay_gain).unwrap_or(0);
+        let g = match mode {
+            1 => tr.rg_track,
+            2 => if tr.rg_album != crate::library::RG_NONE { tr.rg_album } else { tr.rg_track },
+            3 => {
+                // smart: album gain when the queue is playing an album in order
+                let shuffled = self.players.get(&self.master_of(id)).map(|p| p.shuffle > 0).unwrap_or(false);
+                if !shuffled && tr.rg_album != crate::library::RG_NONE { tr.rg_album } else { tr.rg_track }
+            }
+            _ => crate::library::RG_NONE,
+        };
+        if g == crate::library::RG_NONE {
+            return 0;
+        }
+        let mult = 10f64.powf(g as f64 / 100.0 / 20.0).min(1.0);
+        (mult * 65536.0) as u32
+    }
+
+    /// Send a `strm s` for `playing` to player `id`. Returns false if the
+    /// item can't be played on this player.
+    fn send_stream(&mut self, id: &str, playing: &Playing, autostart: u8) -> bool {
+        let lib = self.lib();
+        let Some(p) = self.players.get(id) else { return false };
+        if p.conn.is_none() {
+            return false;
+        }
+        let (plan, fmt, gain) = match &playing.item {
+            Item::Track(t) => {
+                let Some(tr) = lib.track(*t) else { return false };
+                let path = tr.path.clone();
+                let src = SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels };
+                // Sound settings (speech softening) go through ffmpeg.
+                let sound = (p.prefs.sound_all || tr.kind == crate::library::Kind::Audiobook)
+                    .then(|| crate::stream::sound_filter(p.prefs.soften, p.prefs.even_out, p.prefs.balance))
+                    .flatten()
+                    .filter(|_| self.server.cfg.ffmpeg.is_some());
+                let planned = match sound {
+                    sound if self.use_low_bandwidth(id) => Some((
+                        Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, filter: sound },
+                        StrmFormat::auto(b'm'),
+                    )),
+                    Some(f) => Some(crate::stream::filtered_plan(&path, src, &p.caps, playing.offset_ms, f)),
+                    None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms, self.server.cfg.ffmpeg.is_some()),
+                };
+                let Some((plan, fmt)) = planned else {
+                    tracing::warn!("{id}: no way to play {}", path.display());
+                    return false;
+                };
+                (plan, fmt, self.replay_gain_param(id, *t))
+            }
+            Item::Url { .. } => {
+                let Some((url, fmt)) = &playing.remote else { return false };
+                if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
+                    && matches!(&playing.item, Item::Url { url, .. } if crate::podcasts::episode_id(url).is_some())
+                {
+                    (Plan::Ffmpeg { path: url.into(), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
+                        StrmFormat::pcm(44100, 16, 2), 0)
+                } else if self.server.cfg.ffmpeg.is_some() {
+                    // One fetch per group; every member reads the same buffer.
+                    let key = format!("{}/{}", self.master_of(id), playing.seq);
+                    let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
+                    (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
+                } else if url.contains(".m3u8") {
+                    if self.server.cfg.ffmpeg.is_none() {
+                        tracing::warn!("{id}: HLS stream needs ffmpeg");
+                        return false;
+                    }
+                    let pcm = !p.caps.has("flc");
+                    let fmt = if pcm { StrmFormat::pcm(44100, 16, 2) } else { StrmFormat::auto(b'f') };
+                    (Plan::Hls { url: url.clone(), pcm }, fmt, 0)
+                } else {
+                    (Plan::Remote { url: url.clone() }, *fmt, 0)
+                }
+            }
+        };
+        tracing::debug!("{id}: stream seq {} -> {:?}", playing.seq, plan);
+        self.send_network_settings(id, false);
+        let p = self.players.get_mut(id).unwrap();
+        let native = if matches!(plan, Plan::Pcm { .. } | Plan::Ffmpeg { pcm: true, .. }) {
+            p.native_session().map(|session| format!("&native={session}")).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let xfade = p.prefs.crossfade_secs;
+        let strm = Strm {
+            command: b's',
+            autostart,
+            fmt,
+            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. }) { 64 } else { 128 },
+            spdif: b'0',
+            trans_period: xfade,
+            trans_type: if xfade > 0 { b'1' } else { b'0' },
+            flags: 0,
+            output_threshold: 1,
+            param: gain,
+            port: self.server.cfg.network.http_port,
+            ip: 0,
+            request: format!("GET /stream.mp3?player={}&seq={}{native} HTTP/1.0\r\n\r\n", id, playing.seq),
+        };
+        p.plans.push_back((playing.seq, plan));
+        while p.plans.len() > 4 {
+            p.plans.pop_front();
+        }
+        p.tr.sent.push_back(playing.seq);
+        while p.tr.sent.len() > 4 {
+            p.tr.sent.pop_front();
+        }
+        p.tr.offsets.push_back((playing.seq, playing.offset_ms));
+        while p.tr.offsets.len() > 4 {
+            p.tr.offsets.pop_front();
+        }
+        let b = strm.encode();
+        self.send(id, b);
+        self.seed_native_sync(id, playing.seq);
+        true
+    }
+
+    /// The HTTP stream handler asks which plan belongs to (player, seq).
+    pub fn plan_for(&self, id: &str, seq: u32) -> Option<Plan> {
+        self.players.get(id)?.plans.iter().find(|(s, _)| *s == seq).map(|(_, p)| p.clone())
+    }
+
+    /// Find the first playable position at or after `pos`; on failure, the
+    /// first parental denial encountered (if any).
+    fn find_allowed(&self, m: &str, mut pos: usize, wrap: bool) -> Result<usize, Option<Denied>> {
+        let members = self.active_members(m);
+        let Some(p) = self.players.get(m) else { return Err(None) };
+        let n = p.queue.len();
+        let mut first_denial = None;
+        for _ in 0..n {
+            if pos >= n {
+                if !wrap {
+                    break;
+                }
+                pos = 0;
+            }
+            let Some(item) = p.queue.get(pos) else { break };
+            match self.item_allowed(item, &members) {
+                Ok(()) => return Ok(pos),
+                Err(d) => {
+                    first_denial.get_or_insert(d);
+                    pos += 1;
+                }
+            }
+        }
+        Err(first_denial)
+    }
+
+    /// Start playing queue position `pos` at `seek_ms` on the whole group.
+    pub fn start_item(&mut self, id: &str, pos: usize, seek_ms: u32) -> Result<(), String> {
+        let m = self.master_of(id);
+        if self.players.get(&m).map(|p| p.mode == Mode::Play).unwrap_or(false) {
+            self.book_save(&m);
+        }
+        // Nobody in the group can play (switched off, or kept off by a
+        // timer): say so, rather than skipping through the whole queue as if
+        // every item were unplayable (which also moved audiobook places).
+        if self.active_members(&m).is_empty() {
+            let msg = match self.player_time_check(id) {
+                Err(t) => t.denied.message().to_string(),
+                Ok(()) => format!("{} is switched off", self.players.get(id).map(|p| p.name.clone()).unwrap_or_default()),
+            };
+            if let Some(p) = self.players.get_mut(&m) {
+                p.denied = Some(msg.clone());
+            }
+            self.notify(&m, &["parental", "denied", &msg]);
+            return Err(msg);
+        }
+        if let Err((who, d)) = self.time_check(&m) {
+            self.stop_group(&m);
+            if let Some(p) = self.players.get_mut(&who) {
+                p.denied = Some(d.message().to_string());
+            }
+            self.notify(&who, &["parental", "denied", d.message()]);
+            return Err(d.message().to_string());
+        }
+        let pos = match self.find_allowed(&m, pos, false) {
+            Ok(p) => p,
+            Err(denial) => {
+                self.stop_group(&m);
+                let msg = denial.map(|d| d.message().to_string()).unwrap_or_else(|| "Nothing left to play".into());
+                if let Some(p) = self.players.get_mut(&m) {
+                    p.denied = Some(msg.clone());
+                }
+                for id in self.group(&m) {
+                    self.notify(&id, &["parental", "denied", &msg]);
+                }
+                return Err(msg);
+            }
+        };
+        let item = self.players[&m].queue.get(pos).cloned().unwrap();
+        let playing = self.make_playing(pos, item.clone(), seek_ms);
+        let members = self.active_members(&m);
+        for id in &members {
+            self.send(id, Strm::simple(b'q', 0).encode());
+            if let Some(p) = self.players.get_mut(id) {
+                p.tr.reset_stream();
+            }
+            if playing.book.is_none() {
+                self.end_bedtime(id);
+            }
+        }
+        {
+            let mp = self.players.get_mut(&m).unwrap();
+            mp.index = pos;
+            mp.mode = Mode::Play;
+            mp.next = None;
+            mp.cur = Some(playing.clone());
+            mp.sync_wait = None;
+            mp.denied = None;
+        }
+        self.mark(&m);
+        if let Item::Url { url, .. } = &item {
+            self.resolve_remote(&m, playing.seq, url.clone());
+            return Ok(());
+        }
+        self.launch(&m, &playing);
+        Ok(())
+    }
+
+    /// Send the first stream of a (re)start to every active member.
+    fn launch(&mut self, m: &str, playing: &Playing) {
+        let members = self.active_members(m);
+        let sync = members.len() > 1;
+        if sync {
+            // Make sure every member's clock is well measured before the synced start.
+            let now32 = self.server.now_ms() as u32;
+            for id in &members {
+                if self.players[id].tr.clock.samples() < 3 {
+                    for _ in 0..3 {
+                        self.send(id, Strm::simple(b't', now32).encode());
+                    }
+                }
+            }
+        }
+        let mut ok = false;
+        for id in &members {
+            ok |= self.send_stream(id, playing, if sync { b'0' } else { b'1' });
+        }
+        if !ok {
+            // Unplayable on everyone: skip ahead.
+            let pos = playing.pos;
+            tracing::warn!("{m}: item at {pos} unplayable, skipping");
+            if pos + 1 < self.players[m].queue.len() {
+                let _ = self.start_item(m, pos + 1, 0);
+            } else {
+                self.stop_group(m);
+            }
+            return;
+        }
+        if sync {
+            self.players.get_mut(m).unwrap().sync_wait = Some(Instant::now());
+        }
+        for id in self.group(m) {
+            self.notify(&id, &["playlist", "play"]);
+        }
+    }
+
+    fn resolve_remote(&mut self, m: &str, seq: u32, url: String) {
+        // Podcast episodes are stored by id; play their current enclosure URL.
+        let url = match crate::podcasts::episode_id(&url) {
+            Some(id) => crate::podcasts::episode_source(&self.lib(), id).map(|s| s.0).unwrap_or(url),
+            None => url,
+        };
+        let server = self.server.clone();
+        let m = m.to_string();
+        tokio::spawn(async move {
+            let res = resolve_remote_url(&url).await;
+            server.core(CoreMsg::Call(Box::new(move |c: &mut Core| {
+                let Some(mp) = c.players.get_mut(&m) else { return };
+                let Some(cur) = mp.cur.as_mut() else { return };
+                if cur.seq != seq {
+                    return;
+                }
+                match res {
+                    Ok((final_url, fmt)) => {
+                        cur.remote = Some((final_url, fmt));
+                        let playing = cur.clone();
+                        c.launch(&m, &playing);
+                    }
+                    Err(e) => {
+                        tracing::warn!("remote stream {url}: {e}");
+                        mp.denied = Some(format!("Could not open stream: {e}"));
+                        c.stop_group(&m);
+                    }
+                }
+            })));
+        });
+    }
+
+    /// After all members reported buffer-ready (STMl), unpause in lock-step.
+    fn check_sync_start(&mut self, m: &str, late: Option<&str>) {
+        let Some(mp) = self.players.get(m) else { return };
+        let members = self.active_members(m);
+        let Some(t0) = mp.sync_wait else {
+            // Already started: a late joiner. Start it now; drift correction aligns it.
+            if let Some(id) = late
+                && mp.mode == Mode::Play && members.len() > 1 {
+                    let start = self.group_start_time([id], 200);
+                    self.unpause_at(id, start);
+                }
+            return;
+        };
+        let mut ready: Vec<String> = members
+            .iter()
+            .filter(|id| self.players[*id].tr.ready && (self.players[*id].tr.clock.samples() >= 3 || t0.elapsed() > Duration::from_secs(2)))
+            .cloned()
+            .collect();
+        if ready.len() < members.len() && t0.elapsed() < Duration::from_secs(4) {
+            return;
+        }
+        if ready.is_empty() {
+            if t0.elapsed() < Duration::from_secs(6) {
+                return;
+            }
+            // Players that never report buffer-ready: start them anyway.
+            ready = members.clone();
+        }
+        let rtt = ready.iter().filter_map(|id| self.players[id].tr.clock.rtt()).max().unwrap_or(20);
+        let start = self.group_start_time(ready.iter().map(String::as_str), 150 + rtt.min(500));
+        for id in &ready {
+            self.unpause_at(id, start);
+        }
+        tracing::info!("{m}: synced start of {} players", ready.len());
+        self.players.get_mut(m).unwrap().sync_wait = None;
+    }
+
+    /// A common acoustic deadline with enough notice even for the player
+    /// whose output needs to start earliest.
+    fn group_start_time<'a>(&self, members: impl IntoIterator<Item = &'a str>, lead: u32) -> u32 {
+        let head_start = members.into_iter().filter_map(|id| self.players.get(id))
+            .map(|p| p.prefs.sync_delay_ms.max(0) as u32).max().unwrap_or(0);
+        (self.server.now_ms() as u32).wrapping_add(lead + head_start)
+    }
+
+    fn unpause_at(&mut self, id: &str, server_ms: u32) {
+        let Some(p) = self.players.get(id) else { return };
+        let delay = p.prefs.sync_delay_ms;
+        let offset = p.tr.clock.offset().unwrap_or_else(|| p.tr.jiffies.wrapping_sub(server_ms32(&self.server, p.tr.stat_at)));
+        let jiffies = server_ms.wrapping_sub(delay as u32).wrapping_add(offset);
+        self.send(id, Strm::simple(b'u', jiffies.max(1)).encode());
+        if let Some(p) = self.players.get_mut(id) {
+            p.tr.paused = false;
+            p.tr.sync.clear_samples();
+        }
+    }
+
+    /// STMd: the player's decoder finished the current stream; send the next one.
+    fn queue_next(&mut self, m: &str, mac: &str) {
+        let Some(mp) = self.players.get(m) else { return };
+        if mp.mode != Mode::Play {
+            return;
+        }
+        let Some(cur) = mp.cur.clone() else { return };
+        let last_sent = self.players.get(mac).and_then(|p| p.tr.sent.back().copied());
+        if let Some(next) = mp.next.clone() {
+            if last_sent == Some(cur.seq) {
+                tracing::info!("{mac}: finished receiving stream {}; sending the next one ({})", cur.seq, next.seq);
+                self.send_stream(mac, &next, b'1');
+            }
+            return;
+        }
+        if last_sent != Some(cur.seq) {
+            return;
+        }
+        if matches!(cur.item, Item::Url { .. }) {
+            return; // radio: nothing follows naturally
+        }
+        let Some(pos) = self.next_queue_position(m) else { return };
+        let Some(item) = self.players[m].queue.get(pos).cloned() else { return };
+        if matches!(item, Item::Url { .. }) {
+            return; // Remote entries use the end-of-track handler.
+        }
+        let next = self.make_playing(pos, item, 0);
+        self.players.get_mut(m).unwrap().next = Some(next.clone());
+        tracing::info!("{mac}: finished receiving stream {}; sending the next one ({})", cur.seq, next.seq);
+        self.send_stream(mac, &next, b'1');
+    }
+
+    fn next_queue_position(&mut self, m: &str) -> Option<usize> {
+        self.time_check(m).ok()?;
+        let mp = self.players.get(m)?;
+        let cur = mp.cur.as_ref()?;
+        let (n, repeat) = (mp.queue.len(), mp.repeat);
+        if repeat == 1 {
+            self.item_allowed(&cur.item, &self.active_members(m)).ok()?;
+            return Some(cur.pos);
+        }
+        let mut next_pos = cur.pos + 1;
+        if next_pos >= n {
+            if repeat == 2 {
+                if mp.shuffle > 0 {
+                    self.players.get_mut(m).unwrap().queue.reshuffle();
+                }
+                next_pos = 0;
+            } else {
+                return None;
+            }
+        }
+        self.find_allowed(m, next_pos, repeat == 2).ok()
+    }
+
+    pub fn queue_dj(&self, id: &str) -> bool {
+        self.players.get(&self.master_of(id)).is_some_and(|p| p.prefs.queue_dj.unwrap_or(p.prefs.dstm))
+    }
+
+    pub fn set_queue_dj(&mut self, id: &str, enabled: Option<bool>) {
+        let master = self.master_of(id);
+        let Some(p) = self.players.get_mut(&master) else { return };
+        p.prefs.queue_dj = enabled;
+        p.dj_last_attempt = None;
+        self.mark(&master);
+        self.dj_mode_changed(&master);
+    }
+
+    fn dj_mode_changed(&mut self, master: &str) {
+        let on = self.queue_dj(master);
+        if on {
+            self.fill_dj_queue(master, true);
+        }
+        for member in self.group(master) {
+            self.notify(&member, &["playlist", "mode", if on { "on" } else { "off" }]);
+        }
+    }
+
+    /// Add a short run of music when the DJ queue is about to run out.
+    fn fill_dj_queue(&mut self, m: &str, prefetch: bool) {
+        let Some(mp) = self.players.get(m) else { return };
+        let Some(cur) = mp.cur.as_ref() else { return };
+        let Item::Track(track) = cur.item else { return };
+        if !mp.prefs.queue_dj.unwrap_or(mp.prefs.dstm) || mp.mode != Mode::Play || mp.repeat != 0 || cur.book.is_some()
+            || cur.pos + 1 != mp.queue.len()
+            || mp.dj_last_attempt.is_some_and(|(seq, at)| seq == cur.seq && at.elapsed() < Duration::from_secs(15))
+            || self.time_check(m).is_err()
+        {
+            return;
+        }
+        let seq = cur.seq;
+        let lib = self.lib();
+        let members = self.active_members(m);
+        if members.is_empty() { return; }
+        let views: Vec<_> = members.iter().filter_map(|id| self.server.view_for_player(id)).collect();
+        let recent: Vec<TrackId> = mp
+            .queue
+            .iter()
+            .rev()
+            .take(12)
+            .filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None })
+            .collect();
+        let mut artists = Vec::new();
+        let mut genres = Vec::new();
+        let recent = lib.tracks_info(&recent);
+        let Some(current) = recent.iter().find(|t| t.id == track && t.kind == crate::library::Kind::Music) else { return };
+        for t in recent.iter().filter(|t| t.kind == crate::library::Kind::Music) {
+            artists.extend(t.artists.iter().map(|a| a.0));
+            genres.extend(t.genres.iter().map(|g| g.0));
+        }
+        let exclude: Vec<TrackId> = mp.queue.iter().filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None }).collect();
+        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+            &genres, &artists, current.year, &exclude, self.baby_mode(m));
+        self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
+        if picks.is_empty() {
+            return;
+        }
+        self.queue_add(m, picks.into_iter().map(Item::Track).collect());
+        for id in members {
+            if prefetch && self.players[&id].tr.decoded_seq == Some(seq) {
+                self.queue_next(m, &id);
+            }
+        }
+    }
+
+    fn skip_forward(&mut self, m: &str) {
+        let Some(mp) = self.players.get(m) else { return };
+        let pos = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index) + 1;
+        if pos < mp.queue.len() {
+            let _ = self.start_item(m, pos, 0);
+        } else {
+            self.stop_group(m);
+        }
+    }
+
+    pub fn baby_mode(&self, id: &str) -> bool {
+        let master = self.master_of(id);
+        self.group(&master).iter().any(|id| self.players.get(id).is_some_and(|p| {
+            p.prefs.baby_mode && (*id == master || p.power && p.conn.is_some())
+        }))
+    }
+
+    /// Move what's playing (the whole queue, where it's up to, repeat and
+    /// shuffle) from one player to another: the first stops, the second
+    /// carries on from the same point. Works between groups too.
+    pub fn cmd_transfer(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let (fm, tm) = (self.master_of(from), self.master_of(to));
+        if fm == tm {
+            return Err("Those players are already playing the same thing".into());
+        }
+        if !self.players.get(&tm).map(|p| p.conn.is_some()).unwrap_or(false) {
+            return Err("That player isn't connected".into());
+        }
+        self.check_power_on(to)?;
+        let src = self.players.get(&fm).ok_or("unknown player")?;
+        if src.queue.is_empty() {
+            return Err("Nothing to move: the queue is empty".into());
+        }
+        let (queue, repeat, shuffle, queue_dj) = (src.queue.clone(), src.repeat, src.shuffle, src.prefs.queue_dj);
+        let index = src.cur.as_ref().map(|c| c.pos).unwrap_or(src.index);
+        let was = src.mode;
+        if was != Mode::Stop {
+            self.time_check(&tm).map_err(|(_, denied)| denied.message())?;
+            if self.active_members(&tm).is_empty() {
+                return Err("That player is switched off".into());
+            }
+        }
+        // Live streams rejoin "now"; files carry on from the same second.
+        let live = matches!(src.queue.get(index), Some(Item::Url { url, .. }) if !url.starts_with("podcast:ep:"));
+        let at = if live { 0 } else { self.elapsed_ms(&fm) };
+        self.book_save(&fm);
+        self.stop_group(&fm);
+        let dst = self.players.get_mut(&tm).ok_or("unknown player")?;
+        dst.queue = queue;
+        dst.prefs.queue_dj = queue_dj;
+        dst.repeat = repeat;
+        dst.shuffle = shuffle;
+        dst.index = index;
+        dst.cur = None;
+        dst.next = None;
+        self.touch_playlist(&tm);
+        self.notify(&tm, &["playlist", "load"]);
+        if was != Mode::Stop {
+            self.start_item(&tm, index, at)?;
+            if was == Mode::Pause {
+                self.cmd_pause(&tm, Some(true));
+            }
+        }
+        tracing::info!("moved the queue from {fm} to {tm} ({} ms in)", at);
+        Ok(())
+    }
+
+    pub fn stop_group(&mut self, m: &str) {
+        if self.players.get(m).map(|p| p.mode == Mode::Play).unwrap_or(false) {
+            self.book_save(m);
+        }
+        let members = self.group(m);
+        for id in &members {
+            self.send(id, Strm::simple(b'q', 0).encode());
+            if let Some(p) = self.players.get_mut(id) {
+                p.tr.reset_stream();
+            }
+            self.restore_bedtime_volume(id);
+        }
+        if let Some(mp) = self.players.get_mut(m) {
+            let was = mp.mode;
+            mp.mode = Mode::Stop;
+            mp.cur = None;
+            mp.next = None;
+            mp.sync_wait = None;
+            if was != Mode::Stop {
+                for id in members {
+                    self.notify(&id, &["playlist", "stop"]);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ timers
+
+    /// Every 5 s: refresh song/programme info for players on live BBC radio.
+    fn radio_tick(&mut self) {
+        let delay_ms = self.server.cfg.radio.delay_secs as i64 * 1000;
+        let sync_ms = crate::bbc::sync_offset_ms(&self.server);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let ids: Vec<String> = self.players.keys().cloned().collect();
+        for id in ids {
+            let p = &self.players[&id];
+            if p.conn.is_none() || self.master_of(&id) != id || p.mode != Mode::Play {
+                continue;
+            }
+            let Some(cur) = p.cur.as_ref() else { continue };
+            let Item::Url { url, .. } = &cur.item else { continue };
+            let Some(station) = url.strip_prefix("bbc:live:").map(|s| s.to_string()) else { continue };
+            // Which moment of the broadcast is being heard: exactly, from the
+            // stream's own timestamps, else a fixed delay behind real time.
+            let heard_ms = match crate::shared::origin_ms(&format!("{id}/{}", cur.seq)) {
+                Some(origin) => origin + self.elapsed_ms(&id) as i64 - sync_ms,
+                None => now_ms - delay_ms,
+            };
+            let (url, server) = (url.clone(), self.server.clone());
+            tokio::spawn(async move {
+                let heard = crate::bbc::heard(&station, heard_ms).await;
+                server.core(CoreMsg::Call(Box::new(move |c: &mut Core| {
+                    let Some(mp) = c.players.get_mut(&id) else { return };
+                    let same_item = matches!(mp.cur.as_ref().map(|c| &c.item), Some(Item::Url { url: u, .. }) if *u == url);
+                    // Times wobble by a few ms each check; only real changes count.
+                    let same = match (&mp.radio, &heard) {
+                        (Some(a), Some(b)) => {
+                            a.title == b.title && a.programme == b.programme && a.image == b.image
+                                && a.song_start_ms.zip(b.song_start_ms).map(|(x, y)| (x - y).abs() < 1500).unwrap_or(a.song_start_ms == b.song_start_ms)
+                                && (a.prog_start_ms - b.prog_start_ms).abs() < 1500
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !same_item || same {
+                        return;
+                    }
+                    mp.remote_title = heard.as_ref().map(|h| {
+                        if h.title.is_empty() { h.programme.clone() } else { format!("{} - {}", h.artist, h.title) }
+                    });
+                    mp.radio = heard;
+                    c.notify(&id, &["playlist", "newsong"]);
+                })));
+            });
+        }
+    }
+
+    fn tick(&mut self, n: u64) {
+        let now = Instant::now();
+        let ids: Vec<String> = self.players.keys().cloned().collect();
+        let now32 = server_ms32(&self.server, now);
+        for id in &ids {
+            let p = &self.players[id];
+            if p.conn.is_none() {
+                if p.tr.network.disconnected.is_some_and(|t| t.elapsed() > Duration::from_secs(315))
+                    || p.tr.network.disconnected.is_some() && self.native_buffer_seconds(id) == 0
+                {
+                    self.stop_group(id);
+                    self.players.get_mut(id).unwrap().tr.network.disconnected = None;
+                }
+                continue;
+            }
+            let m = self.master_of(id);
+            let playing = self.players.get(&m).map(|mp| mp.mode == Mode::Play).unwrap_or(false);
+            let grouped = self.group(&m).len() > 1;
+            let interval = match (playing, grouped) {
+                (true, true) => Duration::from_millis(500),
+                (true, false) => Duration::from_millis(1000),
+                _ => Duration::from_secs(5),
+            };
+            if now.duration_since(p.tr.last_status_req) >= interval {
+                self.send(id, Strm::simple(b't', now32).encode());
+                self.send_network_settings(id, false);
+                self.players.get_mut(id).unwrap().tr.last_status_req = now;
+            }
+        }
+        for id in &ids {
+            if self.players[id].sync_wait.is_some() {
+                self.check_sync_start(id, None);
+            }
+        }
+        if n.is_multiple_of(4) {
+            self.sync_tick();
+        }
+        // sleep timers
+        for id in &ids {
+            if let Some(t) = self.players[id].sleep_at
+                && now >= t {
+                    self.players.get_mut(id).unwrap().sleep_at = None;
+                    let _ = self.cmd_power(id, false);
+                }
+        }
+        // Players left on but not playing switch off after a while.
+        if n.is_multiple_of(4) {
+            for id in &ids {
+                let m = self.master_of(id);
+                let playing = self.players.get(&m).is_some_and(|mp| mp.mode == Mode::Play);
+                let p = &self.players[id];
+                let idle = p.power && p.conn.is_some() && !playing;
+                match (idle, p.idle_since) {
+                    (false, _) => self.players.get_mut(id).unwrap().idle_since = None,
+                    (true, None) => self.players.get_mut(id).unwrap().idle_since = Some(now),
+                    (true, Some(t)) if now.duration_since(t) >= IDLE_OFF => {
+                        tracing::info!("{id}: idle for {} minutes, switching off", IDLE_OFF.as_secs() / 60);
+                        self.players.get_mut(id).unwrap().idle_since = None;
+                        let _ = self.cmd_power(id, false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // parental accounting & enforcement every second; fades every tick
+        if n.is_multiple_of(4) {
+            self.parental_tick();
+            self.bedtime_tick();
+            for id in &ids {
+                let player = &self.players[id];
+                if player.prefs.queue_dj.unwrap_or(player.prefs.dstm) && self.master_of(id) == *id
+                    && player.cur.as_ref().is_some_and(|c| c.started && c.duration_ms.saturating_sub(self.elapsed_ms(id)) <= 60_000)
+                {
+                    self.fill_dj_queue(id, true);
+                }
+            }
+        }
+        self.book_tick(n);
+        if n.is_multiple_of(20) {
+            self.radio_tick();
+        }
+        if !self.fades.is_empty() {
+            self.step_fades();
+        }
+        for id in &ids {
+            self.paint_display(id);
+        }
+        if n.is_multiple_of(8) {
+            self.server.save_state_if_dirty();
+        }
+        if n.is_multiple_of(80) {
+            crate::mem::trim(); // return memory freed by bursts (artwork, scans) every ~20 s
+        }
+    }
+
+    fn parental_tick(&mut self) {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let ids: Vec<String> = self.players.keys().cloned().collect();
+        for id in &ids {
+            let m = self.master_of(id);
+            let playing = self.players.get(&m).map(|p| p.mode == Mode::Play).unwrap_or(false);
+            let p = self.players.get_mut(id).unwrap();
+            let secs = p.last_account.elapsed().as_secs() as u32;
+            p.last_account = Instant::now();
+            if !(playing && p.power && p.conn.is_some()) {
+                continue;
+            }
+            if p.prefs.listened.0 != today {
+                p.prefs.listened = (today.clone(), 0);
+            }
+            p.prefs.listened.1 += secs;
+            self.dirty.insert(id.clone());
+        }
+        // Expire finished timers.
+        let now = chrono::Utc::now().timestamp();
+        {
+            let mut st = self.server.state.lock();
+            let mut changed = false;
+            for p in st.players.values_mut() {
+                if p.resume_at.map(|r| r <= now).unwrap_or(false) {
+                    p.stop_at = None;
+                    p.resume_at = None;
+                    changed = true;
+                }
+                if p.bedtime_off_until.is_some_and(|until| until <= now) {
+                    p.bedtime_off_until = None;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.server.mark_dirty();
+            }
+        }
+        // Clear "time's up" notices once listening is allowed again.
+        let time_msgs = [Denied::Schedule.message(), Denied::DailyLimit.message(), Denied::Timer.message(), Denied::Bedtime.message()];
+        for id in &ids {
+            let stale = self.players[id].denied.as_deref().map(|d| time_msgs.contains(&d)).unwrap_or(false);
+            if stale && self.player_time_check(id).is_ok() {
+                self.players.get_mut(id).unwrap().denied = None;
+            }
+        }
+        // Enforce: per group, find members whose time is up.
+        let masters: Vec<String> = ids.iter().filter(|id| self.master_of(id) == **id).cloned().collect();
+        for m in masters {
+            if self.fades.contains_key(&m) {
+                continue;
+            }
+            let members = self.active_members(&m);
+            let denied: Vec<(String, TimeUp)> =
+                members.iter().filter_map(|id| self.player_time_check(id).err().map(|t| (id.clone(), t))).collect();
+            if denied.is_empty() {
+                continue;
+            }
+            let playing = self.players.get(&m).map(|p| p.mode == Mode::Play).unwrap_or(false);
+            if !playing {
+                // Idle but switched on: switch off where the rules say so.
+                for (id, t) in &denied {
+                    if t.power_off {
+                        tracing::info!("{id}: parental controls switching player off: {}", t.denied.message());
+                        self.force_off(id, t.denied.message());
+                    }
+                }
+                continue;
+            }
+            self.begin_time_up(&m, members, denied);
+        }
+    }
+
+    /// Start fading out the members whose time is up; when the fade ends,
+    /// stop them (or the whole group if nobody else is listening) and switch
+    /// them off if their rules ask for it.
+    fn begin_time_up(&mut self, m: &str, members: Vec<String>, denied: Vec<(String, TimeUp)>) {
+        let whole_group = denied.len() == members.len();
+        let fade_secs = denied.iter().map(|(_, t)| t.fade_secs).max().unwrap_or(0) as f32;
+        let targets: Vec<(String, u8)> = denied
+            .iter()
+            .map(|(id, _)| (id.clone(), self.output_volume(id)))
+            .collect();
+        let msg = denied[0].1.denied.message().to_string();
+        tracing::info!("{m}: time is up for {:?} ({msg}); fading over {fade_secs}s", denied.iter().map(|d| &d.0).collect::<Vec<_>>());
+        for (id, _) in &denied {
+            self.notify(id, &["parental", "timeup", &msg]);
+        }
+        let fade = Fade {
+            start: Instant::now(),
+            secs: fade_secs,
+            targets,
+            power_off: denied.iter().filter(|(_, t)| t.power_off).map(|(id, _)| id.clone()).collect(),
+            whole_group,
+            msg,
+        };
+        self.fades.insert(m.to_string(), fade);
+        self.step_fades();
+    }
+
+    fn step_fades(&mut self) {
+        let done: Vec<String> = self.fades.iter().filter(|(_, f)| f.start.elapsed().as_secs_f32() >= f.secs).map(|(m, _)| m.clone()).collect();
+        for (_, f) in self.fades.iter() {
+            if f.secs <= 0.0 {
+                continue;
+            }
+            // Volume steps are already logarithmic (0..100 = -50..0 dB), so a
+            // linear ramp in steps is an even fade in loudness.
+            let k = (1.0 - f.start.elapsed().as_secs_f32() / f.secs).clamp(0.0, 1.0);
+            for (id, vol) in &f.targets {
+                let v = (*vol as f32 * k).round().max(if k > 0.0 { 1.0 } else { 0.0 });
+                self.send(id, slimproto::audg(v as u8, true));
+            }
+        }
+        for m in done {
+            let f = self.fades.remove(&m).unwrap();
+            if f.whole_group {
+                self.stop_group(&m);
+            }
+            for (id, _) in &f.targets {
+                if f.power_off.contains(id) {
+                    self.force_off(id, &f.msg);
+                } else if !f.whole_group {
+                    // Take just this room out of the group; the others keep playing.
+                    self.cmd_unsync(id);
+                    self.end_bedtime(id);
+                }
+                // Restore the volume setting for next time.
+                self.send(id, slimproto::audg(self.output_volume(id), true));
+                if let Some(p) = self.players.get_mut(id) {
+                    p.denied = Some(f.msg.clone());
+                }
+                self.notify(id, &["parental", "denied", &f.msg]);
+            }
+        }
+    }
+
+    /// Switch a player off because of parental rules.
+    fn force_off(&mut self, id: &str, msg: &str) {
+        if let Some(p) = self.players.get_mut(id) {
+            p.denied = Some(msg.to_string());
+        }
+        if self.players.get(id).map(|p| p.power).unwrap_or(false) {
+            let _ = self.set_power(id, false);
+        }
+        self.end_bedtime(id);
+    }
+
+    // ------------------------------------------------------------ persistence
+
+    fn flush_dirty(&mut self) {
+        if self.dirty.is_empty() {
+            return;
+        }
+        let lib = self.lib();
+        let ids: Vec<String> = self.dirty.drain().collect();
+        let mut st = self.server.state.lock();
+        for id in ids {
+            let Some(p) = self.players.get_mut(&id) else { continue };
+            // Who listens on a player is managed outside the core (sign-in,
+            // player settings): keep those values, don't write stale ones back.
+            if let Some(saved) = st.players.get(&id) {
+                p.prefs.assumed_user = saved.assumed_user;
+                p.prefs.listener = saved.listener;
+            }
+            p.prefs.volume = p.volume;
+            p.prefs.muted = p.muted;
+            p.prefs.power = p.power;
+            p.prefs.repeat = p.repeat;
+            p.prefs.shuffle = p.shuffle;
+            p.prefs.index = p.index;
+            p.prefs.sync_master = p.master.clone();
+            p.prefs.queue = p
+                .queue
+                .canonical()
+                .iter()
+                .filter_map(|i| SavedItem::from_item(&lib, i))
+                .collect();
+            p.prefs.queue_order = p.queue.order().to_vec();
+            // Keep fields that are edited elsewhere (profile, name pref, ...) from the shared state.
+            let shared = st.players.entry(id.clone()).or_default();
+            p.prefs.profile = shared.profile.clone();
+            p.prefs.sync_delay_ms = shared.sync_delay_ms;
+            p.prefs.dstm = shared.dstm;
+            p.prefs.replay_gain = shared.replay_gain;
+            p.prefs.crossfade_secs = shared.crossfade_secs;
+            p.prefs.bedtime_recap_min = shared.bedtime_recap_min;
+            p.prefs.bedtime_new_min = shared.bedtime_new_min;
+            p.prefs.soften = shared.soften;
+            p.prefs.even_out = shared.even_out;
+            p.prefs.balance = shared.balance;
+            p.prefs.sound_all = shared.sound_all;
+            p.prefs.keep_queue = shared.keep_queue;
+            p.prefs.baby_mode = shared.baby_mode;
+            p.prefs.network_mode = shared.network_mode;
+            p.prefs.network_buffer_secs = shared.network_buffer_secs;
+            p.prefs.stop_at = shared.stop_at;
+            p.prefs.resume_at = shared.resume_at;
+            p.prefs.bedtime_off_until = shared.bedtime_off_until;
+            if shared.name.is_some() {
+                p.prefs.name = shared.name.clone();
+            }
+            *shared = p.prefs.clone();
+        }
+        drop(st);
+        self.server.mark_dirty();
+    }
+
+    /// Reload editable prefs (after the web UI/API changed them).
+    pub fn reload_prefs(&mut self, id: &str) {
+        let prefs = self.server.state.lock().players.get(id).cloned();
+        let mut dj_change = false;
+        let mut baby_change = None;
+        let mut sync_delay_changed = false;
+        if let (Some(p), Some(pr)) = (self.players.get_mut(id), prefs) {
+            p.prefs.profile = pr.profile;
+            sync_delay_changed = p.prefs.sync_delay_ms != pr.sync_delay_ms;
+            p.prefs.sync_delay_ms = pr.sync_delay_ms;
+            if p.prefs.dstm != pr.dstm {
+                p.prefs.dstm = pr.dstm;
+                p.dj_last_attempt = None;
+                dj_change = p.master.is_none() && p.prefs.queue_dj.is_none();
+            }
+            p.prefs.replay_gain = pr.replay_gain;
+            p.prefs.crossfade_secs = pr.crossfade_secs;
+            p.prefs.bedtime_recap_min = pr.bedtime_recap_min;
+            p.prefs.bedtime_new_min = pr.bedtime_new_min;
+            p.prefs.soften = pr.soften;
+            p.prefs.even_out = pr.even_out;
+            p.prefs.balance = pr.balance;
+            p.prefs.sound_all = pr.sound_all;
+            p.prefs.keep_queue = pr.keep_queue;
+            if p.prefs.baby_mode != pr.baby_mode {
+                baby_change = Some(pr.baby_mode);
+            }
+            p.prefs.baby_mode = pr.baby_mode;
+            p.prefs.network_mode = pr.network_mode;
+            p.prefs.network_buffer_secs = pr.network_buffer_secs;
+            p.prefs.stop_at = pr.stop_at;
+            p.prefs.resume_at = pr.resume_at;
+        }
+        self.send_network_settings(id, false);
+        if sync_delay_changed {
+            for member in self.group(&self.master_of(id)) {
+                if let Some(p) = self.players.get_mut(&member) {
+                    p.tr.sync.clear_samples();
+                }
+            }
+        }
+        if let Some(enabled) = baby_change {
+            let master = self.master_of(id);
+            if enabled {
+                let explicit: HashSet<_> = self.lib().tracks_info(&self.queue_track_ids(&master))
+                    .into_iter().filter(|track| track.explicit()).map(|track| track.id).collect();
+                if !explicit.is_empty() {
+                    self.queue_delete_where(&master, |item| matches!(item, Item::Track(id) if explicit.contains(id)));
+                }
+            }
+            if let Some(p) = self.players.get_mut(&master) {
+                p.dj_last_attempt = None;
+            }
+            for member in self.group(&master) {
+                self.notify(&member, &["playlist", "baby_mode"]);
+            }
+        }
+        if dj_change {
+            self.dj_mode_changed(id);
+        }
+        // Re-apply volume clamp.
+        if let Some(p) = self.players.get(id) {
+            if p.local_volume() {
+                self.send(id, slimproto::audg(self.output_volume(id), true));
+            } else {
+                self.cmd_volume(id, p.listening_volume() as i32);
+            }
+        }
+    }
+
+    pub fn touch_playlist(&mut self, m: &str) {
+        if let Some(p) = self.players.get_mut(m) {
+            let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+            p.playlist_ts = now.max(p.playlist_ts + 0.001);
+        }
+        self.mark(m);
+    }
+
+    // ------------------------------------------------------------ status
+
+    pub fn elapsed_ms(&self, m: &str) -> u32 {
+        let Some(mp) = self.players.get(m) else { return 0 };
+        let Some(cur) = &mp.cur else { return 0 };
+        if !cur.started {
+            return cur.offset_ms;
+        }
+        let Some(r) = self.elapsed_reference(m, cur.seq) else { return cur.offset_ms };
+        let mut e = Self::stream_offset(r, cur.seq) as u64 + r.tr.elapsed_ms as u64;
+        if mp.mode == Mode::Play && !r.tr.paused && r.conn.is_some()
+            && !r.tr.network.native.as_ref().is_some_and(|report| report.flags & 1 != 0 && report.at.elapsed() < Duration::from_secs(3))
+        {
+            e += r.tr.stat_at.elapsed().as_millis().min(3_000) as u64;
+        }
+        if cur.duration_ms > 0 {
+            e = e.min(cur.duration_ms as u64);
+        }
+        e as u32
+    }
+
+    fn elapsed_reference(&self, m: &str, seq: u32) -> Option<&PlayerRt> {
+        self.group(m).iter().filter_map(|id| self.players.get(id))
+            .find(|p| (p.conn.is_some() || p.tr.network.disconnected.is_some()) && p.tr.playing_seq == Some(seq))
+    }
+
+    pub fn player_json(&self, id: &str, index: usize) -> Value {
+        let p = &self.players[id];
+        json!({
+            "playerindex": index.to_string(),
+            "playerid": id,
+            "uuid": p.helo.uuid,
+            "ip": p.conn.as_ref().map(|c| c.ip.to_string() + ":3483").unwrap_or_default(),
+            "name": p.name,
+            "seq_no": p.seq_no,
+            "model": p.model,
+            "modelname": p.model_name,
+            "power": p.power as u8,
+            "isplaying": (self.players.get(&self.master_of(id)).map(|m| m.mode == Mode::Play).unwrap_or(false)) as u8,
+            "displaytype": p.display.as_ref().map(display::LegacyDisplay::name).unwrap_or("none"),
+            "isplayer": 1,
+            "canpoweroff": 1,
+            "connected": p.conn.is_some() as u8,
+            "firmware": p.firmware,
+            "local_volume": p.local_volume(),
+            "network": self.player_network(id),
+        })
+    }
+
+    pub fn picker_state(&self, id: &str) -> Value {
+        let player = &self.players[id];
+        let master = self.master_of(id);
+        let now = Instant::now();
+        let seconds_left = |deadline: Instant| deadline.saturating_duration_since(now).as_millis().div_ceil(1000) as u64;
+        let profile = self.server.profile_for_player(id);
+        json!({
+            "mode": self.players[&master].mode.as_str(),
+            "sync_master": master,
+            "profile": profile.as_ref().map(|(name, _)| name),
+            "settings_locked": profile.is_some_and(|(_, profile)| profile.lock_settings),
+            "sleep_in": player.sleep_at.map(seconds_left),
+            "bedtime_in": player.bedtime_end.map(seconds_left),
+            "power_blocked": self.check_power_on(id).err(),
+        })
+    }
+
+    pub fn connected_ids(&self) -> Vec<String> {
+        self.players.iter().filter(|(_, p)| p.conn.is_some()).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn resolve_player(&self, key: &str) -> Option<String> {
+        let k = key.to_ascii_lowercase();
+        if self.players.contains_key(&k) {
+            return Some(k);
+        }
+        if let Ok(i) = key.parse::<usize>() {
+            return self.connected_ids().get(i).cloned();
+        }
+        self.players.iter().find(|(_, p)| p.name.eq_ignore_ascii_case(key)).map(|(id, _)| id.clone())
+    }
+
+    /// LMS `status` response.
+    pub fn status(&self, id: &str, start: Option<usize>, count: usize, tags: &str, current_only: bool) -> Value {
+        let Some(p) = self.players.get(id) else { return json!({"error": "unknown player"}) };
+        let m = self.master_of(id);
+        let mp = &self.players[&m];
+        let lib = self.lib();
+        let mut r = Map::new();
+        r.insert("player_name".into(), json!(p.name));
+        r.insert("player_connected".into(), json!(p.conn.is_some() as u8));
+        if let Some(c) = &p.conn {
+            r.insert("player_ip".into(), json!(format!("{}:3483", c.ip)));
+        }
+        r.insert("power".into(), json!(p.power as u8));
+        r.insert("signalstrength".into(), json!(p.tr.signal));
+        r.insert("mode".into(), json!(mp.mode.as_str()));
+        let volume = i32::from(p.listening_volume());
+        r.insert("mixer volume".into(), json!(if p.local_volume() { self.output_volume(id) as i32 } else if p.muted { -volume } else { volume }));
+        r.insert("playlist repeat".into(), json!(mp.repeat));
+        r.insert("playlist shuffle".into(), json!(mp.shuffle));
+        r.insert("playlist mode".into(), json!(if mp.prefs.queue_dj.unwrap_or(mp.prefs.dstm) { "on" } else { "off" }));
+        r.insert("keep_queue".into(), json!(mp.prefs.keep_queue as u8));
+        r.insert("baby_mode".into(), json!(p.prefs.baby_mode));
+        r.insert("seq_no".into(), json!(p.seq_no));
+        r.insert("digital_volume_control".into(), json!((!p.local_volume()) as u8));
+        r.insert("local_volume".into(), json!(p.local_volume()));
+        r.insert("playlist_timestamp".into(), json!(mp.playlist_ts));
+        r.insert("playlist_tracks".into(), json!(mp.queue.len()));
+        if let Some(t) = p.sleep_at {
+            r.insert("will_sleep_in".into(), json!(t.saturating_duration_since(Instant::now()).as_secs()));
+            r.insert("sleep".into(), json!(t.saturating_duration_since(Instant::now()).as_secs()));
+        }
+        let group = self.group(&m);
+        if group.len() > 1 {
+            r.insert("sync_master".into(), json!(m));
+            r.insert("sync_slaves".into(), json!(group[1..].join(",")));
+        }
+        if let Some(d) = &p.denied {
+            r.insert("parental_message".into(), json!(d));
+        }
+        if let Some((name, prof)) = self.server.profile_for_player(id) {
+            r.insert("parental_profile".into(), json!(name));
+            r.insert("parental_locked".into(), json!(prof.lock_settings as u8));
+        }
+        let (stop_at, resume_at) = self.server.state.lock().players.get(id).map(|p| (p.stop_at, p.resume_at)).unwrap_or((None, None));
+        let now = chrono::Utc::now().timestamp();
+        if let Some(sa) = stop_at.filter(|_| resume_at.map(|r| r > now).unwrap_or(true)) {
+            r.insert("parental_stop_at".into(), json!(sa));
+            r.insert("parental_stop_in".into(), json!((sa - now).max(0)));
+            if let Some(ra) = resume_at {
+                r.insert("parental_resume_at".into(), json!(ra));
+            }
+        }
+        if !mp.queue.is_empty() {
+            let idx = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
+            r.insert("playlist_cur_index".into(), json!(idx.to_string()));
+            if mp.mode != Mode::Stop || mp.cur.is_some() {
+                r.insert("time".into(), json!(self.elapsed_ms(&m) as f64 / 1000.0));
+                r.insert("rate".into(), json!(if mp.mode == Mode::Play { 1 } else { 0 }));
+            } else {
+                r.insert("time".into(), json!(0));
+            }
+            let cur_item = mp.queue.get(idx);
+            // How the audio gets to this player, and why the server had to step in.
+            if let Some(c) = &mp.cur
+                && let Some((_, plan)) = p.plans.iter().find(|(s, _)| *s == c.seq)
+            {
+                let src = match &c.item {
+                    Item::Track(t) => lib.track(*t).map(|tr| SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels }),
+                    _ => None,
+                };
+                let shared_by_group = matches!(plan, Plan::Shared { .. }) && self.active_members(&m).len() > 1;
+                let (how, why) = crate::stream::describe(plan, src, &p.caps, shared_by_group);
+                r.insert("stream".into(), json!({"how": how, "why": why}));
+            }
+            match cur_item {
+                Some(Item::Track(t)) => {
+                    if let Some(tr) = lib.track(*t) {
+                        r.insert("duration".into(), json!(tr.duration_ms as f64 / 1000.0));
+                        r.insert("can_seek".into(), json!(1));
+                        // Audiobooks: where we are in the whole book, so
+                        // apps can show a book rather than a song.
+                        if tr.kind == crate::library::Kind::Audiobook
+                            && let Some(al) = tr.album_id.and_then(|a| lib.album(a))
+                        {
+                            let ids = lib.album_track_ids(al.id);
+                            let chapter = ids.iter().position(|x| x == t).unwrap_or(0);
+                            let pos = self.book_position(&m).map(|(_, ms)| ms);
+                            r.insert("audiobook".into(), json!({"album_id": al.id, "title": al.title, "author": al.artist,
+                                "duration_ms": al.duration_ms, "position_ms": pos, "chapter": chapter + 1, "chapters": ids.len()}));
+                        }
+                    }
+                    r.insert("remote".into(), json!(0));
+                }
+                Some(Item::Url { title, url }) => {
+                    r.insert("remote".into(), json!(1));
+                    // Podcast episodes are files of known length: seekable.
+                    let pod_ms = mp.cur.as_ref().filter(|_| url.starts_with("podcast:ep:")).map(|c| c.duration_ms).unwrap_or(0);
+                    if pod_ms > 0 {
+                        r.insert("duration".into(), json!(pod_ms as f64 / 1000.0));
+                        r.insert("can_seek".into(), json!(1));
+                    } else {
+                        r.insert("can_seek".into(), json!(0));
+                    }
+                    r.insert("current_title".into(), json!(mp.remote_title.clone().unwrap_or_else(|| title.clone())));
+                    if let Some(h) = &mp.radio {
+                        r.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
+                    }
+                    let meta = match &mp.radio {
+                        Some(h) if !h.title.is_empty() => json!({"id": url, "title": h.title, "artist": h.artist, "album": h.album(), "artwork_url": h.image, "url": url, "remote": 1, "song_start_ms": h.song_start_ms}),
+                        Some(h) => json!({"id": url, "title": h.programme, "artist": h.station, "artwork_url": h.image, "url": url, "remote": 1}),
+                        None => json!({"id": url, "title": mp.remote_title.clone().unwrap_or_else(|| title.clone()), "artist": title, "url": url, "remote": 1}),
+                    };
+                    r.insert("remoteMeta".into(), meta);
+                }
+                None => {}
+            }
+            // playlist window
+            let (s, c) = if current_only { (idx, 1) } else { (start.unwrap_or(idx), count) };
+            if c > 0 {
+                let ids: Vec<u32> = mp.queue.iter().skip(s).take(c).filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None }).collect();
+                let infos: std::collections::HashMap<u32, crate::library::TrackInfo> = lib.tracks_info(&ids).into_iter().map(|t| (t.id, t)).collect();
+                let want_stats = tags.contains('R') || tags.contains('O');
+                let loop_: Vec<Value> = mp
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .skip(s)
+                    .take(c)
+                    .map(|(i, item)| {
+                        let mut f = match item {
+                            Item::Track(t) => match infos.get(t) {
+                                Some(ti) => crate::fields::track(ti, tags, if want_stats { lib.stats_for(&ti.path) } else { None }),
+                                None => crate::fields::missing(*t),
+                            },
+                            Item::Url { url, title } => {
+                                let mut m = Map::new();
+                                m.insert("id".into(), json!(format!("-{}", i + 1)));
+                                m.insert("title".into(), json!(if title.is_empty() { url } else { title }));
+                                m.insert("url".into(), json!(url));
+                                m.insert("remote".into(), json!(1));
+                                if let Some((_, _, ep, show, img)) = crate::podcasts::episode_id(url).and_then(|e| crate::podcasts::episode_source(&lib, e)) {
+                                    m.insert("title".into(), json!(ep));
+                                    m.insert("artist".into(), json!(show));
+                                    m.insert("artwork_url".into(), json!(img));
+                                    m.insert("podcast".into(), json!(1));
+                                }
+                                if i == mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index)
+                                    && let Some(h) = &mp.radio
+                                {
+                                    if h.title.is_empty() {
+                                        m.insert("title".into(), json!(h.programme));
+                                        m.insert("artist".into(), json!(h.station));
+                                    } else {
+                                        m.insert("title".into(), json!(h.title));
+                                        m.insert("artist".into(), json!(h.artist));
+                                        m.insert("album".into(), json!(h.album()));
+                                        m.insert("song_start_ms".into(), json!(h.song_start_ms));
+                                    }
+                                    m.insert("artwork_url".into(), json!(h.image));
+                                    m.insert("remote_title".into(), json!(h.station));
+                                    m.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
+                                }
+                                m
+                            }
+                        };
+                        f.insert("playlist index".into(), json!(i));
+                        Value::Object(f)
+                    })
+                    .collect();
+                r.insert("playlist_loop".into(), Value::Array(loop_));
+            }
+        }
+        Value::Object(r)
+    }
+
+    // ------------------------------------------------------------ commands
+
+    pub fn cmd_play(&mut self, id: &str) {
+        if self.check_power_on(id).is_err() {
+            return;
+        }
+        let m = self.master_of(id);
+        let Some(mp) = self.players.get(&m) else { return };
+        match mp.mode {
+            Mode::Pause => self.cmd_pause(id, Some(false)),
+            Mode::Play => {}
+            Mode::Stop => {
+                if !mp.queue.is_empty() {
+                    let i = mp.index;
+                    if books::bedtime_hours(19) && let Some(Item::Track(track)) = mp.queue.get(i)
+                        && let Some((album, _)) = self.lib().book_of_track(*track)
+                    {
+                        let _ = self.cmd_bedtime(id, album, None);
+                        return;
+                    }
+                    let seek = self.resume_point(&m, i);
+                    let _ = self.start_item(&m, i, seek);
+                }
+            }
+        }
+    }
+
+    /// Where Play should start queue item `pos` after a stop: an audiobook
+    /// chapter or podcast episode picks up at the player's saved place
+    /// (music starts at the top).
+    fn resume_point(&self, m: &str, pos: usize) -> u32 {
+        let lib = self.lib();
+        match self.players.get(m).and_then(|p| p.queue.get(pos)) {
+            Some(Item::Track(t)) => {
+                let Some((album, _)) = lib.book_of_track(*t) else { return 0 };
+                let book_ms = self.book_resume_ms(m, album);
+                let parts = lib.book_parts(album);
+                let (i, offset) = crate::library::Library::book_locate(&parts, book_ms);
+                if parts.get(i).map(|p| p.track_id) == Some(*t) { offset } else { 0 }
+            }
+            Some(Item::Url { url, .. }) => crate::podcasts::episode_id(url).map(|e| crate::podcasts::resume_ms(&lib, &self.server.listener_key(m), e)).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    pub fn cmd_pause(&mut self, id: &str, on: Option<bool>) {
+        let m = self.master_of(id);
+        let Some(mode) = self.players.get(&m).map(|p| p.mode) else { return };
+        let on = on.unwrap_or(mode == Mode::Play);
+        if !on && self.check_power_on(id).is_err() {
+            return;
+        }
+        self.book_save(&m);
+        match (mode, on) {
+            (Mode::Play, true) => {
+                for id in self.active_members(&m) {
+                    self.send(&id, Strm::simple(b'p', 0).encode());
+                    self.players.get_mut(&id).unwrap().tr.paused = true;
+                }
+                self.players.get_mut(&m).unwrap().mode = Mode::Pause;
+                for id in self.group(&m) {
+                    self.notify(&id, &["playlist", "pause", "1"]);
+                }
+            }
+            (Mode::Pause, false) => {
+                if books::bedtime_hours(19) && !self.group(&m).iter().any(|id| self.players[id].bedtime_end.is_some())
+                    && let Some((album, _)) = self.book_position(&m)
+                {
+                    let _ = self.cmd_bedtime(id, album, None);
+                    return;
+                }
+                if let Err((who, d)) = self.time_check(&m) {
+                    self.notify(&who, &["parental", "denied", d.message()]);
+                    return;
+                }
+                let members = self.active_members(&m);
+                if members.len() > 1 {
+                    let start = self.group_start_time(members.iter().map(String::as_str), 200);
+                    for id in &members {
+                        self.unpause_at(id, start);
+                    }
+                } else {
+                    for id in &members {
+                        self.send(id, Strm::simple(b'u', 0).encode());
+                        self.players.get_mut(id).unwrap().tr.paused = false;
+                    }
+                }
+                self.players.get_mut(&m).unwrap().mode = Mode::Play;
+                for id in self.group(&m) {
+                    self.notify(&id, &["playlist", "pause", "0"]);
+                }
+            }
+            (Mode::Stop, false) => self.cmd_play(id),
+            _ => {}
+        }
+    }
+
+    pub fn cmd_stop(&mut self, id: &str) {
+        let m = self.master_of(id);
+        self.stop_group(&m);
+        for member in self.group(&m) {
+            self.end_bedtime(&member);
+        }
+    }
+
+    pub fn cmd_jump(&mut self, id: &str, pos: usize) -> Result<(), String> {
+        let m = self.master_of(id);
+        let n = self.players.get(&m).map(|p| p.queue.len()).unwrap_or(0);
+        if n == 0 {
+            return Ok(());
+        }
+        let pos = pos.min(n - 1);
+        if books::bedtime_hours(19) && let Some(Item::Track(track)) = self.players[&m].queue.get(pos)
+            && let Some((album, _)) = self.lib().book_of_track(*track)
+        {
+            let continuing = self.book_position(&m).is_some_and(|(current, _)| current == album)
+                && self.group(&m).iter().any(|id| self.players[id].bedtime_end.is_some());
+            if !continuing {
+                return self.cmd_bedtime(id, album, None).map(|_| ());
+            }
+        }
+        self.start_selected_item(&m, pos)
+    }
+
+    pub fn cmd_jump_rel(&mut self, id: &str, delta: i64) {
+        let m = self.master_of(id);
+        let Some(mp) = self.players.get(&m) else { return };
+        let n = mp.queue.len() as i64;
+        if n == 0 {
+            return;
+        }
+        let cur = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index) as i64;
+        // "previous" within the first seconds restarts the track in LMS; keep it simple:
+        if delta < 0 && self.elapsed_ms(&m) > 5000 {
+            let _ = self.start_item(&m, cur as usize, 0);
+            return;
+        }
+        let mut pos = cur + delta;
+        if pos < 0 {
+            pos = if mp.repeat == 2 { n - 1 } else { 0 };
+        }
+        if pos >= n {
+            if mp.repeat == 2 {
+                pos = 0;
+            } else {
+                self.stop_group(&m);
+                return;
+            }
+        }
+        let _ = self.start_selected_item(&m, pos as usize);
+    }
+
+    fn start_selected_item(&mut self, master: &str, pos: usize) -> Result<(), String> {
+        self.start_item(master, pos, 0)?;
+        self.fill_dj_queue(master, false);
+        Ok(())
+    }
+
+    pub fn cmd_seek(&mut self, id: &str, ms: u32) {
+        let m = self.master_of(id);
+        let Some(mp) = self.players.get(&m) else { return };
+        let pos = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
+        if mp.queue.is_empty() {
+            return;
+        }
+        let _ = self.start_item(&m, pos, ms);
+    }
+
+    /// Output gain before transient fades. Local-volume clients still honour
+    /// an assigned parental volume ceiling and stop timers.
+    pub fn output_volume(&self, id: &str) -> u8 {
+        let Some(p) = self.players.get(id) else { return 0 };
+        let volume = if p.local_volume() { 100 } else if p.muted { 0 } else { p.listening_volume() };
+        self.server.profile_for_player(id).and_then(|(_, p)| p.max_volume).map_or(volume, |max| volume.min(max))
+    }
+
+    pub fn cmd_volume(&mut self, id: &str, v: i32) {
+        let max = self.server.profile_for_player(id).and_then(|(_, p)| p.max_volume);
+        let Some(p) = self.players.get_mut(id) else { return };
+        if p.local_volume() { return }
+        let mut v = v.clamp(0, 100) as u8;
+        if let Some(mx) = max {
+            v = v.min(mx);
+        }
+        // The same volume again changes nothing (devices re-send theirs).
+        if p.listening_volume() == v && !p.muted {
+            return;
+        }
+        if p.bedtime_volume_active {
+            p.prefs.bedtime_volume = Some(v);
+        } else {
+            p.volume = v;
+        }
+        p.muted = false;
+        self.send(id, slimproto::audg(v, true));
+        self.mark(id);
+        self.notify(id, &["mixer", "volume", &v.to_string()]);
+    }
+
+    pub fn cmd_volume_rel(&mut self, id: &str, d: i32) {
+        let v = self.players.get(id).map(|p| p.listening_volume() as i32).unwrap_or(0);
+        self.cmd_volume(id, v + d);
+    }
+
+    pub fn cmd_mute(&mut self, id: &str, on: Option<bool>) {
+        let Some(p) = self.players.get_mut(id) else { return };
+        if p.local_volume() { return }
+        let on = on.unwrap_or(!p.muted);
+        p.muted = on;
+        self.send(id, slimproto::audg(self.output_volume(id), true));
+        self.mark(id);
+        self.notify(id, &["mixer", "muting", if on { "1" } else { "0" }]);
+    }
+
+    /// Power on/off as requested by a user. Switching on is refused while a
+    /// parental rule says the player must stay off.
+    pub fn cmd_power(&mut self, id: &str, on: bool) -> Result<(), String> {
+        if on && let Err(msg) = self.check_power_on(id) {
+            if let Some(p) = self.players.get_mut(id) {
+                p.denied = Some(msg.into());
+            }
+            self.send(id, slimproto::aude(false));
+            self.notify(id, &["parental", "denied", msg]);
+            self.notify(id, &["power", "0"]);
+            return Err(msg.into());
+        }
+        self.set_power(id, on);
+        Ok(())
+    }
+
+    fn set_power(&mut self, id: &str, on: bool) {
+        let Some(p) = self.players.get_mut(id) else { return };
+        if p.power == on {
+            return;
+        }
+        p.power = on;
+        self.send(id, slimproto::aude(on));
+        let m = self.master_of(id);
+        if !on {
+            if m == id && self.active_members(&m).is_empty() {
+                self.stop_group(&m);
+            } else if m == id {
+                // Master powered off but slaves still on: keep group playing.
+                self.send(id, Strm::simple(b'q', 0).encode());
+                self.players.get_mut(id).unwrap().tr.reset_stream();
+            } else {
+                self.send(id, Strm::simple(b'q', 0).encode());
+                self.players.get_mut(id).unwrap().tr.reset_stream();
+            }
+            self.restore_bedtime_volume(id);
+        }
+        // Powered on into a playing group: the sync tick re-joins it seamlessly.
+        self.mark(id);
+        self.notify(id, &["power", if on { "1" } else { "0" }]);
+    }
+
+
+    /// Drop a player's connection (e.g. after it was blocked).
+    pub fn kick(&mut self, id: &str) {
+        if let Some(p) = self.players.get_mut(id) {
+            if p.conn.take().is_some() {
+                p.tr.reset_stream();
+                tracing::info!("player {id} disconnected by an administrator");
+                self.notify(id, &["client", "disconnect"]);
+            }
+        }
+    }
+
+    pub fn is_cast(&self, id: &str) -> bool {
+        self.players.get(id).map(|p| p.model == "chromecast").unwrap_or(false)
+    }
+
+    /// Title/artist/album/artwork for what a Cast device is about to play.
+    pub fn cast_metadata(&self, id: &str, seq: u32) -> Value {
+        let m = self.master_of(id);
+        let Some(mp) = self.players.get(&m) else { return json!({}) };
+        let item = [mp.cur.as_ref(), mp.next.as_ref()].into_iter().flatten().find(|p| p.seq == seq).map(|p| p.item.clone());
+        match item {
+            Some(Item::Track(t)) => match self.lib().track(t) {
+                Some(tr) => json!({"title": tr.title, "artist": tr.artist_names(), "album": tr.album, "art": format!("/music/{t}/cover_600x600_m.jpg"), "live": false}),
+                None => json!({}),
+            },
+            Some(Item::Url { title, url }) => {
+                // Podcast episodes: the show's artwork and name.
+                if let Some((_, _, ep, show, img)) = crate::podcasts::episode_id(&url).and_then(|e| crate::podcasts::episode_source(&self.lib(), e)) {
+                    return json!({"title": ep, "artist": show, "art": img, "live": false});
+                }
+                // BBC radio: the song or programme being heard, else the station.
+                if let Some(h) = &mp.radio {
+                    let t = if h.title.is_empty() { h.programme.clone() } else { h.title.clone() };
+                    let a = if h.title.is_empty() { h.station.clone() } else { h.artist.clone() };
+                    return json!({"title": t, "artist": a, "album": h.album(), "art": h.image, "live": true});
+                }
+                if let Some(st) = url.strip_prefix("bbc:live:").and_then(crate::bbc::cached_station) {
+                    let prog = if st.on_now.is_empty() { st.title.clone() } else { st.on_now.clone() };
+                    return json!({"title": prog, "artist": st.title, "art": st.image.or(st.logo), "live": true});
+                }
+                json!({"title": if title.is_empty() { url } else { title }, "live": true})
+            }
+            None => json!({}),
+        }
+    }
+
+    /// `id sync target`: `id` joins `target`'s group.
+    pub fn cmd_sync(&mut self, id: &str, target: &str) -> Result<(), String> {
+        if !self.players.contains_key(target) || id == target {
+            return Err("unknown player".into());
+        }
+        if self.is_cast(id) || self.is_cast(target) {
+            return Err("Cast devices can't play in sync with other players".into());
+        }
+        let web = |c: &Self, p: &str| c.players.get(p).map(|x| x.model == crate::webplayer::MODEL).unwrap_or(false);
+        if web(self, id) || web(self, target) {
+            return Err("Browser players can't play in sync with other players".into());
+        }
+        let tm = self.master_of(target);
+        if self.master_of(id) == tm {
+            return Ok(());
+        }
+        self.check_power_on(id)?;
+        self.check_power_on(target)?;
+        self.cmd_unsync(id);
+        self.send(id, Strm::simple(b'q', 0).encode());
+        if let Some(p) = self.players.get_mut(id) {
+            p.master = Some(tm.clone());
+            p.mode = Mode::Stop;
+            p.cur = None;
+            p.next = None;
+            p.tr.reset_stream();
+        }
+        self.mark(id);
+        if self.players.get(&tm).map(|p| p.mode == Mode::Play).unwrap_or(false) {
+            // Join without interrupting the rooms already playing.
+            self.rejoin_member(&tm, id);
+        }
+        for m in self.group(&tm) {
+            self.notify(&m, &["sync", target]);
+        }
+        Ok(())
+    }
+
+    pub fn cmd_unsync(&mut self, id: &str) {
+        let m = self.master_of(id);
+        let group = self.group(&m);
+        if group.len() < 2 {
+            if let Some(p) = self.players.get_mut(id) {
+                p.master = None;
+            }
+            return;
+        }
+        if m == id {
+            // Promote the first slave and hand over the queue.
+            let new_m = group[1].clone();
+            let old = self.players.get_mut(id).unwrap();
+            let queue = std::mem::take(&mut old.queue);
+            let (index, mode, repeat, shuffle, playlist_ts) = (old.index, old.mode, old.repeat, old.shuffle, old.playlist_ts);
+            let queue_dj = old.prefs.queue_dj;
+            let cur = old.cur.take();
+            let next = old.next.take();
+            old.mode = Mode::Stop;
+            old.queue = queue.clone();
+            for gid in &group[1..] {
+                self.players.get_mut(gid).unwrap().master = if *gid == new_m { None } else { Some(new_m.clone()) };
+                self.mark(gid);
+            }
+            let nm = self.players.get_mut(&new_m).unwrap();
+            nm.queue = queue;
+            nm.prefs.queue_dj = queue_dj;
+            nm.index = index;
+            nm.mode = mode;
+            nm.repeat = repeat;
+            nm.shuffle = shuffle;
+            nm.cur = cur;
+            nm.next = next;
+            nm.playlist_ts = playlist_ts;
+            self.mark(&new_m);
+        } else if let Some(p) = self.players.get_mut(id) {
+            p.master = None;
+            p.mode = Mode::Stop;
+        }
+        self.send(id, Strm::simple(b'q', 0).encode());
+        if let Some(p) = self.players.get_mut(id) {
+            p.tr.reset_stream();
+        }
+        self.mark(id);
+        self.notify(id, &["sync", "-"]);
+    }
+
+    pub fn cmd_name(&mut self, id: &str, name: &str) {
+        let Some(p) = self.players.get_mut(id) else { return };
+        p.name = name.to_string();
+        p.prefs.name = Some(name.to_string());
+        self.server.state.lock().players.entry(id.to_string()).or_default().name = Some(name.to_string());
+        self.send(id, slimproto::setd_name(name));
+        self.mark(id);
+        self.notify(id, &["name", name]);
+    }
+
+    pub fn cmd_sleep(&mut self, id: &str, secs: u32) {
+        if let Some(p) = self.players.get_mut(id) {
+            p.sleep_at = if secs == 0 { None } else { Some(Instant::now() + Duration::from_secs(secs as u64)) };
+        }
+        self.notify(id, &["sleep", &secs.to_string()]);
+    }
+
+    pub fn cmd_repeat(&mut self, id: &str, mode: Option<u8>) {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return };
+        let old = p.repeat;
+        let new = mode.unwrap_or((old + 1) % 3).min(2);
+        if old == new { return; }
+        p.repeat = new;
+        let replan = p.cur.as_ref().zip(p.next.as_ref()).filter(|(cur, next)| {
+            (new == 1 && next.pos != cur.pos)
+                || (old == 1 && new != 1 && (new == 0 || p.queue.len() > 1))
+                || (old == 2 && new == 0 && next.pos <= cur.pos)
+        }).map(|(cur, _)| (cur.pos, p.mode == Mode::Pause));
+        if let Some((pos, paused)) = replan {
+            // A different track may already be buffered on the client.
+            let elapsed = self.elapsed_ms(&m);
+            if self.start_item(&m, pos, elapsed).is_ok() && paused {
+                self.cmd_pause(&m, Some(true));
+            }
+        }
+        self.mark(&m);
+        for member in self.group(&m) {
+            self.notify(&member, &["playlist", "repeat", &new.to_string()]);
+        }
+    }
+
+    pub fn cmd_shuffle(&mut self, id: &str, mode: Option<u8>) {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return };
+        let new = mode.unwrap_or(if p.shuffle > 0 { 0 } else { 1 }).min(2);
+        if (new > 0) != (p.shuffle > 0) {
+            let keep = if p.mode != Mode::Stop || !p.queue.is_empty() { Some(p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index)) } else { None };
+            let np = p.queue.set_shuffle(new > 0, keep);
+            if let Some(np) = np {
+                p.index = np;
+                if let Some(c) = p.cur.as_mut() {
+                    c.pos = np;
+                }
+            }
+            // The prepared "next" no longer follows; it will be recomputed if not yet sent.
+            p.next = None;
+        }
+        p.shuffle = new;
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "shuffle", &new.to_string()]);
+    }
+
+    /// Replace the queue and start playing at `start`.
+    pub fn queue_load(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool) -> Result<(), String> {
+        self.queue_load_at(id, items, start, play, 0)
+    }
+
+    pub fn queue_load_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
+        let m = self.master_of(id);
+        if play && books::bedtime_hours(19) && let Some(Item::Track(track)) = items.get(start)
+            && let Some((album, _)) = self.lib().book_of_track(*track)
+        {
+            return self.cmd_bedtime(id, album, None).map(|_| ());
+        }
+        // A kept queue isn't replaced: the new things go on the end, and
+        // start playing only if nothing is.
+        if let Some(p) = self.players.get(&m)
+            && p.prefs.keep_queue
+            && !p.queue.is_empty()
+        {
+            let (first, playing) = (p.queue.len(), p.mode == Mode::Play);
+            let n = self.queue_add(id, items);
+            if play && !playing && n > 0 && self.players[&m].shuffle == 0 {
+                return self.start_item(&m, first + start.min(n - 1), seek_ms);
+            }
+            return Ok(());
+        }
+        self.replace_queue_at(id, items, start, play, seek_ms)
+    }
+
+    pub(super) fn replace_queue(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool) -> Result<(), String> {
+        self.replace_queue_at(id, items, start, play, 0)
+    }
+
+    fn replace_queue_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
+        let m = self.master_of(id);
+        let members = self.group(&m);
+        if members.iter().any(|member| self.players[member].bedtime_volume_active) {
+            self.stop_group(&m);
+        }
+        for member in members {
+            self.end_bedtime(&member);
+        }
+        let Some(p) = self.players.get_mut(&m) else { return Err("unknown player".into()) };
+        p.prefs.queue_dj = None;
+        p.queue = Queue::default();
+        p.queue.append(items);
+        if p.shuffle > 0 {
+            let s = p.shuffle;
+            p.queue.set_shuffle(true, Some(start));
+            let _ = s;
+        }
+        let start = if p.shuffle > 0 { 0 } else { start };
+        p.index = start;
+        p.cur = None;
+        p.next = None;
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "load"]);
+        if play && !self.players[&m].queue.is_empty() {
+            return self.start_item(&m, start, seek_ms);
+        }
+        Ok(())
+    }
+
+    pub fn queue_add(&mut self, id: &str, items: Vec<Item>) -> usize {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return 0 };
+        let n = p.queue.append(items);
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "addtracks", &n.to_string()]);
+        n
+    }
+
+    /// Insert after the current item ("play next").
+    pub fn queue_insert(&mut self, id: &str, items: Vec<Item>) -> usize {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return 0 };
+        let at = if p.queue.is_empty() { 0 } else { p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index) + 1 };
+        let n = p.queue.insert(at, items);
+        self.shift_positions(&m, |pos| Some(if pos >= at { pos + n } else { pos }));
+        self.drop_stale_next(&m);
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "inserttracks", &n.to_string()]);
+        n
+    }
+
+    fn shift_positions(&mut self, m: &str, f: impl Fn(usize) -> Option<usize>) {
+        let p = self.players.get_mut(m).unwrap();
+        let len = p.queue.len();
+        p.index = f(p.index).unwrap_or(p.index).min(len.saturating_sub(1));
+        if let Some(c) = p.cur.as_mut()
+            && let Some(np) = f(c.pos) {
+                c.pos = np;
+            }
+        if let Some(n) = p.next.as_mut() {
+            match f(n.pos) {
+                Some(np) => n.pos = np,
+                None => p.next = None,
+            }
+        }
+    }
+
+    /// If the prepared next item isn't what now follows the current, forget it
+    /// (only possible if not yet sent to any player).
+    fn drop_stale_next(&mut self, m: &str) {
+        let group = self.group(m);
+        let p = &self.players[m];
+        let (Some(c), Some(n)) = (&p.cur, &p.next) else { return };
+        if n.pos == c.pos + 1 || p.repeat == 1 {
+            return;
+        }
+        let sent = group.iter().any(|id| self.players[id].tr.sent.contains(&n.seq));
+        if !sent {
+            self.players.get_mut(m).unwrap().next = None;
+        }
+    }
+
+    pub fn queue_delete(&mut self, id: &str, pos: usize) {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return };
+        if p.queue.remove(pos).is_none() {
+            return;
+        }
+        let was_current = p.cur.as_ref().map(|c| c.pos == pos).unwrap_or(false) && p.mode != Mode::Stop;
+        if was_current {
+            p.cur = None;
+        }
+        self.shift_positions(&m, |q| if q == pos { None } else if q > pos { Some(q - 1) } else { Some(q) });
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "delete"]);
+        if was_current {
+            let len = self.players[&m].queue.len();
+            if pos < len {
+                let _ = self.start_item(&m, pos, 0);
+            } else {
+                self.stop_group(&m);
+            }
+        }
+    }
+
+    pub fn queue_move(&mut self, id: &str, from: usize, to: usize) {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return };
+        if from >= p.queue.len() || to >= p.queue.len() {
+            return;
+        }
+        p.queue.move_item(from, to);
+        self.shift_positions(&m, |q| {
+            Some(if q == from {
+                to
+            } else if from < to && q > from && q <= to {
+                q - 1
+            } else if to < from && q >= to && q < from {
+                q + 1
+            } else {
+                q
+            })
+        });
+        self.drop_stale_next(&m);
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "move", &from.to_string(), &to.to_string()]);
+    }
+
+    pub fn queue_clear(&mut self, id: &str) {
+        let m = self.master_of(id);
+        self.cmd_stop(id);
+        if let Some(p) = self.players.get_mut(&m) {
+            p.queue.clear();
+            p.prefs.queue_dj = None;
+            p.index = 0;
+        }
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "clear"]);
+    }
+
+    pub fn queue_index(&self, id: &str) -> usize {
+        self.players.get(&self.master_of(id)).map_or(0, |p| p.cur.as_ref().map_or(p.index, |cur| cur.pos))
+    }
+
+    pub fn restore_saved_queue(&mut self, id: &str, items: Vec<Item>) -> Result<(), String> {
+        self.check_power_on(id)?;
+        let master = self.master_of(id);
+        let members = self.group(&master);
+        for item in &items {
+            self.item_allowed(item, &members).map_err(|denial| denial.message())?;
+        }
+        self.cmd_stop(id);
+        self.cmd_shuffle(id, Some(0));
+        self.replace_queue(id, items, 0, false)
+    }
+
+    pub fn queue_track_ids(&self, id: &str) -> Vec<TrackId> {
+        self.players.get(&self.master_of(id)).into_iter().flat_map(|p| p.queue.iter()).filter_map(|item| {
+            match item {
+                Item::Track(id) => Some(*id),
+                Item::Url { .. } => None,
+            }
+        }).collect()
+    }
+
+    /// Remove queue items matching a predicate (e.g. every track from an album).
+    pub fn queue_delete_where(&mut self, id: &str, pred: impl Fn(&Item) -> bool) -> usize {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get(&m) else { return 0 };
+        let current = p.cur.as_ref().filter(|cur| pred(&cur.item)).map(|cur| cur.pos);
+        let mode = p.mode;
+        let playing = mode != Mode::Stop;
+        let staged_removed = p.next.as_ref().is_some_and(|next| pred(&next.item)
+            && self.group(&m).iter().any(|id| self.players[id].tr.sent.contains(&next.seq)));
+        let resume = if staged_removed && playing && current.is_none() {
+            p.cur.as_ref().map(|cur| (cur.pos, self.elapsed_ms(&m)))
+        } else { None };
+        if current.is_some() && playing {
+            self.book_save(&m);
+        }
+        let p = self.players.get_mut(&m).unwrap();
+        let removed = p.queue.retain(|item| !pred(item));
+        if removed.is_empty() {
+            return 0;
+        }
+        if current.is_some() {
+            p.cur = None;
+        }
+        let shifted = |pos| {
+            let before = removed.partition_point(|removed_pos| *removed_pos < pos);
+            (pos - before, removed.get(before) == Some(&pos))
+        };
+        let index = shifted(p.index).0;
+        self.shift_positions(&m, |pos| {
+            let (new_pos, was_removed) = shifted(pos);
+            (!was_removed).then_some(new_pos)
+        });
+        let len = self.players[&m].queue.len();
+        self.players.get_mut(&m).unwrap().index = index.min(len.saturating_sub(1));
+        self.drop_stale_next(&m);
+        self.touch_playlist(&m);
+        self.notify(id, &["playlist", "delete"]);
+        if let Some(current) = current.filter(|_| playing) {
+            let next = shifted(current).0;
+            if next < len {
+                if self.start_item(&m, next, 0).is_ok() && mode == Mode::Pause {
+                    self.cmd_pause(&m, Some(true));
+                }
+            } else {
+                self.stop_group(&m);
+            }
+        } else if let Some((pos, elapsed)) = resume
+            && self.start_item(&m, shifted(pos).0, elapsed).is_ok() && mode == Mode::Pause
+        {
+            self.cmd_pause(&m, Some(true));
+        }
+        removed.len()
+    }
+}
+
+/// Resolve a remote URL: follow playlists (.pls/.m3u) and detect the format.
+async fn resolve_remote_url(url: &str) -> Result<(String, StrmFormat), String> {
+    let client = reqwest::Client::builder()
+        .user_agent(crate::USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut url = url.to_string();
+    if let Some(id) = url.strip_prefix("bbc:live:") {
+        url = crate::bbc::live_url(id).await?;
+    }
+    for _ in 0..3 {
+        if url.contains(".m3u8") {
+            return Ok((url, StrmFormat::auto(b'f'))); // HLS: handled by ffmpeg per player
+        }
+        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        if ct.contains("mpegurl") && resp.text().await.map(|t| t.contains("#EXT-X-")).unwrap_or(false) {
+            return Ok((url, StrmFormat::auto(b'f')));
+        }
+        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        if let Some(fmt) = crate::stream::remote_format(&ct) {
+            return Ok((resp.url().to_string(), fmt));
+        }
+        let lower = url.to_ascii_lowercase();
+        let is_playlist = ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u") || lower.ends_with(".m3u8");
+        if !is_playlist {
+            // Unknown content type: assume mp3 (most common for radio).
+            return Ok((resp.url().to_string(), StrmFormat::auto(b'm')));
+        }
+        let body = resp.text().await.map_err(|e| e.to_string())?;
+        let next = body
+            .lines()
+            .map(|l| l.trim())
+            .find_map(|l| {
+                if l.starts_with("http") {
+                    Some(l.to_string())
+                } else {
+                    l.split_once('=').filter(|(k, _)| k.to_ascii_lowercase().starts_with("file")).map(|(_, v)| v.trim().to_string())
+                }
+            })
+            .ok_or("empty playlist")?;
+        url = next;
+    }
+    Err("too many playlist redirects".into())
+}

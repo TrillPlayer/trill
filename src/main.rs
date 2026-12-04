@@ -1,0 +1,182 @@
+//! Trill: a fast, lean Squeezebox-compatible music server.
+
+mod access;
+mod artfetch;
+pub use artfetch::norm as artfetch_norm;
+mod activity;
+mod board;
+mod cast;
+mod webplayer;
+mod bbc;
+mod cli;
+mod cometd;
+mod commands;
+mod config;
+mod core;
+mod fields;
+mod http;
+mod intake;
+mod jive;
+mod legacy;
+mod library;
+mod parental;
+mod podcasts;
+mod queue;
+mod security;
+mod server;
+mod shared;
+mod slimproto;
+mod state;
+mod toplists;
+mod users;
+mod stream;
+mod watch;
+
+/// glibc allocator tuning: few arenas, and a way to hand freed memory back
+/// to the OS after bursts (scans, artwork resizing).
+pub mod mem {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    pub fn init() {
+        #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc")))]
+        unsafe {
+            mallopt(-8 /* M_ARENA_MAX */, 2);
+            // Fixed (not dynamic) mmap threshold: big transient buffers such as
+            // decoded cover art go straight back to the OS when freed instead
+            // of fragmenting the heap.
+            mallopt(-3 /* M_MMAP_THRESHOLD */, 256 * 1024);
+        }
+    }
+    pub fn trim() {
+        #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "mimalloc")))]
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
+use clap::Parser;
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Version reported to players and apps (they gate features on LMS versions).
+pub const LMS_VERSION: &str = "8.5.2";
+pub const PRODUCT_NAME: &str = "Trill";
+pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)");
+
+fn main() {
+    mem::init();
+    let args = config::Args::parse();
+    if args.print_config {
+        print!("{}", config::TEMPLATE);
+        return;
+    }
+    if args.check_config {
+        match config::Config::load_with_file(&args) {
+            Ok((c, file)) => {
+                print!("{}", c.report(&file));
+                std::process::exit(if c.warnings.is_empty() { 0 } else { 2 });
+            }
+            Err(e) => {
+                eprintln!("config error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into()))
+        .with_target(false)
+        .init();
+    let cfg = match config::Config::load(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config error: {e}");
+            std::process::exit(1);
+        }
+    };
+    for w in &cfg.warnings {
+        tracing::warn!("config: {w}");
+    }
+    // A small runtime is plenty; the heavy lifting (scan, decode) uses blocking threads.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(32)
+        .thread_stack_size(512 * 1024)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async_main(cfg, args.rescan));
+}
+
+async fn async_main(cfg: config::Config, force_rescan: bool) {
+    tracing::info!("{PRODUCT_NAME} {} starting as \"{}\"; music: {:?}; data: {}", env!("CARGO_PKG_VERSION"), cfg.name, cfg.library.music_dirs, cfg.data_dir.display());
+    if cfg.ffmpeg.is_none() {
+        tracing::info!("ffmpeg not found: WavPack/APE (and Opus for players without Opus) won't play");
+    }
+    let (server, core_rx) = server::Server::new(cfg);
+    tokio::spawn(core::run(server.clone(), core_rx));
+    tokio::spawn(cometd::run(server.clone()));
+    // Which albums lack covers, worked out in the background for Settings.
+    {
+        let lib = server.lib.clone();
+        tokio::task::spawn_blocking(move || {
+            let n = artfetch::missing(&lib).len();
+            tracing::info!("{n} album(s) without artwork");
+        });
+    }
+
+    let spawn_net = |name: &'static str, fut: std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>| {
+        tokio::spawn(async move {
+            if let Err(e) = fut.await {
+                tracing::error!("{name} failed: {e}");
+                std::process::exit(2);
+            }
+        });
+    };
+    spawn_net("slimproto", Box::pin(slimproto::run_tcp(server.clone(), server.cfg.network.slimproto_port)));
+    spawn_net("discovery", Box::pin(slimproto::run_discovery(server.clone(), server.cfg.network.slimproto_port)));
+    spawn_net("http", Box::pin(http::run(server.clone())));
+    spawn_net("cli", Box::pin(cli::run(server.clone())));
+
+    // Incremental scan at startup is cheap (only changed files are read).
+    // When the rules for splitting artist credits change, re-read everything once.
+    let rules_changed = server.lib.db.get_setting("credit_rules").as_deref() != Some(library::scan::CREDIT_RULES);
+    if rules_changed {
+        tracing::info!("artist credit rules changed: re-reading the whole library once");
+        server.lib.db.set_setting("credit_rules", Some(library::scan::CREDIT_RULES));
+    }
+    if server.lib.db.get_setting("date_rules").as_deref() != Some(library::scan::DATE_RULES) {
+        match server.lib.db.write(|db| db.execute("UPDATE tracks SET mtime = -1 WHERE kind = 0 AND year = 0", [])) {
+            Ok(tracks) => {
+                tracing::info!("date tag rules changed: re-reading {tracks} music tracks with no indexed year");
+                server.lib.db.set_setting("date_rules", Some(library::scan::DATE_RULES));
+            }
+            Err(e) => tracing::warn!("could not queue undated tracks for a tag refresh: {e}"),
+        }
+    }
+    server.rescan(force_rescan || rules_changed);
+    if server.cfg.library.intake {
+        intake::start(server.clone());
+    }
+    if server.cfg.cast.enabled {
+        cast::start(server.clone());
+    }
+    if server.cfg.library.watch {
+        watch::start(server.clone());
+    }
+
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+    tracing::info!("shutting down");
+    server.call(|_| ()).await; // let the core flush pending prefs
+    server.mark_dirty();
+    server.save_state_if_dirty();
+}
