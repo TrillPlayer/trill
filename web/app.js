@@ -37,9 +37,11 @@ sidebarToggle.addEventListener("click", () => {
 });
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
 // Artwork for a queue item: library cover, or the radio programme/song image.
-const artOf = (it, size) => it?.artwork_url
+// With nothing playing, the pale wren stands in for the cover.
+const NOTHING_PLAYING = "/ui/trill-nothing-playing.svg";
+const artOf = (it, size) => !it ? NOTHING_PLAYING : it.artwork_url
   ? (it.url?.startsWith("plugin:bbc:") ? programmeArt(it.artwork_url, size) : it.artwork_url)
-  : (it && Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
+  : (Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
 const enc = encodeURIComponent;
 
 const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };

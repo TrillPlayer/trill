@@ -7,6 +7,8 @@ Masters (edit these, then run this script):
   svg/trill-bird-dark.svg   bird for dark backgrounds (gold)
   svg/trill-wordmark.svg    "trill" in Nunito Black, as paths
 
+Writes svg/trill-nothing-playing.svg (the pale wren on navy) too.
+
 Writes svg/trill-logo-{horizontal,stacked}-{light,dark}.svg and the PNGs in
 light/ and dark/, plus Preview.png. Needs Inkscape on the PATH.
 """
@@ -64,6 +66,15 @@ def lockup(theme: str, layout: str) -> str:
             f"{bird_svg}{word_svg}</svg>\n")
 
 
+def nothing_playing() -> str:
+    """Artwork for "nothing playing": the pale wren on the navy tile."""
+    bird, _ = nested((SVG / "trill-bird-dark.svg").read_text(), 0, 0, 1)
+    bird = re.sub(r'^<svg x="[^"]*" y="[^"]*" width="[^"]*" height="[^"]*"',
+                  '<svg x="20" y="20" width="60" height="60"', bird)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            f'<rect width="100" height="100" fill="#0d3654"/>{bird}</svg>\n')
+
+
 def png(src: Path, dest: Path, width: int, background: str | None = None) -> None:
     args = ["inkscape", str(src), "--export-type=png", f"--export-filename={dest}", f"--export-width={width}"]
     if background:
@@ -80,6 +91,7 @@ def padded(svg: str, background: str, pad: float) -> str:
 
 
 def main() -> None:
+    (SVG / "trill-nothing-playing.svg").write_text(nothing_playing())
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         for theme, (_, background) in THEMES.items():

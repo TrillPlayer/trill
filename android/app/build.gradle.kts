@@ -77,7 +77,7 @@ val syncWeb by tasks.registering(Sync::class) {
     }
     from(rootProject.file("../branding/svg")) {
         into("ui")
-        include("trill-bird-light.svg", "trill-bird-dark.svg", "trill-icon.svg",
+        include("trill-bird-light.svg", "trill-bird-dark.svg", "trill-icon.svg", "trill-nothing-playing.svg",
             "trill-logo-horizontal-light.svg", "trill-logo-horizontal-dark.svg")
     }
 }

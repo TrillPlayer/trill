@@ -790,6 +790,7 @@ async fn ui_asset(State(server): S, Path(file): Path<String>) -> Response {
         "trill-bird-light.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-light.svg")),
         "trill-bird-dark.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-dark.svg")),
         "trill-icon.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-icon.svg")),
+        "trill-nothing-playing.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-nothing-playing.svg")),
         "trill-icon-32.png" => ("image/png", include_bytes!("../branding/light/app-icon-32.png")),
         "trill-icon-192.png" => ("image/png", include_bytes!("../branding/light/app-icon-192.png")),
         _ => return StatusCode::NOT_FOUND.into_response(),
