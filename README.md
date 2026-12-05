@@ -38,15 +38,12 @@ effect, where it came from, and any typos or renamed settings;
 running. See [`contrib/squeeze-rs.toml`](contrib/squeeze-rs.toml) and the systemd unit in
 [`contrib/trill.service`](contrib/trill.service).
 
-When upgrading an existing systemd install, disable and stop
-`squeeze-rs.service` before enabling `trill.service`. Use the existing
-configuration and data directory to carry over the library and player settings.
-
 `ffmpeg` is optional: it's needed for BBC live radio (HLS), WavPack/APE, and
 Opus on players without an Opus decoder. Everything else is decoded in-process.
 
-Upgrading from an earlier build imports the old `library.bin` and
-`state.json` automatically (and renames them `*.imported`).
+Trill logs to standard error unless `[log] file` is set, in which case it
+writes that file and caps its size. It backs up its database once a day into
+`<data_dir>/backups` and keeps the newest seven (`[backup]`).
 
 ## What's built in (no plugins)
 
@@ -156,9 +153,15 @@ SqueezePlay devices and menu-driven apps.
 src/
   library/      SQLite library (WAL, pooled readers, FTS5 search), parallel scanner
                 (lofty), parental views, audiobooks and series (books.rs), lyrics,
-                artwork, tag editing (tagedit.rs), import from the old format
+                artwork, tag editing (tagedit.rs), album removal (removal.rs)
+  main.rs       startup and shutdown
+  server.rs     shared server state handed to every task
+  config.rs     the TOML config, its documented template and --check-config
   core.rs       single actor owning all player state: playback, gapless, sync groups,
                 drift correction, parental enforcement, timers, persistence
+  core/         sync engine (sync.rs), audiobooks and bedtime (books.rs), Squeezebox
+                displays and VFD menus (display.rs, vfd.rs), network playback
+                (network.rs), Spotify sessions (spotify.rs)
   slimproto.rs  player protocol + UDP discovery
   stream.rs     per-player format negotiation; direct passthrough, symphonia
                 decode + rubato resampling to PCM, ffmpeg fallback
@@ -179,13 +182,22 @@ src/
   queue.rs      play queue with LMS shuffle semantics
   fields.rs     LMS `tags:` field rendering
   state.rs      player settings, rule sets, favourites (saved to the database)
-  legacy/       the earlier in-memory library format, kept for importing
-  bbc.rs        BBC Sounds live radio and podcasts
   cast.rs       Chromecast bridge: a Cast device presented to the core as a player
   shared.rs     one-fetch-per-group buffer for internet sources
-  core/         sync engine (sync.rs), audiobooks and bedtime (books.rs)
-  http.rs       axum router, admin API, artwork
+  http.rs       axum router, admin API, artwork; http/mobile.rs for app downloads
+  intake.rs     incoming/ folders: metadata research, tagging, publishing (intake/)
+  plugins/      plugin catalogue, Wasm runtime and host side of BBC Sounds,
+                Apple Podcasts and Spotify (guests live in /plugins)
+  audit.rs      record of admin actions
+  backup.rs     daily database backups
+  logfile.rs    size-capped log file
 web/            the web UI and menu icons (embedded in the binary; no build step)
+plugins/        bundled plugin guests (Rust → Wasm) and their manifests
+slimproto-player/  standalone Rust SlimProto player (Linux, and the Android engine)
+android/        Android phone app
+android-tv/     Android TV app
+website/        project website
+branding/       logos, palette and fonts
 ```
 
 Design choices for speed and memory:

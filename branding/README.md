@@ -24,4 +24,4 @@ The generated bird artwork has minor colour variation. These palette values are 
 
 ## Format
 
-Bird artwork and logo exports are raster PNGs. The two generated colourways have small contour differences. This pack contains no vector master. Original full-resolution transparent birds are included in each colourway folder.
+Bird artwork and logo exports are raster PNGs. The two generated colourways have small contour differences. Original full-resolution transparent birds are included in each colourway folder. Vector work on the birds is in progress in `trill-birds.vectorcraft`.

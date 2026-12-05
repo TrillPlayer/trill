@@ -1,5 +1,5 @@
 //! Persistent server state (player prefs, parental profiles, favourites,
-//! household PIN), kept in memory and saved to the database (debounced).
+//! security), kept in memory and saved to the database (debounced).
 
 use crate::library::Db;
 use crate::parental::Profile;
@@ -161,8 +161,6 @@ pub struct Persisted {
     pub uuid: String,
     pub players: BTreeMap<String, PlayerPrefs>,
     pub profiles: BTreeMap<String, Profile>,
-    /// Salted hash of the household PIN.
-    pin_hash: Option<String>,
     pub favorites: Vec<Favorite>,
     pub security: crate::security::Security,
 }
@@ -191,24 +189,10 @@ fn digest(salt: &str, pin: &str) -> String {
 }
 
 impl Persisted {
-    pub fn pin_set(&self) -> bool {
-        self.pin_hash.is_some()
-    }
-    pub fn pin_matches(&self, pin: &str) -> bool {
-        match self.pin_hash.as_deref().and_then(|h| h.strip_prefix("sha256:")).and_then(|h| h.split_once(':')) {
-            Some((salt, hex)) => digest(salt, pin) == hex,
-            None => false,
-        }
-    }
-    pub fn set_pin(&mut self, pin: Option<&str>) {
-        self.pin_hash = pin.filter(|p| !p.is_empty()).map(hash_pin);
-    }
-
     pub fn load(db: &Db) -> Persisted {
         let mut p = Persisted::default();
         let r = db.read(|c| {
             p.uuid = c.query_row("SELECT value FROM settings WHERE key = 'uuid'", [], |r| r.get(0)).unwrap_or_default();
-            p.pin_hash = c.query_row("SELECT value FROM settings WHERE key = 'admin_pin'", [], |r| r.get(0)).ok();
             let json = |key: &str| -> Option<String> { c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok() };
             if let Some(s) = json("security").and_then(|j| serde_json::from_str(&j).ok()) {
                 p.security = s;
@@ -253,10 +237,6 @@ impl Persisted {
             let tx = c.transaction()?;
             tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('uuid', ?1)", [&self.uuid])?;
             tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('security', ?1)", [serde_json::to_string(&self.security).unwrap_or_default()])?;
-            match &self.pin_hash {
-                Some(h) => tx.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('admin_pin', ?1)", [h])?,
-                None => tx.execute("DELETE FROM settings WHERE key = 'admin_pin'", [])?,
-            };
             tx.execute("DELETE FROM players", [])?;
             for (id, p) in &self.players {
                 tx.execute("INSERT INTO players(id, prefs) VALUES(?1, ?2)", rusqlite::params![id, serde_json::to_string(p).unwrap_or_default()])?;

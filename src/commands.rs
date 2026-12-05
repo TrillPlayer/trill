@@ -466,7 +466,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             let from = pid.clone().ok_or("no player")?;
             let to = a.tag("to").ok_or("missing to")?.to_string();
             // Like syncing: both players must be this device's to control,
-            // and locked players need the household PIN.
+            // and locked players need a signed-in admin.
             if let Some(r) = &caller.restriction
                 && !caller.may_control(&to)
             {

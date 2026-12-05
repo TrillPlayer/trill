@@ -29,6 +29,7 @@ impl BitSet {
         let i = i as usize;
         self.0.get(i / 64).map(|w| w & (1 << (i % 64)) != 0).unwrap_or(false)
     }
+    #[cfg(test)]
     pub fn count(&self) -> u32 {
         self.0.iter().map(|w| w.count_ones()).sum()
     }

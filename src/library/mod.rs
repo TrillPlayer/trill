@@ -7,7 +7,6 @@
 
 pub mod artwork;
 pub mod books;
-pub mod import;
 pub mod lyrics;
 pub mod query;
 pub mod removal;
@@ -186,7 +185,6 @@ pub struct DirInfo {
     pub id: DirId,
     pub name: String,
     pub path: PathBuf,
-    pub kind: Kind,
 }
 
 /// Fold a string for searching / sorting: transliterate to ASCII, lowercase,
@@ -551,13 +549,6 @@ impl Library {
             .unwrap_or_default()
     }
 
-    pub fn artist_name(&self, id: ArtistId) -> Option<String> {
-        self.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [id], |r| r.get(0)).optional()).ok().flatten()
-    }
-    pub fn genre_name(&self, id: GenreId) -> Option<String> {
-        self.db.read(|c| c.query_row("SELECT name FROM genres WHERE id = ?1", [id], |r| r.get(0)).optional()).ok().flatten()
-    }
-
     pub fn find_track_by_path(&self, path: &Path) -> Option<TrackId> {
         let dir = path.parent()?.to_str()?.to_string();
         let file = path.file_name()?.to_str()?.to_string();
@@ -583,7 +574,7 @@ impl Library {
         self.db
             .read(|c| {
                 c.query_row("SELECT id, name, path, kind FROM dirs WHERE id = ?1", [id], |r| {
-                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?), kind: Kind::from_i64(r.get(3)?) })
+                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?) })
                 })
                 .optional()
             })
@@ -596,7 +587,7 @@ impl Library {
             .read(|c| {
                 let mut st = c.prepare_cached("SELECT id, name, path, kind FROM dirs WHERE parent IS NULL AND kind = ?1 ORDER BY path")?;
                 st.query_map([kind as i64], |r| {
-                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?), kind: Kind::from_i64(r.get(3)?) })
+                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?) })
                 })?
                 .collect()
             })
@@ -608,7 +599,7 @@ impl Library {
             .read(|c| {
                 let mut st = c.prepare_cached("SELECT id, name, path, kind FROM dirs WHERE parent = ?1 ORDER BY name COLLATE NOCASE")?;
                 st.query_map([id], |r| {
-                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?), kind: Kind::from_i64(r.get(3)?) })
+                    Ok(DirInfo { id: r.get(0)?, name: r.get(1)?, path: PathBuf::from(r.get::<_, String>(2)?) })
                 })?
                 .collect()
             })

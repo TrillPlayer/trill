@@ -152,7 +152,7 @@ impl Plugin {
         manifest: Manifest,
         wasm: &[u8],
         icon: &'static [u8],
-        migration: Option<Installation>,
+        initial: Installation,
         bbc_session: Option<std::path::PathBuf>,
     ) -> Self {
         let saved: rusqlite::Result<Option<String>> = db.read(|conn| {
@@ -166,9 +166,8 @@ impl Plugin {
         let state = match saved {
             Ok(Some(data)) => serde_json::from_str(&data).unwrap_or_default(),
             Ok(None) => {
-                let initial = migration.unwrap_or_default();
-                // Record even an empty install so that the next boot does not
-                // mistake a fresh library for a pre-plugin upgrade.
+                // Record the first-boot state so later changes to a plugin's
+                // defaults don't change existing installs.
                 match Self::save(db, &manifest.id, &initial) {
                     Ok(()) => initial,
                     Err(error) => {
@@ -568,35 +567,21 @@ impl Catalogue {
         }
     }
 
-    pub fn load(db: &Db, upgrade: bool, data: &std::path::Path) -> Self {
+    pub fn load(db: &Db, data: &std::path::Path) -> Self {
         let manifest: Manifest =
             serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
-        let migration = upgrade.then(|| Installation {
-            installed: true,
-            enabled: true,
-            grants: manifest.permissions.iter().map(|p| p.id.clone()).collect(),
-            hidden: db
-                .get_setting("bbc_hidden_stations")
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default(),
-            timing_ms: db
-                .get_setting("radio_sync_ms")
-                .and_then(|s| s.parse::<i64>().ok())
-                .map(|v| v.clamp(-120_000, 120_000)),
-            station_defaults_set: false,
-        });
         let spotify = serde_json::from_str(SPOTIFY_MANIFEST).expect("checked Spotify plugin manifest");
         let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
-        // The built-in Apple directory was available before the provider split.
-        let apple_migration = Installation {
+        // Podcasts work out of the box: Apple's directory starts enabled.
+        let apple_default = Installation {
             installed: true, enabled: true,
             grants: apple.permissions.iter().map(|p| p.id.clone()).collect(),
             ..Installation::default()
         };
         Self(vec![
-            Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, migration, Some(data.join("bbc-sounds.session")))),
-            Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, Some(apple_migration), None)),
-            Arc::new(Plugin::load(db, spotify, SPOTIFY_BINARY, SPOTIFY_ICON, None, None)),
+            Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, Installation::default(), Some(data.join("bbc-sounds.session")))),
+            Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, apple_default, None)),
+            Arc::new(Plugin::load(db, spotify, SPOTIFY_BINARY, SPOTIFY_ICON, Installation::default(), None)),
         ])
     }
 

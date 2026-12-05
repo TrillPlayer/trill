@@ -4,7 +4,7 @@ Where Trill stands: what works, what has only been checked lightly, and
 what is known to be wrong or missing. Kept honest on purpose; update it when
 something here changes.
 
-*Last updated 3 December 2026.*
+*Last updated 5 December 2026.*
 
 ## In daily use
 
@@ -22,6 +22,17 @@ reconfigured. It serves:
 ## What has been built
 
 Beyond the LMS compatibility layer described in the README:
+
+**Since 3 December** (not yet written up in detail below)
+* A plugin system: Wasm guests with a permission-checked HTTP broker. BBC
+  Sounds, Apple Podcasts and Spotify (through a local Soloist player) are
+  bundled. See [plugins/README.md](../plugins/README.md).
+* Automatic intake from `incoming/` folders, with an Imports page for
+  resolving metadata, and album removal with a restore map.
+* The Android phone app (offline downloads, libtrill player) and the Android
+  TV app, both in this repository.
+* The standalone Rust SlimProto player, with adaptive network buffering.
+* Daily database backups and a size-capped log file.
 
 **Library and audiobooks**
 * Audiobooks as their own library, with places kept **per person** (see
@@ -152,20 +163,26 @@ cause was never found.
 
 ### Engineering
 
-* **Licence**: `Cargo.toml` says `GPL-3.0-or-later`. That was put there
-  without being decided and needs a deliberate choice before distribution.
-* **Testing**: 40 unit tests, plus an end-to-end smoke test with squeezelite
-  that hasn't been rerun since most of the work above. There are no tests for
-  the web app or for Jive/Cometd behaviour against real clients.
-* **Logging** runs at debug level in the live install and logs every Cometd
-  push, so `server.log` grows by megabytes an hour. Nothing rotates it.
+* **Licence**: `Cargo.toml` says `GPL-3.0-or-later`, while `slimproto-player`
+  and the Android player say Apache-2.0. Neither was decided deliberately;
+  choose before distribution.
+* **Testing**: 42 unit tests, plus an end-to-end smoke test with squeezelite
+  (34 checks, passing on 5 December). There are no tests for the web app,
+  the Android apps, or Jive/Cometd behaviour against real clients.
+* **Plugins**: BBC Sounds and Spotify still have host code keyed on their IDs
+  (`commands.rs`, `core.rs`, `http.rs`, `plugins/mod.rs`, and BBC-named
+  functions in `web/app.js`), so the plugin boundary isn't general yet.
+* **Spotify settings** come from environment variables (`TRILL_SOLOIST_*`,
+  `TRILL_SPOTON_HELPER`, `TRILL_SPOTIFY_CATALOGUE_FILE`) and a separate
+  `~/.config/trill/spotify.toml`, not the main config file. Account-paired
+  search uses Spotify's undocumented endpoints.
 * **Startup** checks every album for artwork in the background (about a
   minute of file reads on a 2,000-album library).
-* The old household PIN is still stored and checked in code (`state.rs`,
-  `access.rs`) but no longer used: admin rights come from signing in as an
-  admin. It should be removed.
-* `web/app.js` (2,300 lines) and `src/core.rs` (2,400 lines) have grown large
-  and would benefit from being split.
+* `web/app.js` (4,300 lines), `src/core.rs` (3,000), `src/commands.rs` and
+  `src/http.rs` (2,000 each) have grown large and would benefit from being
+  split.
+* New installs still default to `squeeze-rs` paths (data directory, database
+  and config file names).
 
 ## Next
 

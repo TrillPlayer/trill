@@ -38,15 +38,6 @@ fn bump() {
 
 pub struct Guard(u64);
 
-impl Guard {
-    pub fn detail(&self, d: impl Into<String>) {
-        if let Some(i) = REG.lock().running.iter_mut().find(|i| i.id == self.0) {
-            i.detail = d.into();
-        }
-        bump();
-    }
-}
-
 impl Drop for Guard {
     fn drop(&mut self) {
         let mut r = REG.lock();

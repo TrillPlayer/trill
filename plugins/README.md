@@ -46,10 +46,8 @@ sign-in. Availability follows the BBC catalogue and account session.
 BBC's published programme warnings are treated as content advisories by
 the recorded-programme rules. Live radio has its own separate access setting.
 
-An upgrade from a pre-plugin Trill keeps BBC available and carries over
-hidden stations and the radio timing adjustment. An empty data directory
-starts with BBC available in the Marketplace. Previously saved BBC station
-links resolve through the plugin whenever it is enabled.
+A new install starts with BBC available to install from the catalogue.
+Saved BBC station links resolve through the plugin whenever it is enabled.
 
 The checked-in Wasm lets the server build with its normal Rust toolchain. To
 edit the provider, install the WebAssembly Rust target and rebuild it from
@@ -67,8 +65,8 @@ cargo build --release --locked
 The guest fetches Apple directory search results, charts, and show ratings
 using the configured storefront. Trill keeps RSS feed parsing, subscriptions,
 favourites, listening progress, and playback in the host. Existing podcasts
-and queue entries retain their IDs. The provider starts enabled to preserve
-the built-in directory behaviour on upgrade.
+and queue entries retain their IDs. The provider starts enabled on a new install so
+podcasts work out of the box.
 
 Rebuild the guest with `./plugins/apple-podcasts/build.sh`.
 

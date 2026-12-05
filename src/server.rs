@@ -45,7 +45,6 @@ impl Server {
     pub fn new(cfg: Config) -> (Arc<Server>, mpsc::UnboundedReceiver<CoreMsg>) {
         let _ = std::fs::create_dir_all(&cfg.data_dir);
         let db_path = cfg.data_dir.join("squeeze-rs.db");
-        let upgrade = db_path.is_file() || cfg.data_dir.join("state.json").is_file();
         let lib = match Library::open(&db_path) {
             Ok(l) => l,
             Err(e) => {
@@ -53,10 +52,8 @@ impl Server {
                 std::process::exit(1);
             }
         };
-        crate::library::import::import_state(&lib, &cfg.data_dir);
-        crate::library::import::import_library(&lib, &cfg.data_dir, &cfg.library.music_dirs);
         let state = Persisted::load(&lib.db);
-        let plugins = crate::plugins::Catalogue::load(&lib.db, upgrade, &cfg.data_dir);
+        let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir);
         let soloist = crate::plugins::spotify::Soloist::from_env(&cfg.data_dir);
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);

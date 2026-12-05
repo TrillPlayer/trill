@@ -56,7 +56,7 @@ pub struct Profile {
     /// Optional age ceiling shared by everyone using this rule set.
     pub maximum_book_age: Option<u8>,
     /// Renaming, syncing and other settings changes on these players need the
-    /// household PIN (or, with no PIN set, an unrestricted device).
+    /// a signed-in admin.
     pub lock_settings: bool,
     /// When time is up (schedule, daily limit), switch the player off and
     /// refuse to switch back on until listening is allowed again.
