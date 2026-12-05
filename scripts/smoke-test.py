@@ -75,6 +75,34 @@ def wait_for(predicate, timeout=10):
             return None
         time.sleep(0.1)
 
+def verify_queues(by):
+    print("earlier queues")
+    album = lambda player: (res(player, ["status", 0, 1, "tags:l"]).get("playlist_loop") or [{}])[0].get("album")
+    rpc(K, ["playlistcontrol", "cmd:load", f"album_id:{by['Northern Lights']}"])
+    wait_for(lambda: res(K, ["status"])["mode"] == "play")
+    rpc(K, ["playlistcontrol", "cmd:load", f"album_id:{by['Tidal']}"])
+    saved = res(K, ["status"]).get("queue_saved") or {}
+    check("replacing a queue saves the old one", saved.get("reason") == "replaced" and saved.get("playing"), saved)
+    check("earlier queues are listed", res(K, ["queuehistory", "items"]).get("count", 0) >= 1)
+    rpc(K, ["queuehistory", "restore", f"id:{saved.get('id')}", "play:1"])
+    st = res(K, ["status"])
+    check("undo puts it back and plays", album(K) == "Northern Lights" and st["mode"] == "play", (album(K), st["mode"]))
+    rpc(K, ["playlist", "clear"])
+    saved = res(K, ["status"]).get("queue_saved") or {}
+    rpc(K, ["queuehistory", "restore", f"id:{saved.get('id')}"])
+    check("a cleared queue can be restored", saved.get("reason") == "cleared" and album(K) == "Northern Lights", saved)
+    # Walking a queue round the house: Bedroom gets its own queue back.
+    rpc(B, ["playlistcontrol", "cmd:load", f"album_id:{by['Clean Cuts']}"]); rpc(B, ["stop"])
+    rpc(K, ["play"]); wait_for(lambda: res(K, ["status"])["mode"] == "play")
+    rpc(K, ["transfer", f"to:{B}"])
+    check("the queue moves to Bedroom", album(B) == "Northern Lights" and res(B, ["status"])["mode"] == "play", album(B))
+    rpc(B, ["transfer", f"to:{K}"])
+    sb = res(B, ["status"])
+    check("Bedroom gets its own queue back, stopped", album(B) == "Clean Cuts" and sb["mode"] == "stop", (album(B), sb["mode"]))
+    check("the moved queue carries on in the Kitchen", album(K) == "Northern Lights" and res(K, ["status"])["mode"] == "play")
+    for player in (K, B):
+        rpc(player, ["stop"]); rpc(player, ["playlist", "clear"])
+
 def verify_protocols(album_id):
     print("protocols")
     with socket.create_connection(("127.0.0.1", CLI), timeout=5) as sock, sock.makefile("rw") as stream:
@@ -141,6 +169,7 @@ def main():
         check("compilation grouped as Various Artists", any(a["album"] == "Summer Mix" and a["artist"] == "Various Artists" for a in albums))
         check("search", res("", ["search", 0, 10, "term:wind"])["tracks_count"] == 4)
         if args.quick:
+            verify_queues(by)
             verify_protocols(by["Tidal"])
             print(f"\n{sum(results)}/{len(results)} passed")
             return 0 if all(results) else 1
@@ -158,6 +187,8 @@ def main():
         rpc(K, ["pause", "0"])
         check("resume", bool(wait_for(lambda: res(K, ["status"])["mode"] == "play")))
         rpc(K, ["mixer", "volume", "55"]); check("volume", res(K, ["mixer", "volume", "?"])["_volume"] == 55)
+
+        verify_queues(by)
 
         print("sync")
         rpc(K, ["stop"])

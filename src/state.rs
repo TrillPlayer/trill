@@ -31,6 +31,24 @@ impl SavedItem {
     }
 }
 
+/// A queue as it was just before something replaced or cleared it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct QueueSnapshot {
+    /// When it was saved (unix milliseconds); also its id.
+    pub saved_ms: i64,
+    /// What took its place: "replaced", "cleared" or "moved" (a queue
+    /// moved here from another player).
+    pub reason: String,
+    pub items: Vec<SavedItem>,
+    pub order: Vec<u32>,
+    pub index: usize,
+    pub position_ms: u32,
+    pub repeat: u8,
+    pub shuffle: u8,
+    pub playing: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct PlayerPrefs {
@@ -112,6 +130,13 @@ pub struct PlayerPrefs {
     pub bedtime_until_ms: Option<i64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bedtime_volume_on: bool,
+    /// Earlier queues, newest last (see core/history.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queue_history: Vec<QueueSnapshot>,
+    /// The queue here was moved in from another player; when it moves on,
+    /// this player's own queue comes back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed_queue: bool,
 }
 
 impl Default for PlayerPrefs {
@@ -120,6 +145,8 @@ impl Default for PlayerPrefs {
             sleep_until_ms: None,
             bedtime_until_ms: None,
             bedtime_volume_on: false,
+            queue_history: Vec::new(),
+            borrowed_queue: false,
             name: None,
             volume: 40,
             muted: false,

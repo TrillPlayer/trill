@@ -51,6 +51,7 @@ pub struct Conn {
 
 pub(crate) mod books;
 mod display;
+mod history;
 mod network;
 mod sync;
 mod vfd;
@@ -1406,7 +1407,12 @@ impl Core {
         let at = if live { 0 } else { self.elapsed_ms(&fm) };
         self.book_save(&fm);
         self.stop_group(&fm);
+        // The player the queue leaves gets its own back if it was only
+        // passing through; the one it arrives at keeps its own for later.
+        self.return_own_queue(&fm);
+        self.snapshot_queue(&tm, "moved");
         let dst = self.players.get_mut(&tm).ok_or("unknown player")?;
+        dst.prefs.borrowed_queue = true;
         dst.queue = queue;
         dst.prefs.queue_dj = queue_dj;
         dst.repeat = repeat;
@@ -1992,6 +1998,11 @@ impl Core {
         r.insert("playlist shuffle".into(), json!(mp.shuffle));
         r.insert("playlist mode".into(), json!(if mp.prefs.queue_dj.unwrap_or(mp.prefs.dstm) { "on" } else { "off" }));
         r.insert("keep_queue".into(), json!(mp.prefs.keep_queue as u8));
+        // The latest earlier queue, so apps can offer to undo a replacement.
+        if let Some(s) = mp.prefs.queue_history.last() {
+            r.insert("queue_saved".into(), json!({"id": s.saved_ms.to_string(), "reason": s.reason, "saved": s.saved_ms / 1000,
+                "count": s.items.len(), "playing": s.playing}));
+        }
         r.insert("baby_mode".into(), json!(p.prefs.baby_mode));
         r.insert("seq_no".into(), json!(p.seq_no));
         r.insert("digital_volume_control".into(), json!((!p.local_volume()) as u8));
@@ -2687,6 +2698,14 @@ impl Core {
 
     fn replace_queue_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
         let m = self.master_of(id);
+        // Every replacement goes through here, so every one can be undone
+        // (unless it brings in the very same queue).
+        if self.players.get(&m).is_some_and(|p| p.queue.canonical() != items.as_slice()) {
+            self.snapshot_queue(&m, "replaced");
+        }
+        if let Some(p) = self.players.get_mut(&m) {
+            p.prefs.borrowed_queue = false;
+        }
         if self.players.get(&m).is_some_and(|p| p.mode == Mode::Play) {
             self.recorded_save(&m, false);
         }
@@ -2819,6 +2838,7 @@ impl Core {
 
     pub fn queue_clear(&mut self, id: &str) {
         let m = self.master_of(id);
+        self.snapshot_queue(&m, "cleared");
         self.cmd_stop(id);
         if let Some(p) = self.players.get_mut(&m) {
             p.queue.clear();

@@ -88,6 +88,40 @@ function toast(msg, err) {
     document.body.append(toastBox);
   }, 3200);
 }
+// A toast with one action button (e.g. Undo), shown a little longer.
+function toastAction(msg, label, run) {
+  toast(msg);
+  toastBox.classList.add("act");
+  toastBox.append(" ", h("button", { type: "button", onclick: () => {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    toastBox.hidePopover();
+    run();
+  } }, label));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    toastBox.hidePopover();
+    document.body.append(toastBox);
+  }, 8000);
+}
+const restoreQueue = (player, saved) => act(async () => {
+  await rpc(player, ["queuehistory", "restore", `id:${saved.id}`, ...(saved.playing ? ["play:1"] : [])]);
+  toast("Earlier queue restored");
+  await refreshStatus();
+  if (queueState?.list?.isConnected) await loadQueue();
+})();
+// Offer to undo when the queue was just replaced or cleared (the server
+// saved the old one). Moves between players don't count: that queue went on.
+const seenSavedQueue = new Map();
+function noticeSavedQueue(player, st) {
+  const saved = st.queue_saved;
+  const seen = seenSavedQueue.get(player);
+  seenSavedQueue.set(player, saved?.id ?? null);
+  if (seen === undefined || !saved || saved.id === seen || saved.reason === "moved") return;
+  if (Date.now() / 1000 - saved.saved > 20) return;
+  toastAction(saved.reason === "cleared" ? "Queue cleared" : "Queue replaced", "Undo", () => restoreQueue(player, saved));
+}
 document.addEventListener("toggle", (e) => {
   if (toastTimer && e.target instanceof HTMLDialogElement && e.newState === "open") raiseToast();
 }, true);
@@ -538,6 +572,7 @@ function applyStatus(st) {
       || S.status?.audiobook?.album_id !== st.audiobook?.album_id
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
+    if (S.pid) noticeSavedQueue(S.pid, st);
     S.status = st; statusAt = performance.now();
     renderBar(); renderChip();
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
@@ -3181,6 +3216,16 @@ async function loadQueue() {
       if (q.isConnected) await loadQueue();
     } finally { clear.disabled = false; }
   }) }, "Clear Queue");
+  // Queues saved when something replaced them, to put one back.
+  const earlier = h("button", { type: "button", class: "pill", "aria-expanded": "false", onclick: act(async (event) => {
+    const anchor = event.currentTarget;
+    const r = await rpc(player, ["queuehistory", "items"]);
+    const queues = r.queues || [];
+    openMoreMenu(anchor, (close) => queues.length ? queues.map((saved) => h("button", { type: "button", onclick: () => { close(); restoreQueue(player, saved); } },
+      h("span", {}, [saved.title, saved.artist].filter(Boolean).join(" · ") || "Queue"),
+      h("small", {}, `${saved.count} ${saved.count === 1 ? "item" : "items"} · ${saved.reason === "moved" ? "set aside for a moved queue" : saved.reason} ${ago(saved.saved)}`)))
+      : [h("p", { class: "muted" }, "No earlier queues yet.")]);
+  }) }, "Earlier Queues");
   let repeat = Number(st["playlist repeat"] ?? 0);
   const repeatButtons = [[1,"repeatOne","Repeat Current"], [2,"repeat","Repeat All"]].map(([mode, icon, name]) => {
     return nowButton(icon, name, act(async () => {
@@ -3228,7 +3273,7 @@ async function loadQueue() {
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
     h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, clear));
+    items, h("footer", { class: "queue-footer" }, keepButton, earlier, clear));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;

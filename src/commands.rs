@@ -138,6 +138,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         "playlistcontrol" | "play" => true,
         "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
         "christmas" | "era" => a.p(1) == "play",
+        "queuehistory" => a.p(1) == "restore" && a.tag("play") == Some("1"),
         "playlist" => matches!(a.p(1), "play" | "load" | "resume" | "index" | "jump" | "loadtracks" | "playtracks"),
         "podcasts" | crate::plugins::APPLE_PODCASTS | "favorites" => matches!(a.p(1), "play" | "playlist"),
         "pause" => a.p(1) == "0",
@@ -188,6 +189,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             ("mixer", "volume" | "muting", arg) if !arg.is_empty() && arg != "?" => Some(format!("mixer {}", a.p(1))),
             ("playlist", "play" | "load" | "add" | "insert" | "index" | "jump" | "delete" | "clear" | "move" | "shuffle" | "repeat", arg) if arg != "?" => Some(format!("playlist {}", a.p(1))),
             ("playlistcontrol", _, _) => Some("playlist control".into()),
+            ("queuehistory", "restore", _) => Some("queue restore".into()),
             _ => None,
         };
         if let Some(action) = action { server.audit("player.command", caller.user.as_ref(), Some(player), action); }
@@ -1357,6 +1359,17 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             need_admin(server, caller, &pid)?;
             server.call(move |c| c.cmd_name(&pid, &c1)).await;
             Ok(json!({}))
+        }
+        // Earlier queues: `queuehistory items` | `queuehistory restore id:<id> [play:1]`
+        "queuehistory" => {
+            if c1 == "restore" {
+                let saved: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("missing id")?;
+                let play = a.tag("play") == Some("1");
+                server.call(move |c| c.restore_queue(&pid, saved, play)).await?;
+                return Ok(json!({}));
+            }
+            let items = server.call(move |c| c.queue_history(&pid)).await;
+            Ok(json!({"count": items.len(), "queues": items}))
         }
         "sleep" => {
             if c1 == "?" {
