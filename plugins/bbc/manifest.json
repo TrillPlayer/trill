@@ -1,0 +1,65 @@
+{
+  "id": "bbc",
+  "name": "BBC Sounds",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Live BBC radio, catch-up programmes and podcasts.",
+  "source_prefix": "bbc:live:",
+  "permissions": [
+    {
+      "id": "network",
+      "name": "BBC catalogue and schedules",
+      "description": "Read station lists, programmes and podcast feeds from BBC and look up live streams in Radio Browser."
+    },
+    {
+      "id": "media",
+      "name": "BBC playback and artwork",
+      "description": "Allow Trill to play BBC broadcasts and podcast episodes and display their artwork."
+    }
+  ],
+  "navigation": {
+    "label": "BBC Sounds",
+    "short_label": "BBC",
+    "search_label": "Find a BBC programme",
+    "national_label": "Live radio",
+    "local_label": "Local radio",
+    "live": true,
+    "recorded": true
+  },
+  "http_hosts": [
+    "rms.api.bbc.co.uk",
+    "de1.api.radio-browser.info",
+    "podcasts.files.bbci.co.uk",
+    "www.bbc.co.uk",
+    "open.live.bbc.co.uk"
+  ],
+  "media_hosts": [
+    "*.bbc.co.uk",
+    "*.bbci.co.uk",
+    "*.bbc.com",
+    "*.bbci.com",
+    "as-hls-ww-live.akamaized.net",
+    "as-hls-uk-live.akamaized.net",
+    "bbcwshdlive01.akamaized.net",
+    "bbcmedia.ic.llnwd.net"
+  ],
+  "settings": {
+    "stations": true,
+    "timing": true
+  },
+  "stream_hosts": [
+    "as-hls-ww-live.akamaized.net",
+    "as-hls-uk-live.akamaized.net",
+    "bbcwshdlive01.akamaized.net",
+    "open.live.bbc.co.uk",
+    "podcasts.files.bbci.co.uk",
+    "bbcps.pdn.tritondigital.com",
+    "bbcmedia.ic.llnwd.net",
+    "a.files.bbci.co.uk",
+    "audio.files.bbci.co.uk",
+    "downloads.bbc.co.uk",
+    "aod-hls-uk-live.akamaized.net",
+    "aod-hls-uk.live.cf.md.bbci.co.uk"
+  ]
+}

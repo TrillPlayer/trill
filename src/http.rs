@@ -51,11 +51,18 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
         .route("/api/books/child-safe", get(api_child_safe_list))
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
+        .route("/api/albums/{id}/remove", post(api_album_remove))
+        .route("/api/activity", get(api_activity))
         .route("/api/albums/{id}/cover", post(api_album_cover).layer(axum::extract::DefaultBodyLimit::max(30 << 20)))
         .route("/api/albums/{id}/cover/restore", post(api_album_cover_restore))
         .route("/api/albums/{id}/cover/previous", get(api_album_cover_previous))
         .route("/api/albums/{id}/cover/options", get(api_cover_options))
-        .route("/api/bbc/hidden", put(api_bbc_hidden))
+        .route("/api/plugins", get(api_plugins))
+        .route("/api/plugins/navigation", get(api_plugin_navigation))
+        .route("/api/plugins/{id}", put(api_plugin_change))
+        .route("/api/plugins/spotify/control", post(api_spotify))
+        .route("/api/plugins/bbc/session", put(api_bbc_session))
+        .route("/api/{provider}/hidden", put(api_plugin_hidden))
         .route("/events", get(events))
         .route("/api/webplayer/claim", post(api_webplayer_claim))
         .route("/api/webplayer/release", post(api_webplayer_release))
@@ -149,13 +156,98 @@ fn cors_headers(h: &mut HeaderMap, origin: &str) {
 
 // ------------------------------------------------------------------ security & server settings
 
-/// Which live BBC stations to hide (the household's choice).
-async fn api_bbc_hidden(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(ids): axum::Json<Vec<String>>) -> Response {
-    if let Err(r) = check_admin(&server, addr, &headers).await {
-        return r;
+async fn api_plugins(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    axum::Json(json!({"plugins": server.plugins.overview()})).into_response()
+}
+
+async fn api_plugin_navigation(State(server): S) -> axum::Json<Value> {
+    let navigation: Vec<_> = server.plugins.navigation().map(|(plugin, nav)| json!({
+        "id": plugin.manifest.id, "navigation": nav, "prefix": plugin.manifest.source_prefix
+    })).collect();
+    axum::Json(json!({"plugins": navigation,
+        "spotify": server.plugins.get("spotify").is_some_and(|p| p.active()),
+        "spotify_catalogue": server.soloist.catalogue.configured()}))
+}
+
+async fn api_spotify(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    axum::Json(request): axum::Json<crate::plugins::spotify::Request>,
+) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let adult = caller.user.as_ref().is_some_and(|u| u.role != crate::users::Role::Child);
+    if !(caller.admin || adult && request.household_adults()) || caller.restriction.is_some()
+        || request.player().is_some_and(|player| !caller.may_control(player))
+    {
+        return (StatusCode::FORBIDDEN, axum::Json(json!({"error":"Spotify is available to signed-in adults"}))).into_response();
     }
-    server.lib.db.set_setting("bbc_hidden_stations", Some(&serde_json::to_string(&ids).unwrap_or_default()));
-    axum::Json(json!({"ok": true, "hidden": ids.len()})).into_response()
+    match crate::plugins::spotify::dispatch(&server, request).await {
+        Ok(result) => axum::Json(result).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum BbcSession {
+    SignIn { email: String, password: String },
+    SignOut,
+}
+
+async fn api_bbc_session(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    axum::Json(session): axum::Json<BbcSession>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let Some(plugin) = server.plugins.get("bbc") else { return StatusCode::NOT_FOUND.into_response(); };
+    let result = match session {
+        BbcSession::SignIn { email, password } => plugin.sign_in_bbc(&email, &password).await,
+        BbcSession::SignOut => plugin.sign_out_bbc().await,
+    };
+    match result {
+        Ok(()) => axum::Json(json!({"ok":true,"plugin":plugin.overview()})).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":error}))).into_response(),
+    }
+}
+
+async fn api_plugin_change(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path(id): Path<String>, axum::Json(change): axum::Json<crate::plugins::Change>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let Some(plugin) = server.plugins.get(&id).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+    let apply = plugin.clone();
+    let db = server.lib.clone();
+    let result = server.call(move |core| {
+        let changed_visibility = matches!(&change, crate::plugins::Change::Enable { .. } | crate::plugins::Change::Disable | crate::plugins::Change::Remove);
+        apply.change(&db.db, change)?;
+        if changed_visibility {
+            core.stop_plugin_streams(&apply);
+            core.refresh_plugin_menus();
+        }
+        Ok::<(), String>(())
+    }).await;
+    match result {
+        Ok(()) => {
+            server.emit(None, &["plugins", "changed"]);
+            axum::Json(json!({"ok": true, "plugin": plugin.overview()})).into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
+}
+
+/// Compatibility path for station choosers in earlier Android and web clients.
+async fn api_plugin_hidden(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path(provider): Path<String>, axum::Json(ids): axum::Json<Vec<String>>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let Some(plugin) = server.plugins.get(&provider) else { return StatusCode::NOT_FOUND.into_response() };
+    if !plugin.active() { return StatusCode::CONFLICT.into_response(); }
+    let count = ids.len();
+    match plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: Some(ids), timing_ms: None }) {
+        Ok(()) => axum::Json(json!({"ok": true, "hidden": count})).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
 }
 
 async fn api_artwork_missing(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
@@ -201,6 +293,38 @@ async fn api_artwork_cancel(State(server): S, ConnectInfo(addr): ConnectInfo<Soc
 }
 
 // ------------------------------------------------------------------ album editing
+
+async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Query(filter): Query<crate::audit::Filter>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    match crate::audit::list(&server.lib.db, &filter) {
+        Ok(events) => axum::Json(json!({"events":events})).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
+    }
+}
+
+async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Response {
+    let me = match check_admin(&server, addr, &headers).await { Ok(me) => me, Err(response) => return response };
+    let host = server.clone();
+    let result = tokio::task::spawn_blocking(move || crate::library::removal::move_album(&host.lib, &host.cfg, id))
+        .await.unwrap_or_else(|_| Err("Album removal was interrupted".into()));
+    match result {
+        Ok((folder, title, count)) => {
+            server.audit("album.removed", me.user.as_ref(), None,
+                format!("{title} (album {id}, {count} files) moved to {}", folder.display()));
+            rescan_and_wait(&server).await;
+            axum::Json(json!({"ok":true,"destination":folder,"files":count})).into_response()
+        }
+        Err(error) => {
+            server.audit("album.remove_failed", me.user.as_ref(), None, format!("Album {id}: {error}"));
+            server.rescan(false);
+            (StatusCode::BAD_REQUEST, axum::Json(json!({"error":error}))).into_response()
+        }
+    }
+}
 
 /// An album's tags as they are in its files (first file for album fields).
 async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
@@ -628,7 +752,6 @@ const ICONS: &[(&str, &[u8])] = &[
     ("albums", include_bytes!("../web/icons/albums.png")),
     ("artists", include_bytes!("../web/icons/artists.png")),
     ("audiobooks", include_bytes!("../web/icons/audiobooks.png")),
-    ("bbc", include_bytes!("../web/icons/bbc.png")),
     ("bedtime", include_bytes!("../web/icons/bedtime.png")),
     ("best", include_bytes!("../web/icons/best.png")),
     ("christmas", include_bytes!("../web/icons/christmas.png")),
@@ -640,6 +763,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("mymusic", include_bytes!("../web/icons/mymusic.png")),
     ("new", include_bytes!("../web/icons/new.png")),
     ("podcasts", include_bytes!("../web/icons/podcasts.png")),
+    ("radio", include_bytes!("../web/icons/live.png")),
     ("random", include_bytes!("../web/icons/random.png")),
     ("search", include_bytes!("../web/icons/search.png")),
     ("years", include_bytes!("../web/icons/years.png")),
@@ -647,13 +771,15 @@ const ICONS: &[(&str, &[u8])] = &[
 
 /// `/icons/<name>.png`, or `/icons/<name>_<w>x<h>[_m].png` as SqueezePlay
 /// asks for icons at its own size.
-async fn ui_icon(Path(file): Path<String>) -> Response {
+async fn ui_icon(State(server): S, Path(file): Path<String>) -> Response {
     let stem = file.trim_end_matches(".png");
     let (name, size) = match stem.split_once('_') {
         Some((n, rest)) => (n, rest.split(['x', '_']).next().and_then(|w| w.parse::<u32>().ok())),
         None => (stem, None),
     };
-    let Some((_, png)) = ICONS.iter().find(|(n, _)| *n == name) else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(png) = ICONS.iter().find(|(n, _)| *n == name).map(|(_, bytes)| *bytes)
+        .or_else(|| server.plugins.get(name).map(|plugin| plugin.icon))
+    else { return StatusCode::NOT_FOUND.into_response() };
     let bytes = match size.filter(|s| (8..256).contains(s)) {
         Some(s) => match image::load_from_memory(png) {
             Ok(img) => {
@@ -1072,9 +1198,11 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
         let mut was_busy = false;
         loop {
             // Wait for something to happen, then let the burst settle.
+            let mut plugins_changed;
             tokio::select! {
                 ev = bus.recv() => match ev {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Ok(event) => plugins_changed = event.cmd.first().is_some_and(|c| c == "plugins"),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => plugins_changed = true,
                     Err(_) => return,
                 },
                 ch = act.changed() => {
@@ -1093,7 +1221,12 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            while bus.try_recv().is_ok() {}
+            while let Ok(event) = bus.try_recv() {
+                plugins_changed |= event.cmd.first().is_some_and(|c| c == "plugins");
+            }
+            if plugins_changed && tx.send(send("plugins", json!({}))).await.is_err() {
+                return;
+            }
             if let Some(p) = q.player.clone()
                 && let Some(v) = status(p).await
                 && tx.send(send("status", v)).await.is_err()
@@ -1163,7 +1296,7 @@ struct StreamQ {
     offset: Option<u64>,
 }
 
-async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
+async fn stream(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<StreamQ>) -> Response {
     let player = q.player.to_ascii_lowercase();
     let seq = q.seq;
     let framed = q.native.is_some();
@@ -1171,7 +1304,13 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
     let token = q.native;
     let plan = server.call(move |c| match token {
         Some(token) => c.native_media(&player, seq, &token),
-        None => c.plan_for(&player, seq),
+        None => {
+            let plan = c.plan_for(&player, seq)?;
+            if matches!(plan, crate::stream::Plan::Captured { .. }) && !c.spotify_stream_allowed(&player, seq, addr.ip()) {
+                return None;
+            }
+            Some(plan)
+        }
     }).await;
     let Some(plan) = plan else {
         return (StatusCode::NOT_FOUND, "no such stream").into_response();

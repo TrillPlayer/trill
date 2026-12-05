@@ -1,0 +1,62 @@
+.android-app .picker .foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.android-app .picker .foot a { display: inline-flex; align-items: center; gap: 5px; }
+.android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.android-app:not(.android-offline) :is(.native-downloads, .android-change-server) { display: none; }
+.android-offline .tabs > :not(.native-downloads), .android-offline #picker .foot > a:not([href="#/downloads"]) { display: none; }
+.android-offline #chip-name { font-size: 0; }
+.android-offline #chip-name::after { content: "This phone"; font-size: 14px; }
+.android-offline:not(.download-playing) .bar { display: none; }
+.download-playing :is(.extras, .transport .progress, .bar .skip-seconds) { display: none; }
+.android-offline .app:not(:has(.bar:not([hidden]))) { background: var(--alloy); }
+.android-offline-player { padding: 9px 12px; }
+.android-download-icon { padding: 3px 6px; }
+.android-download-head .switch { margin-left: auto; }
+.android-download-actions { gap: 6px; margin-top: 7px; }
+.android-download-actions .btn { min-height: 36px; height: auto; padding: 5px 10px; }
+.android-download-conflict { margin-bottom: 12px; }
+.android-download-conflict .bar-row { margin-top: 8px; }
+.android-download-art { border: 0; padding: 0; width: 100%; background: transparent; cursor: pointer; }
+.android-offline-art { justify-self: center; width: min(100%, 300px); }
+.android-offline-controls input { width: 100%; accent-color: var(--phosphor); }
+.android-offline-controls { display: grid; gap: 8px; align-content: center; min-width: 0; }
+.android-offline-controls .linkish { justify-self: start; color: var(--glass-ink-2); }
+.android-offline-controls .book-chapter { margin-top: 12px; }
+.android-offline-controls .book-transport { justify-content: center; margin-bottom: 8px; }
+.android-offline-controls .buttons { justify-content: center; }
+@media (max-width: 860px) {
+  .player-chip.android-phone-chip { max-width: 43vw; }
+  .android-app .app:not(.remote-volume-unavailable) #b-volbtn { display: grid; }
+}
+@media (min-width: 861px) {
+  .android-app .app:has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
+  .android-app .app:has(.view.now) .bar { display: none; }
+  .android-app .now-controls { display: flex; grid-column: 1 / -1; }
+  .android-app .app:not(.remote-volume-unavailable) .now-controls .vol-btn { display: grid; }
+}
+.android-setup .app { display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+.android-setup .app > :not(.view) { display: none; }
+.android-setup .view { grid-column: 1; grid-row: 1; }
+.android-connect { max-width: 380px; margin: min(13vh, 104px) auto 0; display: grid; gap: 12px; }
+.android-connect picture { width: min(230px, 75%); display: block; margin-bottom: 14px; }
+.android-connect picture img { display: block; width: 100%; }
+.android-connect h1, .android-connect p { margin: 0; }
+.android-connect label { margin: 9px 0 -6px; }
+.android-connect .btn { justify-self: start; }
+.android-servers { display: grid; gap: 6px; }
+.android-servers:empty { display: none; }
+.android-server { display: grid; gap: 2px; padding: 10px 14px; text-align: start; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--card); color: var(--ink); }
+.android-server small { color: var(--ink-2); }
+@media (orientation: portrait) and (max-width: 860px) {
+  :root { --wren-watermark: url("/ui/trill-watermark-light.png"); }
+  :root[data-theme="dark"] { --wren-watermark: url("/ui/trill-watermark-dark.png"); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --wren-watermark: url("/ui/trill-watermark-dark.png"); }
+  }
+  .android-app:not(.android-setup) .view:not(.now) { position: relative; isolation: isolate; }
+  .android-app:not(.android-setup) .view:not(.now)::before {
+    content: ""; position: absolute; top: 6px; right: 8px;
+    width: clamp(100px, 32vw, 150px); aspect-ratio: 1;
+    background: var(--wren-watermark) right top / contain no-repeat;
+    opacity: .09; z-index: -1; pointer-events: none;
+  }
+}

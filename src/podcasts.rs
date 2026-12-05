@@ -1,6 +1,4 @@
-//! Podcasts: find shows in Apple's podcast directory (no account or key
-//! needed), subscribe to their RSS feeds, and keep episode lists in the
-//! database.
+//! RSS subscriptions, programme metadata and playback progress.
 //!
 //! Content advisories: Apple's directory rates each show explicit or clean,
 //! and feeds mark shows and episodes with `<itunes:explicit>`. A show or
@@ -24,93 +22,8 @@ CREATE TABLE IF NOT EXISTS podcast_episodes(id INTEGER PRIMARY KEY, podcast_id I
 CREATE INDEX IF NOT EXISTS podcast_episodes_by_date ON podcast_episodes(podcast_id, published DESC);
 CREATE TABLE IF NOT EXISTS podcast_subs(player TEXT NOT NULL, podcast_id INTEGER NOT NULL, added INTEGER NOT NULL, PRIMARY KEY(player, podcast_id));
 CREATE TABLE IF NOT EXISTS podcast_progress(player TEXT NOT NULL, episode_id INTEGER NOT NULL, position_ms INTEGER NOT NULL,
-  finished INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(player, episode_id));
+  finished INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, listened_ms INTEGER, PRIMARY KEY(player, episode_id));
 "#;
-
-/// Apple's podcast categories (ids for its charts).
-pub const GENRES: &[(u32, &str)] = &[
-    (1301, "Arts"), (1321, "Business"), (1303, "Comedy"), (1304, "Education"), (1483, "Fiction"), (1511, "Government"),
-    (1512, "Health & Fitness"), (1487, "History"), (1305, "Kids & Family"), (1502, "Leisure"), (1310, "Music"), (1489, "News"),
-    (1314, "Religion & Spirituality"), (1533, "Science"), (1324, "Society & Culture"), (1545, "Sports"), (1318, "Technology"),
-    (1488, "True Crime"), (1309, "TV & Film"),
-];
-
-#[derive(Serialize, Clone, Debug)]
-pub struct ChartEntry {
-    pub apple_id: String,
-    pub rank: usize,
-    pub title: String,
-    pub author: String,
-    pub image: Option<String>,
-    pub genre: String,
-    pub feed_url: Option<String>,
-    pub explicit: bool,
-}
-
-static CHARTS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<ChartEntry>)>>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// Apple's top podcasts in a country, overall or in one category (cached
-/// for an hour). Each show is looked up once more to get its feed address
-/// and explicit rating.
-pub async fn chart(country: &str, genre: Option<u32>) -> Result<Vec<ChartEntry>, String> {
-    let key = format!("{country}/{}", genre.unwrap_or(0));
-    if let Some((t, v)) = CHARTS.lock().get(&key)
-        && t.elapsed() < Duration::from_secs(3600)
-    {
-        return Ok(v.clone());
-    }
-    let cc: String = country.chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_lowercase();
-    let url = match genre {
-        Some(g) => format!("https://itunes.apple.com/{cc}/rss/toppodcasts/limit=60/genre={g}/json"),
-        None => format!("https://itunes.apple.com/{cc}/rss/toppodcasts/limit=60/json"),
-    };
-    let v: serde_json::Value = serde_json::from_slice(&client().get(&url).send().await.map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let entries = match &v["feed"]["entry"] {
-        serde_json::Value::Array(a) => a.clone(),
-        e @ serde_json::Value::Object(_) => vec![e.clone()],
-        _ => vec![],
-    };
-    let label = |x: &serde_json::Value| x["label"].as_str().unwrap_or("").to_string();
-    let mut out: Vec<ChartEntry> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            Some(ChartEntry {
-                apple_id: e["id"]["attributes"]["im:id"].as_str()?.to_string(),
-                rank: i + 1,
-                title: label(&e["im:name"]),
-                author: label(&e["im:artist"]),
-                image: e["im:image"].as_array().and_then(|a| a.last()).map(label).map(|u| u.replace("170x170", "600x600")),
-                genre: e["category"]["attributes"]["label"].as_str().unwrap_or("").to_string(),
-                feed_url: None,
-                explicit: false,
-            })
-        })
-        .collect();
-    // Feed addresses and content ratings, in one request.
-    let ids = out.iter().map(|e| e.apple_id.clone()).collect::<Vec<_>>().join(",");
-    if !ids.is_empty()
-        && let Ok(r) = client().get("https://itunes.apple.com/lookup").query(&[("id", ids.as_str()), ("country", cc.as_str())]).send().await
-        && let Ok(b) = r.bytes().await
-        && let Ok(l) = serde_json::from_slice::<serde_json::Value>(&b)
-    {
-        for r in l["results"].as_array().into_iter().flatten() {
-            let id = r["collectionId"].as_i64().map(|i| i.to_string()).unwrap_or_default();
-            if let Some(e) = out.iter_mut().find(|e| e.apple_id == id) {
-                e.feed_url = r["feedUrl"].as_str().map(|s| s.to_string());
-                e.explicit = r["collectionExplicitness"].as_str() == Some("explicit") || r["contentAdvisoryRating"].as_str() == Some("Explicit");
-                if let Some(img) = r["artworkUrl600"].as_str() {
-                    e.image = Some(img.to_string());
-                }
-            }
-        }
-    }
-    out.retain(|e| e.feed_url.is_some());
-    CHARTS.lock().insert(key, (std::time::Instant::now(), out.clone()));
-    Ok(out)
-}
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -118,44 +31,6 @@ fn client() -> reqwest::Client {
         .timeout(Duration::from_secs(20))
         .build()
         .expect("http client")
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct Found {
-    pub title: String,
-    pub author: String,
-    pub feed_url: String,
-    pub image: Option<String>,
-    pub explicit: bool,
-    pub genre: String,
-}
-
-/// Search Apple's podcast directory.
-pub async fn search(term: &str) -> Result<Vec<Found>, String> {
-    let r = client()
-        .get("https://itunes.apple.com/search")
-        .query(&[("media", "podcast"), ("entity", "podcast"), ("limit", "30"), ("term", term)])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_slice(&r.bytes().await.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let s = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
-    Ok(v["results"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            let feed = p["feedUrl"].as_str()?.to_string();
-            Some(Found {
-                title: s(&p["collectionName"]),
-                author: s(&p["artistName"]),
-                feed_url: feed,
-                image: p["artworkUrl600"].as_str().or(p["artworkUrl100"].as_str()).map(|x| x.to_string()),
-                explicit: p["collectionExplicitness"].as_str() == Some("explicit") || p["contentAdvisoryRating"].as_str() == Some("Explicit"),
-                genre: s(&p["primaryGenreName"]),
-            })
-        })
-        .collect())
 }
 
 #[derive(Debug, Default)]
@@ -314,7 +189,13 @@ pub async fn ensure(lib: &Library, feed_url: &str, directory_explicit: bool) -> 
     let known: Option<i64> =
         lib.db.read(|c| c.query_row("SELECT id FROM podcasts WHERE feed_url = ?1", [feed_url], |r| r.get(0)).optional()).ok().flatten();
     match known {
-        Some(id) => Ok(id),
+        Some(id) => {
+            if directory_explicit {
+                lib.db.write(|conn| conn.execute("UPDATE podcasts SET explicit=1 WHERE id=?1 AND explicit=0", [id]))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(id)
+        }
         None => {
             let f = fetch_feed(feed_url).await?;
             store(lib, feed_url, &f, directory_explicit).map_err(|e| e.to_string())
@@ -338,7 +219,7 @@ pub fn unsubscribe(lib: &Library, player: &str, id: i64) {
 
 /// Remember how far a player got through an episode. Within the last
 /// minute (or 3%), it counts as played.
-pub fn save_progress(lib: &Library, player: &str, episode: i64, position_ms: u64) {
+pub fn save_progress(lib: &Library, player: &str, episode: i64, position_ms: u64, listened_ms: u32) {
     let dur: u64 = lib
         .db
         .read(|c| c.query_row("SELECT duration_ms FROM podcast_episodes WHERE id = ?1", [episode], |r| r.get::<_, i64>(0)).optional())
@@ -349,9 +230,10 @@ pub fn save_progress(lib: &Library, player: &str, episode: i64, position_ms: u64
     let now = chrono::Utc::now().timestamp();
     let _ = lib.db.write(|c| {
         c.execute(
-            "INSERT INTO podcast_progress(player, episode_id, position_ms, finished, updated) VALUES(?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(player, episode_id) DO UPDATE SET position_ms = ?3, finished = MAX(finished, ?4), updated = ?5",
-            rusqlite::params![player, episode, position_ms as i64, finished as i64, now],
+            "INSERT INTO podcast_progress(player, episode_id, position_ms, finished, updated, listened_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(player, episode_id) DO UPDATE SET position_ms = ?3, finished = MAX(finished, ?4), updated = ?5,
+               listened_ms = COALESCE(podcast_progress.listened_ms, podcast_progress.position_ms) + ?6",
+            rusqlite::params![player, episode, position_ms as i64, finished as i64, now, listened_ms],
         )
     });
 }
@@ -361,8 +243,8 @@ pub fn set_played(lib: &Library, player: &str, episode: i64, played: bool) {
     let _ = lib.db.write(|c| {
         if played {
             c.execute(
-                "INSERT INTO podcast_progress(player, episode_id, position_ms, finished, updated) VALUES(?1, ?2, 0, 1, ?3)
-                 ON CONFLICT(player, episode_id) DO UPDATE SET finished = 1, position_ms = 0, updated = ?3",
+                "INSERT INTO podcast_progress(player, episode_id, position_ms, finished, updated, listened_ms) VALUES(?1, ?2, 0, 1, ?3, 0)
+                 ON CONFLICT(player, episode_id) DO UPDATE SET finished = 1, position_ms = 0, updated = ?3, listened_ms = 0",
                 rusqlite::params![player, episode, now],
             )
         } else {
@@ -481,6 +363,8 @@ pub struct Episode {
     pub finished: bool,
     pub show: String,
     pub image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<i64>,
 }
 
 pub fn episodes(lib: &Library, player: &str, podcast: i64, hide_explicit: bool, limit: usize) -> Vec<Episode> {
@@ -504,6 +388,7 @@ pub fn episodes(lib: &Library, player: &str, podcast: i64, hide_explicit: bool, 
                     finished: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
                     show: r.get(8)?,
                     image: r.get(9)?,
+                    updated: None,
                 })
             })?
             .collect()
@@ -516,12 +401,13 @@ pub fn in_progress(lib: &Library, player: &str, hide_explicit: bool) -> Vec<Epis
     lib.db
         .read(|c| {
             let mut st = c.prepare(
-                "SELECT e.id, e.title, e.published, e.duration_ms, e.explicit, e.description, pr.position_ms, pr.finished, p.title, p.image
+                "SELECT e.id, e.title, e.published, e.duration_ms, e.explicit OR p.explicit, e.description, pr.position_ms, pr.finished, p.title, p.image, pr.updated
                  FROM podcast_progress pr JOIN podcast_episodes e ON e.id = pr.episode_id JOIN podcasts p ON p.id = e.podcast_id
-                 WHERE pr.player = ?1 AND pr.finished = 0 AND pr.position_ms > 30000 AND (?2 = 0 OR (e.explicit = 0 AND p.explicit = 0))
+                 WHERE pr.player = ?1 AND pr.finished = 0 AND pr.position_ms > 0
+                   AND COALESCE(pr.listened_ms,pr.position_ms) >= ?3 AND (?2 = 0 OR (e.explicit = 0 AND p.explicit = 0))
                  ORDER BY pr.updated DESC LIMIT 20",
             )?;
-            st.query_map(rusqlite::params![player, hide_explicit as i64], |r| {
+            st.query_map(rusqlite::params![player, hide_explicit as i64, crate::plugins::radio::CONTINUE_AFTER_MS], |r| {
                 Ok(Episode {
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -533,6 +419,7 @@ pub fn in_progress(lib: &Library, player: &str, hide_explicit: bool) -> Vec<Epis
                     finished: r.get::<_, Option<i64>>(7)?.unwrap_or(0) != 0,
                     show: r.get(8)?,
                     image: r.get(9)?,
+                    updated: r.get(10)?,
                 })
             })?
             .collect()

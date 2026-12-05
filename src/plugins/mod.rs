@@ -1,0 +1,627 @@
+//! Bundled plugin catalogue and the host contract for media providers.
+
+mod commands;
+mod runtime;
+pub(crate) mod radio;
+pub mod spotify;
+mod bbc;
+pub(crate) mod rss;
+
+pub use commands::dispatch;
+
+use crate::library::Db;
+use parking_lot::Mutex;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::{Semaphore, watch};
+
+const API: u32 = 1;
+const BBC_MANIFEST: &str = include_str!("../../plugins/bbc/manifest.json");
+const BBC_BINARY: &[u8] = include_bytes!("../../plugins/bbc/bbc.wasm");
+const BBC_ICON: &[u8] = include_bytes!("../../plugins/bbc/icon.png");
+pub const APPLE_PODCASTS: &str = "apple-podcasts";
+const APPLE_MANIFEST: &str = include_str!("../../plugins/apple-podcasts/manifest.json");
+const APPLE_BINARY: &[u8] = include_bytes!("../../plugins/apple-podcasts/apple-podcasts.wasm");
+const APPLE_ICON: &[u8] = include_bytes!("../../web/icons/podcasts.png");
+const SPOTIFY_MANIFEST: &str = include_str!("../../plugins/spotify/manifest.json");
+const SPOTIFY_BINARY: &[u8] = include_bytes!("../../plugins/spotify/spotify.wasm");
+const SPOTIFY_ICON: &[u8] = include_bytes!("../../web/icons/albums.png");
+
+#[derive(Deserialize)]
+struct Permission {
+    id: String,
+    name: String,
+    description: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Navigation {
+    pub label: String,
+    pub short_label: String,
+    pub search_label: String,
+    #[serde(default)]
+    pub national_label: String,
+    #[serde(default)]
+    pub local_label: String,
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub recorded: bool,
+    #[serde(default)]
+    pub rss: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Settings {
+    pub stations: bool,
+    pub timing: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    version: String,
+    api: u32,
+    publisher: String,
+    description: String,
+    pub source_prefix: Option<String>,
+    permissions: Vec<Permission>,
+    pub navigation: Option<Navigation>,
+    pub(super) http_hosts: Vec<String>,
+    media_hosts: Vec<String>,
+    stream_hosts: Vec<String>,
+    pub settings: Settings,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Installation {
+    installed: bool,
+    enabled: bool,
+    grants: BTreeSet<String>,
+    hidden: BTreeSet<String>,
+    station_defaults_set: bool,
+    timing_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Change {
+    Install,
+    Enable {
+        grants: BTreeSet<String>,
+    },
+    Disable,
+    Remove,
+    Settings {
+        hidden: Option<Vec<String>>,
+        timing_ms: Option<i64>,
+    },
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Broadcast {
+    pub artist: String,
+    pub title: String,
+    pub programme: String,
+    pub station: String,
+    pub image: Option<String>,
+    pub song_start_ms: Option<i64>,
+    pub synopsis: String,
+    pub prog_start_ms: i64,
+    pub prog_end_ms: i64,
+}
+
+impl Broadcast {
+    pub fn album(&self) -> String {
+        if self.programme.is_empty() || self.programme == self.station {
+            self.station.clone()
+        } else {
+            format!("{}, {}", self.station, self.programme)
+        }
+    }
+}
+
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub icon: &'static [u8],
+    runtime: Result<runtime::Runtime, String>,
+    stream_client: Result<reqwest::Client, String>,
+    state: Mutex<Installation>,
+    revision: watch::Sender<u64>,
+    calls: Semaphore,
+    stations: Mutex<HashMap<String, Value>>,
+    bbc_session: Option<bbc::Account>,
+    bbc_episode_images: Mutex<HashMap<String, bbc::EpisodeArt>>,
+}
+
+fn key(id: &str) -> String {
+    format!("plugin:{id}")
+}
+
+impl Plugin {
+    fn load(
+        db: &Db,
+        manifest: Manifest,
+        wasm: &[u8],
+        icon: &'static [u8],
+        migration: Option<Installation>,
+        bbc_session: Option<std::path::PathBuf>,
+    ) -> Self {
+        let saved: rusqlite::Result<Option<String>> = db.read(|conn| {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [key(&manifest.id)],
+                |row| row.get(0),
+            )
+            .optional()
+        });
+        let state = match saved {
+            Ok(Some(data)) => serde_json::from_str(&data).unwrap_or_default(),
+            Ok(None) => {
+                let initial = migration.unwrap_or_default();
+                // Record even an empty install so that the next boot does not
+                // mistake a fresh library for a pre-plugin upgrade.
+                match Self::save(db, &manifest.id, &initial) {
+                    Ok(()) => initial,
+                    Err(error) => {
+                        tracing::error!(%error, "initialising plugin settings");
+                        Installation::default()
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "reading plugin settings");
+                Installation::default()
+            }
+        };
+        let runtime = if manifest.api == API {
+            runtime::Runtime::new(wasm)
+        } else {
+            Err("Plugin requires a different API version".into())
+        };
+        if let Err(error) = &runtime {
+            tracing::error!(plugin = manifest.id, %error, "plugin could not load");
+        }
+        let stream_client = runtime::stream_client(manifest.stream_hosts.clone());
+        let bbc_episode_images = if manifest.navigation.as_ref().is_some_and(|nav| nav.recorded) {
+            bbc::load_episode_images(db, &manifest.id)
+        } else {
+            HashMap::new()
+        };
+        Self {
+            manifest,
+            icon,
+            runtime,
+            stream_client,
+            state: Mutex::new(state),
+            revision: watch::channel(0).0,
+            calls: Semaphore::new(16),
+            stations: Mutex::new(HashMap::new()),
+            bbc_session: bbc_session.map(bbc::Account::new),
+            bbc_episode_images: Mutex::new(bbc_episode_images),
+        }
+    }
+
+    fn save(db: &Db, id: &str, state: &Installation) -> Result<(), String> {
+        let encoded = serde_json::to_string(state).map_err(|e| e.to_string())?;
+        db.write(|conn| conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value=excluded.value",
+            params![key(id), encoded],
+        )).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn ready(&self, state: &Installation) -> bool {
+        state.installed
+            && state.enabled
+            && self.runtime.is_ok()
+            && self
+                .manifest
+                .permissions
+                .iter()
+                .all(|p| state.grants.contains(&p.id))
+    }
+
+    pub fn active(&self) -> bool {
+        self.ready(&self.state.lock())
+    }
+
+    pub(super) fn authorized(&self, generation: u64, grant: &str) -> bool {
+        let state = self.state.lock();
+        self.ready(&state) && state.grants.contains(grant) && *self.revision.borrow() == generation
+    }
+
+    pub fn overview(&self) -> Value {
+        let state = self.state.lock();
+        let permissions: Vec<_> = self.manifest.permissions.iter().map(|p| json!({
+            "id": p.id, "name": p.name, "description": p.description, "granted": state.grants.contains(&p.id),
+        })).collect();
+        json!({
+            "id": self.manifest.id, "name": self.manifest.name, "publisher": self.manifest.publisher,
+            "description": self.manifest.description, "version": self.manifest.version,
+            "installed": state.installed, "active": self.ready(&state), "permissions": permissions,
+            "error": self.runtime.as_ref().err(), "settings": self.manifest.settings,
+            "timing_ms": state.timing_ms.unwrap_or(35_000), "navigation": self.manifest.navigation,
+            "source_prefix": self.manifest.source_prefix,
+            "bbc_authenticated": self.bbc_session.as_ref().is_some_and(bbc::Account::connected),
+        })
+    }
+
+    pub fn change(&self, db: &Db, change: Change) -> Result<(), String> {
+        let mut current = self.state.lock();
+        let mut next = current.clone();
+        let access_changed = !matches!(change, Change::Settings { .. });
+        match change {
+            Change::Install => {
+                next.installed = true;
+            }
+            Change::Enable { grants } => {
+                if !next.installed {
+                    return Err("Install the plugin first".into());
+                }
+                if !self
+                    .manifest
+                    .permissions
+                    .iter()
+                    .all(|permission| grants.contains(&permission.id))
+                    || grants.len() != self.manifest.permissions.len()
+                {
+                    return Err("Review and grant the requested permissions before enabling".into());
+                }
+                self.runtime.as_ref().map_err(Clone::clone)?;
+                next.grants = grants;
+                next.enabled = true;
+            }
+            Change::Disable => {
+                next.enabled = false;
+                next.grants.clear();
+            }
+            Change::Remove => {
+                next.installed = false;
+                next.enabled = false;
+                next.grants.clear();
+            }
+            Change::Settings { hidden, timing_ms } => {
+                if !next.installed {
+                    return Err("Install the plugin first".into());
+                }
+                if let Some(hidden) = hidden {
+                    if !self.manifest.settings.stations
+                        || hidden.len() > 512
+                        || hidden.iter().any(|id| {
+                            id.len() > 120
+                                || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                        })
+                    {
+                        return Err("Invalid hidden station list".into());
+                    }
+                    next.hidden = hidden.into_iter().collect();
+                    next.station_defaults_set = true;
+                }
+                if let Some(offset) = timing_ms {
+                    if !self.manifest.settings.timing || !(-120_000..=120_000).contains(&offset) {
+                        return Err("Timing adjustment must be between −120 and 120 seconds".into());
+                    }
+                    next.timing_ms = Some(offset);
+                }
+            }
+        }
+        Self::save(db, &self.manifest.id, &next)?;
+        *current = next;
+        if access_changed {
+            self.revision.send_modify(|n| *n = n.wrapping_add(1));
+            if !self.ready(&current) {
+                self.stations.lock().clear();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn timing_ms(&self) -> i64 {
+        self.state.lock().timing_ms.unwrap_or(35_000)
+    }
+
+    pub fn live_id<'a>(&self, source: &'a str) -> Option<&'a str> {
+        source.strip_prefix(self.manifest.source_prefix.as_deref()?)
+    }
+
+    pub fn provides_live(&self) -> bool {
+        self.manifest.navigation.as_ref().is_some_and(|nav| nav.live)
+    }
+
+    pub fn provides_recorded(&self) -> bool {
+        self.manifest.navigation.as_ref().is_some_and(|nav| nav.recorded)
+    }
+
+    pub fn recorded_source(&self, source: &str) -> bool {
+        self.provides_recorded() && self.owns(source) && self.live_id(source).is_none()
+    }
+
+    fn episode_prefix(&self) -> String {
+        format!("plugin:{}:episode:", self.manifest.id)
+    }
+
+    pub fn owns(&self, source: &str) -> bool {
+        self.manifest.navigation.is_some()
+            && (self.live_id(source).is_some() || source.starts_with(&self.episode_prefix())
+                || self.manifest.id == APPLE_PODCASTS && crate::podcasts::episode_id(source).is_some()
+                || self.manifest.id == "bbc" && source.strip_prefix(bbc::CATCHUP).is_some_and(bbc::valid_pid))
+    }
+
+    pub fn stream_client(&self) -> Result<&reqwest::Client, String> {
+        self.stream_client.as_ref().map_err(Clone::clone)
+    }
+
+    pub async fn resolve(self: &Arc<Self>, source: &str) -> Result<String, String> {
+        if !self.active() {
+            return Err(format!("{} is disabled", self.manifest.name));
+        }
+        if self.manifest.id == "bbc" && let Some(pid) = source.strip_prefix(bbc::CATCHUP).filter(|pid| bbc::valid_pid(pid)) {
+            let value = self.call(json!({"operation":"catchup", "id":pid})).await?;
+            return runtime::allowed_url(value.as_str().unwrap_or(""), &self.manifest.stream_hosts)
+                .map(String::from).ok_or_else(|| "BBC returned an unapproved catch-up stream".into());
+        }
+        if let Some(id) = self.live_id(source) {
+            let mut resolved = self.call(json!({"operation": "resolve", "id": id})).await?;
+            let url = resolved["urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find_map(|url| {
+                    runtime::allowed_url(url, &self.manifest.stream_hosts)
+                        .filter(|u| u.path().ends_with(".m3u8"))
+                })
+                .ok_or("No approved live stream was found")?;
+            if let Some(lookup) = resolved
+                .get_mut("station")
+                .filter(|value| value.is_object())
+            {
+                self.filter_artwork(lookup, "logo");
+                self.filter_artwork(lookup, "image");
+                self.stations.lock().insert(id.to_owned(), lookup.take());
+            }
+            return Ok(url.into());
+        }
+        let prefix = self.episode_prefix();
+        let encoded = source
+            .strip_prefix(&prefix)
+            .ok_or("Unknown plugin source")?;
+        let url = percent_encoding::percent_decode_str(encoded)
+            .decode_utf8()
+            .map_err(|_| "Invalid episode address")?;
+        runtime::allowed_url(&url, &self.manifest.stream_hosts)
+            .map(String::from)
+            .ok_or_else(|| "Unapproved episode address".into())
+    }
+
+    pub fn media_url(&self, value: &Value) -> Option<reqwest::Url> {
+        runtime::allowed_url(value.as_str()?, &self.manifest.media_hosts)
+    }
+
+    fn filter_artwork(&self, value: &mut Value, field: &str) {
+        if self.media_url(&value[field]).is_none()
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert(field.to_string(), Value::Null);
+        }
+    }
+
+    pub async fn stations(self: &Arc<Self>, all: bool) -> Result<Vec<Value>, String> {
+        let listed = self.call(json!({"operation": "stations"})).await?;
+        let mut list: Vec<Value> =
+            serde_json::from_value(listed).map_err(|_| "Invalid station list")?;
+        let state = self.state.lock();
+        if !self.ready(&state) {
+            return Err(format!("{} is disabled", self.manifest.name));
+        }
+        let mut stations = self.stations.lock();
+        stations.clear();
+        for row in &mut list {
+            self.filter_artwork(row, "logo");
+            self.filter_artwork(row, "image");
+            if let Some(id) = row["id"].as_str().map(str::to_string) {
+                row["hidden"] = json!(state.hidden.contains(&id));
+                row["server_selected"] = json!(
+                    row["hidden"] != true && (state.station_defaults_set || !state.hidden.is_empty()
+                        || row["default"].as_bool().unwrap_or(true))
+                );
+                stations.insert(id, row.clone());
+            }
+        }
+        if !all {
+            list.retain(|v| v["server_selected"] == true);
+        }
+        Ok(list)
+    }
+
+    pub fn cached_station(&self, id: &str) -> Option<Value> {
+        if !self.active() {
+            return None;
+        }
+        self.stations.lock().get(id).cloned()
+    }
+
+    pub async fn track(self: &Arc<Self>, id: &str) -> Option<Value> {
+        let mut value = self
+            .call(json!({"operation": "track", "id": id}))
+            .await
+            .ok()?;
+        self.filter_artwork(&mut value, "image");
+        (!value.is_null()).then_some(value)
+    }
+
+    pub async fn heard(self: &Arc<Self>, id: &str, heard_ms: i64) -> Option<Broadcast> {
+        let mut value = self
+            .call(json!({"operation": "heard", "id": id, "heard_ms": heard_ms}))
+            .await
+            .ok()?;
+        self.filter_artwork(&mut value, "image");
+        serde_json::from_value(value).ok()
+    }
+
+    async fn shows(self: &Arc<Self>, query: &str) -> Result<Vec<Value>, String> {
+        let data = self
+            .call(json!({"operation": "search", "query": query}))
+            .await?;
+        let mut shows: Vec<Value> =
+            serde_json::from_value(data).map_err(|_| "Invalid plugin search response")?;
+        for show in &mut shows {
+            self.filter_artwork(show, "image");
+        }
+        Ok(shows)
+    }
+
+    async fn programme_shelves(self: &Arc<Self>) -> Result<Vec<Value>, String> {
+        let data = self.call(json!({"operation": "browse"})).await?;
+        let mut shelves: Vec<Value> = serde_json::from_value(data).map_err(|_| "Invalid programme catalogue")?;
+        for shelf in &mut shelves {
+            for show in shelf["shows"].as_array_mut().into_iter().flatten() {
+                self.filter_artwork(show, "image");
+            }
+        }
+        Ok(shelves)
+    }
+
+    fn episode_source(&self, url: &str) -> Option<String> {
+        let url = runtime::allowed_url(url, &self.manifest.stream_hosts)?;
+        let encoded = percent_encoding::utf8_percent_encode(url.as_str(), percent_encoding::NON_ALPHANUMERIC);
+        Some(format!("{}{encoded}", self.episode_prefix()))
+    }
+
+    async fn episodes(self: &Arc<Self>, db: &Db, id: &str) -> Result<(String, Vec<Value>), String> {
+        let answer = self
+            .call(json!({"operation": "episodes", "id": id}))
+            .await?;
+        let title = answer["title"].as_str().unwrap_or_default().to_string();
+        let mut episodes: Vec<Value> = answer["episodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let mut item = item.clone();
+                item["url"] = json!(self.episode_source(item["url"].as_str()?)?);
+                Some(item)
+            })
+            .collect();
+        if self.provides_recorded() {
+            let needs_fallback = episodes.iter().any(|episode| self.media_url(&episode["image"]).is_none());
+            let mut fallback = self.media_url(&answer["image"]).map(String::from);
+            if fallback.is_none() && needs_fallback {
+                fallback = self.bbc_programme_art(id).await;
+            }
+            for episode in &mut episodes {
+                episode["programme_image"] = json!(fallback);
+                episode["show"] = json!(title);
+            }
+            self.remember_bbc_episode_art(db, &mut episodes);
+        }
+        Ok((title, episodes))
+    }
+
+    async fn call(self: &Arc<Self>, input: Value) -> Result<Value, String> {
+        self.call_with_grant("network", input).await
+    }
+
+    async fn call_with_grant(self: &Arc<Self>, grant: &str, mut input: Value) -> Result<Value, String> {
+        let generation = *self.revision.borrow();
+        if !self.authorized(generation, grant) {
+            return Err(format!("{} is disabled", self.manifest.name));
+        }
+        let plugin = self.clone();
+        let permit = tokio::time::timeout(Duration::from_secs(5), self.calls.acquire())
+            .await
+            .map_err(|_| "The plugin is busy")?
+            .map_err(|_| "The plugin is unavailable")?;
+        input["now_ms"] = json!(chrono::Utc::now().timestamp_millis());
+        let result = tokio::task::spawn_blocking(move || {
+            runtime::Runtime::invoke(plugin, generation, input)
+        })
+        .await
+        .map_err(|_| "The plugin stopped unexpectedly")?;
+        drop(permit);
+        if !self.authorized(generation, grant) {
+            return Err(format!("{} is disabled", self.manifest.name));
+        }
+        result
+    }
+}
+
+pub struct Catalogue(Vec<Arc<Plugin>>);
+
+impl Catalogue {
+    pub fn recorded_resume(&self, lib: &crate::library::Library, listener: &str, url: &str) -> u32 {
+        if let Some(id) = crate::podcasts::episode_id(url) {
+            crate::podcasts::resume_ms(lib, listener, id)
+        } else if self.source(url).is_some_and(|plugin| plugin.recorded_source(url)) {
+            radio::resume_ms(&lib.db, listener, url)
+        } else {
+            0
+        }
+    }
+
+    pub fn load(db: &Db, upgrade: bool, data: &std::path::Path) -> Self {
+        let manifest: Manifest =
+            serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
+        let migration = upgrade.then(|| Installation {
+            installed: true,
+            enabled: true,
+            grants: manifest.permissions.iter().map(|p| p.id.clone()).collect(),
+            hidden: db
+                .get_setting("bbc_hidden_stations")
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+            timing_ms: db
+                .get_setting("radio_sync_ms")
+                .and_then(|s| s.parse::<i64>().ok())
+                .map(|v| v.clamp(-120_000, 120_000)),
+            station_defaults_set: false,
+        });
+        let spotify = serde_json::from_str(SPOTIFY_MANIFEST).expect("checked Spotify plugin manifest");
+        let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
+        // The built-in Apple directory was available before the provider split.
+        let apple_migration = Installation {
+            installed: true, enabled: true,
+            grants: apple.permissions.iter().map(|p| p.id.clone()).collect(),
+            ..Installation::default()
+        };
+        Self(vec![
+            Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, migration, Some(data.join("bbc-sounds.session")))),
+            Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, Some(apple_migration), None)),
+            Arc::new(Plugin::load(db, spotify, SPOTIFY_BINARY, SPOTIFY_ICON, None, None)),
+        ])
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Arc<Plugin>> {
+        self.0.iter().find(|plugin| plugin.manifest.id == id)
+    }
+
+    pub fn source(&self, source: &str) -> Option<&Arc<Plugin>> {
+        self.0.iter().find(|plugin| plugin.owns(source))
+    }
+
+    pub fn navigation(&self) -> impl Iterator<Item = (&Arc<Plugin>, &Navigation)> {
+        self.0.iter().filter_map(|plugin| {
+            let nav = plugin.manifest.navigation.as_ref()?;
+            plugin.active().then_some((plugin, nav))
+        })
+    }
+
+    pub fn overview(&self) -> Vec<Value> {
+        self.0.iter().map(|plugin| plugin.overview()).collect()
+    }
+}
+
+// Legacy references are retained in saved queues. New providers use a
+// role-qualified URL namespace, independent of their actual network address.
+pub fn is_source(url: &str) -> bool {
+    url.starts_with("plugin:") || url.starts_with("bbc:live:")
+}

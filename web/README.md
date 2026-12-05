@@ -28,5 +28,4 @@ ship the new embedded assets and rebuild Android to update its packaged WebView.
 Use the [Trill branding guide](../branding/README.md) for the light and dark
 palettes, typography, and artwork.
 
-The [project website source](https://github.com/TrillPlayer/trill-website)
-lives in its own repository.
+The [project website source](../website/README.md) is in `website/`.

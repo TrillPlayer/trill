@@ -138,11 +138,12 @@ pub struct LibraryConfig {
     pub watch: bool,
     pub intake: bool,
     pub artwork_cache_dir: Option<PathBuf>,
+    pub deleted_albums_dir: Option<PathBuf>,
 }
 
 impl Default for LibraryConfig {
     fn default() -> Self {
-        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None }
+        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None, deleted_albums_dir: None }
     }
 }
 
@@ -434,6 +435,10 @@ impl Config {
         self.library.artwork_cache_dir.clone().unwrap_or_else(|| self.data_dir.join("artwork"))
     }
 
+    pub fn deleted_albums_dir(&self) -> PathBuf {
+        self.library.deleted_albums_dir.clone().unwrap_or_else(|| self.data_dir.join("removed-albums"))
+    }
+
     /// Load the config file (writing the documented template if it doesn't
     /// exist yet) and apply command-line overrides. Also returns the file's
     /// own settings, for --check-config.
@@ -508,6 +513,7 @@ impl Config {
         // Show worked-out defaults as the paths actually used.
         let mut resolved = self.clone();
         resolved.library.artwork_cache_dir = Some(self.artwork_cache());
+        resolved.library.deleted_albums_dir = Some(self.deleted_albums_dir());
         resolved.lyrics.cache_dir = Some(self.lyrics_cache());
         let eff: toml::Table = toml::Value::try_from(&resolved).ok().and_then(|v| v.as_table().cloned()).unwrap_or_default();
         let mut section = String::new();
@@ -562,13 +568,14 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key"];
 
     #[test]
     fn template_documents_every_setting() {
         let mut d = Config::default();
         d.ffmpeg = Some("/x".into());
         d.library.artwork_cache_dir = Some("/x".into());
+        d.library.deleted_albums_dir = Some("/x".into());
         d.lyrics.cache_dir = Some("/x".into());
         d.toplists.lastfm_api_key = Some("x".into());
         d.uuid = Some("x".into());
@@ -593,6 +600,7 @@ mod tests {
         t.data_dir = d.data_dir.clone();
         t.ffmpeg = None;
         t.library.artwork_cache_dir = None;
+        t.library.deleted_albums_dir = None;
         t.lyrics.cache_dir = None;
         t.podcasts.country = d.podcasts.country.clone();
         t.toplists.lastfm_api_key = None;

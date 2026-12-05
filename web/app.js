@@ -37,10 +37,12 @@ sidebarToggle.addEventListener("click", () => {
 });
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
 // Artwork for a queue item: library cover, or the radio programme/song image.
-const artOf = (it, size) => it?.artwork_url || (it && Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
+const artOf = (it, size) => it?.artwork_url
+  ? (it.url?.startsWith("plugin:bbc:") ? programmeArt(it.artwork_url, size) : it.artwork_url)
+  : (it && Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
 const enc = encodeURIComponent;
 
-const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
+const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
 
 async function rpc(player, cmd, retried) {
   const headers = { "content-type": "application/json" };
@@ -228,10 +230,16 @@ function wpAudio() {
   if (WP.audio) return WP.audio;
   const a = new Audio();
   a.preload = "none";
-  a.addEventListener("error", () => {
-    // The stream dropped while it should be playing: reconnect.
-    if (WP.player && a.getAttribute("src") && S.status?.mode === "play" && S.pid === WP.player) setTimeout(() => wpConnect(), 1000);
-  });
+  const reconnect = () => {
+    const source = a.getAttribute("src");
+    if (!WP.stream || !source?.startsWith(WP.stream)) return;
+    // An interrupted HTTP response can finish cleanly in the browser.
+    setTimeout(() => {
+      if (S.pid === WP.player && S.status?.mode === "play" && a.getAttribute("src") === source) wpConnect();
+    }, 1000);
+  };
+  a.addEventListener("error", reconnect);
+  a.addEventListener("ended", reconnect);
   // Tell the server when sound really starts or stalls, so the position
   // (lyrics, progress, book places) matches what is heard.
   const report = (playing) => {
@@ -239,7 +247,9 @@ function wpAudio() {
     webFetch(`/api/webplayer/${enc(WP.player)}/state?k=${enc(WP.token)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tab: WP.tab, playing }) }).catch(() => {});
   };
   a.addEventListener("playing", () => report(true));
-  for (const ev of ["waiting", "pause", "stalled", "emptied"]) a.addEventListener(ev, () => report(false));
+  // "stalled" is about fetching data. Audio can still be playing from its
+  // buffer, and freezing the server clock then prevents it from sending more.
+  for (const ev of ["waiting", "pause", "emptied", "ended"]) a.addEventListener(ev, () => report(false));
   WP.audio = a;
   return a;
 }
@@ -555,6 +565,11 @@ function connectEvents() {
     if (events !== es || S.seeking) return;
     const status = JSON.parse(e.data);
     if (!waitingForPlayer || status.player_connected !== 0) applyStatus(status);
+  });
+  es.addEventListener("plugins", () => {
+    if (events === es) refreshPluginNavigation().then(() => {
+      if (location.hash.startsWith("#/radio")) route();
+    });
   });
   es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
   es.addEventListener("players", (e) => {
@@ -961,8 +976,23 @@ async function route() {
     if (!saved && page === "search" && section) jumpToSearchSection(section);
   }
 }
+function providerForUrl(url) {
+  return url && S.providers.find((p) => p.prefix && url.startsWith(p.prefix));
+}
+
+const providerPath = (id) => `#/radio/provider/${enc(id)}`;
+const APPLE_PODCASTS = "apple-podcasts";
+async function refreshPluginNavigation() {
+  const response = await api("GET", "/api/plugins/navigation").catch(() => null);
+  if (!response) return;
+  S.providers = response.plugins || [];
+  S.spotify = response.spotify;
+  S.spotifyCatalogue = response.spotify_catalogue;
+
+}
+
 async function routeNow() {
-  const [, top = "music", a, b] = (location.hash || "#/music").split("/");
+  const [, top = "music", a, b, c, d] = (location.hash || "#/music").split("/");
   const arg = a && decodeURIComponent(a);
   view.className = "view";
   if (mobile && (!mobile.online || top === "downloads" || (top === "now" && mobile.local))) {
@@ -971,7 +1001,7 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", now: "" }[top] ?? top;
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "" }[top] ?? top;
   setSection(sec);
   try {
     let content;
@@ -984,9 +1014,16 @@ async function routeNow() {
       case "books": content = await booksView(/^\d+$/.test(arg) ? arg : null); break;
       case "book": content = await bookView(arg); break;
       case "series": content = await seriesView(arg); break;
-      case "radio": location.replace(arg && arg.startsWith("show:") ? `#/bbc/${arg}` : "#/bbc"); return;
-      case "bbc": content = await bbcView(arg); break;
-      case "podcasts": content = await podcastsView(arg, b); break;
+      case "radio":
+        if (arg === "live" || arg === "recorded") {
+          location.replace(arg === "recorded" && b ? `${providerPath(decodeURIComponent(b))}${c ? `/${c}` : ""}${d ? `/${d}` : ""}` : "#/radio");
+          return;
+        }
+        content = await radioView(b && decodeURIComponent(b), c && decodeURIComponent(c), d && decodeURIComponent(d));
+        break;
+      case "bbc": location.replace(`${providerPath("bbc")}${a ? `/${a}` : ""}`); return;
+      case "source": location.replace(`${providerPath(arg)}${b ? `/${b}` : ""}`); return;
+      case "podcasts": location.replace(`${providerPath(APPLE_PODCASTS)}${a ? `/${a}` : ""}${b ? `/${b}` : ""}`); return;
       case "favourites": content = await favouritesView(); break;
       case "christmas": content = await christmasView(); break;
       case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
@@ -1057,9 +1094,12 @@ window.addEventListener("hashchange", () => {
   }
   for (const d of open) d.close();
   for (const p of document.querySelectorAll(":popover-open:not(#toast)")) p.hidePopover();
-  if (location.hash.split("/")[1] === "now" && lastHash.split("/")[1] !== "now" && !history.state?.k) {
+  const page = location.hash.split("/")[1];
+  const nowHasBack = page === "now" && lastHash.split("/")[1] !== "now";
+  const albumHasBack = page === "album";
+  if (!history.state?.k && (nowHasBack || albumHasBack)) {
     // Only go Back when this entry was opened from another page in the app.
-    history.replaceState({ ...history.state, k: randomId(), nowHasBack: true }, "");
+    history.replaceState({ ...history.state, k: randomId(), nowHasBack, albumHasBack }, "");
   }
   lastHash = location.hash;
   route();
@@ -1082,6 +1122,7 @@ const ICONS = {
   previous: '<path d="M6 5h2v14H6zM20 5v14L9 12z"/>',
   nextTrack: '<path d="M16 5h2v14h-2zM4 5v14l11-7z"/>',
   skip30: '<path d="M20.5 4v5h-5M20.2 8.8a9 9 0 1 0 .5 6.1"/><text x="12" y="15.5" text-anchor="middle">30</text>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/>',
   volume: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   queue: '<path d="M4 6h16M4 11h16M4 16h8m4-2v6l4-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
   favourite: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/>',
@@ -1105,8 +1146,10 @@ const ICONS = {
   repeatOne: '<path d="M19 7H7a4 4 0 0 0-4 4v1m12-9 4 4-4 4M5 18h12a4 4 0 0 0 4-4v-1m-12 1-4 4 4 4m3-12 1-1v5"/>',
   baby: '<path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/>',
   save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
+  radio: '<use href="#nav-radio"/>',
   speaker: '<use href="#nav-players"/>',
   settings: '<use href="#nav-settings"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
 };
 const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
@@ -1960,7 +2003,26 @@ async function albumView(id, onlyArtist, showAll) {
           h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "add"), title: "Add to queue" }, svgIcon("add"), h("span", {}, "Add to queue")),
           favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet favourite-toggle", text: true }),
           mobile?.downloadButton("album", id, a.album),
-          h("button", { class: "btn quiet", onclick: () => editAlbum(id), title: "Edit album details" }, svgIcon("edit"), h("span", {}, "Edit"))))),
+          h("button", { class: "btn quiet", onclick: () => editAlbum(id), title: "Edit album details" }, svgIcon("edit"), h("span", {}, "Edit")),
+          S.admin ? h("button", { class: "btn danger", type: "button", onclick: act(async (e) => {
+            if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
+            const button = e.currentTarget;
+            const entry = entryKey();
+            button.disabled = true;
+            button.textContent = "Moving album…";
+            try {
+              const result = await api("POST", `/api/albums/${id}/remove`, {});
+              if (!result.ok) throw new Error(result.error || "Could not remove the album");
+              if (history.state?.k === entry) {
+                if (history.state.albumHasBack) history.back();
+                else location.replace("#/music/albums");
+              }
+              toast(`Moved ${a.album} out of the library`);
+            } finally {
+              button.disabled = false;
+              button.textContent = "Remove album…";
+            }
+          }) }, "Remove album…") : null))),
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
@@ -2045,17 +2107,85 @@ async function searchView(term) {
     ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, {}), ["", ""])],
     ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
-  if (!sections.length) return empty(`Nothing matches "${term}"`, "Try fewer words, or part of a name.");
-  return h("div", {},
-    h("nav", { class: "chips search-summary", "aria-label": "Search results" }, sections.map(([key, count, singular, plural]) =>
-      h("a", { class: "chip", href: `#/search/${enc(term)}/${key}`, onclick: (e) => {
-        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        jumpToSearchSection(key);
-      } }, `${Number(count).toLocaleString()} ${Number(count) === 1 ? singular : plural}`))),
-    sections.map(([key, , , title, results]) =>
-      h("section", {}, h("h2", { id: `search-${key}`, class: "search-section-title", tabindex: "-1" }, title), results())));
+  const nav = h("nav", { class: "chips search-summary", "aria-label": "Search results" });
+  const emptyLocal = sections.length ? null : empty(`Nothing in your library matches "${term}"`, "Try fewer words, or part of a name.");
+  const container = h("div", {}, nav, emptyLocal);
+  const addSection = ([key, count, singular, plural], results) => {
+    nav.append(h("a", { class: "chip", href: `#/search/${enc(term)}/${key}`, onclick: (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      jumpToSearchSection(key);
+    } }, `${Number(count).toLocaleString()} ${Number(count) === 1 ? singular : plural}`));
+    container.append(h("section", {}, h("h2", { id: `search-${key}`, class: "search-section-title", tabindex: "-1" }, plural), results));
+    if (decodeURIComponent(location.hash.split("/")[3] || "") === key && container.isConnected) jumpToSearchSection(key);
+  };
+  sections.forEach((section) => addSection(section, section[4]()));
+  const providers = S.providers.filter((provider) => provider.navigation.recorded).map((provider) => ({
+    key: provider.id, name: provider.navigation.label,
+    query: () => rpc(P, [provider.id, "search", `term:${term}`]).then((r) => r.shows_loop || r.results || []),
+    render: (items) => provider.navigation.rss ? grid(items, showTile, ["", ""]) : bbcProgrammeGrid(provider, items),
+  }));
+  if (spotifyAvailable() && S.spotifyCatalogue) {
+    providers.push({ key: "spotify", name: "Spotify",
+      query: () => spotifyRequest("search", { term }).then((r) => r.items),
+      render: (items) => spotifyResults(items, P) });
+  }
+  const queryHash = location.hash.split("/").slice(0, 3).join("/");
+  if (term.trim().length >= 2 && providers.length) {
+    const status = h("p", { class: "muted", role: "status" }, "Searching media providers…");
+    container.append(status);
+    let remaining = providers.length;
+    // Render the local page as soon as its own queries complete. Each provider
+    // owns its request and can append results without waiting for the others.
+    setTimeout(() => providers.forEach(async (provider) => {
+      try {
+        const items = await provider.query();
+        if (location.hash.split("/").slice(0, 3).join("/") !== queryHash || S.pid !== P) return;
+        if (items.length) {
+          emptyLocal?.remove();
+          addSection([provider.key, items.length, provider.name, provider.name], provider.render(items));
+        }
+      } catch (error) {
+        if (location.hash.split("/").slice(0, 3).join("/") === queryHash && S.pid === P) {
+          container.append(h("p", { class: "muted" }, `${provider.name}: ${error.message}`));
+        }
+      } finally {
+        if (--remaining === 0) status.remove();
+      }
+    }), 0);
+  }
+  return container;
 }
+
+function spotifyAvailable() {
+  return S.spotify && (S.admin || S.me?.role === "adult");
+}
+
+async function spotifyRequest(action, fields) {
+  const response = await api("POST", "/api/plugins/spotify/control", { action, ...fields });
+  if (response.error) throw new Error(response.error);
+  return response;
+}
+
+async function playSpotify(player, link, title) {
+  if (!player) throw new Error("Select a Trill player for Spotify");
+  await spotifyRequest("route", { player, link, title });
+  toast(`Spotify is playing on ${playerName(player)}`);
+}
+
+function spotifyResults(items, player, afterPlay) {
+  return h("ul", { class: "list with-track-art" }, items.map((item) => h("li", {},
+    h("img", { class: "track-thumbnail", src: item.image || "/imageproxy/none", alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
+    h("div", { class: "main-col" },
+      h("button", { class: "main-col", disabled: !player, onclick: act(async () => {
+        await playSpotify(player, item.uri, item.title);
+        afterPlay?.();
+      }) }, h("b", {}, item.title)),
+      h("small", {}, [item.artist, item.kind === "album" ? "Album" : item.album].filter(Boolean).join(" · "))),
+    h("span", { class: "d" }, item.duration_ms ? fmtMs(item.duration_ms) : ""),
+    h("a", { class: "btn quiet", href: item.url, target: "_blank", rel: "noopener noreferrer" }, "Open in Spotify"))));
+}
+
 function jumpToSearchSection(key) {
   const heading = document.getElementById(`search-${key}`);
   heading?.focus({ preventScroll: true });
@@ -2183,7 +2313,7 @@ async function bookView(id) {
     trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"])));
 }
 
-// ---------------------------------------------------------------- BBC Sounds
+// ---------------------------------------------------------------- media providers
 const playUrl = (url, title) => act(async () => {
   const player = S.pid;
   if (!player) throw new Error("Choose a player first");
@@ -2192,20 +2322,108 @@ const playUrl = (url, title) => act(async () => {
   toast(`Playing ${title}`);
   refreshStatus();
 })();
-const NATIONAL = /^bbc_(radio_one|1xtra|radio_two|radio_three|radio_four|radio_five|6music|asian_network|world_service|radio_scotland|radio_wales|radio_cymru|radio_ulster|radio_foyle|radio_nan_gaidheal)/;
-async function bbcView(arg) {
-  if (arg && arg.startsWith("show:")) return bbcShowView(arg.slice(5));
-  const P = S.pid;
-  const [bbc, saved] = await Promise.all([rpc(P, ["bbc", "stations"]).catch(() => null), savedFavourites(P)]);
-  if (bbc?.blocked) return empty(bbc.blocked, "");
-  const live = bbc?.stations_loop || [];
-  const national = live.filter((s) => NATIONAL.test(s.id)), localSt = live.filter((s) => !NATIONAL.test(s.id));
+async function radioView(providerId, arg, detail) {
+  const providers = S.providers.filter(({ navigation }) => navigation.live || navigation.recorded);
+  const provider = providers.find(({ id }) => id === providerId);
+  const head = h("div", { class: "head radio-head" }, h("h1", {}, "Radio"),
+    h("nav", { class: "seg radio-tabs", "aria-label": "Radio" },
+      h("a", { href: "#/radio", "aria-current": !providerId ? "page" : null }, "Overview"),
+      providers.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
+  if (!providerId && providers.length) return h("div", {}, head, await radioOverview(providers));
+  if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
+    S.admin ? "Enable a provider in Settings → Plugins." : ""));
+  const { id, navigation } = provider;
+  const searchResults = h("div", { class: "radio-results", "aria-live": "polite" });
+  head.append(radioSearch(provider, searchResults));
+  let content;
+  if (navigation.rss) {
+    content = await podcastsView(arg, detail);
+  } else if (arg?.startsWith("show:")) {
+    content = await sourceShowView(provider, arg.slice(5));
+  } else if (arg?.startsWith("schedule:")) {
+    content = await sourceScheduleView(provider, arg.slice(9));
+  } else {
+    const player = S.pid;
+    const [live, browse, saved] = await Promise.all([
+      navigation.live ? rpc(player, [id, "stations", "defaults:1"]).catch(() => null) : null,
+      navigation.recorded ? rpc(player, [id, "browse"]).catch(() => null) : null,
+      navigation.live ? savedFavourites(player) : null,
+    ]);
+    content = h("div", {},
+      navigation.live && !live?.blocked ? liveProviderView(provider, live, saved, player) : null,
+      (browse?.shelves || []).map((shelf) => h("section", {}, h("h2", {}, shelf.title), bbcProgrammeGrid(provider, shelf.shows))),
+      !live?.stations_loop?.length && !browse?.shelves?.length && (browse?.blocked || live?.blocked)
+        ? empty(browse?.blocked || live.blocked, "") : null);
+  }
+  return h("div", {}, head, searchResults, content);
+}
+async function radioOverview(providers) {
+  const player = S.pid;
+  const load = (provider, action) => rpc(player, [provider.id, action]).catch(() => null);
+  const [saved, ...sections] = await Promise.all([savedFavourites(player), ...providers.map(async (provider) => {
+    const { navigation } = provider;
+    const [live, progress, subscriptions] = await Promise.all([
+      navigation.live ? load(provider, "stations") : null,
+      navigation.recorded ? load(provider, "inprogress") : null,
+      navigation.recorded ? load(provider, navigation.rss ? "shows" : "subscriptions") : null,
+    ]);
+    return { provider, live, progress, subscriptions };
+  })]);
+  const live = sections.flatMap(({ provider, live }) =>
+    (live?.stations_loop || []).map((station) => radioStationTile(provider, station, saved)));
+  const progress = sections.flatMap(({ provider, progress }) =>
+    (progress?.episodes || []).map((episode) => ({ provider, episode })))
+    .sort((a, b) => (b.episode.updated || 0) - (a.episode.updated || 0));
+  const subscriptions = sections.flatMap(({ provider, subscriptions }) => provider.navigation.rss
+    ? (subscriptions?.shows || []).map(podcastSubscriptionTile)
+    : (subscriptions?.shows_loop || []).map((show) => programmeTile(provider, show, {
+      subtitle: show.network || provider.navigation.label, synopsis: show.synopsis,
+    })));
+  const choices = sections.filter(({ live }) => live?.can_choose);
+  const choosers = choices.map(({ provider }) =>
+    h("button", { type: "button", class: "btn quiet", onclick: act(() => stationChooser(provider, true)) },
+      choices.length > 1 ? `Choose ${provider.navigation.label} stations` : "Choose stations"));
+  return h("div", { class: "radio-overview" },
+    h("section", {},
+      h("div", { class: "head radio-section-head" }, h("h2", {}, "Live stations"), h("span", { class: "grow" }), choosers),
+      live.length ? h("div", { class: "radio-stations" }, live) : h("p", { class: "muted" }, "No live stations in your list.")),
+    progress.length ? h("section", {}, h("h2", {}, "Continue listening"),
+      h("ol", { class: "list eps" }, progress.map(({ episode, provider }) => episodeRow(episode, { art: true, saved, provider })))) : null,
+    h("section", {}, h("h2", {}, "Subscribed programmes"),
+      subscriptions.length ? h("div", { class: "grid" }, subscriptions)
+        : h("p", { class: "muted" }, "Find programmes to subscribe to in the provider tabs.")));
+}
+function radioStationTile(provider, st, saved) {
+  const summary = [st.left, st.on_now, st.synopsis].filter(Boolean).join(" · ");
+  const favourite = favouriteOption("station", [`id:${st.id}`, `title:${st.title}`, `provider:${provider.id}`],
+    st.title, saved?.has(st.url) ?? null);
+  return h("div", { class: "radio-station" },
+    h("button", { type: "button", class: "radio-station-play", onclick: () => playUrl(st.url, st.title), "aria-label": `Play ${st.title}`, title: summary },
+      h("img", { src: st.logo || st.image || "/imageproxy/none", alt: "", loading: "lazy" }),
+      h("span", {}, h("b", {}, st.title), summary ? h("small", {}, summary) : null)),
+    rowOptions(st.title, "Station options", (close) => [
+      favourite(close),
+      provider.navigation.recorded ? h("button", { type: "button", onclick: () => {
+        close();
+        location.hash = stationSchedulePath(provider.id, st);
+      } }, "Catch-up") : null,
+    ]));
+}
+const stationSchedulePath = (id, st) => `${providerPath(id)}/schedule:${enc(st.service || st.id)}`;
+function stationCatchup(id, station) {
+  return h("a", { class: "ico station-catchup", href: stationSchedulePath(id, station),
+    title: "Catch-up", "aria-label": `Catch-up for ${station.title}` }, svgIcon("calendar"));
+}
+function liveProviderView(provider, catalogue, saved, P) {
+  const { id, navigation } = provider;
+  const live = catalogue?.stations_loop || [];
+  const national = live.filter((s) => !s.local), localSt = live.filter((s) => s.local);
   const stationRow = (st) => {
     const track = h("span", { class: "st-track", hidden: true });
-    rpc(P, ["bbc", "track", `id:${st.id}`]).then((r) => {
+    rpc(P, [id, "track", `id:${st.id}`]).then((r) => {
       if (r.track) { track.textContent = `Now playing: ${r.track.artist}, ${r.track.title}`; track.hidden = false; }
     }).catch(() => {});
-    const url = `bbc:live:${st.id}`;
+    const url = st.url;
     const play = h("button", { class: "station", onclick: () => playUrl(url, st.title), "aria-label": `Play ${st.title}` },
       h("span", { class: "st-art" },
         h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
@@ -2216,39 +2434,145 @@ async function bbcView(arg) {
         h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
         st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
         track));
-    return h("div", { class: "station-card" }, play,
-      favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`], st.title,
-        { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }));
+    return h("div", { class: "station-card" }, play, h("div", { class: "station-actions" },
+      favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`, `provider:${id}`], st.title,
+        { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }),
+      navigation.recorded ? stationCatchup(id, st) : null));
   };
-  const results = h("div", { style: "margin-top:14px" });
-  const search = h("form", { class: "bar-row", onsubmit: act(async (e) => {
-    e.preventDefault();
-    const q = e.target.q.value.trim(); if (!q) return;
-    const r = await rpc(P, ["bbc", "search", `term:${q}`]);
-    results.replaceChildren(r.count ? h("div", { class: "grid" }, r.shows_loop.map((sh) => h("a", { class: "tile", href: `#/bbc/show:${sh.id}` },
-      h("img", { src: sh.image || "/imageproxy/none", alt: "", loading: "lazy" }), h("b", {}, sh.title), h("small", {}, sh.network)))) : empty(`No BBC programmes match "${q}"`, "Try the programme's name, e.g. Desert Island Discs."));
-  }) }, h("input", { name: "q", class: "inp", placeholder: "Find a BBC programme" }), h("button", { class: "btn quiet" }, "Search"));
-  return h("div", {},
-    h("div", { class: "head" }, h("h1", {}, "BBC Sounds"), h("span", { class: "grow" }), S.admin ? h("button", { class: "btn quiet", onclick: () => stationChooser() }, "Choose stations") : null),
-    h("h2", {}, "Live radio"),
-    live.length ? h("div", { class: "stations" }, national.map(stationRow)) : empty(bbc ? "No stations chosen" : "BBC Sounds isn't reachable right now", bbc ? (S.admin ? "Choose stations to pick which ones appear here." : "") : "Check this server's internet connection."),
-    localSt.length ? h("div", {}, h("h2", {}, "Local radio"), h("div", { class: "stations" }, localSt.map(stationRow))) : null,
-    h("h2", {}, "Programmes"), search, results);
+  return h("section", {},
+    h("h2", {}, "Live stations"),
+    national.length ? h("div", { class: "stations" }, national.map(stationRow)) : null,
+    localSt.length ? h("div", {}, h("h3", {}, navigation.local_label || "Local stations"), h("div", { class: "stations" }, localSt.map(stationRow))) : null,
+    live.length ? null : h("p", { class: "muted" }, catalogue ? "No stations selected by the server." : "Live stations are unavailable."));
 }
-async function bbcShowView(pid) {
-  const r = await rpc(S.pid, ["bbc", "episodes", `pid:${pid}`]);
-  if (r.blocked) return empty(r.blocked, "");
-  return h("div", {}, h("div", { class: "head" }, h("h1", {}, r.title), h("a", { href: "#/bbc" }, "Back to BBC Sounds")),
-    r.count ? h("ol", { class: "list unnumbered" }, r.episodes_loop.slice(0, 200).map((e) => h("li", {},
-      h("button", { class: "main-col", onclick: () => playUrl(e.url, e.title) }, h("b", {}, e.title), h("small", {}, [e.published.replace(/ \d\d:\d\d:\d\d.*$/, ""), e.description].filter(Boolean).join(". "))),
-      h("span", { class: "d" }, /^\d+$/.test(e.duration) ? fmt(Number(e.duration)) : e.duration),
-      h("button", { class: "mini", onclick: act(async () => { await rpc(S.pid, ["playlist", "add", e.url, e.title]); toast("Added to the queue"); }) }, "Add")))) : empty("No episodes", ""));
+function radioSearch(provider, results) {
+  const { id, navigation } = provider;
+  const label = navigation.recorded ? navigation.search_label || `Search ${navigation.label}` : "Find a station";
+  let request = 0;
+  return h("form", { class: "bar-row radio-search", role: "search", "aria-label": navigation.label, onsubmit: act(async (e) => {
+    e.preventDefault();
+    const q = e.currentTarget.elements.q.value.trim();
+    const token = ++request;
+    const content = results.nextElementSibling;
+    if (!q) {
+      results.replaceChildren();
+      if (content) content.hidden = false;
+      return;
+    }
+    if (content) content.hidden = true;
+    results.replaceChildren(h("p", { class: "muted", role: "status" }, "Searching…"));
+    try {
+      const r = await rpc(S.pid, [id, ...(navigation.recorded ? ["search", `term:${q}`] : ["stations", "all:1"])]);
+      if (token !== request) return;
+      const stations = r.stations_loop?.filter((st) => st.title.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
+      const matches = navigation.recorded
+        ? r.count && (navigation.rss ? h("div", { class: "grid" }, r.results.map(showTile)) : bbcProgrammeGrid(provider, r.shows_loop))
+        : stations?.length && h("div", { class: "radio-stations" }, stations.map((st) => radioStationTile(provider, st)));
+      results.replaceChildren(
+        h("div", { class: "head radio-section-head" }, h("h2", {}, `Results for “${q}”`), h("span", { class: "grow" }),
+          h("button", { type: "button", class: "btn quiet", onclick: () => {
+            ++request;
+            results.replaceChildren();
+            if (content) content.hidden = false;
+          } }, "Back to browse")),
+        matches || empty(r.blocked || (navigation.recorded ? "No matching programmes" : "No matching stations"), ""));
+    } catch (error) {
+      if (token !== request) return;
+      if (content) content.hidden = false;
+      results.replaceChildren();
+      throw error;
+    }
+  }) }, h("input", { type: "search", name: "q", class: "inp", placeholder: `Search ${navigation.short_label || navigation.label}`, "aria-label": label }),
+    h("button", { class: "mini radio-search-submit", type: "submit", title: "Search", "aria-label": "Search" }, svgIcon("search")));
+}
+function programmeArt(image, size = 320) {
+  return image ? `/imageproxy/${enc(image)}/image_${size}x${size}_m.jpg` : "/imageproxy/none";
+}
+function programmeTile(provider, show, { subtitle = show.network, synopsis } = {}) {
+  return h("a", { class: "tile", href: `${providerPath(provider.id)}/show:${enc(show.id)}` },
+    h("img", { src: programmeArt(show.image), alt: "", loading: "lazy" }),
+    h("b", {}, show.explicit ? [explicitMark(), " "] : null, show.title),
+    subtitle ? h("small", {}, subtitle) : null,
+    synopsis ? h("small", { class: "programme-synopsis" }, synopsis) : null);
+}
+function bbcProgrammeGrid(provider, programmes) {
+  return h("div", { class: "grid" }, programmes.map((show) => programmeTile(provider, show)));
+}
+function bbcEpisodeRows(provider, episodes) {
+  return episodes.map((episode) => episodeRow(episode, { art: true, provider }));
+}
+async function sourceShowView(provider, pid) {
+  const player = S.pid;
+  const rules = (command, offset = 0) => rpc(player, [provider.id, command, offset, `pid:${pid}`]);
+  const cover = h("img", { class: "programme-art", alt: "", hidden: true, onload: (event) => {
+    event.currentTarget.hidden = false;
+  } });
+  const [initial, info] = await Promise.all([
+    rules("archive").catch(() => ({})),
+    rules("programme_info").then(({ programme }) => programme).catch(() => null),
+  ]);
+  if (initial.blocked) return empty(initial.blocked, "");
+  const r = initial.count ? initial : await rules("episodes").catch(() => initial);
+  if (info?.image || r.episodes_loop?.[0]?.image) cover.src = programmeArt(info?.image || r.episodes_loop[0].image);
+  const title = info?.title || r.title || provider.navigation.label;
+  const rows = h("ol", { class: "list eps" }, bbcEpisodeRows(provider, r.episodes_loop || []));
+  let offset = 30;
+  const moreLabel = h("span", {}, "Load more episodes");
+  const more = h("button", { class: "episode-more", type: "button", hidden: !r.more, onclick: act(async () => {
+    more.disabled = true;
+    moreLabel.textContent = "Loading episodes…";
+    try {
+      const page = await rules("archive", offset);
+      rows.append(...bbcEpisodeRows(provider, page.episodes_loop || []));
+      offset += 30;
+      more.hidden = !page.more;
+    } finally {
+      more.disabled = false;
+      moreLabel.textContent = "Load more episodes";
+    }
+  }) }, moreLabel, svgIcon("chevron"));
+  let subscribed = !!initial.subscribed;
+  const toggle = h("button", { class: "btn quiet", "aria-pressed": String(subscribed), onclick: act(async () => {
+    await rpc(player, [provider.id, subscribed ? "unsubscribe" : "subscribe", `pid:${pid}`, `title:${title}`]);
+    subscribed = !subscribed;
+    toggle.textContent = subscribed ? "Subscribed" : "Subscribe";
+    toggle.setAttribute("aria-pressed", String(subscribed));
+  }) }, subscribed ? "Subscribed" : "Subscribe");
+  return h("div", {},
+    h("div", { class: "head programme-head" }, cover, h("h1", {}, title), player || S.me ? toggle : null),
+    info?.network ? h("p", { class: "muted" }, info.network) : null,
+    info?.description || info?.synopsis ? clampText(info.description || info.synopsis) : null,
+    h("p", {}, h("a", { href: providerPath(provider.id) }, `Back to ${provider.navigation.label}`)),
+    r.count || r.more ? h("div", { class: "programme-episodes" }, rows, more) : empty("No episodes available", ""));
+}
+async function sourceScheduleView(provider, station) {
+  const dates = Array.from({ length: 30 }, (_, i) => {
+    const day = new Date();
+    day.setDate(day.getDate() - i);
+    const date = day.toLocaleDateString("sv-SE", { timeZone: "Europe/London" });
+    return h("option", { value: date }, day.toLocaleDateString(undefined, { dateStyle: "medium" }));
+  });
+  const results = h("div", { role: "status" }, "Loading schedule…");
+  const select = h("select", { class: "inp", "aria-label": "Broadcast date", onchange: act(load) }, dates);
+  let version = 0;
+  async function load() {
+    const current = ++version;
+    const r = await rpc(S.pid, [provider.id, "schedule", `id:${station}`, `date:${select.value}`]);
+    if (current !== version) return;
+    results.replaceChildren(r.count ? h("ol", { class: "list eps" }, bbcEpisodeRows(provider, r.episodes_loop))
+      : empty(r.blocked || "Nothing available to catch up on for this date", ""));
+  }
+  void act(load)();
+  return h("div", {}, h("div", { class: "head" }, h("h1", {}, "Catch-up"), select,
+    h("a", { href: providerPath(provider.id) }, `Back to ${provider.navigation.label}`)), results);
 }
 // A dialog listing every station: tick the ones to show, search as you type.
-async function stationChooser() {
-  const r = await rpc("", ["bbc", "stations", "all:1"]);
+async function stationChooser(provider, personal = false) {
+  const P = S.pid;
+  const r = await rpc(personal ? P : "", [provider.id, "stations", "all:1", ...(personal ? [] : ["defaults:1"])]);
+  if (r.blocked) throw new Error(r.blocked);
   const all = r.stations_loop || [];
-  const shown = new Set(all.filter((s) => !s.hidden).map((s) => s.id));
+  const shown = new Set(all.filter((s) => s.selected).map((s) => s.id));
   // "All"/"None" act on the stations currently shown by the search.
   const setAll = (sec, on) => sec.querySelectorAll("label.pick:not([hidden])").forEach((l) => { l.querySelector("input").checked = on; on ? shown.add(l.dataset.id) : shown.delete(l.dataset.id); });
   const row = (s) => h("label", { class: "pick", "data-name": s.title.toLowerCase(), "data-id": s.id },
@@ -2259,23 +2583,30 @@ async function stationChooser() {
       h("button", { type: "button", class: "mini", onclick: (e) => setAll(e.target.closest("section"), true) }, "All"),
       h("button", { type: "button", class: "mini", onclick: (e) => setAll(e.target.closest("section"), false) }, "None")),
     h("div", { class: "pick-list" }, list.map(row)));
-  const nat = all.filter((s) => NATIONAL.test(s.id)), loc = all.filter((s) => !NATIONAL.test(s.id));
+  const nat = all.filter((s) => !s.local), loc = all.filter((s) => s.local);
   const body = h("div", { class: "dlg-body" }, group("National stations", nat), group("Local stations", loc));
   const filter = h("input", { type: "search", class: "inp", placeholder: "Find a station", "aria-label": "Find a station", oninput: () => {
     const q = filter.value.trim().toLowerCase();
     body.querySelectorAll("label.pick").forEach((l) => (l.hidden = q && !l.dataset.name.includes(q)));
     body.querySelectorAll("section").forEach((sec) => (sec.hidden = !sec.querySelector("label.pick:not([hidden])")));
   } });
-  const dlg = h("dialog", { class: "dlg", "aria-label": "Choose BBC stations" },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Choose stations"), h("p", { class: "muted" }, "Ticked stations appear in BBC Sounds on every player and app."), filter),
+  const dlg = h("dialog", { class: "dlg", "aria-label": `Choose ${provider.navigation.label} stations` },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Choose stations"), h("p", { class: "muted" }, personal ? "Choose which stations appear on your Radio overview." : "Choose which stations appear on this provider’s tab and in listeners’ default lists."), filter),
     body,
     h("div", { class: "dlg-foot" },
+      personal && r.personal ? h("button", { class: "btn quiet", onclick: act(async () => {
+        await rpc(P, [provider.id, "station_preferences", "defaults:1"]);
+        dlg.close(); toast("Using provider defaults"); route();
+      }) }, "Use defaults") : null,
       h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"),
       h("button", { class: "btn", onclick: act(async () => {
-        const hidden = all.filter((s) => !shown.has(s.id)).map((s) => s.id);
-        const res = await api("PUT", "/api/bbc/hidden", hidden);
-        if (!res.ok) throw new Error(res.error || "Couldn't save");
-        dlg.close(); toast(`Showing ${shown.size} ${shown.size === 1 ? "station" : "stations"}`); route();
+        if (personal) {
+          await rpc(P, [provider.id, "station_preferences", `ids:${[...shown].join(",")}`]);
+        } else {
+          const hidden = all.filter((s) => !shown.has(s.id)).map((s) => s.id);
+          await pluginChange(provider, { action: "settings", hidden });
+        }
+        dlg.close(); toast("Stations saved"); route();
       }) }, "Save")));
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener("close", () => dlg.remove());
@@ -2289,44 +2620,59 @@ async function stationChooser() {
 // signed-in browser's person), like audiobook places; the player only plays.
 const epPlay = (e, mode = "play", restart) => act(async () => {
   if (!S.pid) throw new Error("Choose a player first");
-  const r = await rpc(S.pid, ["podcasts", "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
+  const r = await rpc(S.pid, [APPLE_PODCASTS, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
   toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
   refreshStatus();
 })();
 function episodeRow(e, opts = {}) {
+  const remote = !!e.url;
+  const provider = opts.provider?.id || APPLE_PODCASTS;
   const started = e.position_ms && !e.finished;
   const pct = started && e.duration_ms ? Math.min(100, (100 * e.position_ms) / e.duration_ms) : 0;
-  const when = e.published ? new Date(e.published * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : null;
-  const status = e.finished ? "Played" : started && e.duration_ms ? `${fmtMs(e.duration_ms - e.position_ms)} left` : e.duration_ms ? fmtMs(e.duration_ms) : "";
+  const when = typeof e.published === "number" && e.published ? new Date(e.published * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })
+    : typeof e.published === "string" ? e.published.replace(/ \d\d:\d\d:\d\d.*$/, "") : null;
+  const time = started && e.duration_ms ? `${fmtMs(Math.max(0, e.duration_ms - e.position_ms))} left`
+    : started ? fmtMs(e.position_ms) : e.duration_ms ? fmtMs(e.duration_ms) : null;
+  const details = [time, e.finished ? "Played" : null, opts.art ? e.show || opts.provider?.navigation.label : null, when, e.description]
+    .filter(Boolean).join(" · ");
+  const playEpisode = (mode) => {
+    if (!remote) return epPlay(e, mode);
+    if (mode === "play") return playUrl(e.url, e.title);
+    return act(async () => {
+      if (!S.pid) throw new Error("Choose a player first");
+      await rpc(S.pid, ["playlist", mode, e.url, e.title]);
+      toast(mode === "insert" ? "Playing next" : "Added to the queue");
+    })();
+  };
+  const favourite = remote ? ["radio_episode", [`url:${e.url}`], e.url] : ["episode", [`id:${e.id}`], `podcast:ep:${e.id}`];
+  const markPlayed = !!(e.finished || started);
+  const favouriteItem = favouriteOption(favourite[0], favourite[1], e.title, opts.saved?.has(favourite[2]) ?? null);
+  const more = rowOptions(e.title, "Episode options", (close) => {
+    const choice = (label, run) => h("button", { type: "button", onclick: () => { close(); run(); } }, label);
+    return [
+      choice("Play next", () => playEpisode("insert")),
+      choice("Add to queue", () => playEpisode("add")),
+      favouriteItem(close),
+      choice(markPlayed ? "Mark as not played" : "Mark as played", act(async () => {
+        await rpc(S.pid, [provider, "played", remote ? `url:${e.url}` : `id:${e.id}`, `played:${markPlayed ? 0 : 1}`]);
+        route();
+      })),
+    ];
+  });
   return h("li", { class: `ep${e.finished ? " played" : ""}` },
-    opts.art ? h("img", { src: e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
-    h("button", { class: "main-col", onclick: () => epPlay(e) },
+    opts.art ? h("img", { src: remote ? programmeArt(e.image, 120) : e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
+    h("button", { class: "main-col", title: e.guidance || details, onclick: () => playEpisode("play") },
       h("b", {}, e.explicit && !opts.showExplicit ? [explicitMark(), " "] : null, e.title),
-      h("small", {}, [opts.art ? e.show : null, when, opts.art ? null : e.description].filter(Boolean).join(". ")),
-      started ? h("span", { class: "ep-meter" }, h("span", { style: `width:${pct}%` })) : null),
-    h("span", { class: "d" }, status),
-    h("span", { class: "bar-row" },
-      favouriteToggle("episode", [`id:${e.id}`], e.title,
-        { class: "ico favourite-toggle episode-favourite", saved: opts.saved?.has(`podcast:ep:${e.id}`) ?? null }),
-      miniBtn("next", "Next", () => epPlay(e, "insert")),
-      miniBtn("add", "Add", () => epPlay(e, "add")),
-      miniBtn("check", e.finished || started ? "Unplayed" : "Played", act(async () => { await rpc(S.pid, ["podcasts", "played", `id:${e.id}`, `played:${e.finished || started ? 0 : 1}`]); route(); }), e.finished || started ? "Mark as not played" : "Mark as played")));
-}
-function podcastSearch(P, into) {
-  return h("form", { class: "bar-row", onsubmit: act(async (e) => {
-    e.preventDefault();
-    const q = e.target.q.value.trim(); if (!q) return;
-    into.replaceChildren(h("p", { class: "muted" }, "Searching…"));
-    const r = await rpc(P, ["podcasts", "search", `term:${q}`]);
-    into.replaceChildren(r.count ? h("div", { class: "grid" }, r.results.map((f) => showTile(f))) : empty(`No podcasts match "${q}"`, "Try the show's name or its host."));
-  }) }, h("input", { name: "q", class: "inp", placeholder: "Find a podcast" }), h("button", { class: "btn quiet" }, "Search"));
+      details ? h("small", {}, details) : null,
+      started && e.duration_ms ? h("span", { class: "ep-meter" }, h("span", { style: `width:${pct}%` })) : null),
+    more);
 }
 // A show from the charts or a search: open it to look, or subscribe straight away.
 function showTile(f) {
-  const open = act(async () => { const r = await rpc(S.pid, ["podcasts", "open", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]); location.hash = `#/podcasts/${r.id}`; });
+  const open = act(async () => { const r = await rpc(S.pid, [APPLE_PODCASTS, "open", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]); location.hash = `${providerPath(APPLE_PODCASTS)}/${r.id}`; });
   const sub = (e) => { e.preventDefault(); e.stopPropagation(); act(async () => {
-    if (!S.pid) throw new Error("Choose a player first");
-    await rpc(S.pid, ["podcasts", "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]);
+    if (!S.pid && !S.me) throw new Error("Sign in or choose a player first");
+    await rpc(S.pid, [APPLE_PODCASTS, "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]);
     toast(`Subscribed to ${f.title}`); e.target.closest("button").replaceWith(h("span", { class: "ta done", title: "Subscribed" }, "✓"));
   })(); };
   return h("div", { class: "tile" },
@@ -2335,46 +2681,61 @@ function showTile(f) {
       h("b", {}, f.explicit ? [explicitMark(), " "] : null, f.title), h("small", {}, f.author)),
     h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: "Subscribe", "aria-label": `Subscribe to ${f.title}`, onclick: sub }, svgIcon("add"))));
 }
+function podcastSubscriptionTile(show) {
+  return h("a", { class: "tile", href: `${providerPath(APPLE_PODCASTS)}/${show.id}` },
+    h("span", { class: "art" }, h("img", { src: show.image || "/imageproxy/none", alt: "", loading: "lazy" }),
+      show.new_episodes ? h("span", { class: "badge", title: `${show.new_episodes} new` }, String(show.new_episodes)) : null),
+    h("b", {}, show.explicit ? [explicitMark(), " "] : null, show.title), h("small", {}, show.latest ? `Latest ${ago(show.latest)}` : show.author));
+}
 async function podcastsView(arg, sub) {
-  const P = S.pid;
+  const player = S.pid;
   if (arg && arg !== "browse") return podcastShowView(arg);
-  const tabs = h("div", { class: "seg", role: "tablist" },
-    h("button", { role: "tab", "aria-pressed": String(arg !== "browse"), onclick: () => (location.hash = "#/podcasts") }, "Your podcasts"),
-    h("button", { role: "tab", "aria-pressed": String(arg === "browse"), onclick: () => (location.hash = "#/podcasts/browse") }, "Browse"));
-  const head = h("div", { class: "head" }, h("h1", {}, "Podcasts"), tabs);
-  const results = h("div", { style: "margin-top:14px" });
-  if (arg === "browse") {
-    const genre = sub ? Number(sub) : null;
-    const [genres, chart] = await Promise.all([rpc(P, ["podcasts", "genres"]), rpc(P, ["podcasts", "chart", ...(genre ? [`genre:${genre}`] : [])])]);
-    if (chart.blocked) return h("div", {}, head, empty(chart.blocked, ""));
-    return h("div", {}, head,
-      podcastSearch(P, results), results,
-      h("div", { class: "chips", style: "margin:18px 0" },
-        h("a", { class: "chip", href: "#/podcasts/browse", "aria-pressed": String(!genre) }, "Top podcasts"),
-        (genres.genres || []).map((g) => h("a", { class: "chip", href: `#/podcasts/browse/${g.id}`, "aria-pressed": String(g.id === genre) }, g.name))),
-      chart.count ? h("div", { class: "grid" }, chart.results.map(showTile)) : empty("The charts aren't available right now", "Check this server's internet connection."));
-  }
-  const [mine, prog, saved] = await Promise.all([rpc(P, ["podcasts", "shows"]), P ? rpc(P, ["podcasts", "inprogress"]) : { episodes: [] }, savedFavourites(P)]);
-  if (mine.blocked) return h("div", {}, h("h1", {}, "Podcasts"), empty(mine.blocked, ""));
-  return h("div", {}, head,
-    prog.episodes?.length ? [h("h2", {}, "Continue listening"), h("ol", { class: "list eps" }, prog.episodes.map((e) => episodeRow(e, { art: true, saved })))] : null,
-    h("h2", {}, "Your podcasts"),
-    mine.count ? h("div", { class: "grid" }, mine.shows.map((sh) => h("a", { class: "tile", href: `#/podcasts/${sh.id}` },
-      h("span", { class: "art" }, h("img", { src: sh.image || "/imageproxy/none", alt: "", loading: "lazy" }), sh.new_episodes ? h("span", { class: "badge", title: `${sh.new_episodes} new` }, String(sh.new_episodes)) : null),
-      h("b", {}, sh.explicit ? [explicitMark(), " "] : null, sh.title), h("small", {}, sh.latest ? `Latest ${ago(sh.latest)}` : sh.author))))
-      : empty("No podcasts yet", h("span", {}, "Find shows in ", h("a", { href: "#/podcasts/browse" }, "Browse"), " or search below.")),
-    h("h2", {}, "Find podcasts"), podcastSearch(P, results), results,
-    h("details", { class: "local-st" }, h("summary", {}, "Add a feed by its address"),
+  const path = providerPath(APPLE_PODCASTS);
+  const genre = arg === "browse" && sub ? Number(sub) : null;
+  const chartArgs = (id) => [APPLE_PODCASTS, "chart", ...(id ? [`genre:${id}`] : [])];
+  const [genres, chart] = await Promise.all([
+    rpc(player, [APPLE_PODCASTS, "genres"]).catch(() => ({})),
+    rpc(player, chartArgs(genre)).catch(() => ({})),
+  ]);
+  if (chart.blocked || genres.blocked) return empty(chart.blocked || genres.blocked, "");
+  const categories = genres.genres || [];
+  const chartGrid = (items, limit = items.length) => h("div", { class: "grid" }, items.slice(0, limit).map(showTile));
+  const featured = arg ? [] : [1303, 1487, 1533].flatMap((id) => {
+    const category = categories.find((g) => g.id === id);
+    if (!category) return [];
+    const group = h("section", { hidden: true });
+    rpc(player, chartArgs(id)).then((data) => {
+      if (!data.count) return;
+      group.append(h("div", { class: "head radio-section-head" }, h("h2", {}, category.name), h("span", { class: "grow" }),
+        h("a", { class: "btn quiet", href: `${path}/browse/${id}` }, "See chart")), chartGrid(data.results, 6));
+      group.hidden = false;
+    }).catch(() => {});
+    return [group];
+  });
+  const categoryLinks = h("nav", { class: "chips radio-categories", "aria-label": "Podcast categories" }, categories.map((g) =>
+    h("a", { class: "chip", href: `${path}/browse/${g.id}`, "aria-current": g.id === genre ? "page" : null }, g.name)));
+  return h("div", { class: "podcast-discovery" },
+    arg ? h("p", { class: "crumb" }, h("a", { href: path }, "Discover podcasts")) : null,
+    h("section", {},
+      h("div", { class: "head radio-section-head" },
+        h("h2", {}, categories.find((g) => g.id === genre)?.name || "Top podcasts"), h("span", { class: "grow" }),
+        !arg && chart.count > 12 ? h("a", { class: "btn quiet", href: `${path}/browse` }, "Full chart") : null),
+      chart.count ? chartGrid(chart.results, arg ? chart.results.length : 12) : empty("This chart is unavailable", "Try another category or search for a podcast.")),
+    categories.length ? h("section", {}, h("h2", {}, "Browse by category"), categoryLinks) : null,
+    featured,
+    !arg ? h("details", { class: "local-st" }, h("summary", {}, "Add a podcast by RSS address"),
       h("form", { class: "bar-row", onsubmit: act(async (e) => {
         e.preventDefault();
-        const url = e.target.url.value.trim(); if (!url) return;
-        const res = await rpc(P, ["podcasts", "subscribe", `url:${url}`]);
-        location.hash = `#/podcasts/${res.id}`;
-      }) }, h("input", { name: "url", class: "inp", placeholder: "https://example.com/feed.xml" }), h("button", { class: "btn quiet" }, "Subscribe"))));
+        const url = e.target.url.value.trim();
+        if (!url) return;
+        const res = await rpc(player, [APPLE_PODCASTS, "subscribe", `url:${url}`]);
+        location.hash = `${path}/${res.id}`;
+      }) }, h("input", { name: "url", type: "url", class: "inp", placeholder: "https://example.com/feed.xml", "aria-label": "RSS feed address", required: true }),
+      h("button", { class: "btn quiet" }, "Subscribe"))) : null);
 }
 async function podcastShowView(id) {
   const P = S.pid;
-  const [r, saved] = await Promise.all([rpc(P, ["podcasts", "episodes", `id:${id}`]), savedFavourites(P)]);
+  const [r, saved] = await Promise.all([rpc(P, [APPLE_PODCASTS, "episodes", `id:${id}`]), savedFavourites(P)]);
   if (r.blocked) return empty(r.blocked, "");
   const sh = r.show;
   const latest = r.episodes?.[0];
@@ -2389,7 +2750,7 @@ async function podcastShowView(id) {
             saved: saved?.has(`podcast:show:${id}`) ?? null }),
           h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
             onclick: act(async () => {
-              await rpc(P, ["podcasts", sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
+              await rpc(P, [APPLE_PODCASTS, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
               toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
             }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
     r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
@@ -2407,7 +2768,7 @@ async function savedFavourites(player) {
 
 function favouriteItem(f, player, style, ...label) {
   if (f.url?.startsWith("podcast:show:")) {
-    return h("a", { class: style, href: `#/podcasts/${enc(f.url.slice("podcast:show:".length))}` }, label);
+    return h("a", { class: style, href: `${providerPath(APPLE_PODCASTS)}/${enc(f.url.slice("podcast:show:".length))}` }, label);
   }
   return h("button", { class: style, onclick: act(async () => {
     if (!player) throw new Error("Choose a player first");
@@ -2487,6 +2848,7 @@ view.addEventListener("touchend", (event) => {
 
 function renderNow() {
   const st = S.status, cur = st?.playlist_loop?.[0];
+  const stationProvider = providerForUrl(cur?.url);
   const podcast = podcastOf(st);
   if (st?.audiobook || podcast) { renderListeningNow(st.audiobook, podcast); return; }
   view.classList.remove("now-listening", "show-words", "show-queue");
@@ -2509,8 +2871,9 @@ function renderNow() {
       h("div", { class: "now-art" }, h("img", { src: artOf(cur, 600), alt: "" }),
         h("div", { class: "now-text", style: `--now-art: url("${artOf(cur, 200)}")` },
         h("div", { class: "now-heading" }, h("h1", {}, cur ? cur.title : "Nothing playing"),
-          cur?.url?.startsWith("bbc:live:")
-            ? favouriteToggle("station", [`id:${cur.url.slice("bbc:live:".length)}`, `title:${st.programme?.station || cur.artist || cur.title}`], "BBC station")
+          stationProvider
+            ? favouriteToggle("station", [`id:${cur.url.slice(stationProvider.prefix.length)}`,
+              `title:${st.programme?.station || cur.artist || cur.title}`, `provider:${stationProvider.id}`], "Radio station")
             : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title) : null),
         h("p", { class: "now-by" }, nowBy(st, cur)),
         (st.programme || cur?.programme) ? (() => { const pg = st.programme || cur.programme; return h("div", { class: "prog-info" },
@@ -2554,14 +2917,16 @@ function favouriteToggle(kind, tags, title, options = {}) {
   const player = S.pid;
   const request = (save) => rpc(player, ["favorites", kind, ...tags, ...(save == null ? [] : [`save:${save}`])]);
   let saved = options.saved;
-  const label = options.text ? h("span") : null;
+  const label = options.text ? h("span", {}, options.text === "action" ? "Add to favourites" : "") : null;
   const update = (value) => {
     saved = value;
     const action = saved ? `Remove ${title} from favourites` : `Add ${title} to favourites`;
     button.setAttribute("aria-pressed", String(saved));
     button.setAttribute("aria-label", action);
     button.title = action;
-    if (label) label.textContent = saved ? "Favourited" : "Favourite";
+    if (label) label.textContent = options.text === "action"
+      ? saved ? "Remove from favourites" : "Add to favourites" : saved ? "Favourited" : "Favourite";
+    options.onChange?.(value);
     button.disabled = false;
   };
   const button = nowButton("favourite", `Add ${title} to favourites`, act(async () => {
@@ -2578,6 +2943,15 @@ function favouriteToggle(kind, tags, title, options = {}) {
   if (saved != null) update(saved);
   else request().then((result) => update(result.saved)).catch(() => { button.hidden = true; });
   return button;
+}
+function favouriteOption(kind, tags, title, saved) {
+  return (close) => {
+    const button = favouriteToggle(kind, tags, title, {
+      class: "menu-favourite", text: "action", saved, onChange: (value) => { saved = value; },
+    });
+    button.addEventListener("click", close);
+    return button;
+  };
 }
 
 function renderListeningNow(book, podcast) {
@@ -2629,7 +3003,9 @@ function renderListeningNow(book, podcast) {
       h("div", { class: "book-identity" },
         h("div", { class: "now-heading" },
           h("h1", {}, book ? h("a", { href: `#/book/${book.album_id}` }, book.title) : podcast.title),
-          podcast ? favouriteToggle("episode", [`id:${podcast.url?.slice("podcast:ep:".length)}`], podcast.title) : null),
+          podcast ? podcast.url?.startsWith("podcast:ep:")
+            ? favouriteToggle("episode", [`id:${podcast.url.slice("podcast:ep:".length)}`], podcast.title)
+            : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
         author ? h("p", {}, author) : null),
       h("div", { class: "book-chapter" },
         book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
@@ -2896,7 +3272,8 @@ async function loadQueue() {
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
     h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, clear));
+    items, h("footer", { class: "queue-footer" }, keepButton, clear,
+      spotifyAvailable() ? h("button", { class: "btn quiet", type: "button", onclick: () => spotifyControls(player) }, "Spotify") : null));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;
@@ -2924,45 +3301,67 @@ async function loadLyrics(cur) {
     box.className = "lyrics"; box.replaceChildren(...d.synced.map((l) => h("p", { "data-ms": l.ms }, l.text || "♪"))); tickLyrics(lyricTime(), true);
     // Radio: the delay before audio reaches you can't be measured exactly,
     // so it can be tuned by ear. It's remembered for every station.
-    if (remote) $("#sync-nudge")?.remove(), box.after(h("div", { class: "sync-nudge", id: "sync-nudge" }, h("span", {}, "Lyrics out of time?"),
+    if (remote && providerForUrl(cur.url)) $("#sync-nudge")?.remove(), box.after(h("div", { class: "sync-nudge", id: "sync-nudge" }, h("span", {}, "Lyrics out of time?"),
       h("button", { onclick: () => nudgeLyrics(1000) }, "They're early"), h("button", { onclick: () => nudgeLyrics(-1000) }, "They're late")));
   }
   else { box.className = "lyrics plain"; box.replaceChildren(...d.plain.split("\n").map((l) => h("p", {}, l || " "))); }
 }
+function rowOptions(title, label, content) {
+  return h("button", { class: "row-options", type: "button", title: label,
+    "aria-label": `Options for ${title}`, "aria-expanded": "false",
+    onclick: (event) => openMoreMenu(event.currentTarget, content),
+  }, "⋯");
+}
+function openMoreMenu(anchor, content) {
+  let menu = $("#moremenu");
+  if (!menu) {
+    menu = h("div", { id: "moremenu", class: "moremenu", popover: "", onbeforetoggle: (event) => {
+      if (event.newState === "closed") menu.anchor?.setAttribute("aria-expanded", "false");
+    } });
+    document.body.append(menu);
+  }
+  if (menu.matches(":popover-open")) {
+    menu.hidePopover();
+    if (menu.anchor === anchor) return;
+  }
+  menu.anchor = anchor;
+  fill(menu, content(() => menu.hidePopover()));
+  menu.showPopover({ source: anchor });
+  anchor.setAttribute("aria-expanded", "true");
+  const r = anchor.getBoundingClientRect(), mh = menu.offsetHeight, mw = menu.offsetWidth;
+  menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - mh - 8))}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8))}px`;
+}
+function moreMenu(anchor, it, player) {
+  openMoreMenu(anchor, (close) => {
+    const go = (how, label) => h("button", { onclick: act(async () => {
+      close();
+      const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
+      toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the end of the queue`);
+      loadQueue();
+    }) }, label);
+    const remove = (key, id, name) => h("button", { onclick: act(async () => {
+      close();
+      const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`]);
+      toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
+      if (S.pid === player) {
+        await refreshStatus();
+        if ($("#queue")) await loadQueue();
+      }
+    }) }, `Remove all from ${name}`);
+    const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
+    const removals = artists.map(([id, name]) => remove("artist_id", id, name));
+    if (it.album_id && it.album) removals.push(remove("album_id", it.album_id, it.album));
+    return [h("p", {}, "More like ", h("b", {}, it.title)),
+      it.artist ? go("artist", `By ${it.artist}`) : null,
+      go("similar", "From similar artists"),
+      go("genre", "In the same genre"),
+      go("era", "From around the same time"),
+      removals.length ? [h("hr"), removals] : null];
+  });
+}
 // "Artist, Album" under the title, each linking to its page (library items;
 // audiobooks go to the book and the author's shelf).
-function moreMenu(anchor, it, player) {
-  let m = $("#moremenu");
-  if (!m) { m = h("div", { id: "moremenu", class: "moremenu", popover: "" }); document.body.append(m); }
-  const go = (how, label) => h("button", { onclick: act(async () => {
-    m.hidePopover();
-    const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
-    toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the end of the queue`);
-    loadQueue();
-  }) }, label);
-  const remove = (key, id, name) => h("button", { onclick: act(async () => {
-    m.hidePopover();
-    const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`]);
-    toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
-    if (S.pid === player) {
-      await refreshStatus();
-      if ($("#queue")) await loadQueue();
-    }
-  }) }, `Remove all from ${name}`);
-  const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
-  const removals = artists.map(([id, name]) => remove("artist_id", id, name));
-  if (it.album_id && it.album) removals.push(remove("album_id", it.album_id, it.album));
-  fill(m, h("p", {}, "More like ", h("b", {}, it.title)),
-    it.artist ? go("artist", `By ${it.artist}`) : null,
-    go("similar", "From similar artists"),
-    go("genre", "In the same genre"),
-    go("era", "From around the same time"),
-    removals.length ? [h("hr"), removals] : null);
-  m.showPopover();
-  const r = anchor.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
-  m.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - mh - 8))}px`;
-  m.style.left = `${Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8))}px`;
-}
 function nowBy(st, cur) {
   if (!cur) return "";
   const book = !!st.audiobook, local = Number(cur.id) >= 0;
@@ -2977,7 +3376,8 @@ function nudgeLyrics(ms) {
   const cur = S.status?.playlist_loop?.[0];
   if (cur?.song_start_ms) cur.song_start_ms += ms; // early -> the song really started later
   tickLyrics(lyricTime(), true);
-  rpc("", ["radiosync", `adjust:${ms}`]).catch(() => {});
+  const provider = providerForUrl(cur?.url);
+  if (provider) rpc(S.pid, ["radiosync", `provider:${provider.id}`, `adjust:${ms}`]).catch(() => {});
 }
 let lastLine = -1;
 function tickLyrics(t, force) {
@@ -3199,10 +3599,10 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["artwork", "Artwork"], ["security", "Security"]];
+const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["artwork", "Artwork"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 async function settingsView(tab, player) {
   if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake"].includes(tab)) tab = "players";
-  const house = tab === "players" ? null : await api("GET", "/api/state");
+  const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
   if (tab === "players") body = player ? await playerView(player) : await playersView();
   else if (tab === "parental") body = parentalTab(house);
@@ -3216,11 +3616,298 @@ async function settingsView(tab, player) {
     tab = "library";
   }
   else if (tab === "artwork") body = artworkTab();
+  else if (tab === "plugins") body = await pluginsView();
+  else if (tab === "activity") body = await activityView();
   else body = await libraryTab(house);
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, "Settings"),
       S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null),
     body);
+}
+
+async function activityView() {
+  const user = h("input", { class: "inp", type: "search", placeholder: "User name or ID", "aria-label": "User name or ID" });
+  const player = h("select", { class: "inp", "aria-label": "Player" }, h("option", { value: "" }, "All players"),
+    S.players.map((p) => h("option", { value: p.playerid }, p.name)));
+  const labels = { "player.connected": "Connected", "player.disconnected": "Disconnected", "player.command": "Player command",
+    "album.removed": "Album removed", "album.remove_failed": "Album removal failed" };
+  const kind = h("select", { class: "inp", "aria-label": "Event type" }, h("option", { value: "" }, "All events"),
+    Object.entries(labels).map(([key, label]) => h("option", { value: key }, label)));
+  const rows = h("tbody");
+  let before;
+  const more = h("button", { class: "btn quiet", hidden: true, onclick: act(() => load(true)) }, "Older events");
+  async function load(append = false) {
+    const query = new URLSearchParams({ user: user.value.trim(), player: player.value, kind: kind.value });
+    if (append && before) query.set("before", before);
+    const result = await api("GET", `/api/activity?${query}`);
+    if (result.error) throw new Error(result.error);
+    if (!append) rows.replaceChildren();
+    for (const event of result.events) rows.append(h("tr", {},
+      h("td", {}, new Date(event.at).toLocaleString()), h("td", {}, labels[event.kind] || event.kind),
+      h("td", {}, event.user || ""), h("td", {}, event.player ? playerName(event.player) : ""), h("td", {}, event.detail)));
+    if (!rows.childElementCount) rows.append(h("tr", {}, h("td", { colspan: 5, class: "muted" }, "No matching events")));
+    before = result.events.at(-1)?.id;
+    more.hidden = result.events.length < 100;
+  }
+  await load();
+  return h("section", { class: "card" }, h("h2", {}, "Activity"),
+    h("form", { class: "bar-row", onsubmit: act(async (e) => { e.preventDefault(); await load(); }) }, user, player, kind,
+      h("button", { class: "btn quiet", type: "submit" }, "Filter")),
+    h("div", { class: "table-scroll" }, h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, ["Time", "Event", "User", "Player", "Details"].map((label) => h("th", {}, label)))), rows)), more);
+}
+
+async function pluginChange(plugin, change) {
+  const saved = await api("PUT", `/api/plugins/${enc(plugin.id)}`, change);
+  if (!saved.ok) throw new Error(saved.error || "Could not update plugin");
+  return saved.plugin;
+}
+
+function pluginPermissions(plugin, onEnabled) {
+  const checks = plugin.permissions.map((permission) => h("label", { class: "field plugin-permission" },
+    h("span", {}, permission.name, h("small", {}, permission.description)),
+    h("input", { type: "checkbox", value: permission.id, checked: permission.granted })));
+  const dialog = h("dialog", { class: "dlg", "aria-label": `Permissions for ${plugin.name}` },
+    h("div", { class: "dlg-head" }, h("h2", {}, `Enable ${plugin.name}`)),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      const button = event.target.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        const grants = Array.from(event.target.querySelectorAll("input:checked"), (input) => input.value);
+        const saved = await pluginChange(plugin, { action: "enable", grants });
+        dialog.close();
+        await onEnabled(saved);
+      } finally { button.disabled = false; }
+    }) },
+      h("div", { class: "dlg-body" }, checks),
+      h("div", { class: "dlg-foot" },
+        h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
+        h("button", { class: "btn", type: "submit" }, "Grant permissions and enable"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function configurePlugin(plugin, onSaved) {
+  const timing = h("input", {
+    class: "inp", type: "number", name: "timing", value: plugin.timing_ms / 1000, min: -120, max: 120, step: 0.001,
+  });
+  const dialog = h("dialog", { class: "dlg", "aria-label": `${plugin.name} settings` },
+    h("div", { class: "dlg-head" }, h("h2", {}, `${plugin.name} settings`)),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      const patch = { action: "settings" };
+      if (plugin.settings.timing) patch.timing_ms = Math.round(Number(timing.value) * 1000);
+      const saved = await pluginChange(plugin, patch);
+      dialog.close();
+      await onSaved(saved);
+    }) },
+      h("div", { class: "dlg-body" },
+        plugin.id === "bbc" ? h("button", { class: "btn quiet", type: "button", onclick: () => {
+          dialog.close(); bbcAccount(plugin, onSaved);
+        } }, plugin.bbc_authenticated ? "Manage BBC sign-in" : "BBC sign-in") : null,
+        plugin.settings.stations && plugin.active ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+          dialog.close();
+          await stationChooser(plugin);
+        }) }, "Default stations") : null,
+        plugin.settings.timing ? h("label", { class: "field" },
+          h("span", {}, "Radio timing (seconds)", h("small", {}, "Adjust the timing of programme information and lyrics.")), timing) : null
+      ),
+      h("div", { class: "dlg-foot" },
+        h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
+        h("button", { class: "btn", type: "submit" }, "Save"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function changeBbcSession(payload) {
+  const result = await api("PUT", "/api/plugins/bbc/session", payload);
+  if (!result.ok) throw new Error(result.error || "Could not update the BBC sign-in");
+  return result.plugin;
+}
+
+function bbcAccount(plugin, onSaved) {
+  const email = h("input", { class: "inp", name: "email", type: "email", autocomplete: "section-bbc username", required: true, maxlength: 320 });
+  const password = h("input", { class: "inp", name: "password", type: "password", autocomplete: "section-bbc current-password", required: true, maxlength: 4096 });
+  const status = h("p", { class: "muted", role: "status" }, plugin.bbc_authenticated ? "BBC account connected."
+    : plugin.active ? "Use your BBC account. Trill keeps the session and discards your password after sign-in."
+    : "Enable BBC Sounds before signing in.");
+  const cancel = h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel");
+  const signIn = h("button", { class: "btn", type: "submit" }, "Sign in");
+  const signOut = plugin.bbc_authenticated ? h("button", { class: "btn quiet", type: "button",
+    onclick: act(() => save({ action: "sign_out" })) }, "Sign out") : null;
+  const dialog = h("dialog", { class: "dlg", "aria-label": "BBC sign-in" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "BBC sign-in")),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      if (plugin.active) await save({ action: "sign_in", email: email.value.trim(), password: password.value });
+    }) },
+      h("div", { class: "dlg-body" }, status,
+        plugin.active ? h("label", { class: "field" }, h("span", {}, "BBC email address"), email) : null,
+        plugin.active ? h("label", { class: "field" }, h("span", {}, "BBC password"), password) : null),
+      h("div", { class: "dlg-foot" }, signOut, cancel, plugin.active ? signIn : null)));
+  const controls = [email, password, cancel, signIn, signOut].filter(Boolean);
+  async function save(payload) {
+    if (cancel.disabled) return;
+    controls.forEach((control) => { control.disabled = true; });
+    password.value = "";
+    status.textContent = payload.action === "sign_in" ? "Signing in to BBC Sounds…" : "Signing out of BBC Sounds…";
+    try {
+      const saved = await changeBbcSession(payload);
+      if (dialog.open) {
+        dialog.close();
+        await onSaved(saved);
+      }
+      toast(payload.action === "sign_in" ? "BBC account connected" : "Signed out of BBC Sounds");
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      controls.forEach((control) => { control.disabled = false; });
+    }
+  }
+  dialog.addEventListener("cancel", (event) => { if (cancel.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => { password.value = ""; dialog.remove(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function spotifyPairing() {
+  const status = h("p", { role: "status", class: "muted" });
+  let timer;
+  async function update(response) {
+    clearTimeout(timer);
+    if (!dialog.open) return;
+    pair.disabled = response.pairing === "waiting";
+    if (response.pairing === "waiting") {
+      status.textContent = "In Spotify’s device picker, select Trill Search Authorization.";
+      timer = setTimeout(act(async () => update(await spotifyRequest("pair_status"))), 1500);
+    } else {
+      status.textContent = response.pairing && response.pairing !== "paired" ? response.pairing
+        : response.paired ? "Spotify search is paired." : "Pair your Spotify account to search from Trill.";
+      if (response.paired) await refreshPluginNavigation();
+    }
+  }
+  const pair = h("button", { class: "btn", type: "button", onclick: act(async () => update(await spotifyRequest("pair"))) }, "Start pairing");
+  const dialog = h("dialog", { class: "dlg", "aria-label": "Pair Spotify for search" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Pair Spotify for search")),
+    h("div", { class: "dlg-body" }, status),
+    h("div", { class: "dlg-foot" }, pair,
+      h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => { clearTimeout(timer); dialog.remove(); });
+  dialog.showModal();
+  void act(async () => update(await spotifyRequest("pair_status")))();
+}
+
+function spotifyControls(player = S.pid) {
+  const link = h("input", { class: "inp", type: "text", name: "spotify-link", maxlength: 512,
+    placeholder: "https://open.spotify.com/…" });
+  const device = player ? playerName(player) : null;
+  const suggestions = h("div", {});
+  const play = h("button", { class: "btn", type: "submit", disabled: !player }, device ? `Play on ${device}` : "Select a player");
+  const discover = h("button", { class: "btn quiet", type: "button", disabled: !player, onclick: act(async () => {
+    discover.disabled = true;
+    try {
+      const result = await spotifyRequest("suggestions", { player });
+      suggestions.replaceChildren(result.items.length ? spotifyResults(result.items, player, () => dialog.close())
+        : result.suggestions.length ? h("ul", {}, result.suggestions.map(({ label, query }) =>
+          h("li", {}, h("a", { href: `https://open.spotify.com/search/${enc(query)}`, target: "_blank", rel: "noopener noreferrer" }, label))))
+        : h("p", { class: "muted" }, "Queue some tagged music to get suggestions."));
+    } finally { discover.disabled = !player; }
+  }) }, "Discover from this queue");
+
+  const dialog = h("dialog", { class: "dlg", "aria-label": "Spotify" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Spotify")),
+    h("div", { class: "dlg-body" },
+      h("form", { onsubmit: act(async (event) => {
+        event.preventDefault();
+        play.disabled = true;
+        try {
+          await playSpotify(player, link.value.trim() || undefined);
+          dialog.close();
+        } finally { play.disabled = !player; }
+      }) },
+        h("label", { class: "field" }, h("span", {}, "Spotify link", h("small", {}, "Leave blank to play your current Spotify session.")), link),
+        play),
+      h("div", { class: "spotify-discover" }, discover, suggestions)),
+    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.showModal();
+}
+
+async function pluginsView() {
+  const catalogue = await api("GET", "/api/plugins");
+  let plugins = catalogue.plugins || [];
+  let tab = plugins.some((plugin) => plugin.installed) ? "installed" : "marketplace";
+  const entries = h("div", { class: "plugin-list" });
+  const search = h("input", { class: "inp", type: "search", placeholder: "Find a plugin", "aria-label": "Find a plugin", oninput: draw });
+  const tabs = ["installed", "marketplace"].map((name) => h("button", {
+    type: "button", "aria-pressed": String(tab === name), onclick: () => {
+      tab = name;
+      tabs.forEach((button, i) => button.setAttribute("aria-pressed", String(i === (tab === "marketplace" ? 1 : 0))));
+      draw();
+    },
+  }, name === "marketplace" ? "Marketplace" : "Installed"));
+  async function update(saved) {
+    plugins = plugins.map((item) => item.id === saved.id ? saved : item);
+    await refreshPluginNavigation();
+    draw();
+  }
+  function draw() {
+    const term = search.value.trim().toLowerCase();
+    const matching = plugins.filter((p) => (tab === "marketplace" || p.installed) &&
+      `${p.name} ${p.description}`.toLowerCase().includes(term));
+    entries.replaceChildren(...matching.map((plugin) => {
+      const status = plugin.error ? "Unavailable" : plugin.active ? "Enabled" : plugin.installed ? "Disabled" : "Available";
+      const bbc = plugin.id === "bbc";
+      const accountStatus = bbc && plugin.installed ? (plugin.bbc_authenticated ? "Signed in to BBC" : "Signed out of BBC") : null;
+      const toggle = plugin.active
+        ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => update(await pluginChange(plugin, { action: "disable" }))) }, "Disable")
+        : h("button", { class: "btn", type: "button", disabled: !!plugin.error, onclick: () => pluginPermissions(plugin, update) }, "Enable");
+      const install = h("button", { class: "btn", type: "button", disabled: !!plugin.error, onclick: act(async () => {
+        await update(await pluginChange(plugin, { action: "install" }));
+        const installed = plugins.find((p) => p.id === plugin.id);
+        pluginPermissions(installed, update);
+      }) }, "Install");
+      return h("article", { class: "card plugin-card" },
+        h("img", { class: "plugin-icon", src: `/icons/${enc(plugin.id)}.png`, alt: "", width: 52, height: 52 }),
+        h("div", { class: "plugin-summary" },
+          h("h3", {}, plugin.name),
+          h("small", { class: "muted" }, [plugin.publisher, plugin.version, status, accountStatus].filter(Boolean).join(" · ")),
+          h("p", {}, plugin.description),
+          plugin.error ? h("p", { class: "warn" }, plugin.error) : null,
+          h("details", {}, h("summary", {}, "Permissions"), h("ul", {}, plugin.permissions.map((permission) =>
+            h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`))))),
+        h("div", { class: "plugin-actions" }, plugin.installed ? [
+          toggle,
+          plugin.id === "spotify" && plugin.active ? h("button", { class: "btn quiet", type: "button", onclick: () => spotifyControls() }, "Open Spotify") : null,
+          plugin.id === "spotify" && plugin.active ? h("button", { class: "btn quiet", type: "button", onclick: spotifyPairing }, "Pair for search") : null,
+          (plugin.settings.stations || plugin.settings.timing) ? h("button", { class: "btn quiet", type: "button", onclick: () => configurePlugin(plugin, update) }, "Configure") : null,
+          bbc && plugin.bbc_authenticated ? h("button", { class: "btn quiet", type: "button",
+            "aria-label": "Sign out of BBC Sounds", onclick: act(async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              try {
+                await update(await changeBbcSession({ action: "sign_out" }));
+                toast("Signed out of BBC Sounds");
+              } finally {
+                button.disabled = false;
+              }
+            }) }, "Sign out") : null,
+          h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+            if (confirm(`Remove ${plugin.name}?`)) await update(await pluginChange(plugin, { action: "remove" }));
+          }) }, "Remove"),
+        ] : install));
+    }));
+    if (!matching.length) entries.append(empty(term ? "No plugins match this search" : "No plugins installed",
+      term ? "Try a different name." : "Choose a plugin from the Marketplace."));
+  }
+  draw();
+  return h("section", {}, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
+    h("div", { class: "seg", role: "group", "aria-label": "Plugin list" }, tabs), search), entries);
 }
 
 async function libraryTab(house) {
@@ -3250,6 +3937,7 @@ async function libraryTab(house) {
       ["Lyrics for radio songs", () => house.lyrics_cache_dir, "lyrics"],
       ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
       ["Artwork cache", () => house.artwork_cache_dir, "library"],
+      ["Removed albums", (c) => c.library.deleted_albums_dir || `${c.data_dir}/removed-albums`, "library"],
       ["Data", (c) => c.data_dir],
     ]));
 }
@@ -3561,12 +4249,12 @@ function profileEditor(house, name) {
       h("div", { class: "rule-switches" }, h("select", { name: "books", "aria-label": "Audiobook rules", class: "inp", style: "width:auto",
         onchange: (e) => { ageField.hidden = bookAge.disabled = e.target.value !== "age"; } },
         [["age", "Limit by age"], ["all", "All audiobooks"], ["none", "No audiobooks"]].map(([v, l]) => h("option", { value: v, selected: bookMode === v }, l))), ageField)),
-    h("div", { class: "field" }, h("span", {}, "Radio", h("small", {}, "BBC Sounds live stations and programmes, plus other internet radio streams.")),
-      h("label", { class: "switch" }, h("input", { type: "checkbox", name: "remote", checked: draft.allow_remote }), "Allow BBC Sounds and internet radio")),
-    h("div", { class: "field" }, h("span", {}, "Podcasts", h("small", {}, "Applies to shows and episodes in the Podcasts section, including BBC shows added there.")),
+    h("div", { class: "field" }, h("span", {}, "Live radio", h("small", {}, "Live stations and other internet streams.")),
+      h("label", { class: "switch" }, h("input", { type: "checkbox", name: "remote", checked: draft.allow_remote }), "Allow internet radio")),
+    h("div", { class: "field" }, h("span", {}, "Recorded radio", h("small", {}, "Applies to catch-up programmes and podcasts.")),
       h("div", { class: "rule-switches" },
-        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "podcasts", checked: draft.allow_podcasts ?? draft.allow_remote }), "Allow podcasts"),
-        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit_podcasts", checked: draft.block_explicit_podcasts ?? draft.block_explicit }), "Block podcasts marked explicit"))),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "podcasts", checked: draft.allow_podcasts ?? draft.allow_remote }), "Allow recorded programmes"),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit_podcasts", checked: draft.block_explicit_podcasts ?? draft.block_explicit }), "Block explicit or advisory-rated recordings"))),
     h("div", { class: "field" }, h("span", {}, "When time is up", h("small", {}, "Applies to listening times, the daily limit and stop timers.")),
       h("div", { style: "display:flex;flex-direction:column;gap:8px" },
         h("label", { class: "switch" }, h("input", { type: "checkbox", name: "poweroff", checked: draft.power_off ? true : null }), "Switch the player off, and keep it off"),
@@ -3622,7 +4310,7 @@ function profileEditor(house, name) {
       await route();
       return;
     }
-    await whoIsListening();
+    await Promise.all([whoIsListening(), refreshPluginNavigation()]);
     await refreshPlayers();
     // Resume a browser player after reload only when this device has no player of its own.
     try {

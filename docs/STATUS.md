@@ -1,0 +1,175 @@
+# Status
+
+Where Trill stands: what works, what has only been checked lightly, and
+what is known to be wrong or missing. Kept honest on purpose; update it when
+something here changes.
+
+*Last updated 3 December 2026.*
+
+## In daily use
+
+Since 2 December 2026 Trill has replaced a Lyrion server in one
+household, taking over its address and identity so nothing had to be
+reconfigured. It serves:
+
+* about 27,000 music tracks and 261 audiobooks;
+* Squeezebox Boom, Receiver and two Radios, squeezelite (Linux and
+  piCorePlayer), Chromecasts, and browsers ("play in this browser");
+* the Orange Squeeze phone app, a Squeezebox Duet controller, Home Assistant's
+  Squeezebox integration, and an LED lyric board (ESP32/Pico W) that follows
+  one player.
+
+## What has been built
+
+Beyond the LMS compatibility layer described in the README:
+
+**Library and audiobooks**
+* Audiobooks as their own library, with places kept **per person** (see
+  [People](#people)), listening sessions, a bedtime story, and series taken from
+  the files' own tags (MP4 `©mvn/©mvi`, ID3 `MVNM/MVIN`, Vorbis
+  `MOVEMENTNAME/MOVEMENT`). The books page groups series and authors; each book
+  has a synopsis, narrators, an author photo and bio, and a series page with a
+  Wikipedia summary.
+* An album/book editor that writes tags back to the files, with a cover
+  window: online covers (Apple, Cover Art Archive) with an editable search,
+  the previous cover, or a pasted, dropped or chosen image.
+* Artwork finder for albums without covers, plus a list of the albums that
+  still have none.
+* Child-safe marks on books, kept across renames.
+
+**Playback**
+* FLAC started part-way through is sent as FLAC from the nearest frame (as
+  Lyrion does), not decoded. AAC in MP4 (.m4a/.m4b) goes to players that
+  decode AAC (Radio, Touch, squeezelite) as plain AAC, unwrapped by ffmpeg
+  without decoding. Everything else that a player can't take is decoded.
+* Per-player sound settings for speech: soften voices, even out the volume
+  (slow compressor and limiter) and left/right balance, for audiobooks only or
+  everything.
+* "Play in this browser": the server makes a browser tab a player and streams
+  its queue as one MP3 stream.
+* Keep queue (party mode): playing something adds it to the end instead of
+  replacing the queue.
+* "More like this" from a queued song (same artist, similar artists from
+  Last.fm, same genre, same era).
+* Players switch on when something is played on them, and switch themselves
+  off after 10 minutes on but not playing.
+
+**Web app**
+* Now Playing with synced lyrics (also for BBC radio songs), queue with
+  drag-to-reorder, and a phone layout (cover and title on top, a Lyrics / Queue
+  switch, controls at the bottom, vertical volume).
+* Player menu with grouping and move-here as icons, a dot showing whether the
+  audio goes to the player as it is or is converted by the server (and why).
+* A sidebar showing what the server is working on (scans, artwork, lookups).
+* A Christmas page from 1 December to 6 January, with a mix and a "best of".
+* Top tracks for artists (Last.fm), with albums for tracks the library lacks.
+* Back/forward keep scroll positions and close open menus and dialogs (asking
+  first if an editor has unsaved changes).
+
+**Apps and controllers (Jive menus)**
+* My Music holds everything: Christmas (in season), artists (album artists),
+  albums, genres, years, new music, random albums, BBC Sounds (straight to the
+  chosen stations), Podcasts (straight to your shows), Audiobooks, Favorites
+  and search. Audiobooks and Favorites are also on the home menu; Bedtime story
+  is under Audiobooks. Every item has an icon (`web/icons/`).
+* SqueezePlay `seq_no` is echoed back, which stopped Radios from re-sending
+  their volume and power several times a second.
+
+**Displays**
+* Boom and Squeezebox 2/3 use server-rendered VFD menus for the music library,
+  audiobooks, favourites, BBC Sounds, podcasts, the queue and Now Playing.
+  Use the remote arrows or the Boom's turn-and-press knob.
+* `/board/<player>/…`: a minimal HTTP/1.0 feed (state line, synced lyrics as
+  TSV, raw RGB cover) for microcontroller displays. Between radio songs the
+  board gets the station and programme synopsis.
+
+## People
+
+There are people (admin, adult, child) with a picker and optional PIN in the
+browser. Audiobook places, podcast subscriptions and progress, and favourites
+belong to the person, keyed `u:<id>`.
+
+Browsers identify the person through sign-in. For control apps, an admin can
+link multiple IP addresses to a person in Settings → Security → People, using
+the recent client list to identify the apps. An unlinked app or Squeezebox uses the
+player's "usually listened to by" person, else the last listener, else the
+player itself. Admin permissions require sign-in.
+
+## Known flaws
+
+Roughly in order of how much they matter.
+
+### Behaviour
+
+1. **Unlinked phone apps use the player's listener.** On shared players this
+   can save places and podcasts to the wrong person. IP links work best with
+   a fixed address or DHCP reservation.
+2. **Restarting the server loses what was playing.** Players come back
+   stopped. Resuming restarts the current music track from the beginning
+   (audiobooks resume at their place). Chromecasts don't apply the resume
+   position at all.
+3. **Idle switch-off is fixed at 10 minutes** for every player, including a
+   paused audiobook. It isn't configurable.
+4. **Transporter display and menus are pending.**
+5. **Keep queue + shuffle**: things added while nothing plays are queued but
+   not started.
+6. **MP3/Ogg started part-way through** are still decoded to PCM (only FLAC
+   and AAC are passed through).
+7. **Christmas detection is a heuristic**: genre, album title, or a list of
+   title words. It will miss some songs and may catch the odd non-Christmas
+   one.
+8. **The audiobook library page has outgrown its layout**: one long grid of
+   series, author and book tiles. A redesign is planned (home rows such as
+   Continue listening and Up next in series, plus a filtered "All books" view).
+
+### Verified only partly, or not at all
+
+Much of the recent web work was deployed without being looked at in a browser
+(none was available where it was built):
+
+* the phone Now Playing layout and vertical volume sliders;
+* the player menu icons, the stream-type dot, queue drag-and-drop and the
+  "more like this" menu;
+* the Christmas page, the album/book cover search box, the "albums without
+  artwork" list;
+* sound settings (soften/even out/balance) have been checked to run in
+  ffmpeg, but not listened to;
+* the LED board's cover display for radio without lyrics.
+
+Jive menus were checked by calling the server, not on every app. Orange
+Squeeze on one phone stuck at "Loading Menus" for a while on 2 December. The
+server was shown to be answering correctly and the phone later worked; the
+cause was never found.
+
+### Data
+
+* Two copies of the Stephen Fry Harry Potter books (`Harry Potter - Stephen
+  Fry/` and `Stephen Fry/`) are both tagged as the Harry Potter series, so the
+  series shows 14 books.
+* Some books have no narrator: Impossible Creatures, The Poisoned King, The
+  Rose Field, The Lord of the Rings, and nine Famous Five books.
+* A BBC Sounds on-demand favourite from Lyrion wasn't carried over.
+
+### Engineering
+
+* **Licence**: `Cargo.toml` says `GPL-3.0-or-later`. That was put there
+  without being decided and needs a deliberate choice before distribution.
+* **Testing**: 40 unit tests, plus an end-to-end smoke test with squeezelite
+  that hasn't been rerun since most of the work above. There are no tests for
+  the web app or for Jive/Cometd behaviour against real clients.
+* **Logging** runs at debug level in the live install and logs every Cometd
+  push, so `server.log` grows by megabytes an hour. Nothing rotates it.
+* **Startup** checks every album for artwork in the background (about a
+  minute of file reads on a 2,000-album library).
+* The old household PIN is still stored and checked in code (`state.rs`,
+  `access.rs`) but no longer used: admin rights come from signing in as an
+  admin. It should be removed.
+* `web/app.js` (2,300 lines) and `src/core.rs` (2,400 lines) have grown large
+  and would benefit from being split.
+
+## Next
+
+1. Audiobook library redesign.
+2. Resume what was playing after a server restart.
+3. Make the idle switch-off configurable per player.
+4. Decide the licence.

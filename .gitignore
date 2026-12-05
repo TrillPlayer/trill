@@ -1,11 +1,41 @@
-/target/
-/slimproto-player/target/
+# Rust (server, slimproto-player, Android player, plugin guests)
+target/
+
+# Android and Android TV
+.gradle/
+.kotlin/
+build/
+.tooling/
+local.properties
+/android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Python
 __pycache__/
 *.pyc
-*.log
+
+# Runtime data and secrets
 *.db
+*.db-shm
+*.db-wal
 *.sqlite*
+*.log
+*.session
 .env*
+
+# This household's install (see DEPLOYMENT.local.md, which is also local)
 /DEPLOYMENT.local.md
 /deploy.local.sh
+/switch-to-sbox.sh
 /switchover-backup/
+
+# Editor and agent tooling
+.idea/
+.impeccable/
+.agents/
+.aws/
+.codex/
+/website/.openai/

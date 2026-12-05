@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+project="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+exec "$project/../android/gradlew" -p "$project" "$@"

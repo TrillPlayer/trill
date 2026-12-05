@@ -1,0 +1,23 @@
+{
+  "id": "apple-podcasts",
+  "name": "Apple Podcasts",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Browse and search Apple Podcasts and play shows from their publishers' feeds.",
+  "permissions": [
+    { "id": "network", "name": "Apple Podcasts directory", "description": "Search and browse Apple's public podcast catalogue." },
+    { "id": "media", "name": "Podcast feeds and playback", "description": "Let Trill read public RSS feeds for shows you open or subscribe to and play their audio." }
+  ],
+  "navigation": {
+    "label": "Apple Podcasts",
+    "short_label": "Apple Podcasts",
+    "search_label": "Find an Apple podcast",
+    "recorded": true,
+    "rss": true
+  },
+  "http_hosts": ["itunes.apple.com", "rss.applemarketingtools.com"],
+  "media_hosts": ["*.mzstatic.com", "*.apple.com"],
+  "stream_hosts": [],
+  "settings": { "stations": false, "timing": false }
+}

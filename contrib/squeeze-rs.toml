@@ -51,6 +51,10 @@
 # Default: <data_dir>/artwork
 #artwork_cache_dir = "/var/cache/squeeze-rs/artwork"
 
+# Music albums removed by an administrator go here with a restoration map.
+# Defaults to removed-albums in Trill's data directory. Keep it outside the library.
+#deleted_albums_dir = "/data/removed-albums"
+
 
 [network]
 # Address to listen on. "0.0.0.0" means every network this computer is on.

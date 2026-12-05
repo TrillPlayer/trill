@@ -6,10 +6,10 @@ The library, user settings, and listening progress are stored in SQLite.
 Trill watches library folders and scans changed files incrementally.
 
 - [Web app](web/README.md)
-- [Android](https://github.com/TrillPlayer/trill-android)
-- [Android TV](https://github.com/TrillPlayer/trill-android-tv)
+- [Android](android/README.md)
+- [Android TV](android-tv/README.md)
 - [Standalone Linux player](slimproto-player/README.md)
-- [Project website source](https://github.com/TrillPlayer/trill-website)
+- [Project website source](website/README.md)
 
 ## Quick start
 
@@ -83,10 +83,9 @@ Upgrading from an earlier build imports the old `library.bin` and
 * **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.
   Trill can look up missing or untimed lyrics on LRCLIB and save the result
   alongside the music.
-* **BBC Sounds**: all BBC live stations with what's on now, and BBC podcasts
-  (search, episodes), in the web UI and on SqueezePlay/iPeng menus. Uses the
-  public BBC Sounds API, the openly published live streams and podcast RSS
-  feeds; no sign-in, no catch-up.
+* **BBC Sounds** is available in Settings → Plugins. It supplies live
+  stations, programme details, and podcast episodes for the web app and
+  compatible Squeezebox menus. See [Trill plugins](plugins/README.md).
 * **Chromecast / Google Cast devices as players**: found automatically and
   shown alongside Squeezeboxes in every app, with their own queue, volume and
   parental rules. They can't join sync groups (Cast has no sample-accurate

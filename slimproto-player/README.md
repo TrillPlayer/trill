@@ -43,7 +43,7 @@ Direct compressed playback can start with FLAC, MP3, Vorbis and AAC-LC. Trill al
 
 ## Android
 
-The standard Android APK uses this crate for home playback and AAudio frame timestamps to estimate presentation time. The Kotlin app handles media controls and offline playback. Build instructions are in the [Android README](../android/README.md#build-the-test-apk).
+The standard Android APK uses this crate for home playback and AAudio frame timestamps to estimate presentation time. The Kotlin app handles media controls and offline playback. Build instructions are in the [Android README](../android/README.md#requirements).
 
 Confirm output timing, route changes and long-running group playback on household Android hardware before release.
 

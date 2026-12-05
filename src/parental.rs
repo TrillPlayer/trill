@@ -42,11 +42,11 @@ pub struct Profile {
     /// Allowed listening windows; empty = any time.
     pub schedule: Vec<Window>,
     pub daily_limit_min: Option<u32>,
-    /// Allow BBC Sounds and other remote streams.
+    /// Allow internet radio and remote streams.
     pub allow_remote: bool,
-    /// Older rule sets use the radio setting for podcasts too.
+    /// Older rule sets use the live radio setting for recorded programmes too.
     pub allow_podcasts: Option<bool>,
-    /// Older rule sets use the explicit music setting for podcasts too.
+    /// Older rule sets use the explicit music setting for recorded programmes too.
     pub block_explicit_podcasts: Option<bool>,
     /// Hide and block the audiobook library entirely.
     pub block_audiobooks: bool,
@@ -92,6 +92,7 @@ pub enum Denied {
     DailyLimit,
     Content,
     Remote,
+    Plugin,
     Podcasts,
     Timer,
     Bedtime,
@@ -103,8 +104,9 @@ impl Denied {
             Denied::Schedule => "Listening is not allowed at this time",
             Denied::DailyLimit => "Daily listening limit reached",
             Denied::Content => "Blocked by parental controls",
+            Denied::Plugin => "This media plugin is unavailable",
             Denied::Remote => "Internet streams are blocked by parental controls",
-            Denied::Podcasts => "Podcasts are blocked by parental controls",
+            Denied::Podcasts => "Recorded programmes are blocked by parental controls",
             Denied::Timer => "Listening time is over for now",
             Denied::Bedtime => "Bedtime story finished, goodnight",
         }

@@ -25,27 +25,39 @@ impl Core {
         Some((album, before + self.elapsed_ms(m) as u64))
     }
 
-    /// Save every group member's position in the book being played.
-    /// Save every group member's place in the podcast episode playing.
-    pub(super) fn podcast_save(&mut self, m: &str) {
-        let Some(mp) = self.players.get(m) else { return };
-        let Some(cur) = mp.cur.as_ref().filter(|c| c.started) else { return };
-        let Item::Url { url, .. } = &cur.item else { return };
-        let Some(ep) = crate::podcasts::episode_id(url) else { return };
-        let pos = self.elapsed_ms(m) as u64;
-        if pos < 5_000 {
+    /// Save the place of each group member listening to a recorded programme.
+    pub(super) fn recorded_save(&mut self, m: &str, ended: bool) {
+        let pos = self.elapsed_ms(m);
+        if pos < 5_000 && !ended {
             return;
         }
+        let Some(mp) = self.players.get_mut(m) else { return };
+        let Some(cur) = mp.cur.as_mut().filter(|c| c.started) else { return };
+        let Some(listener) = cur.recorded_listener.as_deref() else { return };
+        let Item::Url { url, .. } = &cur.item else { return };
+        let listened = pos.saturating_sub(cur.recorded_saved_position_ms);
+        cur.recorded_saved_position_ms = cur.recorded_saved_position_ms.max(pos);
+        let duration = cur.duration_ms;
+        let (url, listener) = (url.clone(), listener.to_owned());
         let lib = self.lib();
+        let episode = crate::podcasts::episode_id(&url);
+        let mut saved = std::collections::HashSet::new();
         for id in self.group(m) {
-            crate::podcasts::save_progress(&lib, &self.server.listener_key(&id), ep, pos);
+            let owner = if id == m { listener.clone() } else { self.server.listener_key(&id) };
+            if !saved.insert(owner.clone()) {
+                continue;
+            }
+            if let Some(episode) = episode {
+                let saved = if ended { pos.max(duration) } else { pos };
+                crate::podcasts::save_progress(&lib, &owner, episode, u64::from(saved), listened);
+            } else {
+                crate::plugins::radio::save_progress(&lib.db, &owner, &url, pos, duration, listened, ended);
+            }
         }
     }
 
     pub(super) fn book_save(&mut self, m: &str) {
-        // Everywhere a book's place is saved (pause, stop, skip, every
-        // 10 s), a podcast episode's is too.
-        self.podcast_save(m);
+        self.recorded_save(m, false);
         let Some((album, book_ms)) = self.book_position(m) else { return };
         let Some(cur) = self.players.get(m).and_then(|p| p.cur.clone()) else { return };
         let Item::Track(track) = cur.item else { return };
@@ -84,7 +96,7 @@ impl Core {
             .filter(|(id, p)| {
                 self.master_of(id) == **id
                     && p.mode == Mode::Play
-                    && p.cur.as_ref().map(|c| c.started && (c.book.is_some() || matches!(&c.item, Item::Url { url, .. } if url.starts_with("podcast:ep:")))).unwrap_or(false)
+                    && p.cur.as_ref().is_some_and(|c| c.started && (c.book.is_some() || c.recorded_listener.is_some()))
             })
             .map(|(id, _)| id.clone())
             .collect();

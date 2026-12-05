@@ -1,0 +1,24 @@
+{
+  "id": "spotify",
+  "name": "Spotify",
+  "version": "0.1.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Play Spotify on a Trill player or sync group and discover music from your queue.",
+  "permissions": [
+    {
+      "id": "soloist",
+      "name": "Local Spotify playback",
+      "description": "Start and control a local Soloist player and route its audio to a Trill player or group."
+    },
+    {
+      "id": "queue_metadata",
+      "name": "Music tags from the selected queue",
+      "description": "Use artist, genre and year to find suggestions. Spotify receives the search terms when catalogue access is configured and you request suggestions."
+    }
+  ],
+  "http_hosts": [],
+  "media_hosts": ["i.scdn.co"],
+  "stream_hosts": [],
+  "settings": { "stations": false, "timing": false }
+}

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Trill is a self-hosted music server for Squeezebox, browsers, Android and Android TV.">
+  <meta name="color-scheme" content="light dark">
+  <title>Trill — a music server for your home</title>
+  <link rel="icon" href="assets/favicon.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header wrap">
+    <a class="brand" href="./"><img src="assets/favicon.png" width="36" height="36" alt="">Trill</a>
+    <nav aria-label="Main">
+      <a href="#library">Library</a>
+      <a href="#players">Players</a>
+      <a class="nav-button" href="#start">Downloads</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero wrap" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <p class="eyebrow">A self-hosted music server</p>
+        <h1 id="hero-heading">Your library.<br>Every room.</h1>
+        <p class="summary">Play the music you own through the speakers you already use. Trill brings your library, Squeezebox players, and new listening devices together on your home network.</p>
+        <a class="primary" href="#start">See download plans</a>
+      </div>
+      <figure class="player">
+        <div class="player-header"><span>Now playing</span><span class="room"><i></i> Living room</span></div>
+        <div class="player-content">
+          <div class="cover"><img src="assets/wren.png" width="256" height="256" alt=""></div>
+          <div class="track">
+            <strong>Morning Chorus</strong>
+            <span>The Hedgerow</span>
+            <div class="wave" aria-label="Example track progress"></div>
+            <span class="timer"><span>1:48</span><span>3:32</span></span>
+          </div>
+        </div>
+        <figcaption>Illustrated Now Playing view</figcaption>
+      </figure>
+    </section>
+    <section class="wrap comparison" id="why-trill" aria-labelledby="why-heading">
+      <div>
+        <h2 id="why-heading">Why choose Trill?</h2>
+        <p>Keep your Squeezeboxes and put a lean server behind them. Trill focuses on fast local browsing and listening across a household. It takes its cue from Logitech Media Server, now <a href="https://lyrion.org/">Lyrion Music Server</a>.</p>
+      </div>
+      <dl>
+        <div><dt>Small by design</dt><dd>One native Rust server includes the web app. Indexed search keeps large libraries easy to browse, and rescans read only the files that changed.</dd></div>
+        <div><dt>Set up each room your way</dt><dd>Give each listener their own favourites and audiobook place. Set volume limits and listening hours by room, and use age ratings to decide which books children can play.</dd></div>
+        <div><dt>Decide who can connect</dt><dd>Trill defaults to home networks. You can restrict access to chosen networks, require approval for new players, and lock player settings.</dd></div>
+      </dl>
+    </section>
+    <section class="band" id="library" aria-labelledby="library-heading">
+      <div class="wrap library">
+        <div>
+          <p class="eyebrow">The library</p>
+          <h2 id="library-heading">A place for everything you listen to</h2>
+        </div>
+        <dl>
+          <div><dt>Music</dt><dd>Browse albums and artists, sing along with timed lyrics, and let DJ Mode find the next tracks.</dd></div>
+          <div><dt>Audiobooks</dt><dd>Keep each listener’s place. Use age ratings for children and pick up a bedtime book with a short recap.</dd></div>
+          <div><dt>Radio and podcasts</dt><dd>Tune in to BBC live radio, subscribe to podcasts, and save favourites for later.</dd></div>
+        </dl>
+      </div>
+    </section>
+    <section class="wrap players" id="players" aria-labelledby="players-heading">
+      <p class="eyebrow">Where to listen</p>
+      <h2 id="players-heading">Use the players you have</h2>
+      <div class="player-list">
+        <article><h3>Squeezebox</h3><p>Browse with compatible hardware or control apps. Group players for synchronised listening.</p></article>
+        <article><h3>Web</h3><p>Browse and control your rooms from a browser, or listen directly in a tab.</p></article>
+        <article><h3>Android</h3><p>Listen at home in sync with your rooms. Download your current audiobook and selected media for trips.</p></article>
+        <article><h3>Android TV</h3><p>Browse from the sofa with your remote, use voice search, and follow lyrics beside the artwork.</p></article>
+      </div>
+    </section>
+    <section class="band start-band" id="start" aria-labelledby="start-heading">
+      <div class="wrap start">
+        <div>
+          <h2 id="start-heading">Planned downloads</h2>
+          <p>We’re planning ready-to-install releases for Linux, Android and Android TV. Invited collaborators can try the current builds from source.</p>
+          <nav aria-label="Build from source">
+            <a href="https://github.com/TrillPlayer/trill#readme">Server and Linux player</a>
+            <a href="https://github.com/TrillPlayer/trill/tree/main/android#readme">Android</a>
+            <a href="https://github.com/TrillPlayer/trill/tree/main/android-tv#readme">Android TV</a>
+          </nav>
+        </div>
+        <dl class="download-list">
+          <div><dt>Linux server</dt><dd>AMD64 and ARM64 packages, standalone archives, and a container image. The web player is included.</dd></div>
+          <div><dt>Linux player</dt><dd>AMD64 and ARM64 command-line players for desktops and headless rooms.</dd></div>
+          <div><dt>Android and Android TV</dt><dd>Signed installers for ARM64 phones and ARMv7 Android TV devices.</dd></div>
+        </dl>
+      </div>
+    </section>
+    <section class="wrap extensions" aria-labelledby="extensions-heading">
+      <h2 id="extensions-heading">Choose the services you use</h2>
+      <p>BBC Sounds is currently built in. It’s the first candidate for an optional plugin, so you can add it if you use it and keep a smaller setup if you don’t.</p>
+    </section>
+  </main>
+  <footer class="wrap site-footer"><a class="brand" href="./"><img src="assets/favicon.png" width="30" height="30" alt="">Trill</a><a href="https://github.com/TrillPlayer/trill/tree/main/website">Website source</a></footer>
+</body>
+</html>

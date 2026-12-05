@@ -69,9 +69,9 @@ pub fn books_menu() -> Value {
 }
 
 /// The home menu. My Music holds everything to play (music, Christmas in
-/// season, BBC Sounds, podcasts, audiobooks, favourites). Ids are our own
+/// season, media providers, podcasts, audiobooks and favourites). Ids are our own
 /// (not Lyrion's) so controllers show these icons, not their built-in ones.
-pub fn home_menu(bedtime: Option<Value>) -> Value {
+pub fn home_menu(bedtime: Option<Value>, plugins: &crate::plugins::Catalogue, rules: &[crate::parental::Profile]) -> Value {
     let favs = json!({"cmd": ["favorites", "items"], "params": {"menu": "favorites"}});
     let mut items = vec![
         json!({"node": "home", "id": "sqMusic", "text": "My Music", "weight": 11, "isANode": 1, "icon": icon("mymusic")}),
@@ -94,10 +94,10 @@ pub fn home_menu(bedtime: Option<Value>) -> Value {
         p["menu"] = json!(1);
         items.push(json!({"node": "sqMusic", "id": id, "text": text, "weight": w, "icon": icon(ic), "actions": {"go": go(p)}}));
     }
-    items.push(json!({"node": "sqMusic", "id": "sqBBC", "text": "BBC Sounds", "weight": 60, "icon": icon("bbc"),
-        "actions": {"go": {"cmd": ["bbc", "items"], "params": {"mode": "live", "menu": 1}}}}));
-    items.push(json!({"node": "sqMusic", "id": "sqPodcasts", "text": "Podcasts", "weight": 65, "icon": icon("podcasts"),
-        "actions": {"go": {"cmd": ["podcasts", "items"], "params": {"mode": "shows", "menu": 1}}}}));
+    if crate::plugins::radio::available(plugins, rules) {
+        items.push(json!({"node": "sqMusic", "id": "sqRadio", "text": "Radio", "weight": 60, "icon": icon("radio"),
+            "actions": {"go": {"cmd": ["radio", "items"], "params": {"menu": 1}}}}));
+    }
     items.push(json!({"node": "sqMusic", "id": "sqMusicBooks", "text": "Audiobooks", "weight": 70, "icon": icon("audiobooks"),
         "actions": {"go": go(json!({"menu": 1, "mode": "booksmenu"}))}}));
     items.push(json!({"node": "sqMusic", "id": "sqMusicFavorites", "text": "Favorites", "weight": 75, "icon": icon("favorites"), "actions": {"go": favs}}));

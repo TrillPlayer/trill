@@ -10,6 +10,7 @@ pub mod books;
 pub mod import;
 pub mod lyrics;
 pub mod query;
+pub mod removal;
 pub mod scan;
 pub mod tagedit;
 
@@ -256,6 +257,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, kind UNINDEXED, ref UNIN
 CREATE TABLE IF NOT EXISTS allowed(profile TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY(profile, kind, id)) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS radio_progress(listener TEXT NOT NULL, source TEXT NOT NULL, position_ms INTEGER NOT NULL,
+  finished INTEGER NOT NULL, updated INTEGER NOT NULL, listened_ms INTEGER, PRIMARY KEY(listener, source)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS audit_event(id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, kind TEXT NOT NULL,
+ user_id INTEGER, user_name TEXT, player TEXT, detail TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS audit_event_user ON audit_event(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS audit_event_player ON audit_event(player, id DESC);
 CREATE TABLE IF NOT EXISTS players(id TEXT PRIMARY KEY, prefs TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, rules TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites(pos INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL);
@@ -299,6 +306,12 @@ impl Db {
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
         w.execute_batch(crate::toplists::SCHEMA)?;
+        if !w.prepare("SELECT 1 FROM pragma_table_info('radio_progress') WHERE name = 'listened_ms'")?.exists([])? {
+            w.execute_batch("ALTER TABLE radio_progress ADD COLUMN listened_ms INTEGER")?;
+        }
+        if !w.prepare("SELECT 1 FROM pragma_table_info('podcast_progress') WHERE name = 'listened_ms'")?.exists([])? {
+            w.execute_batch("ALTER TABLE podcast_progress ADD COLUMN listened_ms INTEGER")?;
+        }
         if !w.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'book_age'")?.exists([])? {
             w.execute_batch("ALTER TABLE users ADD COLUMN book_age INTEGER CHECK(book_age BETWEEN 0 AND 18)")?;
         }

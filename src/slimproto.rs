@@ -86,7 +86,7 @@ pub fn fmt_mac(m: &[u8]) -> String {
 pub fn parse_helo(p: &[u8]) -> Helo {
     let mut h = Helo { device_id: p.first().copied().unwrap_or(0), revision: p.get(1).copied().unwrap_or(0), ..Default::default() };
     h.mac = fmt_mac(p.get(2..8).unwrap_or(&[0; 6]));
-
+    
     let caps_start = if p.len() >= 36 {
         let uuid = &p[8..24];
         if uuid.iter().any(|b| *b != 0) {
@@ -399,7 +399,12 @@ async fn handle_conn(server: Arc<Server>, sock: tokio::net::TcpStream, peer: Soc
     }
     .await;
     if let Some(m) = mac {
-        server.core(CoreMsg::Disconnect { mac: m, conn_id });
+        let reason = match &result {
+            Ok(()) => "Player sent BYE".into(),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => "Player closed the connection".into(),
+            Err(error) => error.to_string(),
+        };
+        server.core(CoreMsg::Disconnect { mac: m, conn_id, reason });
     }
     writer.abort();
     result

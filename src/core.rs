@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 pub enum CoreMsg {
     Connect { helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr },
-    Disconnect { mac: String, conn_id: u64 },
+    Disconnect { mac: String, conn_id: u64, reason: String },
     Slim { mac: String, conn_id: u64, msg: ClientMsg, at: Instant },
     Call(Box<dyn FnOnce(&mut Core) + Send>),
 }
@@ -50,6 +50,7 @@ pub struct Conn {
 }
 
 pub(crate) mod books;
+pub mod spotify;
 mod display;
 mod network;
 mod sync;
@@ -127,6 +128,9 @@ pub struct Playing {
     /// Remote files (podcast episodes): where the fetch starts, so resuming
     /// or seeking an hour in doesn't download the first hour.
     pub from_ms: u32,
+    recorded_listener: Option<String>,
+    recorded_saved_position_ms: u32,
+    pub spotify: Option<Arc<crate::plugins::spotify::room::Room>>,
 }
 
 pub struct PlayerRt {
@@ -166,8 +170,8 @@ pub struct PlayerRt {
     pub seq_no: u32,
     pub playlist_ts: f64,
     pub remote_title: Option<String>,
-    /// What's on a live BBC station right now, as heard.
-    pub radio: Option<crate::bbc::Heard>,
+    /// The broadcast being heard on the current live stream.
+    pub radio: Option<crate::plugins::Broadcast>,
     pub denied: Option<String>,
     pub prefs: PlayerPrefs,
     pub last_account: Instant,
@@ -285,7 +289,7 @@ impl Core {
     fn handle(&mut self, msg: CoreMsg) {
         match msg {
             CoreMsg::Connect { helo, conn_id, tx, ip } => self.on_connect(helo, conn_id, tx, ip),
-            CoreMsg::Disconnect { mac, conn_id } => self.on_disconnect(&mac, conn_id),
+            CoreMsg::Disconnect { mac, conn_id, reason } => self.on_disconnect(&mac, conn_id, &reason),
             CoreMsg::Slim { mac, conn_id, msg, at } => {
                 if self.players.get(&mac).and_then(|p| p.conn.as_ref()).map(|c| c.id) != Some(conn_id) {
                     return;
@@ -397,18 +401,11 @@ impl Core {
         for id in members {
             match item {
                 Item::Url { url, .. } => {
-                    let Some((_, prof)) = self.server.profile_for_player(id) else { continue };
-                    if let Some(ep) = crate::podcasts::episode_id(url) {
-                        if !prof.allows_podcasts() {
-                            return Err(Denied::Podcasts);
-                        }
-                        if prof.blocks_explicit_podcasts()
-                            && crate::podcasts::episode_source(&self.lib(), ep).is_none_or(|s| s.1)
-                        {
-                            return Err(Denied::Content);
-                        }
-                    } else if !prof.allow_remote {
-                        return Err(Denied::Remote);
+                    let profile = self.server.profile_for_player(id).map(|(_, profile)| profile);
+                    if let Some(denied) = crate::plugins::radio::denied_source(
+                        &self.server.plugins, &self.server.lib, url, profile.as_slice()
+                    ) {
+                        return Err(denied);
                     }
                 }
                 Item::Track(t) => {
@@ -546,10 +543,11 @@ impl Core {
         self.send_network_settings(&mac, true);
         self.paint_display(&mac);
         self.notify(&mac, &["client", if is_new { "new" } else { "reconnect" }]);
+        self.server.audit("player.connected", None, Some(&mac), format!("{} ({ip})", self.players[&mac].name));
         // If this player belongs to a playing group, the sync tick re-joins it.
     }
 
-    fn on_disconnect(&mut self, mac: &str, conn_id: u64) {
+    fn on_disconnect(&mut self, mac: &str, conn_id: u64, reason: &str) {
         let keep = self.native_buffer_seconds(mac) > 0 && self.players.get(mac).is_some_and(|p| {
             p.mode == Mode::Play && !p.tr.network.ending && p.tr.sent.back().is_some()
         });
@@ -558,6 +556,7 @@ impl Core {
             return;
         }
         tracing::info!("player {mac} disconnected");
+        self.server.audit("player.disconnected", None, Some(mac), format!("{}: {reason}", p.name));
         p.conn = None;
         if keep {
             p.tr.network.disconnected = Some(Instant::now());
@@ -749,12 +748,13 @@ impl Core {
         if reference != mac {
             return;
         }
-        let finite = matches!(&cur.item, Item::Track(_))
-            || matches!(&cur.item, Item::Url { url, .. } if crate::podcasts::episode_id(url).is_some());
+        let finite = matches!(&cur.item, Item::Track(_)) || cur.recorded_listener.is_some();
+        self.recorded_save(m, true);
         if finite {
             self.fill_dj_queue(m, false);
             if let Some(pos) = self.next_queue_position(m) {
-                let _ = self.start_item(m, pos, 0);
+                let resume = if self.players[m].repeat == 1 { 0 } else { self.recorded_queue_resume(m, pos) };
+                let _ = self.start_item(m, pos, resume);
                 return;
             }
         }
@@ -806,7 +806,7 @@ impl Core {
 
     // ------------------------------------------------------------ streaming
 
-    fn make_playing(&mut self, pos: usize, item: Item, seek_ms: u32) -> Playing {
+    fn make_playing(&mut self, master: &str, pos: usize, item: Item, seek_ms: u32) -> Playing {
         let seq = self.new_seq();
         let (duration_ms, book) = match &item {
             Item::Track(t) => (self.lib().track(*t).map(|t| t.duration_ms).unwrap_or(0), self.lib().book_of_track(*t)),
@@ -814,14 +814,18 @@ impl Core {
         };
         // Podcast episodes are files: fetch from the wanted point. Live
         // streams have no "point", so they always start at the live edge.
-        let (duration_ms, from_ms) = match &item {
-            Item::Url { url, .. } => match crate::podcasts::episode_id(url) {
-                Some(ep) => (crate::podcasts::episode_duration_ms(&self.lib(), ep) as u32, seek_ms),
-                None => (duration_ms, 0),
-            },
-            _ => (duration_ms, 0),
+        let recorded = match &item {
+            Item::Url { url, .. } => crate::podcasts::episode_id(url)
+                .map(|ep| crate::podcasts::episode_duration_ms(&self.lib(), ep) as u32)
+                .or_else(|| self.server.plugins.source(url).filter(|plugin| plugin.recorded_source(url))
+                    .map(|plugin| plugin.episode_metadata(url).map_or(0, |episode| episode.duration_ms))),
+            _ => None,
         };
-        Playing { seq, pos, item, offset_ms: seek_ms, duration_ms, started: false, started_at: None, remote: None, book, from_ms }
+        let from_ms = if recorded.is_some() && self.server.cfg.ffmpeg.is_some() { seek_ms } else { 0 };
+        let recorded_listener = recorded.map(|_| self.server.listener_key(master));
+        let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
+        Playing { seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
+            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms, spotify: None }
     }
 
     fn replay_gain_param(&self, id: &str, t: TrackId) -> u32 {
@@ -877,10 +881,16 @@ impl Core {
                 };
                 (plan, fmt, self.replay_gain_param(id, *t))
             }
-            Item::Url { .. } => {
+            Item::Url { .. } if playing.spotify.is_some() => {
+                if !self.spotify_player_allowed(id) { return false; }
+                let room = playing.spotify.as_ref().unwrap();
+                let start = crate::shared::offset_for_ms(playing.offset_ms);
+                (Plan::Captured { feed: room.feed.clone(), start }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
+            }
+            Item::Url { url: source, .. } => {
                 let Some((url, fmt)) = &playing.remote else { return false };
                 if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
-                    && matches!(&playing.item, Item::Url { url, .. } if crate::podcasts::episode_id(url).is_some())
+                    && crate::podcasts::episode_id(source).is_some()
                 {
                     (Plan::Ffmpeg { path: url.into(), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
                         StrmFormat::pcm(44100, 16, 2), 0)
@@ -888,7 +898,8 @@ impl Core {
                     // One fetch per group; every member reads the same buffer.
                     let key = format!("{}/{}", self.master_of(id), playing.seq);
                     let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
-                    (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
+                    let on_demand = self.server.plugins.source(source).is_some_and(|plugin| plugin.live_id(source).is_none());
+                    (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
                 } else if url.contains(".m3u8") {
                     if self.server.cfg.ffmpeg.is_none() {
                         tracing::warn!("{id}: HLS stream needs ffmpeg");
@@ -910,12 +921,12 @@ impl Core {
         } else {
             String::new()
         };
-        let xfade = p.prefs.crossfade_secs;
+        let xfade = if playing.spotify.is_some() { 0 } else { p.prefs.crossfade_secs };
         let strm = Strm {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. }) { 64 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. } | Plan::Captured { .. }) { 64 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1018,7 +1029,7 @@ impl Core {
             }
         };
         let item = self.players[&m].queue.get(pos).cloned().unwrap();
-        let playing = self.make_playing(pos, item.clone(), seek_ms);
+        let playing = self.make_playing(&m, pos, item.clone(), seek_ms);
         let members = self.active_members(&m);
         for id in &members {
             self.send(id, Strm::simple(b'q', 0).encode());
@@ -1094,7 +1105,28 @@ impl Core {
         let server = self.server.clone();
         let m = m.to_string();
         tokio::spawn(async move {
-            let res = resolve_remote_url(&url).await;
+            let res = if let Some(plugin) = server.plugins.source(&url) {
+                if plugin.needs_bbc_episode_artwork(&url) {
+                    let (server, plugin, source, player) = (server.clone(), plugin.clone(), url.clone(), m.clone());
+                    tokio::spawn(async move {
+                        if plugin.recover_bbc_episode_art(&server.lib.db, &source).await {
+                            server.core(CoreMsg::Call(Box::new(move |core| {
+                                for id in core.group(&player) {
+                                    core.notify(&id, &["playlist", "newsong"]);
+                                }
+                            })));
+                        }
+                    });
+                }
+                match (plugin.resolve(&url).await, plugin.stream_client()) {
+                    (Ok(resolved), Ok(client)) => resolve_remote_url(&resolved, Some(client)).await,
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                }
+            } else if crate::plugins::is_source(&url) {
+                Err("Media plugin unavailable".to_string())
+            } else {
+                resolve_remote_url(&url, None).await
+            };
             server.core(CoreMsg::Call(Box::new(move |c: &mut Core| {
                 let Some(mp) = c.players.get_mut(&m) else { return };
                 let Some(cur) = mp.cur.as_mut() else { return };
@@ -1200,7 +1232,7 @@ impl Core {
         if matches!(item, Item::Url { .. }) {
             return; // Remote entries use the end-of-track handler.
         }
-        let next = self.make_playing(pos, item, 0);
+        let next = self.make_playing(m, pos, item, 0);
         self.players.get_mut(m).unwrap().next = Some(next.clone());
         tracing::info!("{mac}: finished receiving stream {}; sending the next one ({})", cur.seq, next.seq);
         self.send_stream(mac, &next, b'1');
@@ -1367,6 +1399,11 @@ impl Core {
     }
 
     pub fn stop_group(&mut self, m: &str) {
+        let spotify = self.players.get(m).and_then(|p| p.cur.as_ref()).and_then(|c| c.spotify.clone());
+        if let Some(room) = &spotify {
+            room.feed.finish();
+            room.control(crate::plugins::spotify::room::Control::Stop);
+        }
         if self.players.get(m).map(|p| p.mode == Mode::Play).unwrap_or(false) {
             self.book_save(m);
         }
@@ -1375,6 +1412,7 @@ impl Core {
             self.send(id, Strm::simple(b'q', 0).encode());
             if let Some(p) = self.players.get_mut(id) {
                 p.tr.reset_stream();
+                if spotify.is_some() { p.plans.retain(|(_, plan)| !matches!(plan, Plan::Captured { .. })); }
             }
             self.restore_bedtime_volume(id);
         }
@@ -1384,6 +1422,18 @@ impl Core {
             mp.cur = None;
             mp.next = None;
             mp.sync_wait = None;
+            if let Some(room) = spotify
+                && let Some(previous) = room.previous.lock().take()
+            {
+                let additions = mp.queue.iter().filter(|item| !matches!(item, Item::Url { url, .. } if url == crate::plugins::spotify::room::SOURCE)).cloned().collect::<Vec<_>>();
+                mp.queue = previous.queue;
+                mp.queue.append(additions);
+                mp.index = previous.index;
+                mp.shuffle = previous.shuffle;
+                mp.repeat = previous.repeat;
+                mp.prefs.queue_dj = previous.dj;
+                self.touch_playlist(m);
+            }
             if was != Mode::Stop {
                 for id in members {
                     self.notify(&id, &["playlist", "stop"]);
@@ -1394,10 +1444,9 @@ impl Core {
 
     // ------------------------------------------------------------ timers
 
-    /// Every 5 s: refresh song/programme info for players on live BBC radio.
+    /// Refresh the broadcast metadata for playing media providers.
     fn radio_tick(&mut self) {
         let delay_ms = self.server.cfg.radio.delay_secs as i64 * 1000;
-        let sync_ms = crate::bbc::sync_offset_ms(&self.server);
         let now_ms = chrono::Utc::now().timestamp_millis();
         let ids: Vec<String> = self.players.keys().cloned().collect();
         for id in ids {
@@ -1407,7 +1456,10 @@ impl Core {
             }
             let Some(cur) = p.cur.as_ref() else { continue };
             let Item::Url { url, .. } = &cur.item else { continue };
-            let Some(station) = url.strip_prefix("bbc:live:").map(|s| s.to_string()) else { continue };
+            let Some(plugin) = self.server.plugins.source(url).filter(|p| p.active()).cloned() else { continue };
+            let Some(station) = plugin.live_id(url).map(str::to_owned) else { continue };
+            let sync_ms = plugin.timing_ms();
+            let seq = cur.seq;
             // Which moment of the broadcast is being heard: exactly, from the
             // stream's own timestamps, else a fixed delay behind real time.
             let heard_ms = match crate::shared::origin_ms(&format!("{id}/{}", cur.seq)) {
@@ -1416,10 +1468,11 @@ impl Core {
             };
             let (url, server) = (url.clone(), self.server.clone());
             tokio::spawn(async move {
-                let heard = crate::bbc::heard(&station, heard_ms).await;
+                let heard = plugin.heard(&station, heard_ms).await;
                 server.core(CoreMsg::Call(Box::new(move |c: &mut Core| {
                     let Some(mp) = c.players.get_mut(&id) else { return };
-                    let same_item = matches!(mp.cur.as_ref().map(|c| &c.item), Some(Item::Url { url: u, .. }) if *u == url);
+                    let same_item = mp.cur.as_ref().is_some_and(|cur| cur.seq == seq
+                        && matches!(&cur.item, Item::Url { url: u, .. } if *u == url));
                     // Times wobble by a few ms each check; only real changes count.
                     let same = match (&mp.radio, &heard) {
                         (Some(a), Some(b)) => {
@@ -1430,7 +1483,7 @@ impl Core {
                         (None, None) => true,
                         _ => false,
                     };
-                    if !same_item || same {
+                    if !plugin.active() || !same_item || same {
                         return;
                     }
                     mp.remote_title = heard.as_ref().map(|h| {
@@ -1708,15 +1761,22 @@ impl Core {
             p.prefs.power = p.power;
             p.prefs.repeat = p.repeat;
             p.prefs.shuffle = p.shuffle;
-            p.prefs.index = p.index;
+            let room = p.cur.as_ref().and_then(|c| c.spotify.as_ref()).map(|room| room.previous.lock());
+            let previous = room.as_deref().and_then(Option::as_ref);
+            p.prefs.index = previous.map_or(p.index, |queue| queue.index);
             p.prefs.sync_master = p.master.clone();
-            p.prefs.queue = p
-                .queue
+            let queue = previous.map_or(&p.queue, |previous| &previous.queue);
+            p.prefs.queue = queue
                 .canonical()
                 .iter()
                 .filter_map(|i| SavedItem::from_item(&lib, i))
                 .collect();
-            p.prefs.queue_order = p.queue.order().to_vec();
+            p.prefs.queue_order = queue.order().to_vec();
+            if let Some(previous) = previous {
+                p.prefs.shuffle = previous.shuffle;
+                p.prefs.repeat = previous.repeat;
+                p.prefs.queue_dj = previous.dj;
+            }
             // Keep fields that are edited elsewhere (profile, name pref, ...) from the shared state.
             let shared = st.players.entry(id.clone()).or_default();
             p.prefs.profile = shared.profile.clone();
@@ -1958,6 +2018,7 @@ impl Core {
             }
         }
         if !mp.queue.is_empty() {
+            let spotify = mp.cur.as_ref().and_then(|cur| cur.spotify.as_ref()).map(|r| r.metadata.lock().clone());
             let idx = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
             r.insert("playlist_cur_index".into(), json!(idx.to_string()));
             if mp.mode != Mode::Stop || mp.cur.is_some() {
@@ -2000,23 +2061,36 @@ impl Core {
                 }
                 Some(Item::Url { title, url }) => {
                     r.insert("remote".into(), json!(1));
-                    // Podcast episodes are files of known length: seekable.
-                    let pod_ms = mp.cur.as_ref().filter(|_| url.starts_with("podcast:ep:")).map(|c| c.duration_ms).unwrap_or(0);
-                    if pod_ms > 0 {
+                    let pod_ms = mp.cur.as_ref().filter(|c| c.recorded_listener.is_some()).map(|c| c.duration_ms).unwrap_or(0);
+                    if let Some(meta) = &spotify {
+                        let duration = meta["duration_ms"].as_f64().unwrap_or(0.0);
+                        let anchor = meta["position_ms"].as_f64().unwrap_or(0.0);
+                        let stamp = meta["timestamp_ms"].as_i64().unwrap_or(now * 1000);
+                        let advance = if meta["status"] == "playing" && mp.mode == Mode::Play {
+                            (chrono::Utc::now().timestamp_millis() - stamp).clamp(0, 3000) as f64
+                        } else { 0.0 };
+                        r.insert("duration".into(), json!(duration / 1000.0));
+                        r.insert("time".into(), json!((anchor + advance) / 1000.0));
+                        r.insert("can_seek".into(), json!((duration > 0.0) as u8));
+                    } else if pod_ms > 0 {
                         r.insert("duration".into(), json!(pod_ms as f64 / 1000.0));
-                        r.insert("can_seek".into(), json!(1));
+                        r.insert("can_seek".into(), json!(self.server.cfg.ffmpeg.is_some() as u8));
                     } else {
                         r.insert("can_seek".into(), json!(0));
                     }
-                    r.insert("current_title".into(), json!(mp.remote_title.clone().unwrap_or_else(|| title.clone())));
+                    let current = spotify.as_ref().and_then(|meta| meta["title"].as_str()).or(mp.remote_title.as_deref()).unwrap_or(title);
+                    r.insert("current_title".into(), json!(current));
                     if let Some(h) = &mp.radio {
                         r.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
                     }
-                    let meta = match &mp.radio {
+                    let meta = if let Some(meta) = &spotify {
+                        json!({"id": url, "title": current, "artist": meta["artist"], "album": meta["album"], "artwork_url": meta["image"], "url": meta["url"], "remote": 1, "provider": "spotify"})
+                    } else { match &mp.radio {
                         Some(h) if !h.title.is_empty() => json!({"id": url, "title": h.title, "artist": h.artist, "album": h.album(), "artwork_url": h.image, "url": url, "remote": 1, "song_start_ms": h.song_start_ms}),
                         Some(h) => json!({"id": url, "title": h.programme, "artist": h.station, "artwork_url": h.image, "url": url, "remote": 1}),
-                        None => json!({"id": url, "title": mp.remote_title.clone().unwrap_or_else(|| title.clone()), "artist": title, "url": url, "remote": 1}),
-                    };
+                        None => json!({"id": url, "title": mp.remote_title.clone().unwrap_or_else(|| title.clone()), "artist": title, "url": url, "remote": 1,
+                            "artwork_url": self.server.plugins.source(url).and_then(|plugin| plugin.bbc_episode_artwork(url))}),
+                    }};
                     r.insert("remoteMeta".into(), meta);
                 }
                 None => {}
@@ -2051,6 +2125,17 @@ impl Core {
                                     m.insert("artwork_url".into(), json!(img));
                                     m.insert("podcast".into(), json!(1));
                                 }
+                                if let Some(art) = self.server.plugins.source(url).and_then(|plugin| plugin.bbc_episode_artwork(url)) {
+                                    m.insert("artwork_url".into(), json!(art));
+                                }
+                                if let Some(plugin) = self.server.plugins.source(url).filter(|plugin| plugin.recorded_source(url))
+                                    && crate::podcasts::episode_id(url).is_none()
+                                {
+                                    m.insert("podcast".into(), json!(1));
+                                    if let Some(episode) = plugin.episode_metadata(url) {
+                                        m.insert("artist".into(), json!(episode.show));
+                                    }
+                                }
                                 if i == mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index)
                                     && let Some(h) = &mp.radio
                                 {
@@ -2066,6 +2151,12 @@ impl Core {
                                     m.insert("artwork_url".into(), json!(h.image));
                                     m.insert("remote_title".into(), json!(h.station));
                                     m.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
+                                }
+                                if url == crate::plugins::spotify::room::SOURCE && let Some(meta) = &spotify {
+                                    if meta["title"].is_string() { m.insert("title".into(), meta["title"].clone()); }
+                                    m.insert("artist".into(), meta["artist"].clone());
+                                    m.insert("album".into(), meta["album"].clone());
+                                    m.insert("artwork_url".into(), meta["image"].clone());
                                 }
                                 m
                             }
@@ -2120,12 +2211,29 @@ impl Core {
                 let (i, offset) = crate::library::Library::book_locate(&parts, book_ms);
                 if parts.get(i).map(|p| p.track_id) == Some(*t) { offset } else { 0 }
             }
-            Some(Item::Url { url, .. }) => crate::podcasts::episode_id(url).map(|e| crate::podcasts::resume_ms(&lib, &self.server.listener_key(m), e)).unwrap_or(0),
+            Some(Item::Url { .. }) => self.recorded_queue_resume(m, pos),
             None => 0,
         }
     }
 
+    fn recorded_queue_resume(&self, master: &str, pos: usize) -> u32 {
+        let Some(Item::Url { url, .. }) = self.players.get(master).and_then(|player| player.queue.get(pos)) else { return 0 };
+        self.server.plugins.recorded_resume(&self.lib(), &self.server.listener_key(master), url)
+    }
+
     pub fn cmd_pause(&mut self, id: &str, on: Option<bool>) {
+        let m = self.master_of(id);
+        if let Some(p) = self.players.get(&m)
+            && let Some(room) = p.cur.as_ref().and_then(|c| c.spotify.as_ref())
+        {
+            use crate::plugins::spotify::room::Control;
+            room.control(if on.unwrap_or(p.mode == Mode::Play) { Control::Pause } else { Control::Resume });
+            return;
+        }
+        self.pause_transport(id, on);
+    }
+
+    fn pause_transport(&mut self, id: &str, on: Option<bool>) {
         let m = self.master_of(id);
         let Some(mode) = self.players.get(&m).map(|p| p.mode) else { return };
         let on = on.unwrap_or(mode == Mode::Play);
@@ -2207,6 +2315,11 @@ impl Core {
     pub fn cmd_jump_rel(&mut self, id: &str, delta: i64) {
         let m = self.master_of(id);
         let Some(mp) = self.players.get(&m) else { return };
+        if let Some(room) = mp.cur.as_ref().and_then(|c| c.spotify.as_ref()) {
+            use crate::plugins::spotify::room::Control;
+            if delta != 0 { room.control(if delta < 0 { Control::Previous } else { Control::Next }); }
+            return;
+        }
         let n = mp.queue.len() as i64;
         if n == 0 {
             return;
@@ -2233,7 +2346,7 @@ impl Core {
     }
 
     fn start_selected_item(&mut self, master: &str, pos: usize) -> Result<(), String> {
-        self.start_item(master, pos, 0)?;
+        self.start_item(master, pos, self.recorded_queue_resume(master, pos))?;
         self.fill_dj_queue(master, false);
         Ok(())
     }
@@ -2241,6 +2354,10 @@ impl Core {
     pub fn cmd_seek(&mut self, id: &str, ms: u32) {
         let m = self.master_of(id);
         let Some(mp) = self.players.get(&m) else { return };
+        if let Some(room) = mp.cur.as_ref().and_then(|c| c.spotify.as_ref()) {
+            room.control(crate::plugins::spotify::room::Control::Seek(ms));
+            return;
+        }
         let pos = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
         if mp.queue.is_empty() {
             return;
@@ -2337,12 +2454,32 @@ impl Core {
     }
 
 
+    pub fn stop_plugin_streams(&mut self, plugin: &crate::plugins::Plugin) {
+        if plugin.active() { return; }
+        let masters: Vec<_> = self.players.iter().filter_map(|(id, player)| {
+            if player.master.is_some() { return None; }
+            let current = player.cur.as_ref()?;
+            (matches!(&current.item, Item::Url { url, .. } if plugin.owns(url))
+                || plugin.manifest.id == "spotify" && current.spotify.is_some()).then(|| (id.clone(), current.seq))
+        }).collect();
+        for (id, seq) in masters {
+            for member in self.group(&id) {
+                if let Some(player) = self.players.get_mut(&member) {
+                    player.plans.retain(|(plan_seq, _)| *plan_seq != seq);
+                }
+            }
+            crate::shared::close(&format!("{id}/{seq}"));
+            self.stop_group(&id);
+        }
+    }
+
     /// Drop a player's connection (e.g. after it was blocked).
     pub fn kick(&mut self, id: &str) {
         if let Some(p) = self.players.get_mut(id) {
             if p.conn.take().is_some() {
                 p.tr.reset_stream();
                 tracing::info!("player {id} disconnected by an administrator");
+                self.server.audit("player.disconnected", None, Some(id), format!("{}: blocked by an administrator", p.name));
                 self.notify(id, &["client", "disconnect"]);
             }
         }
@@ -2367,15 +2504,21 @@ impl Core {
                 if let Some((_, _, ep, show, img)) = crate::podcasts::episode_id(&url).and_then(|e| crate::podcasts::episode_source(&self.lib(), e)) {
                     return json!({"title": ep, "artist": show, "art": img, "live": false});
                 }
-                // BBC radio: the song or programme being heard, else the station.
+                if let Some(art) = self.server.plugins.source(&url).and_then(|plugin| plugin.bbc_episode_artwork(&url)) {
+                    return json!({"title": title, "art": art, "live": false});
+                }
+                // Broadcast metadata, falling back to the station listing.
                 if let Some(h) = &mp.radio {
                     let t = if h.title.is_empty() { h.programme.clone() } else { h.title.clone() };
                     let a = if h.title.is_empty() { h.station.clone() } else { h.artist.clone() };
                     return json!({"title": t, "artist": a, "album": h.album(), "art": h.image, "live": true});
                 }
-                if let Some(st) = url.strip_prefix("bbc:live:").and_then(crate::bbc::cached_station) {
-                    let prog = if st.on_now.is_empty() { st.title.clone() } else { st.on_now.clone() };
-                    return json!({"title": prog, "artist": st.title, "art": st.image.or(st.logo), "live": true});
+                if let Some(plugin) = self.server.plugins.source(&url)
+                    && let Some(station) = plugin.live_id(&url).and_then(|id| plugin.cached_station(id))
+                {
+                    let programme = station["on_now"].as_str().filter(|s| !s.is_empty());
+                    return json!({"title": programme.or(station["title"].as_str()), "artist": station["title"],
+                        "art": station["image"].as_str().or(station["logo"].as_str()), "live": true});
                 }
                 json!({"title": if title.is_empty() { url } else { title }, "live": true})
             }
@@ -2396,6 +2539,11 @@ impl Core {
             return Err("Browser players can't play in sync with other players".into());
         }
         let tm = self.master_of(target);
+        if self.players.get(&tm).and_then(|p| p.cur.as_ref()).is_some_and(|c| c.spotify.is_some())
+            && !self.spotify_player_allowed(id)
+        {
+            return Err("This player cannot join Spotify playback under its current rules or capabilities".into());
+        }
         if self.master_of(id) == tm {
             return Ok(());
         }
@@ -2565,6 +2713,9 @@ impl Core {
 
     fn replace_queue_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
         let m = self.master_of(id);
+        if self.players.get(&m).is_some_and(|p| p.mode == Mode::Play) {
+            self.recorded_save(&m, false);
+        }
         let members = self.group(&m);
         if members.iter().any(|member| self.players[member].bedtime_volume_active) {
             self.stop_group(&m);
@@ -2785,16 +2936,14 @@ impl Core {
 }
 
 /// Resolve a remote URL: follow playlists (.pls/.m3u) and detect the format.
-async fn resolve_remote_url(url: &str) -> Result<(String, StrmFormat), String> {
-    let client = reqwest::Client::builder()
-        .user_agent(crate::USER_AGENT)
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+async fn resolve_remote_url(url: &str, restricted: Option<&reqwest::Client>) -> Result<(String, StrmFormat), String> {
+    let default;
+    let client = if let Some(client) = restricted { client } else {
+        default = reqwest::Client::builder().user_agent(crate::USER_AGENT)
+            .timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+        &default
+    };
     let mut url = url.to_string();
-    if let Some(id) = url.strip_prefix("bbc:live:") {
-        url = crate::bbc::live_url(id).await?;
-    }
     for _ in 0..3 {
         if url.contains(".m3u8") {
             return Ok((url, StrmFormat::auto(b'f'))); // HLS: handled by ffmpeg per player

@@ -1,13 +1,13 @@
 # Trill
 
-Trill is the product name. The server package and executable are `trill`
-and the systemd unit is `trill.service`. Preserve existing server UUIDs
-and support earlier data and configuration paths when upgrading.
+## Product name
 
-Use the `branding/README.md` guide for the light and dark palettes and
-assets. The browser app lives in `web/`, and `slimproto-player/` contains
-the shared playback engine. See those directories for their build and
-development instructions.
+The server is **Trill**. Use this name in the web UI, player discovery, product documentation, and user-facing messages. The household instance advertises itself as `Trill`.
 
-Keep deployment details, library data, and credentials out of source.
-Use temporary test libraries and spare ports when testing changes.
+Use [branding/README.md](branding/README.md) for UI colours, typography, and light and dark artwork.
+
+The Rust package and executable are named `trill`, and the systemd unit is `trill.service`. The household uses its existing `squeeze-rs` configuration and data paths. Preserve configured server UUIDs so hardware and control apps keep their existing server identity.
+
+## Local deployment
+
+See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Build with `cargo build --release --locked --offline -j 8`, restart `trill.service` with `systemctl --user restart trill.service`, and verify the live server after deploying changes.

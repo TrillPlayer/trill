@@ -36,7 +36,7 @@ impl Args {
                     && !k.is_empty()
                     && k.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
                     && !(v.starts_with("//") && matches!(k, "file" | "http" | "https" | "db" | "spotify"))
-                    && !(k == "bbc" && v.starts_with("live:"))
+                    && !crate::plugins::is_source(c)
                     && !(k == "podcast" && v.starts_with("ep:"));
                 if key_ok && !a.pos.is_empty() {
                     a.tags.insert(k.to_string(), v.to_string());
@@ -131,12 +131,15 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
 
     // Starting playback makes the signed-in person (else the player's
     // assumed user) the one listening there.
+    if a.p(0) == "playlist" && matches!(a.p(1), "play" | "load" | "add" | "append" | "insert" | "insertlist") {
+        check_favorite_access(server, &remote_rules(), a.p(2))?;
+    }
     let starts_playback = match a.p(0) {
         "playlistcontrol" | "play" => true,
         "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
         "christmas" | "era" => a.p(1) == "play",
         "playlist" => matches!(a.p(1), "play" | "load" | "resume" | "index" | "jump" | "loadtracks" | "playtracks"),
-        "podcasts" | "favorites" => matches!(a.p(1), "play" | "playlist"),
+        "podcasts" | crate::plugins::APPLE_PODCASTS | "favorites" => matches!(a.p(1), "play" | "playlist"),
         "pause" => a.p(1) == "0",
         _ => false,
     };
@@ -178,6 +181,17 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         }
         _ => None,
     };
+    if let Some(player) = &pid {
+        let action = match (a.p(0), a.p(1), a.p(2)) {
+            ("play" | "stop" | "pause", arg, _) if arg != "?" => Some(a.p(0).to_owned()),
+            ("power" | "sync" | "sleep" | "time", arg, _) if !arg.is_empty() && arg != "?" => Some(a.p(0).to_owned()),
+            ("mixer", "volume" | "muting", arg) if !arg.is_empty() && arg != "?" => Some(format!("mixer {}", a.p(1))),
+            ("playlist", "play" | "load" | "add" | "insert" | "index" | "jump" | "delete" | "clear" | "move" | "shuffle" | "repeat", arg) if arg != "?" => Some(format!("playlist {}", a.p(1))),
+            ("playlistcontrol", _, _) => Some("playlist control".into()),
+            _ => None,
+        };
+        if let Some(action) = action { server.audit("player.command", caller.user.as_ref(), Some(player), action); }
+    }
     match a.p(0) {
         // ------------------------------------------------ server queries
         "serverstatus" => Ok(serverstatus(server, &lib, &a, visible, caller.ip).await),
@@ -420,10 +434,33 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 };
                 Ok(json!(["menustatus", [item], action, pid]))
             } else {
-                Ok(crate::jive::home_menu(item))
+                Ok(crate::jive::home_menu(item, &server.plugins, &remote_rules()))
             }
         }
-        "bbc" => bbc_command(server, &remote_rules(), &a).await,
+        "spotify" if caller.restriction.is_none() && a.p(1) == "items" => {
+            let items = tokio::time::timeout(std::time::Duration::from_secs(3), crate::plugins::spotify::dispatch(server,
+                crate::plugins::spotify::Request::Search { term: a.tag("search").unwrap_or_default().to_owned() })).await;
+            let results: Vec<_> = match items {
+                Ok(Ok(answer)) => answer["items"].as_array().into_iter().flatten().map(|item| {
+                    let play = json!({"cmd":["spotify","play"],"params":{"uri":item["uri"],"title":item["title"]},"nextWindow":"nowPlaying"});
+                    json!({"text":format!("{}\n{}", item["title"].as_str().unwrap_or_default(),item["artist"].as_str().unwrap_or_default()),
+                        "icon":item["image"],"style":"itemplay","actions":{"go":play,"play":play}})
+                }).collect(),
+                _ => vec![json!({"text":"Spotify search unavailable. Try again.","style":"itemNoAction"})],
+            };
+            Ok(json!({"count":results.len(),"offset":0,"item_loop":results,"window":{"text":"Spotify"}}))
+        }
+        "spotify" if caller.restriction.is_none() && a.p(1) == "play" => {
+            let player = pid.ok_or("Select a Spotify player")?;
+            crate::plugins::spotify::dispatch(server, crate::plugins::spotify::Request::Route {
+                player, link: Some(a.tag("uri").ok_or("Missing Spotify track")?.to_owned()), title: a.tag("title").map(str::to_owned),
+            }).await
+        }
+        "radio" if a.p(1) == "items" => crate::plugins::radio::menu(
+            &server.plugins, &lib, who.as_deref().unwrap_or_default(), &remote_rules(), &a,
+        ).await,
+        "podcasts" | crate::plugins::APPLE_PODCASTS => crate::plugins::rss::dispatch(server, &lib, pid.as_deref(), who.as_deref(), &remote_rules(), &a).await,
+        name if let Some(plugin) = server.plugins.get(name) => crate::plugins::dispatch(plugin, &lib.db, who.as_deref(), &remote_rules(), &a).await,
         // Move what's playing to another player: `<from> transfer to:<player>`.
         "transfer" => {
             let from = pid.clone().ok_or("no player")?;
@@ -477,17 +514,20 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         }
         // Nudge live radio's song/lyrics timing: `radiosync adjust:+1000`.
         "radiosync" => {
-            let cur = crate::bbc::sync_offset_ms(server);
+            let plugin = server.plugins.get(a.tag("provider").unwrap_or("bbc")).ok_or("Unknown radio provider")?;
+            if plugin.manifest.source_prefix.is_none() || !plugin.active() || remote_rules().iter().any(|rule| !rule.allow_remote) {
+                return err("Radio provider unavailable");
+            }
+            let cur = plugin.timing_ms();
             let new = match a.tag("adjust").and_then(|v| v.trim_start_matches('+').parse::<i64>().ok()) {
-                Some(d) => (cur + d).clamp(-120_000, 120_000),
+                Some(d) => cur.saturating_add(d).clamp(-120_000, 120_000),
                 None => cur,
             };
             if new != cur {
-                server.lib.db.set_setting("radio_sync_ms", Some(&new.to_string()));
+                plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: None, timing_ms: Some(new) })?;
             }
             Ok(json!({"offset_ms": new}))
         }
-        "podcasts" => podcasts_command(server, &lib, pid.as_deref(), who.as_deref(), &remote_rules(), &a).await,
         "books" if a.p(1) == "browse" => {
             let person_age = caller.user.as_ref().and_then(|u| u.book_age);
             let player_age = pid.as_deref().and_then(|id| server.book_age_for_player(id));
@@ -553,7 +593,25 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 None => json!({"track_id": id, "synced": [], "plain": ""}),
             })
         }
-        "browselibrary" => Ok(crate::jive::browselibrary(&lib, v, who.as_deref(), &a)),
+        "browselibrary" => {
+            let mut menu = crate::jive::browselibrary(&lib, v, who.as_deref(), &a);
+            if a.tag("mode") == Some("search") && let Some(term) = a.tag("search")
+                && let Some(rows) = menu["item_loop"].as_array_mut()
+            {
+                let mut providers: Vec<_> = server.plugins.navigation()
+                    .filter(|(plugin, _)| plugin.provides_recorded() && crate::plugins::radio::allows_recorded(&remote_rules()))
+                    .map(|(plugin, nav)| (&plugin.manifest.id[..], &nav.label[..])).collect();
+                if caller.restriction.is_none() && server.soloist.catalogue.configured()
+                    && server.plugins.get("spotify").is_some_and(|p| p.active()) { providers.push(("spotify", "Spotify")); }
+                if !providers.is_empty() {
+                    rows.retain(|row| row["text"] != "No matches");
+                    rows.extend(providers.into_iter().map(|(id, name)| json!({"text": name,
+                        "actions":{"go":{"cmd":[id,"items"],"params":{"mode":"search","search":term,"menu":1}}}})));
+                    menu["count"] = json!(rows.len());
+                }
+            }
+            Ok(menu)
+        }
         "savedplaylists" => {
             let user = caller.user.as_ref().ok_or("Sign in to use saved playlists")?;
             let rules = remote_rules();
@@ -824,7 +882,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
     let visible = |f: &crate::state::Favorite| f.player.is_none() || f.player.as_deref() == who || f.player.as_deref() == pid;
     let own = |f: &crate::state::Favorite| who.is_some() && f.player.as_deref() == who;
     match a.p(1) {
-        "song" | "album" | "station" | "episode" | "show" => {
+        "song" | "album" | "station" | "episode" | "show" | "radio_episode" => {
             let owner = who.or(pid).ok_or("No listener selected")?;
             let (url, title) = match a.p(1) {
                 "song" => {
@@ -846,15 +904,23 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 }
                 "station" => {
                     let id = a.tag("id").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-                        .ok_or("Unknown BBC station")?;
-                    let title = crate::bbc::cached_station(id).map(|s| s.title)
+                        .ok_or("Unknown station")?;
+                    let provider = server.plugins.get(a.tag("provider").unwrap_or("bbc")).ok_or("Unknown radio provider")?;
+                    let title = provider.cached_station(id).and_then(|s| s["title"].as_str().map(str::to_owned))
                         .unwrap_or_else(|| a.tag("title").unwrap_or(id).to_owned());
-                    (format!("bbc:live:{id}"), title)
+                    let prefix = provider.manifest.source_prefix.as_deref().ok_or("Unknown radio provider")?;
+                    (format!("{prefix}{id}"), title)
                 }
                 "episode" => {
                     let id: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("Unknown episode")?;
                     let (_, _, title, _, _) = crate::podcasts::episode_source(&server.lib, id).ok_or("Unknown episode")?;
                     (format!("podcast:ep:{id}"), title)
+                }
+                "radio_episode" => {
+                    let url = a.tag("url").ok_or("Unknown episode")?;
+                    let episode = server.plugins.source(url).filter(|p| p.recorded_source(url))
+                        .and_then(|p| p.episode_metadata(url)).ok_or("Unknown episode")?;
+                    (url.to_owned(), episode.title)
                 }
                 _ => {
                     let id: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("Unknown podcast")?;
@@ -862,7 +928,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                     (format!("podcast:show:{id}"), title)
                 }
             };
-            check_favorite_access(&server.lib, rules, &url)?;
+            check_favorite_access(server, rules, &url)?;
             let mut state = server.state.lock();
             let matches = |f: &crate::state::Favorite| f.player.as_deref() == Some(owner) && f.url == url;
             let saved = state.favorites.iter().any(matches);
@@ -950,7 +1016,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             let pid = pid.ok_or("no player")?.to_string();
             let idx: usize = a.tag("item_id").and_then(|i| i.parse().ok()).ok_or("missing item_id")?;
             let fav = server.state.lock().favorites.get(idx).filter(|f| visible(f)).cloned().ok_or("no such favorite")?;
-            check_favorite_access(&server.lib, rules, &fav.url)?;
+            check_favorite_access(server, rules, &fav.url)?;
             if fav.url.starts_with("podcast:show:") {
                 return err("Open the podcast to choose an episode.");
             }
@@ -963,8 +1029,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             if items.is_empty() {
                 return err("This favourite is unavailable on this player.");
             }
-            let resume = crate::podcasts::episode_id(&fav.url).zip(who)
-                .map_or(0, |(ep, owner)| crate::podcasts::resume_ms(&lib, owner, ep));
+            let resume = who.map_or(0, |owner| server.plugins.recorded_resume(&lib, owner, &fav.url));
             let mode = a.p(2).to_string();
             server
                 .call(move |c| {
@@ -985,35 +1050,13 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
     }
 }
 
-fn check_favorite_access(lib: &Library, rules: &[Profile], url: &str) -> Result<(), String> {
-    use crate::parental::Denied;
-    if rules.is_empty() {
-        return Ok(());
+fn check_favorite_access(server: &Server, rules: &[Profile], url: &str) -> Result<(), String> {
+    match crate::plugins::radio::denied_source(&server.plugins, &server.lib, url, rules) {
+        Some(denied) => Err(denied.message().into()),
+        None => Ok(()),
     }
-    let podcast = if let Some(id) = crate::podcasts::episode_id(url) {
-        Some(crate::podcasts::episode_source(lib, id).is_none_or(|s| s.1))
-    } else if let Some(id) = url.strip_prefix("podcast:show:").and_then(|id| id.parse().ok()) {
-        Some(crate::podcasts::show_title(lib, id).is_none_or(|s| s.1))
-    } else {
-        None
-    };
-    if let Some(explicit) = podcast {
-        if rules.iter().any(|rule| !rule.allows_podcasts()) {
-            return Err(Denied::Podcasts.message().into());
-        }
-        if explicit && rules.iter().any(Profile::blocks_explicit_podcasts) {
-            return Err(Denied::Content.message().into());
-        }
-    } else if (url.starts_with("bbc:live:") || url.starts_with("http://") || url.starts_with("https://"))
-        && rules.iter().any(|rule| !rule.allow_remote)
-    {
-        return Err(Denied::Remote.message().into());
-    }
-    Ok(())
 }
 
-/// BBC Sounds: `bbc stations`, `bbc search term:`, `bbc episodes pid:` (JSON),
-/// and `bbc items ... mode:live|search|show` (menus for SqueezePlay/iPeng).
 /// This machine's network MAC address (apps show it as the server's).
 fn server_mac() -> String {
     let ip = crate::slimproto::local_ip_for("10.255.255.255:9".parse().unwrap());
@@ -1040,297 +1083,12 @@ fn server_mac() -> String {
     best
 }
 
-/// Live BBC stations the household has chosen to hide.
-pub fn bbc_hidden(server: &Server) -> std::collections::HashSet<String> {
-    server.lib.db.get_setting("bbc_hidden_stations").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
-}
-
-/// Podcasts, per player:
-///   `podcasts genres` | `podcasts chart [genre:<id>]` | `podcasts search term:`
-///   `podcasts subscribe url:|apple_id: [explicit:1]` | `podcasts unsubscribe id:`
-///   `podcasts shows` (this player's subscriptions) | `podcasts episodes id:`
-///   `podcasts inprogress` | `podcasts play id:<episode> [mode:play|add|insert] [restart:1]`
-///   `podcasts played id:<episode> played:0|1`
-/// Players whose rules block explicit content never see explicit shows or
-/// episodes; players and callers with podcasts disabled see none.
-async fn podcasts_command(server: &Arc<Server>, lib: &Arc<crate::library::Library>, pid: Option<&str>, who: Option<&str>, rules: &[Profile], a: &Args) -> Result<Value, String> {
-    use crate::podcasts as pc;
-    if rules.iter().any(|p| !p.allows_podcasts()) {
-        if matches!(a.p(1), "play" | "played" | "open" | "subscribe" | "unsubscribe") {
-            return err(crate::parental::Denied::Podcasts.message());
-        }
-        return Ok(json!({"count": 0, "shows": [], "episodes": [], "results": [], "blocked": "Podcasts aren't allowed on this player."}));
-    }
-    let hide = rules.iter().any(Profile::blocks_explicit_podcasts);
-    // Subscriptions and progress belong to the listener (see users.rs);
-    // `pid` is the player, for parental rules and playback.
-    let player = who.unwrap_or("").to_string();
-    let need_player = || if player.is_empty() { Err("choose a player first".to_string()) } else { Ok(()) };
-    let ep_id = || a.tag("id").and_then(|i| i.parse::<i64>().ok()).ok_or_else(|| "missing id".to_string());
-    match a.p(1) {
-        "genres" => Ok(json!({"genres": pc::GENRES.iter().map(|(id, n)| json!({"id": id, "name": n})).collect::<Vec<_>>()})),
-        "chart" => {
-            let mut r = pc::chart(&server.cfg.podcasts.country, a.tag_u32("genre")).await?;
-            if hide {
-                r.retain(|x| !x.explicit);
-            }
-            Ok(json!({"count": r.len(), "results": r}))
-        }
-        "search" => {
-            let mut r = pc::search(a.tag("term").unwrap_or("")).await?;
-            if hide {
-                r.retain(|x| !x.explicit);
-            }
-            Ok(json!({"count": r.len(), "results": r}))
-        }
-        "open" => {
-            let url = a.tag("url").ok_or("missing url")?;
-            let explicit = a.tag("explicit") == Some("1");
-            if hide && explicit {
-                return err("Explicit podcasts aren't allowed on this player.");
-            }
-            Ok(json!({"id": pc::ensure(lib, url, explicit).await?}))
-        }
-        "subscribe" if a.tag("id").is_some() => {
-            // An already-known show, by id.
-            need_player()?;
-            let id = ep_id()?;
-            let now = chrono::Utc::now().timestamp();
-            lib.db
-                .write(|c| c.execute("INSERT OR IGNORE INTO podcast_subs(player, podcast_id, added) VALUES(?1, ?2, ?3)", rusqlite::params![player, id, now]))
-                .map_err(|e| e.to_string())?;
-            Ok(json!({"id": id}))
-        }
-        "subscribe" => {
-            need_player()?;
-            let (url, explicit) = match (a.tag("url"), a.tag("apple_id")) {
-                (Some(u), _) => (u.to_string(), a.tag("explicit") == Some("1")),
-                (None, Some(id)) => {
-                    let c = pc::chart(&server.cfg.podcasts.country, None).await.unwrap_or_default();
-                    match c.into_iter().find(|e| e.apple_id == id) {
-                        Some(e) => (e.feed_url.unwrap_or_default(), e.explicit),
-                        None => return err("couldn't find that show"),
-                    }
-                }
-                _ => return err("missing url"),
-            };
-            if hide && explicit {
-                return err("Explicit podcasts aren't allowed on this player.");
-            }
-            let id = pc::subscribe(lib, &player, &url, explicit).await?;
-            Ok(json!({"id": id}))
-        }
-        "unsubscribe" => {
-            need_player()?;
-            pc::unsubscribe(lib, &player, ep_id()?);
-            Ok(json!({}))
-        }
-        // Menus for Squeezebox apps and controllers.
-        "items" => {
-            let play = |id: i64, mode: &str| json!({"cmd": ["podcasts", "play"], "params": {"id": id.to_string(), "mode": mode}, "nextWindow": "nowPlaying"});
-            let ep_item = |e: &pc::Episode, with_show: bool| {
-                let when = chrono::DateTime::from_timestamp(e.published, 0).map(|d| d.format("%-d %b %Y").to_string()).unwrap_or_default();
-                let left = match e.position_ms {
-                    Some(p) if p > 0 && !e.finished => format!(", {} left", crate::library::books::hms(e.duration_ms.saturating_sub(p))),
-                    _ if e.finished => ", played".into(),
-                    _ => String::new(),
-                };
-                let second = if with_show { format!("{}{left}", e.show) } else { format!("{when}{left}") };
-                let mut it = json!({"text": format!("{}\n{second}", e.title), "style": "itemplay",
-                    "actions": {"go": play(e.id, "play"), "play": play(e.id, "play"), "add": {"cmd": ["podcasts", "play"], "params": {"id": e.id.to_string(), "mode": "add"}}}});
-                if let Some(i) = &e.image {
-                    it["icon"] = json!(i);
-                }
-                it
-            };
-            let (items, title): (Vec<Value>, String) = match a.tag("mode") {
-                Some("inprogress") => (pc::in_progress(lib, &player, hide).iter().map(|e| ep_item(e, true)).collect(), "Continue listening".into()),
-                Some("episodes") => {
-                    let id = ep_id()?;
-                    pc::refresh(lib, id, 3600).await;
-                    let title = pc::shows(lib, &player, false, hide).into_iter().find(|s| s.id == id).map(|s| s.title).unwrap_or_default();
-                    (pc::episodes(lib, &player, id, hide, 100).iter().map(|e| ep_item(e, false)).collect(), title)
-                }
-                _ => (
-                    pc::shows(lib, &player, true, hide)
-                        .iter()
-                        .map(|s| {
-                            let second = if s.new_episodes > 0 { format!("{} new", s.new_episodes) } else { s.author.clone() };
-                            let mut it = json!({"text": format!("{}\n{second}", s.title),
-                                "actions": {"go": {"cmd": ["podcasts", "items"], "params": {"mode": "episodes", "id": s.id.to_string(), "menu": 1}}}});
-                            if let Some(i) = &s.image {
-                                it["icon"] = json!(i);
-                            }
-                            it
-                        })
-                        .collect(),
-                    "Podcasts".into(),
-                ),
-            };
-            // "Continue listening" heads the list of shows.
-            let mut items = items;
-            if !matches!(a.tag("mode"), Some("inprogress") | Some("episodes")) && !pc::in_progress(lib, &player, hide).is_empty() {
-                items.insert(0, json!({"text": "Continue listening", "icon": "icons/continue.png",
-                    "actions": {"go": {"cmd": ["podcasts", "items"], "params": {"mode": "inprogress", "menu": 1}}}}));
-            }
-            let empty = match a.tag("mode") {
-                Some("inprogress") => "Nothing under way",
-                Some("episodes") => "No episodes",
-                _ => "No podcasts yet: subscribe in the web app",
-            };
-            let items = if items.is_empty() { vec![json!({"text": empty, "style": "itemNoAction", "action": "none"})] } else { items };
-            let (start, count) = (a.num(2, 0), a.num(3, 200));
-            let total = items.len();
-            let page: Vec<Value> = items.into_iter().skip(start).take(count).collect();
-            Ok(json!({"count": total, "offset": start, "item_loop": page, "window": {"menustyle": "album", "text": title}}))
-        }
-        "shows" => {
-            let shows = pc::shows(lib, &player, true, hide);
-            Ok(json!({"count": shows.len(), "shows": shows}))
-        }
-        "episodes" => {
-            let id = ep_id()?;
-            pc::refresh(lib, id, 3600).await;
-            let show = pc::shows(lib, &player, false, hide).into_iter().find(|s| s.id == id).ok_or("not available on this player")?;
-            let eps = pc::episodes(lib, &player, id, hide, 300);
-            Ok(json!({"show": show, "count": eps.len(), "episodes": eps}))
-        }
-        "inprogress" => {
-            let eps = pc::in_progress(lib, &player, hide);
-            Ok(json!({"count": eps.len(), "episodes": eps}))
-        }
-        "played" => {
-            need_player()?;
-            pc::set_played(lib, &player, ep_id()?, a.tag("played") != Some("0"));
-            Ok(json!({}))
-        }
-        "play" => {
-            need_player()?;
-            let ep = ep_id()?;
-            let (_, explicit, title, _, _) = pc::episode_source(lib, ep).ok_or("unknown episode")?;
-            if hide && explicit {
-                return err("Explicit podcasts aren't allowed on this player.");
-            }
-            let item = Item::Url { url: format!("podcast:ep:{ep}"), title };
-            let resume = if a.tag("restart") == Some("1") { 0 } else { pc::resume_ms(lib, &player, ep) };
-            let mode = a.tag("mode").unwrap_or("play").to_string();
-            let p2 = pid.ok_or("choose a player first")?.to_string();
-            server
-                .call(move |c| -> Result<Value, String> {
-                    match mode.as_str() {
-                        "add" => {
-                            c.queue_add(&p2, vec![item]);
-                        }
-                        "insert" => {
-                            c.queue_insert(&p2, vec![item]);
-                        }
-                        _ => {
-                            c.queue_load(&p2, vec![item], 0, false)?;
-                            let m = c.master_of(&p2);
-                            c.start_item(&m, 0, resume)?;
-                        }
-                    }
-                    Ok(json!({"resumed_ms": resume}))
-                })
-                .await
-        }
-        _ => err("unknown podcasts command"),
-    }
-}
-
-async fn bbc_command(server: &Arc<Server>, rules: &[Profile], a: &Args) -> Result<Value, String> {
-    if rules.iter().any(|p| !p.allow_remote) {
-        return Ok(json!({"count": 0, "blocked": "BBC Sounds is blocked by parental controls."}));
-    }
-    let hidden = bbc_hidden(server);
-    let play = |url: &str, title: &str| json!({"cmd": ["playlist", "play", url, title], "nextWindow": "nowPlaying"});
-    let add = |url: &str, title: &str| json!({"cmd": ["playlist", "add", url, title]});
-    match (a.p(1), a.tag("mode")) {
-        ("stations", _) => {
-            // `all:1` (the station chooser) includes hidden ones, flagged.
-            let all = a.tag("all") == Some("1");
-            let s: Vec<Value> = crate::bbc::stations()
-                .await?
-                .into_iter()
-                .filter(|x| all || !hidden.contains(&x.id))
-                .map(|x| {
-                    let h = hidden.contains(&x.id);
-                    let mut v = serde_json::to_value(x).unwrap_or_default();
-                    v["hidden"] = json!(h);
-                    v
-                })
-                .collect();
-            Ok(json!({"count": s.len(), "stations_loop": s}))
-        }
-        ("track", _) => {
-            let t = crate::bbc::now_track(a.tag("id").ok_or("missing id")?).await;
-            Ok(json!({"track": t}))
-        }
-        ("search", _) => {
-            let s = crate::bbc::search(a.tag("term").unwrap_or("")).await?;
-            Ok(json!({"count": s.len(), "shows_loop": s}))
-        }
-        ("episodes", _) => {
-            let (title, e) = crate::bbc::episodes(a.tag("pid").ok_or("missing pid")?).await?;
-            Ok(json!({"title": title, "count": e.len(), "episodes_loop": e}))
-        }
-        ("items", Some("live")) => {
-            let items: Vec<Value> = crate::bbc::stations()
-                .await?
-                .iter()
-                .filter(|s| !hidden.contains(&s.id))
-                .map(|s| {
-                    let url = format!("bbc:live:{}", s.id);
-                    let mut it = json!({"text": format!("{}\n{}", s.title, s.on_now), "style": "itemplay",
-                        "actions": {"go": play(&url, &s.title), "play": play(&url, &s.title), "add": add(&url, &s.title)}});
-                    if let Some(l) = &s.logo {
-                        it["icon"] = json!(l);
-                    }
-                    it
-                })
-                .collect();
-            // Finding a programme sits at the top of the stations.
-            let mut items = items;
-            items.insert(0, json!({"text": "Find a programme", "icon": "icons/search.png",
-                "input": {"len": 1, "help": {"text": "Search BBC programmes"}},
-                "actions": {"go": {"cmd": ["bbc", "items"], "params": {"mode": "search", "search": "__TAGGEDINPUT__", "menu": 1}}}}));
-            Ok(json!({"count": items.len(), "offset": 0, "item_loop": items, "window": {"menustyle": "album", "text": "BBC Sounds"}}))
-        }
-        ("items", Some("search")) => {
-            let items: Vec<Value> = crate::bbc::search(a.tag("search").unwrap_or(""))
-                .await?
-                .iter()
-                .map(|s| {
-                    let mut it = json!({"text": format!("{}\n{}", s.title, s.network),
-                        "actions": {"go": {"cmd": ["bbc", "items"], "params": {"mode": "show", "pid": s.id, "menu": 1}}}});
-                    if let Some(i) = &s.image {
-                        it["icon"] = json!(i);
-                    }
-                    it
-                })
-                .collect();
-            Ok(json!({"count": items.len(), "offset": 0, "item_loop": items, "window": {"menustyle": "album", "text": "BBC podcasts"}}))
-        }
-        ("items", Some("show")) => {
-            let (title, eps) = crate::bbc::episodes(a.tag("pid").ok_or("missing pid")?).await?;
-            let items: Vec<Value> = eps
-                .iter()
-                .take(100)
-                .map(|e| json!({"text": format!("{}\n{}", e.title, e.published), "style": "itemplay",
-                    "actions": {"go": play(&e.url, &e.title), "play": play(&e.url, &e.title), "add": add(&e.url, &e.title)}}))
-                .collect();
-            Ok(json!({"count": items.len(), "offset": 0, "item_loop": items, "window": {"text": title}}))
-        }
-        _ => err("unknown bbc command"),
-    }
-}
-
 /// Resolve a URL/path argument into queue items.
 pub fn resolve_url(lib: &Library, v: Option<&View>, url: &str, title: &str) -> Vec<Item> {
     if let Some(id) = url.strip_prefix("trill:album:").and_then(|id| id.parse().ok()) {
         return lib.album_track_ids(id).into_iter().filter(|&id| v.is_none_or(|v| v.tracks.get(id))).map(Item::Track).collect();
     }
-    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("bbc:live:") || url.starts_with("podcast:ep:") {
+    if url.starts_with("http://") || url.starts_with("https://") || crate::plugins::is_source(url) || url.starts_with("podcast:ep:") {
         return vec![Item::Url { url: url.to_string(), title: title.to_string() }];
     }
     let path: PathBuf = if url.starts_with("file://") { fields::url_to_path(url).unwrap_or_default() } else { PathBuf::from(url) };
@@ -1689,7 +1447,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 .await;
             Ok(json!({}))
         }
-        "playlist" => playlist_command(server, lib, v, pid, a).await,
+        "playlist" => playlist_command(server, lib, v, pid, who.as_deref(), a).await,
         "playlistcontrol" => {
             let cmd = a.tag("cmd").unwrap_or("load").to_string();
             let explicit_start = a.tag("play_index").is_some() || a.tag("restart").is_some();
@@ -2043,7 +1801,7 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
             for item in &items {
                 match item {
                     Item::Track(id) if view.is_some_and(|view| !view.tracks.get(*id)) => return err("Blocked by parental controls"),
-                    Item::Url { url, .. } => check_favorite_access(lib, rules, url)?,
+                    Item::Url { url, .. } => check_favorite_access(server, rules, url)?,
                     _ => {}
                 }
             }
@@ -2062,7 +1820,7 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
     }
 }
 
-async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&View>, pid: String, a: Args) -> Result<Value, String> {
+async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&View>, pid: String, who: Option<&str>, a: Args) -> Result<Value, String> {
     let sub = a.p(1).to_string();
     let arg = match (a.p(2), a.tag("playlist_index")) {
         ("", Some(i)) => i.to_string(),
@@ -2086,10 +1844,13 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
             if items.is_empty() {
                 return err("nothing to play (not found or blocked)");
             }
+            let resume = if matches!(sub.as_str(), "play" | "load") && a.tag("restart") != Some("1") {
+                who.map_or(0, |listener| server.plugins.recorded_resume(lib, listener, &arg))
+            } else { 0 };
             server
                 .call(move |c| {
                     match sub.as_str() {
-                        "play" | "load" => c.queue_load(&pid, items, 0, true)?,
+                        "play" | "load" => c.queue_load_at(&pid, items, 0, true, resume)?,
                         "add" | "append" => {
                             c.queue_add(&pid, items);
                         }

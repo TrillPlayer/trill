@@ -571,7 +571,8 @@ async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedRec
     }
     b.flush();
     REG.lock().remove(&h.mac);
-    server.core(CoreMsg::Disconnect { mac: h.mac.clone(), conn_id });
+    let reason = if b.alone_since.elapsed() > IDLE_EXIT { "Browser player unused" } else { "Browser player released" };
+    server.core(CoreMsg::Disconnect { mac: h.mac.clone(), conn_id, reason: reason.into() });
 }
 
 #[cfg(test)]

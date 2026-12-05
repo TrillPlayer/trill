@@ -4,10 +4,11 @@ mod access;
 mod artfetch;
 pub use artfetch::norm as artfetch_norm;
 mod activity;
+mod audit;
 mod board;
 mod cast;
 mod webplayer;
-mod bbc;
+mod plugins;
 mod cli;
 mod cometd;
 mod commands;
@@ -119,6 +120,15 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         tracing::info!("ffmpeg not found: WavPack/APE (and Opus for players without Opus) won't play");
     }
     let (server, core_rx) = server::Server::new(cfg);
+    let (stop_soloist, soloist_shutdown) = tokio::sync::oneshot::channel();
+    let soloist = tokio::spawn({
+        let server = server.clone();
+        async move {
+            if let Some(plugin) = server.plugins.get("spotify") {
+                server.soloist.supervise(plugin, &server.cfg.name, soloist_shutdown).await;
+            }
+        }
+    });
     tokio::spawn(core::run(server.clone(), core_rx));
     tokio::spawn(cometd::run(server.clone()));
     // Which albums lack covers, worked out in the background for Settings.
@@ -176,7 +186,9 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         _ = term.recv() => {}
     }
     tracing::info!("shutting down");
+    let _ = stop_soloist.send(());
     server.call(|_| ()).await; // let the core flush pending prefs
     server.mark_dirty();
     server.save_state_if_dirty();
+    let _ = soloist.await;
 }

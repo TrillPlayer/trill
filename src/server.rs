@@ -32,6 +32,8 @@ pub struct Server {
     pub events: broadcast::Sender<Event>,
     pub scan: Arc<ScanProgress>,
     pub intake: crate::intake::Queue,
+    pub plugins: crate::plugins::Catalogue,
+    pub soloist: crate::plugins::spotify::Soloist,
     views: Mutex<HashMap<String, Arc<View>>>,
     pub start: Instant,
     rescan_pending: Mutex<Option<bool>>,
@@ -43,6 +45,7 @@ impl Server {
     pub fn new(cfg: Config) -> (Arc<Server>, mpsc::UnboundedReceiver<CoreMsg>) {
         let _ = std::fs::create_dir_all(&cfg.data_dir);
         let db_path = cfg.data_dir.join("squeeze-rs.db");
+        let upgrade = db_path.is_file() || cfg.data_dir.join("state.json").is_file();
         let lib = match Library::open(&db_path) {
             Ok(l) => l,
             Err(e) => {
@@ -53,6 +56,8 @@ impl Server {
         crate::library::import::import_state(&lib, &cfg.data_dir);
         crate::library::import::import_library(&lib, &cfg.data_dir, &cfg.library.music_dirs);
         let state = Persisted::load(&lib.db);
+        let plugins = crate::plugins::Catalogue::load(&lib.db, upgrade, &cfg.data_dir);
+        let soloist = crate::plugins::spotify::Soloist::from_env(&cfg.data_dir);
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -67,6 +72,8 @@ impl Server {
             events,
             scan: Arc::new(ScanProgress::default()),
             intake: crate::intake::Queue::default(),
+            plugins,
+            soloist,
             views: Mutex::new(HashMap::new()),
             start: Instant::now(),
             rescan_pending: Mutex::new(None),

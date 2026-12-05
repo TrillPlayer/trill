@@ -11,7 +11,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -32,11 +32,57 @@ struct Inner {
 pub struct Tee {
     inner: Mutex<Inner>,
     notify: Notify,
+    space: Notify,
+    delivered: AtomicU64,
+    cancel: Arc<Notify>,
     readers: AtomicUsize,
     idle_since: Mutex<Option<Instant>>,
     /// HLS: the stream timestamp (EXT-X-PROGRAM-DATE-TIME, unix ms) of the
     /// first sample in the buffer; 0 = unknown.
     origin_ms: AtomicI64,
+}
+
+impl std::fmt::Debug for Tee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tee").finish_non_exhaustive()
+    }
+}
+
+impl Tee {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(Inner { chunks: VecDeque::new(), end: 0, done: false }),
+            notify: Notify::new(),
+            space: Notify::new(),
+            delivered: AtomicU64::new(0),
+            cancel: Arc::new(Notify::new()),
+            readers: AtomicUsize::new(0),
+            idle_since: Mutex::new(None),
+            origin_ms: AtomicI64::new(0),
+        })
+    }
+
+    pub fn push(&self, audio: Bytes) {
+        let mut inner = self.inner.lock();
+        if inner.done || audio.is_empty() { return; }
+        let start = inner.end;
+        inner.end += audio.len() as u64;
+        inner.chunks.push_back((start, audio));
+        while inner.chunks.front().is_some_and(|chunk| inner.end - chunk.0 > KEEP) {
+            inner.chunks.pop_front();
+        }
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
+    pub fn finish(&self) {
+        self.inner.lock().done = true;
+        self.notify.notify_waiters();
+    }
+
+    pub fn end_ms(&self) -> u32 {
+        (self.inner.lock().end as f64 / BYTES_PER_MS) as u32
+    }
 }
 
 /// The stream timestamp at the start of a shared HLS stream, if known.
@@ -95,20 +141,20 @@ fn reap() {
 }
 
 /// Get the shared stream `key` (created on first use), reading from `url`.
-fn get_or_start(key: &str, url: &str, from_ms: u32, ffmpeg: PathBuf) -> Arc<Tee> {
+fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, ffmpeg: PathBuf) -> Arc<Tee> {
     reap();
     if let Some(t) = TEES.lock().get(key) {
         return t.clone();
     }
-    let tee = Arc::new(Tee {
-        inner: Mutex::new(Inner { chunks: VecDeque::new(), end: 0, done: false }),
-        notify: Notify::new(),
-        readers: AtomicUsize::new(0),
-        idle_since: Mutex::new(None),
-        origin_ms: AtomicI64::new(0),
-    });
-    TEES.lock().insert(key.to_string(), tee.clone());
+    let tee = {
+        let mut tees = TEES.lock();
+        if let Some(existing) = tees.get(key) { return existing.clone(); }
+        let tee = Tee::new();
+        tees.insert(key.to_string(), tee.clone());
+        tee
+    };
     let weak = Arc::downgrade(&tee);
+    let cancel = tee.cancel.clone();
     let url = url.to_string();
     let key = key.to_string();
     tokio::spawn(async move {
@@ -134,10 +180,7 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, ffmpeg: PathBuf) -> Arc<Tee>
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("shared stream {key}: ffmpeg failed to start: {e}");
-                if let Some(t) = weak.upgrade() {
-                    t.inner.lock().done = true;
-                    t.notify.notify_waiters();
-                }
+                if let Some(t) = weak.upgrade() { t.finish(); }
                 return;
             }
         };
@@ -167,34 +210,37 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, ffmpeg: PathBuf) -> Arc<Tee>
         }
         let mut out = child.stdout.take().unwrap();
         loop {
+            // A whole episode can decode in seconds. Leave half the ring
+            // available behind the readers instead of overwriting unread audio.
+            if on_demand && let Some(t) = weak.upgrade()
+                && t.inner.lock().end >= t.delivered.load(Ordering::Relaxed) + KEEP / 2
+            {
+                if t.idle_since.lock().is_some_and(|i| i.elapsed() >= Duration::from_secs(20)) {
+                    break;
+                }
+                tokio::select! {
+                    _ = cancel.notified() => break,
+                    _ = t.space.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                }
+                continue;
+            }
             let mut buf = bytes::BytesMut::with_capacity(CHUNK);
-            let n = match out.read_buf(&mut buf).await {
-                Ok(0) | Err(_) => 0,
-                Ok(n) => n,
+            let n = tokio::select! {
+                _ = cancel.notified() => break,
+                read = out.read_buf(&mut buf) => read.unwrap_or(0),
             };
             let Some(t) = weak.upgrade() else { break };
-            {
-                let mut i = t.inner.lock();
-                if n == 0 {
-                    i.done = true;
-                } else {
-                    let start = i.end;
-                    i.end += n as u64;
-                    i.chunks.push_back((start, buf.freeze()));
-                    while i.chunks.front().map(|c| i.end - c.0 > KEEP).unwrap_or(false) {
-                        i.chunks.pop_front();
-                    }
-                }
-            }
-            t.notify.notify_waiters();
             if n == 0 {
                 break;
             }
+            t.push(buf.freeze());
             // Stop fetching once nobody has listened for a while.
             if t.readers.load(Ordering::SeqCst) == 0 && t.idle_since.lock().map(|i| i.elapsed() > Duration::from_secs(20)).unwrap_or(false) {
                 break;
             }
         }
+        if let Some(t) = weak.upgrade() { t.finish(); }
         let _ = child.kill().await;
         tracing::info!("shared stream {key}: closed");
         reap();
@@ -202,18 +248,31 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, ffmpeg: PathBuf) -> Arc<Tee>
     tee
 }
 
+/// End a shared stream whose provider has been disabled.
+pub fn close(key: &str) {
+    if let Some(tee) = TEES.lock().remove(key) {
+        tee.finish();
+        tee.cancel.notify_one();
+    }
+}
+
 struct ReaderGuard(Arc<Tee>);
 impl Drop for ReaderGuard {
     fn drop(&mut self) {
         if self.0.readers.fetch_sub(1, Ordering::SeqCst) == 1 {
             *self.0.idle_since.lock() = Some(Instant::now());
+            self.0.space.notify_one();
         }
     }
 }
 
 /// Open a reader on shared stream `key` from byte `start`.
-pub fn open(key: &str, url: &str, start: u64, from_ms: u32, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
-    let tee = get_or_start(key, url, from_ms, ffmpeg);
+pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+    let tee = get_or_start(key, url, from_ms, on_demand, ffmpeg);
+    read(tee, start)
+}
+
+pub fn read(tee: Arc<Tee>, start: u64) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
     tee.readers.fetch_add(1, Ordering::SeqCst);
     *tee.idle_since.lock() = None;
     let (tx, rx) = mpsc::channel(8);
@@ -245,6 +304,9 @@ pub fn open(key: &str, url: &str, start: u64, from_ms: u32, ffmpeg: PathBuf) -> 
                     pos += b.len() as u64;
                     if tx.send(Ok(b)).await.is_err() {
                         break;
+                    }
+                    if tee.delivered.fetch_max(pos, Ordering::Relaxed) < pos {
+                        tee.space.notify_one();
                     }
                 }
                 None => {

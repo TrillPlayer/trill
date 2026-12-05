@@ -28,6 +28,7 @@ deunicode = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 fastrand = "2"
 bytes = "1"
+base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # Already part of axum; used directly so HTTP/1 responses can use Title-Case
 # header names (some Squeezebox apps parse headers case-sensitively).
@@ -36,12 +37,16 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 percent-encoding = "2"
 mimalloc = { version = "0.1", default-features = false, optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
+scraper = { version = "0.24", default-features = false }
 rubato = "0.16"
 rusqlite = { version = "0.43.0", features = ["bundled", "array"] }
 sha2 = "0.11.3"
 mdns-sd = "0.22.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Use the iterative interpreter on all Rust toolchains so guest execution cannot grow the native stack per instruction.
+wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "portable-dispatch", "prefer-btree-collections"] }
 
 [features]
 # Faster allocator but ~10 MB higher idle RSS; off by default (memory matters more here).

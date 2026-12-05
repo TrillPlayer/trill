@@ -616,7 +616,8 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
             }
         }
     };
-    server.core(CoreMsg::Disconnect { mac, conn_id });
+    let reason = result.as_ref().err().cloned().unwrap_or_else(|| "Cast bridge closed".into());
+    server.core(CoreMsg::Disconnect { mac, conn_id, reason });
     reader.abort();
     writer.abort();
     result

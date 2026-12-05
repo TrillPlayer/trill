@@ -87,8 +87,13 @@ impl List {
             Self::Queue => Some(vec!["status".into(), offset.to_string(), PAGE_SIZE.to_string(), "tags:a".into()]),
             Self::Remote(args) => {
                 let mut args = args.clone();
-                if matches!(args.first().map(String::as_str), Some("browselibrary" | "podcasts")) {
+                if matches!(args.first().map(String::as_str), Some("radio" | "bbc" | "browselibrary" | "podcasts" | "apple-podcasts"))
+                    && args.get(1).is_some_and(|command| command == "items")
+                {
                     args.splice(2..2, [offset.to_string(), PAGE_SIZE.to_string()]);
+                }
+                if args.first().is_some_and(|command| command == "radio") {
+                    args.push("display:vfd".into());
                 }
                 Some(args)
             }
@@ -140,11 +145,11 @@ fn menu_action(value: &Value) -> Option<Action> {
     if let Some(params) = value["params"].as_object() {
         args.extend(params.iter().map(|(key, value)| format!("{key}:{}", crate::http::value_to_arg(value))));
     }
-    match args.first()?.as_str() {
-        "browselibrary" | "podcasts" | "bbc" | "favorites" if args.get(1).is_some_and(|s| s == "items") => {
-            Some(Action::Open(List::Remote(args)))
-        }
-        _ => Some(Action::Command(args, value["nextWindow"] == "nowPlaying")),
+    if args.is_empty() { return None; }
+    if args.get(1).is_some_and(|s| s == "items") {
+        Some(Action::Open(List::Remote(args)))
+    } else {
+        Some(Action::Command(args, value["nextWindow"] == "nowPlaying"))
     }
 }
 
@@ -167,8 +172,7 @@ impl Page {
                 open("My Music", List::Music),
                 open("Audiobooks", remote(&["browselibrary", "items", "mode:booksmenu", "menu:1"])),
                 open("Favourites", remote(&["favorites", "items"])),
-                open("BBC Sounds", remote(&["bbc", "items", "mode:live", "menu:1"])),
-                open("Podcasts", remote(&["podcasts", "items", "mode:shows", "menu:1"])),
+                open("Radio", remote(&["radio", "items", "menu:1"])),
                 open("Queue", List::Queue),
             ],
             List::Music => [
@@ -244,6 +248,20 @@ impl LegacyDisplay {
 }
 
 impl Core {
+    pub fn refresh_plugin_menus(&mut self) {
+        for player in self.players.values_mut() {
+            if let Some(display) = &mut player.display
+                && let Some(home) = display.menu.first_mut()
+            {
+                let cursor = home.cursor;
+                *home = Page::new(List::Home, "Trill".into());
+                home.cursor = cursor.min(home.count.saturating_sub(1));
+                display.menu.truncate(1);
+                display.request = display.request.wrapping_add(1);
+            }
+        }
+    }
+
     pub(super) fn display_knob(&mut self, id: &str, position: i32) {
         let Some(display) = self.players.get_mut(id).and_then(|p| p.display.as_mut()) else { return };
         let old = display.knob.replace(position).unwrap_or(0);

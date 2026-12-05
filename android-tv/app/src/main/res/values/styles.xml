@@ -1,0 +1,8 @@
+<resources>
+    <style name="TrillTvTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101D2A</item>
+        <item name="android:colorAccent">#FFBC25</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+</resources>

@@ -18,6 +18,7 @@ impl SavedItem {
         use crate::queue::Item;
         match item {
             Item::Track(id) => lib.track_path(*id).map(|path| Self::Path(path.to_string_lossy().into_owned())),
+            Item::Url { url, .. } if url == crate::plugins::spotify::room::SOURCE => None,
             Item::Url { url, title } => Some(Self::Url { url: url.clone(), title: title.clone() }),
         }
     }
