@@ -10,7 +10,7 @@
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
     </queries>
-    <application android:label="Trill" android:icon="@drawable/trill_tv_wren"
+    <application android:label="Trill" android:icon="@drawable/trill_tv_icon"
         android:banner="@drawable/trill_tv_banner" android:allowBackup="false"
         android:theme="@style/TrillTvTheme">
         <activity android:name="com.trillplayer.tv.TvActivity" android:exported="true" android:screenOrientation="landscape">

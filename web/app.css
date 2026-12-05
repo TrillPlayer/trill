@@ -1,11 +1,11 @@
 :root {
   /* Trill palette from branding/README.md. */
-  --brand-navy: #103B5C;
+  --brand-navy: #0D3654;
   --brand-ice: #DCEFF8;
-  --brand-gold: #FFBC25;
+  --brand-gold: #FCAE1F;
   --brand-cream: #F8F5EF;
   --brand-night: #101D2A;
-  --brand-bird: url("/ui/trill-bird-light.png");
+  --brand-bird: url("/ui/trill-bird-light.svg");
 
   --alloy: var(--brand-cream);
   --panel: color-mix(in srgb, var(--brand-cream) 55%, white);
@@ -30,7 +30,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --brand-bird: url("/ui/trill-bird-dark.png");
+    --brand-bird: url("/ui/trill-bird-dark.svg");
     --alloy: var(--brand-night);
     --panel: color-mix(in srgb, var(--brand-ice) 5%, var(--brand-night));
     --card: var(--glass-2);
@@ -44,7 +44,7 @@
   }
 }
 :root[data-theme="dark"] {
-  --brand-bird: url("/ui/trill-bird-dark.png");
+  --brand-bird: url("/ui/trill-bird-dark.svg");
   --alloy: var(--brand-night);
   --panel: color-mix(in srgb, var(--brand-ice) 5%, var(--brand-night));
   --card: var(--glass-2);

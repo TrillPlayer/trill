@@ -120,8 +120,8 @@ window.TrillAndroid = (() => {
         submit.disabled = false;
       }
     } },
-    h("picture", {}, h("source", { media: "(prefers-color-scheme: dark)", srcset: "/ui/trill-logo-dark.png" }),
-      h("img", { src: "/ui/trill-logo-light.png", alt: "Trill" })),
+    h("picture", {}, h("source", { media: "(prefers-color-scheme: dark)", srcset: "/ui/trill-logo-horizontal-dark.svg" }),
+      h("img", { src: "/ui/trill-logo-horizontal-light.svg", alt: "Trill" })),
     h("h1", {}, "Connect to Trill"),
     context.debug ? [scanStatus, results, retry] : null,
     h("label", { for: "trill-address" }, "Server address"),

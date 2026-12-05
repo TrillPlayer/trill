@@ -4,7 +4,6 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 
-val legacyPhone = providers.gradleProperty("trillLegacyPhone").map { it.toBooleanStrict() }.orElse(false).get()
 val engineFile = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libtrill_rust_player.so")
 
 android {
@@ -12,10 +11,9 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = if (legacyPhone) "uk.co.trill.android" else "com.trillplayer.android"
+        applicationId = "com.trillplayer.android"
         ndk.abiFilters.add("arm64-v8a")
         manifestPlaceholders["trillLabel"] = "Trill"
-        manifestPlaceholders["launcherActivity"] = if (legacyPhone) "uk.co.trill.android.MainActivity" else "com.trillplayer.android.Launcher"
         minSdk = 28
         targetSdk = 36
         versionCode = 1
@@ -73,14 +71,30 @@ val syncWeb by tasks.registering(Sync::class) {
     for (theme in listOf("light", "dark")) {
         from(rootProject.file("../branding/$theme")) {
             into("ui")
-            include("icon-256-transparent.png", "icon-64-transparent.png", "icon-32-transparent.png", "logo-horizontal-transparent.png")
-            rename("icon-256-transparent.png", "trill-watermark-$theme.png")
+            include("icon-64-transparent.png")
             rename("icon-64-transparent.png", "trill-bird-$theme.png")
-            rename("icon-32-transparent.png", "trill-icon-$theme.png")
-            rename("logo-horizontal-transparent.png", "trill-logo-$theme.png")
         }
     }
+    from(rootProject.file("../branding/svg")) {
+        into("ui")
+        include("trill-bird-light.svg", "trill-bird-dark.svg", "trill-icon.svg",
+            "trill-logo-horizontal-light.svg", "trill-logo-horizontal-dark.svg")
+    }
 }
+// Launcher icon, from the branding masters.
+val iconRes = layout.buildDirectory.dir("generated/trillIcon")
+val syncIcon by tasks.registering(Sync::class) {
+    into(iconRes)
+    from(rootProject.file("../branding/light")) {
+        include("app-icon-512.png", "app-icon-192.png")
+        eachFile {
+            path = if (name == "app-icon-512.png") "drawable-nodpi/trill_icon_round.png" else "mipmap-xxxhdpi/trill_icon.png"
+        }
+    }
+    includeEmptyDirs = false
+}
+android.sourceSets.getByName("main").res.srcDir(iconRes)
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncIcon) }
 android.sourceSets.getByName("main").assets.srcDir(webAssets)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncWeb) }
 

@@ -2,6 +2,6 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/trill_icon_background" />
     <foreground>
-        <inset android:drawable="@drawable/trill_bird" android:inset="21.5%" />
+        <inset android:drawable="@drawable/trill_icon_round" android:inset="16.7%" />
     </foreground>
 </adaptive-icon>

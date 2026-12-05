@@ -787,10 +787,11 @@ async fn ui_asset(State(server): S, Path(file): Path<String>) -> Response {
         "fonts.css" => ("text/css; charset=utf-8", include_bytes!("../branding/fonts/fonts.css")),
         "Nunito.ttf" => ("font/ttf", include_bytes!("../branding/fonts/Nunito.ttf")),
         "OFL.txt" => ("text/plain; charset=utf-8", include_bytes!("../branding/fonts/OFL.txt")),
-        "trill-bird-light.png" => ("image/png", include_bytes!("../branding/light/icon-64-transparent.png")),
-        "trill-bird-dark.png" => ("image/png", include_bytes!("../branding/dark/icon-64-transparent.png")),
-        "trill-icon-light.png" => ("image/png", include_bytes!("../branding/light/icon-32-transparent.png")),
-        "trill-icon-dark.png" => ("image/png", include_bytes!("../branding/dark/icon-32-transparent.png")),
+        "trill-bird-light.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-light.svg")),
+        "trill-bird-dark.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-dark.svg")),
+        "trill-icon.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-icon.svg")),
+        "trill-icon-32.png" => ("image/png", include_bytes!("../branding/light/app-icon-32.png")),
+        "trill-icon-192.png" => ("image/png", include_bytes!("../branding/light/app-icon-192.png")),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()

@@ -68,8 +68,9 @@ val syncPhoneCode by tasks.registering(Sync::class) {
 val syncTvArt by tasks.registering(Sync::class) {
     into(tvArt)
     from(branding.resolve("dark")) {
-        include("logo-horizontal-transparent.png", "icon-512-transparent.png", "icon-256-transparent.png")
+        include("logo-horizontal-transparent.png", "icon-512-transparent.png", "icon-256-transparent.png", "app-icon-256.png")
         rename("logo-horizontal-transparent.png", "trill_tv_logo.png")
+        rename("app-icon-256.png", "trill_tv_icon.png")
         rename("icon-512-transparent.png", "trill_tv_wordmark_bird.png")
         rename("icon-256-transparent.png", "trill_tv_wren.png")
         into("drawable-nodpi")
