@@ -103,11 +103,23 @@ pub struct PlayerPrefs {
     /// End of the overnight hold after a child's bedtime story (unix seconds).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bedtime_off_until: Option<i64>,
+    /// Running timers (unix milliseconds), so a server restart keeps them:
+    /// the sleep timer, the bedtime story's end, and whether the bedtime
+    /// volume is in force.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleep_until_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedtime_until_ms: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bedtime_volume_on: bool,
 }
 
 impl Default for PlayerPrefs {
     fn default() -> Self {
         PlayerPrefs {
+            sleep_until_ms: None,
+            bedtime_until_ms: None,
+            bedtime_volume_on: false,
             name: None,
             volume: 40,
             muted: false,

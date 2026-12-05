@@ -128,6 +128,7 @@ impl Core {
             let p = self.players.get_mut(member).unwrap();
             p.bedtime_end = Some(*end);
             p.bedtime_volume_active = true;
+            self.mark(member);
             self.send_bedtime_volume(member);
         }
         if let Err(e) = self.start_item(id, idx, offset) {
@@ -244,11 +245,13 @@ impl Core {
         if let Some(p) = self.players.get_mut(id) {
             p.bedtime_end = None;
         }
+        self.mark(id);
         self.restore_bedtime_volume(id);
     }
 
     pub(super) fn restore_bedtime_volume(&mut self, id: &str) {
         if self.players.get_mut(id).is_some_and(|p| std::mem::take(&mut p.bedtime_volume_active)) {
+            self.mark(id);
             self.send_bedtime_volume(id);
         }
     }

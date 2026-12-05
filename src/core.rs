@@ -195,6 +195,28 @@ impl PlayerRt {
     }
 }
 
+/// A running timer as wall-clock unix milliseconds, to save.
+fn timer_to_wall(at: Instant) -> i64 {
+    let now = Instant::now();
+    let wall = chrono::Utc::now().timestamp_millis();
+    if at >= now {
+        wall + at.duration_since(now).as_millis() as i64
+    } else {
+        wall - now.duration_since(at).as_millis() as i64
+    }
+}
+
+/// A saved timer back as an `Instant`. One that ran out while the server
+/// was down (within the last 12 hours) is due now, so it still takes effect:
+/// the story ends, the overnight hold starts, a sleeping player goes off.
+fn timer_from_wall(until_ms: Option<i64>) -> Option<Instant> {
+    let left = until_ms? - chrono::Utc::now().timestamp_millis();
+    if left < -12 * 60 * 60 * 1000 {
+        return None;
+    }
+    Some(Instant::now() + Duration::from_millis(left.max(0) as u64))
+}
+
 fn device_model(id: u8) -> (&'static str, &'static str) {
     match id {
         2 => ("squeezebox", "Squeezebox"),
@@ -454,6 +476,8 @@ impl Core {
                 let short = mac.replace(':', "");
                 format!("{} {}", model_name, &short[short.len().saturating_sub(4)..])
             });
+            let (sleep_at, bedtime_end) = (timer_from_wall(prefs.sleep_until_ms), timer_from_wall(prefs.bedtime_until_ms));
+            let bedtime_volume_active = prefs.bedtime_volume_on && bedtime_end.is_some();
             let p = PlayerRt {
                 id: mac.clone(),
                 name,
@@ -479,7 +503,7 @@ impl Core {
                 sync_wait: None,
                 tr: Transport::new(),
                 plans: VecDeque::new(),
-                sleep_at: None,
+                sleep_at,
                 idle_since: None,
                 seq_no: 0,
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
@@ -489,10 +513,15 @@ impl Core {
                 prefs,
                 last_account: Instant::now(),
                 book_session: None,
-                bedtime_end: None,
-                bedtime_volume_active: false,
+                bedtime_end,
+                bedtime_volume_active,
                 book_listen_from: None,
             };
+            if p.sleep_at.is_some() || p.bedtime_end.is_some() {
+                tracing::info!("{mac}: carried timers over a restart (sleep {:?}, bedtime {:?})",
+                    p.sleep_at.map(|t| t.saturating_duration_since(Instant::now())),
+                    p.bedtime_end.map(|t| t.saturating_duration_since(Instant::now())));
+            }
             self.players.insert(mac.clone(), p);
         }
         let resume = self.can_resume_native(&mac, &helo);
@@ -1519,6 +1548,7 @@ impl Core {
             if let Some(t) = self.players[id].sleep_at
                 && now >= t {
                     self.players.get_mut(id).unwrap().sleep_at = None;
+                    self.mark(id);
                     let _ = self.cmd_power(id, false);
                 }
         }
@@ -1744,6 +1774,9 @@ impl Core {
             p.prefs.shuffle = p.shuffle;
             p.prefs.index = p.index;
             p.prefs.sync_master = p.master.clone();
+            p.prefs.sleep_until_ms = p.sleep_at.map(timer_to_wall);
+            p.prefs.bedtime_until_ms = p.bedtime_end.map(timer_to_wall);
+            p.prefs.bedtime_volume_on = p.bedtime_volume_active;
             p.prefs.queue = p.queue
                 .canonical()
                 .iter()
@@ -2570,6 +2603,7 @@ impl Core {
         if let Some(p) = self.players.get_mut(id) {
             p.sleep_at = if secs == 0 { None } else { Some(Instant::now() + Duration::from_secs(secs as u64)) };
         }
+        self.mark(id);
         self.notify(id, &["sleep", &secs.to_string()]);
     }
 
@@ -2918,4 +2952,23 @@ async fn resolve_remote_url(url: &str, restricted: Option<&reqwest::Client>) -> 
         url = next;
     }
     Err("too many playlist redirects".into())
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::*;
+
+    #[test]
+    fn timers_survive_a_round_trip_through_wall_time() {
+        let at = Instant::now() + Duration::from_secs(900);
+        let back = timer_from_wall(Some(timer_to_wall(at))).unwrap();
+        let left = back.saturating_duration_since(Instant::now()).as_secs();
+        assert!((898..=900).contains(&left), "{left}");
+        // Ran out while the server was down: due at once.
+        let wall = chrono::Utc::now().timestamp_millis();
+        assert!(timer_from_wall(Some(wall - 60_000)).unwrap() <= Instant::now());
+        // Long gone: dropped.
+        assert!(timer_from_wall(Some(wall - 13 * 60 * 60 * 1000)).is_none());
+        assert!(timer_from_wall(None).is_none());
+    }
 }
