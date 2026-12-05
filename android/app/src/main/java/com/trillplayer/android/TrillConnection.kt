@@ -257,7 +257,13 @@ internal class TrillConnection(private val context: Context) {
 
     private fun cookie(account: Account): String {
         if (account != this.account) throw IOException("Listener changed")
-        return prefs.getString("session", null)?.let(::unprotect) ?: throw IOException("Sign in to Trill")
+        val sealed = prefs.getString("session", null) ?: throw IOException("Sign in to Trill")
+        // A session this install's key can't open (restored from a backup, or
+        // copied from another install) means signing in again, not a crash.
+        return runCatching { unprotect(sealed) }.getOrElse {
+            prefs.edit().remove("server").remove("id").remove("name").remove("session").apply()
+            throw IOException("Sign in to Trill again")
+        }
     }
 
     fun rpc(account: Account, player: String, vararg command: Any): JSONObject {
