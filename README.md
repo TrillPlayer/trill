@@ -161,7 +161,7 @@ src/
                 drift correction, parental enforcement, timers, persistence
   core/         sync engine (sync.rs), audiobooks and bedtime (books.rs), Squeezebox
                 displays and VFD menus (display.rs, vfd.rs), network playback
-                (network.rs), Spotify sessions (spotify.rs)
+                (network.rs)
   slimproto.rs  player protocol + UDP discovery
   stream.rs     per-player format negotiation; direct passthrough, symphonia
                 decode + rubato resampling to PCM, ffmpeg fallback
@@ -187,7 +187,7 @@ src/
   http.rs       axum router, admin API, artwork; http/mobile.rs for app downloads
   intake.rs     incoming/ folders: metadata research, tagging, publishing (intake/)
   plugins/      plugin catalogue, Wasm runtime and host side of BBC Sounds,
-                Apple Podcasts and Spotify (guests live in /plugins)
+                Apple Podcasts (guests live in /plugins)
   audit.rs      record of admin actions
   backup.rs     daily database backups
   logfile.rs    size-capped log file
