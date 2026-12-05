@@ -139,3 +139,23 @@
 [cast]
 # Offer Chromecast and other Google Cast devices on the network as players.
 #enabled = true
+
+
+[log]
+# Write the log to this file instead of standard error (where systemd and
+# Docker collect it). A relative path is inside data_dir.
+#file = "server.log"
+
+# When the file reaches this size it is renamed to <file>.1, replacing the
+# previous one, and a new file is started. The log never takes much more
+# than twice this.
+#max_size_mb = 20
+
+
+[backup]
+# A compact copy of the database is made once a day. This many are kept;
+# older ones are deleted. 0 turns backups off.
+#keep = 7
+
+# Where backups go. Default: <data_dir>/backups
+#dir = "/var/backups/trill"

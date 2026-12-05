@@ -83,21 +83,7 @@ pub const TEMPLATE: &str = include_str!("../contrib/squeeze-rs.toml");
 
 /// Settings that were renamed or moved: (old path, new path). Old names keep
 /// working, with a warning that says what to change.
-const MOVED: &[(&str, &str)] = &[
-    ("music_dirs", "library.music_dirs"),
-    ("audiobook_dirs", "library.audiobook_dirs"),
-    ("watch", "library.watch"),
-    ("artwork_cache_dir", "library.artwork_cache_dir"),
-    ("bind", "network.bind"),
-    ("http_port", "network.http_port"),
-    ("cli_port", "network.cli_port"),
-    ("slimproto_port", "network.slimproto_port"),
-    ("sync_threshold_ms", "sync.threshold_ms"),
-    ("cast", "cast.enabled"),
-    ("lyrics_fetch", "lyrics.fetch"),
-    ("lyrics_cache_dir", "lyrics.cache_dir"),
-    ("radio_delay_secs", "radio.delay_secs"),
-];
+const MOVED: &[(&str, &str)] = &[];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -116,6 +102,8 @@ pub struct Config {
     pub radio: RadioConfig,
     pub sync: SyncConfig,
     pub cast: CastConfig,
+    pub log: LogConfig,
+    pub backup: BackupConfig,
     /// Optional web asset directory for a development run.
     #[serde(skip)]
     pub web_dir: Option<PathBuf>,
@@ -252,6 +240,36 @@ impl Default for CastConfig {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct LogConfig {
+    /// Write the log to this file instead of standard error. Relative paths
+    /// are inside the data directory.
+    pub file: Option<PathBuf>,
+    /// Size at which the file is set aside as `<file>.1` and a new one started.
+    pub max_size_mb: u32,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        LogConfig { file: None, max_size_mb: 20 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct BackupConfig {
+    /// Daily database backups to keep; 0 turns backups off.
+    pub keep: u32,
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        BackupConfig { keep: 7, dir: None }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -267,6 +285,8 @@ impl Default for Config {
             radio: RadioConfig::default(),
             sync: SyncConfig::default(),
             cast: CastConfig::default(),
+            log: LogConfig::default(),
+            backup: BackupConfig::default(),
             web_dir: None,
             source: None,
             warnings: vec![],
@@ -435,6 +455,14 @@ impl Config {
         self.library.artwork_cache_dir.clone().unwrap_or_else(|| self.data_dir.join("artwork"))
     }
 
+    pub fn backup_dir(&self) -> PathBuf {
+        self.backup.dir.clone().unwrap_or_else(|| self.data_dir.join("backups"))
+    }
+
+    pub fn log_file(&self) -> Option<PathBuf> {
+        self.log.file.as_ref().map(|f| self.data_dir.join(f))
+    }
+
     pub fn deleted_albums_dir(&self) -> PathBuf {
         self.library.deleted_albums_dir.clone().unwrap_or_else(|| self.data_dir.join("removed-albums"))
     }
@@ -515,6 +543,8 @@ impl Config {
         resolved.library.artwork_cache_dir = Some(self.artwork_cache());
         resolved.library.deleted_albums_dir = Some(self.deleted_albums_dir());
         resolved.lyrics.cache_dir = Some(self.lyrics_cache());
+        resolved.backup.dir = Some(self.backup_dir());
+        resolved.log.file = self.log_file();
         let eff: toml::Table = toml::Value::try_from(&resolved).ok().and_then(|v| v.as_table().cloned()).unwrap_or_default();
         let mut section = String::new();
         for path in known_settings() {
@@ -568,7 +598,7 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key", "log.file", "backup.dir"];
 
     #[test]
     fn template_documents_every_setting() {
@@ -580,6 +610,8 @@ mod tests {
         d.toplists.lastfm_api_key = Some("x".into());
         d.uuid = Some("x".into());
         d.network.advertise = Some(IpAddr::from([10, 0, 0, 1]));
+        d.log.file = Some("/x".into());
+        d.backup.dir = Some("/x".into());
         let all = leaf_paths(toml::Value::try_from(&d).unwrap().as_table().unwrap(), "");
         let known = known_settings();
         for p in &all {
@@ -606,6 +638,8 @@ mod tests {
         t.toplists.lastfm_api_key = None;
         t.uuid = None;
         t.network.advertise = None;
+        t.log.file = None;
+        t.backup.dir = None;
         assert_eq!(t, d, "a default in contrib/squeeze-rs.toml differs from the code");
         for c in COMPUTED {
             assert!(known_settings().iter().any(|k| k == c));
@@ -618,16 +652,6 @@ mod tests {
         assert!(c.warnings.is_empty());
         assert!(leaf_paths(&file, "").is_empty());
         assert_eq!(c, Config::default());
-    }
-
-    #[test]
-    fn old_names_still_work() {
-        let (c, _) = parse("music_dirs = [\"/m\"]\ncast = false\nhttp_port = 9001\n").unwrap();
-        assert_eq!(c.library.music_dirs, vec![PathBuf::from("/m")]);
-        assert!(!c.cast.enabled);
-        assert_eq!(c.network.http_port, 9001);
-        assert_eq!(c.warnings.len(), 3);
-        assert!(c.warnings[0].contains("\"music_dirs\" now belongs in the [library] section"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod artfetch;
 pub use artfetch::norm as artfetch_norm;
 mod activity;
 mod audit;
+mod backup;
 mod board;
 mod cast;
 mod webplayer;
@@ -18,8 +19,8 @@ mod fields;
 mod http;
 mod intake;
 mod jive;
-mod legacy;
 mod library;
+mod logfile;
 mod parental;
 mod podcasts;
 mod queue;
@@ -89,10 +90,6 @@ fn main() {
             }
         }
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into()))
-        .with_target(false)
-        .init();
     let cfg = match config::Config::load(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -100,6 +97,18 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let filter = tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into());
+    let log = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
+    match cfg.log_file() {
+        Some(path) => match logfile::LogFile::open(&path, u64::from(cfg.log.max_size_mb) * 1024 * 1024) {
+            Ok(file) => log.with_ansi(false).with_writer(move || file.clone()).init(),
+            Err(e) => {
+                eprintln!("can't open log file {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        },
+        None => log.init(),
+    }
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
     }
@@ -179,6 +188,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if server.cfg.library.watch {
         watch::start(server.clone());
     }
+    backup::start(server.clone());
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     tokio::select! {
