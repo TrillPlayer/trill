@@ -7,6 +7,11 @@
 //!
 //! Episodes are queued as `podcast:ep:<episode id>` and resolved to the
 //! enclosure URL when played.
+//!
+//! Shows are known outside the server (links, favourites) by a key that
+//! survives a fresh database: `id<Apple collection id>` when Apple lists the
+//! show, otherwise `feed:<feed URL>`. The local row id is still accepted
+//! for links and favourites made before keys existed.
 
 use crate::library::Library;
 use rusqlite::OptionalExtension;
@@ -295,6 +300,8 @@ pub async fn refresh(lib: &Library, id: i64, max_age_secs: i64) {
 #[derive(Serialize, Clone, Debug)]
 pub struct Show {
     pub id: i64,
+    /// The show's lasting public key (see the module docs).
+    pub key: String,
     pub title: String,
     pub author: String,
     pub image: Option<String>,
@@ -308,6 +315,78 @@ pub struct Show {
     pub new_episodes: i64,
 }
 
+fn key_for(apple_id: Option<&str>, feed_url: &str) -> String {
+    match apple_id {
+        Some(id) => format!("id{id}"),
+        None => format!("feed:{feed_url}"),
+    }
+}
+
+/// A valid Apple collection id.
+pub fn apple_id(text: &str) -> Option<&str> {
+    (!text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
+/// The public key of a known show.
+pub fn show_key(lib: &Library, id: i64) -> Option<String> {
+    lib.db
+        .read(|c| {
+            c.query_row("SELECT apple_id, feed_url FROM podcasts WHERE id = ?1", [id], |r| {
+                Ok(key_for(r.get::<_, Option<String>>(0)?.as_deref(), &r.get::<_, String>(1)?))
+            })
+            .optional()
+        })
+        .ok()
+        .flatten()
+}
+
+/// The local id of a known show, from its key or (for old links) its local id.
+pub fn find_show(lib: &Library, key: &str) -> Option<i64> {
+    let (sql, value) = if let Some(apple) = key.strip_prefix("id").and_then(apple_id) {
+        ("SELECT id FROM podcasts WHERE apple_id = ?1", apple.to_owned())
+    } else if let Some(feed) = key.strip_prefix("feed:") {
+        ("SELECT id FROM podcasts WHERE feed_url = ?1", feed.to_owned())
+    } else if key.parse::<i64>().is_ok() {
+        ("SELECT id FROM podcasts WHERE id = ?1", key.to_owned())
+    } else {
+        return None;
+    };
+    lib.db.read(|c| c.query_row(sql, [value], |r| r.get(0)).optional()).ok().flatten()
+}
+
+/// Record Apple's id for a show. Another row can't already hold it: if one
+/// does (the same show under a different feed address), it keeps it.
+pub fn set_apple_id(lib: &Library, id: i64, apple: &str) {
+    if apple_id(apple).is_none() {
+        return;
+    }
+    let _ = lib.db.write(|c| {
+        c.execute(
+            "UPDATE podcasts SET apple_id = ?2 WHERE id = ?1 AND apple_id IS NULL
+               AND NOT EXISTS(SELECT 1 FROM podcasts WHERE apple_id = ?2)",
+            rusqlite::params![id, apple],
+        )
+    });
+}
+
+/// Shows Apple's id hasn't been found for yet: (id, title, feed URL).
+pub fn shows_without_apple_id(lib: &Library) -> Vec<(i64, String, String)> {
+    lib.db
+        .read(|c| {
+            let mut st = c.prepare("SELECT id, title, feed_url FROM podcasts WHERE apple_id IS NULL")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The show an episode belongs to.
+pub fn episode_show(lib: &Library, episode: i64) -> Option<i64> {
+    lib.db
+        .read(|c| c.query_row("SELECT podcast_id FROM podcast_episodes WHERE id = ?1", [episode], |r| r.get(0)).optional())
+        .ok()
+        .flatten()
+}
+
 pub fn show_title(lib: &Library, id: i64) -> Option<(String, bool)> {
     lib.db.read(|c| {
         c.query_row("SELECT title, explicit FROM podcasts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()
@@ -319,7 +398,7 @@ pub fn shows(lib: &Library, player: &str, only_subscribed: bool, hide_explicit: 
     lib.db
         .read(|c| {
             let mut st = c.prepare(
-                "SELECT p.id, p.title, p.author, p.image, p.description, p.explicit, p.feed_url,
+                "SELECT p.id, p.title, p.author, p.image, p.description, p.explicit, p.feed_url, p.apple_id,
                    COALESCE((SELECT MAX(published) FROM podcast_episodes e WHERE e.podcast_id = p.id), 0),
                    (SELECT COUNT(*) FROM podcast_episodes e WHERE e.podcast_id = p.id),
                    EXISTS(SELECT 1 FROM podcast_subs s WHERE s.player = ?2 AND s.podcast_id = p.id),
@@ -328,21 +407,24 @@ pub fn shows(lib: &Library, player: &str, only_subscribed: bool, hide_explicit: 
                       AND NOT EXISTS(SELECT 1 FROM podcast_progress pr WHERE pr.player = ?2 AND pr.episode_id = e.id))
                  FROM podcasts p WHERE (?1 = 0 OR p.explicit = 0)
                    AND (?3 = 0 OR EXISTS(SELECT 1 FROM podcast_subs s WHERE s.player = ?2 AND s.podcast_id = p.id))
-                 ORDER BY 8 DESC",
+                 ORDER BY 9 DESC",
             )?;
             st.query_map(rusqlite::params![hide_explicit as i64, player, only_subscribed as i64], |r| {
+                let feed_url: String = r.get(6)?;
+                let apple_id: Option<String> = r.get(7)?;
                 Ok(Show {
                     id: r.get(0)?,
+                    key: key_for(apple_id.as_deref(), &feed_url),
                     title: r.get(1)?,
                     author: r.get(2)?,
                     image: r.get(3)?,
                     description: r.get(4)?,
                     explicit: r.get::<_, i64>(5)? != 0,
-                    feed_url: r.get(6)?,
-                    latest: r.get(7)?,
-                    episodes: r.get(8)?,
-                    subscribed: r.get::<_, i64>(9)? != 0,
-                    new_episodes: r.get(10)?,
+                    feed_url,
+                    latest: r.get(8)?,
+                    episodes: r.get(9)?,
+                    subscribed: r.get::<_, i64>(10)? != 0,
+                    new_episodes: r.get(11)?,
                 })
             })?
             .collect()

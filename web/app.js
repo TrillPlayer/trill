@@ -625,7 +625,7 @@ function renderBar() {
   const book = !!st?.audiobook, local = cur && Number(cur.id) >= 0;
   const subParts = !cur ? [] : prog
     ? [[cur.title === prog.title ? [prog.station, prog.synopsis].filter(Boolean).join(": ") : [cur.artist, prog.title].filter(Boolean).join(", ")]]
-    : [[cur.artist, local && cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null],
+    : [[cur.artist, showHref(cur) || (local && cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null)],
        [cur.album, local && cur.album_id ? (book ? `#/book/${cur.album_id}` : `#/album/${cur.album_id}`) : null]].filter((x) => x[0]);
   const subKey = JSON.stringify(subParts);
   const sub = $("#bar-sub");
@@ -2333,7 +2333,7 @@ async function radioOverview(providers) {
     return { provider, live, progress, subscriptions };
   })]);
   const live = sections.flatMap(({ provider, live }) =>
-    (live?.stations_loop || []).map((station) => radioStationTile(provider, station, saved)));
+    (live?.stations_loop || []).map((station) => stationCard(provider, station, saved, player)));
   const progress = sections.flatMap(({ provider, progress }) =>
     (progress?.episodes || []).map((episode) => ({ provider, episode })))
     .sort((a, b) => (b.episode.updated || 0) - (a.episode.updated || 0));
@@ -2349,59 +2349,46 @@ async function radioOverview(providers) {
   return h("div", { class: "radio-overview" },
     h("section", {},
       h("div", { class: "head radio-section-head" }, h("h2", {}, "Live stations"), h("span", { class: "grow" }), choosers),
-      live.length ? h("div", { class: "radio-stations" }, live) : h("p", { class: "muted" }, "No live stations in your list.")),
+      live.length ? h("div", { class: "stations" }, live) : h("p", { class: "muted" }, "No live stations in your list.")),
     progress.length ? h("section", {}, h("h2", {}, "Continue listening"),
       h("ol", { class: "list eps" }, progress.map(({ episode, provider }) => episodeRow(episode, { art: true, saved, provider })))) : null,
     h("section", {}, h("h2", {}, "Subscribed programmes"),
       subscriptions.length ? h("div", { class: "grid" }, subscriptions)
         : h("p", { class: "muted" }, "Find programmes to subscribe to in the provider tabs.")));
 }
-function radioStationTile(provider, st, saved) {
-  const summary = [st.left, st.on_now, st.synopsis].filter(Boolean).join(" · ");
-  const favourite = favouriteOption("station", [`id:${st.id}`, `title:${st.title}`, `provider:${provider.id}`],
-    st.title, saved?.has(st.url) ?? null);
-  return h("div", { class: "radio-station" },
-    h("button", { type: "button", class: "radio-station-play", onclick: () => playUrl(st.url, st.title), "aria-label": `Play ${st.title}`, title: summary },
-      h("img", { src: st.logo || st.image || "/imageproxy/none", alt: "", loading: "lazy" }),
-      h("span", {}, h("b", {}, st.title), summary ? h("small", {}, summary) : null)),
-    rowOptions(st.title, "Station options", (close) => [
-      favourite(close),
-      provider.navigation.recorded ? h("button", { type: "button", onclick: () => {
-        close();
-        location.hash = stationSchedulePath(provider.id, st);
-      } }, "Catch-up") : null,
-    ]));
-}
 const stationSchedulePath = (id, st) => `${providerPath(id)}/schedule:${enc(st.service || st.id)}`;
 function stationCatchup(id, station) {
   return h("a", { class: "ico station-catchup", href: stationSchedulePath(id, station),
     title: "Catch-up", "aria-label": `Catch-up for ${station.title}` }, svgIcon("calendar"));
 }
-function liveProviderView(provider, catalogue, saved, P) {
+// A live station with its artwork, what's on and the programme description.
+function stationCard(provider, st, saved, P) {
   const { id, navigation } = provider;
+  const track = h("span", { class: "st-track", hidden: true });
+  rpc(P, [id, "track", `id:${st.id}`]).then((r) => {
+    if (r.track) { track.textContent = `Now playing: ${r.track.artist}, ${r.track.title}`; track.hidden = false; }
+  }).catch(() => {});
+  const url = st.url;
+  const play = h("button", { class: "station", onclick: () => playUrl(url, st.title), "aria-label": `Play ${st.title}` },
+    h("span", { class: "st-art" },
+      h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
+      st.logo ? h("img", { class: "st-logo", src: st.logo, alt: "", loading: "lazy" }) : null),
+    h("span", { class: "st-text" },
+      h("span", { class: "st-name" }, st.title),
+      h("b", { class: "st-prog" }, st.on_now || st.title),
+      h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
+      st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
+      track));
+  return h("div", { class: "station-card" }, play, h("div", { class: "station-actions" },
+    favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`, `provider:${id}`], st.title,
+      { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }),
+    navigation.recorded ? stationCatchup(id, st) : null));
+}
+function liveProviderView(provider, catalogue, saved, P) {
+  const { navigation } = provider;
   const live = catalogue?.stations_loop || [];
   const national = live.filter((s) => !s.local), localSt = live.filter((s) => s.local);
-  const stationRow = (st) => {
-    const track = h("span", { class: "st-track", hidden: true });
-    rpc(P, [id, "track", `id:${st.id}`]).then((r) => {
-      if (r.track) { track.textContent = `Now playing: ${r.track.artist}, ${r.track.title}`; track.hidden = false; }
-    }).catch(() => {});
-    const url = st.url;
-    const play = h("button", { class: "station", onclick: () => playUrl(url, st.title), "aria-label": `Play ${st.title}` },
-      h("span", { class: "st-art" },
-        h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
-        st.logo ? h("img", { class: "st-logo", src: st.logo, alt: "", loading: "lazy" }) : null),
-      h("span", { class: "st-text" },
-        h("span", { class: "st-name" }, st.title),
-        h("b", { class: "st-prog" }, st.on_now || st.title),
-        h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
-        st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
-        track));
-    return h("div", { class: "station-card" }, play, h("div", { class: "station-actions" },
-      favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`, `provider:${id}`], st.title,
-        { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }),
-      navigation.recorded ? stationCatchup(id, st) : null));
-  };
+  const stationRow = (st) => stationCard(provider, st, saved, P);
   return h("section", {},
     h("h2", {}, "Live stations"),
     national.length ? h("div", { class: "stations" }, national.map(stationRow)) : null,
@@ -2430,7 +2417,7 @@ function radioSearch(provider, results) {
       const stations = r.stations_loop?.filter((st) => st.title.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
       const matches = navigation.recorded
         ? r.count && (navigation.rss ? h("div", { class: "grid" }, r.results.map(showTile)) : bbcProgrammeGrid(provider, r.shows_loop))
-        : stations?.length && h("div", { class: "radio-stations" }, stations.map((st) => radioStationTile(provider, st)));
+        : stations?.length && h("div", { class: "stations" }, stations.map((st) => stationCard(provider, st, null, S.pid)));
       results.replaceChildren(
         h("div", { class: "head radio-section-head" }, h("h2", {}, `Results for “${q}”`), h("span", { class: "grow" }),
           h("button", { type: "button", class: "btn quiet", onclick: () => {
@@ -2632,10 +2619,11 @@ function episodeRow(e, opts = {}) {
 }
 // A show from the charts or a search: open it to look, or subscribe straight away.
 function showTile(f) {
-  const open = act(async () => { const r = await rpc(S.pid, [APPLE_PODCASTS, "open", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]); location.hash = `${providerPath(APPLE_PODCASTS)}/${r.id}`; });
+  const appleId = f.apple_id ? [`apple_id:${f.apple_id}`] : [];
+  const open = act(async () => { const r = await rpc(S.pid, [APPLE_PODCASTS, "open", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`, ...appleId]); location.hash = podcastPath(r.key || r.id); });
   const sub = (e) => { e.preventDefault(); e.stopPropagation(); act(async () => {
     if (!S.pid && !S.me) throw new Error("Sign in or choose a player first");
-    await rpc(S.pid, [APPLE_PODCASTS, "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`]);
+    await rpc(S.pid, [APPLE_PODCASTS, "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`, ...appleId]);
     toast(`Subscribed to ${f.title}`); e.target.closest("button").replaceWith(h("span", { class: "ta done", title: "Subscribed" }, "✓"));
   })(); };
   return h("div", { class: "tile" },
@@ -2644,8 +2632,10 @@ function showTile(f) {
       h("b", {}, f.explicit ? [explicitMark(), " "] : null, f.title), h("small", {}, f.author)),
     h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: "Subscribe", "aria-label": `Subscribe to ${f.title}`, onclick: sub }, svgIcon("add"))));
 }
+// A show's page, by its lasting key (Apple's id or the feed address).
+const podcastPath = (key) => `${providerPath(APPLE_PODCASTS)}/${enc(key)}`;
 function podcastSubscriptionTile(show) {
-  return h("a", { class: "tile", href: `${providerPath(APPLE_PODCASTS)}/${show.id}` },
+  return h("a", { class: "tile", href: podcastPath(show.key || show.id) },
     h("span", { class: "art" }, h("img", { src: show.image || "/imageproxy/none", alt: "", loading: "lazy" }),
       show.new_episodes ? h("span", { class: "badge", title: `${show.new_episodes} new` }, String(show.new_episodes)) : null),
     h("b", {}, show.explicit ? [explicitMark(), " "] : null, show.title), h("small", {}, show.latest ? `Latest ${ago(show.latest)}` : show.author));
@@ -2692,7 +2682,7 @@ async function podcastsView(arg, sub) {
         const url = e.target.url.value.trim();
         if (!url) return;
         const res = await rpc(player, [APPLE_PODCASTS, "subscribe", `url:${url}`]);
-        location.hash = `${path}/${res.id}`;
+        location.hash = podcastPath(res.key || res.id);
       }) }, h("input", { name: "url", type: "url", class: "inp", placeholder: "https://example.com/feed.xml", "aria-label": "RSS feed address", required: true }),
       h("button", { class: "btn quiet" }, "Subscribe"))) : null);
 }
@@ -2701,6 +2691,9 @@ async function podcastShowView(id) {
   const [r, saved] = await Promise.all([rpc(P, [APPLE_PODCASTS, "episodes", `id:${id}`]), savedFavourites(P)]);
   if (r.blocked) return empty(r.blocked, "");
   const sh = r.show;
+  // Old links by local number move to the lasting key, so copied links last.
+  if (sh.key && sh.key !== id) history.replaceState(null, "", podcastPath(sh.key));
+  id = sh.key || id;
   const latest = r.episodes?.[0];
   return h("div", {},
     h("div", { class: "hero" }, h("img", { src: sh.image || "/imageproxy/none", alt: "" }),
@@ -2731,7 +2724,7 @@ async function savedFavourites(player) {
 
 function favouriteItem(f, player, style, ...label) {
   if (f.url?.startsWith("podcast:show:")) {
-    return h("a", { class: style, href: `${providerPath(APPLE_PODCASTS)}/${enc(f.url.slice("podcast:show:".length))}` }, label);
+    return h("a", { class: style, href: podcastPath(f.url.slice("podcast:show:".length)) }, label);
   }
   return h("button", { class: style, onclick: act(async () => {
     if (!player) throw new Error("Choose a player first");
@@ -2969,7 +2962,7 @@ function renderListeningNow(book, podcast) {
           podcast ? podcast.url?.startsWith("podcast:ep:")
             ? favouriteToggle("episode", [`id:${podcast.url.slice("podcast:ep:".length)}`], podcast.title)
             : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
-        author ? h("p", {}, author) : null),
+        author ? h("p", {}, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author) : null),
       h("div", { class: "book-chapter" },
         book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
         scrub,
@@ -3322,14 +3315,22 @@ function moreMenu(anchor, it, player) {
       removals.length ? [h("hr"), removals] : null];
   });
 }
+// The programme or podcast a recorded episode belongs to, to go back to it.
+function showHref(item) {
+  const show = item?.show;
+  if (!show?.provider || !show.id) return null;
+  return show.provider === APPLE_PODCASTS ? podcastPath(show.id) : `${providerPath(show.provider)}/show:${enc(show.id)}`;
+}
 // "Artist, Album" under the title, each linking to its page (library items;
-// audiobooks go to the book and the author's shelf).
+// audiobooks go to the book and the author's shelf; episodes to their show).
 function nowBy(st, cur) {
   if (!cur) return "";
   const book = !!st.audiobook, local = Number(cur.id) >= 0;
   const link = (text, href) => (text && local && href ? h("a", { href }, text) : text);
+  const show = showHref(cur);
   const parts = [
-    link(cur.artist, cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null),
+    show && cur.artist ? h("a", { href: show }, cur.artist)
+      : link(cur.artist, cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null),
     link(cur.album, cur.album_id ? (book ? `#/book/${cur.album_id}` : `#/album/${cur.album_id}`) : null),
   ].filter(Boolean);
   return parts.flatMap((x, i) => (i ? [", ", x] : [x]));
@@ -3561,9 +3562,12 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["artwork", "Artwork"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+// Library's own pages, shown as a second row of tabs.
+const LIBRARY_TABS = [["library", "Overview"], ["intake", "Imports"], ["artwork", "Artwork"]];
 async function settingsView(tab, player) {
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake"].includes(tab)) tab = "players";
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "artwork"].includes(tab)) tab = "players";
+  const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
   const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
   if (tab === "players") body = player ? await playerView(player) : await playersView();
@@ -3573,17 +3577,16 @@ async function settingsView(tab, player) {
     body = h("div", {}, await peopleTab(house), parentalTab(house), securityTab(house));
     tab = "security";
   }
-  else if (tab === "intake") {
-    body = h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/settings/library" }, "Library")), intakeTab());
-    tab = "library";
-  }
+  else if (tab === "intake") body = intakeTab();
   else if (tab === "artwork") body = artworkTab();
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
   else body = await libraryTab(house);
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, "Settings"),
-      S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null),
+      S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === (libraryPage ? "library" : tab)), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null),
+    libraryPage ? h("nav", { class: "seg subtabs", "aria-label": "Library" }, LIBRARY_TABS.map(([k, l]) =>
+      h("a", { href: `#/settings/${k}`, "aria-current": k === libraryPage ? "page" : null }, l))) : null,
     body);
 }
 

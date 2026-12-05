@@ -33,8 +33,7 @@ pub fn denied_source(
         .map(|id| crate::podcasts::episode_source(lib, id).is_none_or(|s| s.1))
         .or_else(|| {
             url.strip_prefix("podcast:show:")
-                .and_then(|id| id.parse().ok())
-                .map(|id| crate::podcasts::show_title(lib, id).is_none_or(|s| s.1))
+                .map(|key| crate::podcasts::find_show(lib, key).and_then(|id| crate::podcasts::show_title(lib, id)).is_none_or(|s| s.1))
         });
     if podcast.is_some()
         && catalogue
@@ -71,6 +70,9 @@ pub struct Episode {
     pub duration_ms: u32,
     #[serde(default)]
     pub description: String,
+    /// The provider's id for the programme, to link back to it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub programme_id: String,
 }
 
 impl Episode {
@@ -83,6 +85,7 @@ impl Episode {
             published: label("published"),
             duration_ms: Self::duration(row),
             description: label("description"),
+            programme_id: label("programme_id"),
         })
     }
 

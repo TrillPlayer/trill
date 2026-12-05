@@ -1348,14 +1348,18 @@ impl Core {
         if fm == tm {
             return Err("Those players are already playing the same thing".into());
         }
-        if !self.players.get(&tm).map(|p| p.conn.is_some()).unwrap_or(false) {
+        if !self.players.get(to).map(|p| p.conn.is_some()).unwrap_or(false) {
             return Err("That player isn't connected".into());
         }
         self.check_power_on(to)?;
-        let src = self.players.get(&fm).ok_or("unknown player")?;
-        if src.queue.is_empty() {
+        if self.players.get(&fm).is_none_or(|src| src.queue.is_empty()) {
             return Err("Nothing to move: the queue is empty".into());
         }
+        // Sending the queue to a player that's switched off turns it on.
+        if self.players.get(to).is_some_and(|p| !p.power) {
+            self.cmd_power(to, true)?;
+        }
+        let src = self.players.get(&fm).ok_or("unknown player")?;
         let (queue, repeat, shuffle, queue_dj) = (src.queue.clone(), src.repeat, src.shuffle, src.prefs.queue_dj);
         let index = src.cur.as_ref().map(|c| c.pos).unwrap_or(src.index);
         let was = src.mode;
@@ -1365,8 +1369,11 @@ impl Core {
                 return Err("That player is switched off".into());
             }
         }
-        // Live streams rejoin "now"; files carry on from the same second.
-        let live = matches!(src.queue.get(index), Some(Item::Url { url, .. }) if !url.starts_with("podcast:ep:"));
+        // Live streams rejoin "now"; files, podcast episodes and recorded
+        // programmes carry on from the same second.
+        let live = matches!(src.queue.get(index), Some(Item::Url { url, .. })
+            if crate::podcasts::episode_id(url).is_none()
+                && !self.server.plugins.source(url).is_some_and(|plugin| plugin.recorded_source(url)));
         let at = if live { 0 } else { self.elapsed_ms(&fm) };
         self.book_save(&fm);
         self.stop_group(&fm);
@@ -2072,11 +2079,16 @@ impl Core {
                                 m.insert("title".into(), json!(if title.is_empty() { url } else { title }));
                                 m.insert("url".into(), json!(url));
                                 m.insert("remote".into(), json!(1));
-                                if let Some((_, _, ep, show, img)) = crate::podcasts::episode_id(url).and_then(|e| crate::podcasts::episode_source(&lib, e)) {
+                                if let Some(episode) = crate::podcasts::episode_id(url)
+                                    && let Some((_, _, ep, show, img)) = crate::podcasts::episode_source(&lib, episode)
+                                {
                                     m.insert("title".into(), json!(ep));
                                     m.insert("artist".into(), json!(show));
                                     m.insert("artwork_url".into(), json!(img));
                                     m.insert("podcast".into(), json!(1));
+                                    if let Some(key) = crate::podcasts::episode_show(&lib, episode).and_then(|id| crate::podcasts::show_key(&lib, id)) {
+                                        m.insert("show".into(), json!({"provider": crate::plugins::APPLE_PODCASTS, "id": key}));
+                                    }
                                 }
                                 if let Some(art) = self.server.plugins.source(url).and_then(|plugin| plugin.bbc_episode_artwork(url)) {
                                     m.insert("artwork_url".into(), json!(art));
@@ -2087,6 +2099,10 @@ impl Core {
                                     m.insert("podcast".into(), json!(1));
                                     if let Some(episode) = plugin.episode_metadata(url) {
                                         m.insert("artist".into(), json!(episode.show));
+                                        if !episode.programme_id.is_empty() {
+                                            // Lets apps link the show back to its episode list.
+                                            m.insert("show".into(), json!({"provider": plugin.manifest.id, "id": episode.programme_id}));
+                                        }
                                     }
                                 }
                                 if i == mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index)

@@ -51,10 +51,47 @@ pub(super) fn episode_item(e: &pc::Episode, with_show: bool) -> Value {
     it
 }
 
+/// Find Apple's ids for shows added by feed address or before ids were kept,
+/// once per run, then move favourites onto the lasting keys.
+fn backfill_apple_ids(server: &Arc<Server>, provider: &Arc<Plugin>) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let (server, provider) = (server.clone(), provider.clone());
+    tokio::spawn(async move {
+        let lib = server.lib.clone();
+        for (id, title, feed) in pc::shows_without_apple_id(&lib) {
+            let Ok(rows) = provider
+                .call(json!({"operation":"search","country":server.cfg.podcasts.country,"term":title,"hide_explicit":false}))
+                .await
+            else {
+                continue;
+            };
+            let found = rows.as_array().into_iter().flatten().find(|row| row["feed_url"].as_str() == Some(feed.as_str()));
+            if let Some(apple) = found.and_then(|row| row["apple_id"].as_str()) {
+                pc::set_apple_id(&lib, id, apple);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let mut changed = false;
+        for favourite in server.state.lock().favorites.iter_mut() {
+            let Some(old) = favourite.url.strip_prefix("podcast:show:") else { continue };
+            if let Some(key) = pc::find_show(&lib, old).and_then(|id| pc::show_key(&lib, id)).filter(|key| key != old) {
+                favourite.url = format!("podcast:show:{key}");
+                changed = true;
+            }
+        }
+        if changed {
+            server.mark_dirty();
+        }
+    });
+}
+
 pub(super) fn show_item(s: &pc::Show) -> Value {
     let second = if s.new_episodes > 0 { format!("{} new", s.new_episodes) } else { s.author.clone() };
     let mut it = json!({"text": format!("{}\n{second}", s.title),
-        "actions": {"go": {"cmd": [APPLE_PODCASTS, "items"], "params": {"mode": "episodes", "id": s.id.to_string(), "menu": 1}}}});
+        "actions": {"go": {"cmd": [APPLE_PODCASTS, "items"], "params": {"mode": "episodes", "id": s.key, "menu": 1}}}});
     if let Some(i) = &s.image {
         it["icon"] = json!(i);
     }
@@ -119,6 +156,29 @@ pub(crate) async fn dispatch(
             .and_then(|i| i.parse::<i64>().ok())
             .ok_or_else(|| "missing id".to_string())
     };
+    // A show by its key, fetching it if it's new to this server (a link or
+    // favourite from elsewhere). Old local ids still work.
+    let show_id = || async {
+        let key = a.tag("id").ok_or("missing id")?;
+        if let Some(id) = pc::find_show(lib, key) {
+            return Ok::<i64, String>(id);
+        }
+        if let Some(apple) = key.strip_prefix("id").and_then(pc::apple_id) {
+            let show = provider.call(json!({"operation":"lookup","id":apple,"country":server.cfg.podcasts.country})).await?;
+            if hide && show["explicit"] == true {
+                return Err("Explicit podcasts aren't allowed on this player.".into());
+            }
+            let id = pc::ensure(lib, show["feed_url"].as_str().ok_or("Couldn't find that show")?, show["explicit"] == true).await?;
+            pc::set_apple_id(lib, id, apple);
+            return Ok(id);
+        }
+        if let Some(feed) = key.strip_prefix("feed:").filter(|f| f.starts_with("https://") || f.starts_with("http://")) {
+            return pc::ensure(lib, feed, false).await;
+        }
+        Err("Unknown podcast".into())
+    };
+    let keyed = |id: i64| json!({"id": id, "key": pc::show_key(lib, id)});
+    backfill_apple_ids(server, provider);
     match a.p(1) {
         "genres" => Ok(json!({"genres": provider.call(json!({"operation":"genres"})).await?})),
         "chart" => {
@@ -141,15 +201,18 @@ pub(crate) async fn dispatch(
                 return err("Explicit podcasts aren't allowed on this player.");
             }
             let id = pc::ensure(lib, url, explicit).await?;
+            if let Some(apple) = a.tag("apple_id") {
+                pc::set_apple_id(lib, id, apple);
+            }
             if hide && pc::show_title(lib, id).is_some_and(|(_, explicit)| explicit) {
                 return err("Explicit podcasts aren't allowed on this player.");
             }
-            Ok(json!({"id": id}))
+            Ok(keyed(id))
         }
         "subscribe" if a.tag("id").is_some() => {
-            // An already-known show, by id.
+            // A show by its key.
             need_player()?;
-            let id = ep_id()?;
+            let id = show_id().await?;
             let (_, explicit) = pc::show_title(lib, id).ok_or("Unknown podcast")?;
             if hide && explicit {
                 return err("Explicit podcasts aren't allowed on this player.");
@@ -158,7 +221,7 @@ pub(crate) async fn dispatch(
             lib.db
                 .write(|c| c.execute("INSERT OR IGNORE INTO podcast_subs(player, podcast_id, added) VALUES(?1, ?2, ?3)", rusqlite::params![player, id, now]))
                 .map_err(|e| e.to_string())?;
-            Ok(json!({"id": id}))
+            Ok(keyed(id))
         }
         "subscribe" => {
             need_player()?;
@@ -179,11 +242,14 @@ pub(crate) async fn dispatch(
                 return err("Explicit podcasts aren't allowed on this player.");
             }
             let id = pc::subscribe(lib, &player, &url, explicit).await?;
-            Ok(json!({"id": id}))
+            if let Some(apple) = a.tag("apple_id") {
+                pc::set_apple_id(lib, id, apple);
+            }
+            Ok(keyed(id))
         }
         "unsubscribe" => {
             need_player()?;
-            pc::unsubscribe(lib, &player, ep_id()?);
+            pc::unsubscribe(lib, &player, show_id().await?);
             Ok(json!({}))
         }
         // Menus for Squeezebox apps and controllers.
@@ -219,8 +285,12 @@ pub(crate) async fn dispatch(
                         if hide && show["explicit"] == true {
                             return err("Explicit podcasts aren't allowed on this player.");
                         }
-                        pc::ensure(lib, show["feed_url"].as_str().ok_or("Couldn't find that show")?, show["explicit"] == true).await?
-                    } else { ep_id()? };
+                        let id = pc::ensure(lib, show["feed_url"].as_str().ok_or("Couldn't find that show")?, show["explicit"] == true).await?;
+                        if let Some(apple) = a.tag("apple_id") {
+                            pc::set_apple_id(lib, id, apple);
+                        }
+                        id
+                    } else { show_id().await? };
                     pc::refresh(lib, id, 3600).await;
                     let title = pc::shows(lib, &player, false, hide).into_iter().find(|s| s.id == id).map(|s| s.title).unwrap_or_default();
                     (pc::episodes(lib, &player, id, hide, 100).iter().map(|e| episode_item(e, false)).collect(), title)
@@ -270,7 +340,7 @@ pub(crate) async fn dispatch(
             Ok(json!({"count": shows.len(), "shows": shows}))
         }
         "episodes" => {
-            let id = ep_id()?;
+            let id = show_id().await?;
             pc::refresh(lib, id, 3600).await;
             let show = pc::shows(lib, &player, false, hide)
                 .into_iter()

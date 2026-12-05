@@ -902,9 +902,10 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                     (url.to_owned(), episode.title)
                 }
                 _ => {
-                    let id: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("Unknown podcast")?;
+                    let id = a.tag("id").and_then(|key| crate::podcasts::find_show(&server.lib, key)).ok_or("Unknown podcast")?;
                     let (title, _) = crate::podcasts::show_title(&server.lib, id).ok_or("Unknown podcast")?;
-                    (format!("podcast:show:{id}"), title)
+                    let key = crate::podcasts::show_key(&server.lib, id).ok_or("Unknown podcast")?;
+                    (format!("podcast:show:{key}"), title)
                 }
             };
             check_favorite_access(server, rules, &url)?;

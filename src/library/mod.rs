@@ -307,6 +307,10 @@ impl Db {
         if !w.prepare("SELECT 1 FROM pragma_table_info('radio_progress') WHERE name = 'listened_ms'")?.exists([])? {
             w.execute_batch("ALTER TABLE radio_progress ADD COLUMN listened_ms INTEGER")?;
         }
+        if !w.prepare("SELECT 1 FROM pragma_table_info('podcasts') WHERE name = 'apple_id'")?.exists([])? {
+            w.execute_batch("ALTER TABLE podcasts ADD COLUMN apple_id TEXT")?;
+        }
+        w.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS podcasts_by_apple_id ON podcasts(apple_id) WHERE apple_id IS NOT NULL")?;
         if !w.prepare("SELECT 1 FROM pragma_table_info('podcast_progress') WHERE name = 'listened_ms'")?.exists([])? {
             w.execute_batch("ALTER TABLE podcast_progress ADD COLUMN listened_ms INTEGER")?;
         }
