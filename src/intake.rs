@@ -1,5 +1,6 @@
 //! Automated intake for new media. The normal scanner only sees published albums.
 
+mod layout;
 mod media;
 mod research;
 
@@ -28,6 +29,9 @@ struct Metadata {
     artist: String,
     year: Option<u16>,
     narrator: String,
+    /// Book series and position, from the folders or the catalogue.
+    series: String,
+    series_part: Option<u16>,
     synopsis: String,
     minimum_age: Option<u8>,
     source: String,
@@ -137,7 +141,14 @@ pub fn decide(server: &Server, id: &str, decision: Decision) -> Result<(), Strin
         {
             return Err("Enter a title and creator".into());
         }
-        if metadata.synopsis.len() > 80_000 || metadata.narrator.len() > 2048 {
+        metadata.series = metadata.series.trim().to_owned();
+        if metadata.series.is_empty() {
+            metadata.series_part = None;
+        }
+        if metadata.synopsis.len() > 80_000
+            || metadata.narrator.len() > 2048
+            || metadata.series.len() > 1024
+        {
             return Err("Shorten the description or narrator field".into());
         }
         if metadata.minimum_age.is_some_and(|age| age > 18)

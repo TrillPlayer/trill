@@ -3877,7 +3877,8 @@ function intakeReview(entry, refresh) {
     const minimum_age = book && fields.age.value !== "unrated" ? Number(fields.age.value) : null;
     send({ metadata: {
       title: fields.title.value, artist: fields.artist.value, year: fields.year.value ? Number(fields.year.value) : null,
-      narrator: fields.narrator?.value || "", synopsis: fields.synopsis?.value || "", source_url: fields.source.value || null, minimum_age,
+      narrator: fields.narrator?.value || "", series: fields.series?.value.trim() || "",
+      series_part: fields.seriesPart?.value ? Number(fields.seriesPart.value) : null, synopsis: fields.synopsis?.value || "", source_url: fields.source.value || null, minimum_age,
     }, filename_order: fields.filenameOrder?.checked || false, leave_unrated: book && fields.age.value === "unrated" });
   } },
   h("p", { class: "muted intake-path" }, entry.path), notes,
@@ -3889,6 +3890,8 @@ function intakeReview(entry, refresh) {
   field("Title", "title", { required: true, maxlength: 1024 }), field(book ? "Author" : "Album artist", "artist", { required: true, maxlength: 1024 }),
   field("Release year", "year", { type: "number", min: 1000, max: 2199 }),
   book ? field("Narrator", "narrator", { maxlength: 2048 }) : null,
+  book ? field("Series", "series", { maxlength: 1024 }) : null,
+  book ? field("Book number in series", "seriesPart", { type: "number", min: 1, max: 9999 }) : null,
   book ? h("label", { class: "field" }, h("span", {}, "Minimum listening age"), h("select", { name: "age", class: "inp", required: true },
     h("option", { value: "" }, "Choose an age"), h("option", { value: "unrated" }, "Leave unrated"),
     Array.from({ length: 19 }, (_, age) => h("option", { value: String(age) }, age === 0 ? "All ages" : `Ages ${age}+`)))) : null,
@@ -3912,6 +3915,11 @@ function intakeReview(entry, refresh) {
     if (book) {
       fields.age.value = info.minimum_age ?? "";
       fields.narrator.value = info.narrator || "";
+      // Catalogue suggestions don't know the series; keep what the folders said.
+      if (info.series) {
+        fields.series.value = info.series;
+        fields.seriesPart.value = info.series_part ?? "";
+      }
       fields.synopsis.value = info.synopsis || "";
     }
   }

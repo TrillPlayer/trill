@@ -1,4 +1,4 @@
-use super::{INBOX, INFO, Metadata, WORK, digest, research};
+use super::{INBOX, INFO, Metadata, WORK, digest, layout, research};
 use crate::library::scan::{RawTrack, read_file};
 use crate::library::tagedit::{TagChanges, write_tags};
 use crate::library::{Format, Kind, fold};
@@ -24,6 +24,11 @@ struct InputFile {
 pub(super) struct Drop {
     pub(super) root: PathBuf,
     pub(super) path: PathBuf,
+    /// The inbox entry this release came in with (the same as `path` unless
+    /// the release is inside a larger drop).
+    top: PathBuf,
+    /// Folder names between the inbox and the release, outermost first.
+    context: Vec<String>,
     pub(super) kind: Kind,
     pub(super) id: String,
     pub(super) revision: String,
@@ -100,7 +105,19 @@ pub(super) fn inbox(root: &Path, kind: Kind) -> io::Result<Vec<Drop>> {
             ext(&path).to_ascii_lowercase().as_str(),
             "nfo" | "txt" | "jpg" | "jpeg" | "png" | "webp" | "cue" | "log" | "m3u" | "m3u8"
         );
-        if !file_type.is_file() || !sidecar {
+        if file_type.is_dir() {
+            let releases = layout::releases(&path);
+            if releases.is_empty() {
+                // Inspecting it reports that there's no audio.
+                items.push(snapshot(root, path, kind));
+            } else {
+                items.extend(
+                    releases
+                        .into_iter()
+                        .map(|release| snapshot(root, release, kind)),
+                );
+            }
+        } else if !file_type.is_file() || !sidecar {
             items.push(snapshot(root, path, kind));
         }
     }
@@ -192,9 +209,23 @@ fn snapshot(root: &Path, path: PathBuf, kind: Kind) -> Drop {
     }
     let id = digest(path.as_os_str().as_encoded_bytes());
     let revision = digest(signature.as_bytes());
+    let inbox = root.join(INBOX);
+    let relative = path.strip_prefix(&inbox).unwrap_or(&path);
+    let top = relative
+        .components()
+        .next()
+        .map_or_else(|| path.clone(), |c| inbox.join(c));
+    let context = relative
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
     Drop {
         root: root.to_owned(),
         path,
+        top,
+        context,
         id,
         revision,
         kind,
@@ -233,9 +264,32 @@ pub(super) fn inspect(drop: &Drop) -> Result<Inspected, String> {
     let mut issues = Vec::new();
     let books = drop.kind == Kind::Audiobook;
     let titles = distinct(raw.iter().map(|(_, track)| track.album.clone()));
-    let mut artists = distinct(raw.iter().map(|(_, track)| track.album_artists.join("; ")));
-    if artists.is_empty() {
-        artists = distinct(raw.iter().map(|(_, track)| track.artists.join("; ")));
+    let album_artists = distinct(raw.iter().map(|(_, track)| track.album_artists.join("; ")));
+    let track_artists = distinct(raw.iter().map(|(_, track)| track.artists.join("; ")));
+    let mut artists = if album_artists.is_empty() {
+        track_artists.clone()
+    } else {
+        album_artists.clone()
+    };
+    // Inside a creator's folder, prefer the tag that names that creator. An
+    // audiobook's album artist that doesn't is usually the narrator.
+    let creator = drop.context.first();
+    let mut narrator_hint = String::new();
+    if let Some(creator) = creator {
+        let wanted = fold(creator);
+        let names = |a: &String| fold(a).contains(&wanted);
+        if let Some(pick) = album_artists
+            .iter()
+            .chain(&track_artists)
+            .find(|a| names(a))
+        {
+            if let [other] = album_artists.as_slice()
+                && !names(other)
+            {
+                narrator_hint = other.clone();
+            }
+            artists = vec![pick.clone()];
+        }
     }
     if titles.len() > 1 {
         issues.push(
@@ -260,9 +314,15 @@ pub(super) fn inspect(drop: &Drop) -> Result<Inspected, String> {
     } else {
         basename
     };
-    let (name_artist, name_title) = basename
-        .split_once(" - ")
-        .map_or(("", basename), |(a, t)| (a, t));
+    let named = layout::name(basename, &drop.context);
+    let (name_artist, name_title) =
+        if drop.context.is_empty() && named.part.is_none() && named.year.is_none() {
+            basename
+                .split_once(" - ")
+                .map_or(("", basename), |(a, t)| (a, t))
+        } else {
+            (creator.map_or("", String::as_str), named.title.as_str())
+        };
     let years: HashSet<_> = raw
         .iter()
         .filter_map(|(_, track)| (track.year > 0).then_some(track.year))
@@ -292,7 +352,20 @@ pub(super) fn inspect(drop: &Drop) -> Result<Inspected, String> {
     if metadata.title.is_empty() {
         metadata.title = titles
             .first()
-            .cloned()
+            .map(|t| layout::tag_title(t, &named.series))
+            // "DW38-I Shall Wear Midnight": the folder has the plain title.
+            .map(|t| {
+                let (plain, tagged) = (fold(name_title), fold(&t));
+                let numbered_prefix = tagged
+                    .strip_suffix(&plain)
+                    .is_some_and(|p| p.chars().any(|c| c.is_ascii_digit()));
+                if !plain.is_empty() && numbered_prefix {
+                    name_title.to_owned()
+                } else {
+                    t
+                }
+            })
+            .filter(|t| !t.is_empty())
             .unwrap_or_else(|| name_title.to_owned());
     }
     if metadata.artist.is_empty() {
@@ -304,12 +377,37 @@ pub(super) fn inspect(drop: &Drop) -> Result<Inspected, String> {
     if metadata.year.is_none() && years.len() == 1 {
         metadata.year = years.into_iter().next();
     }
+    if metadata.year.is_none() {
+        metadata.year = named.year;
+    }
+    if books && metadata.series.is_empty() {
+        let tagged = distinct(raw.iter().map(|(_, track)| track.series.clone()));
+        let parts = distinct(raw.iter().map(|(_, track)| track.series_part.clone()));
+        if let [series] = tagged.as_slice() {
+            metadata.series = series.clone();
+            metadata.series_part = match parts.as_slice() {
+                [part] => part.parse().ok(),
+                _ => None,
+            };
+        } else {
+            metadata.series = named.series.clone();
+            metadata.series_part = named.part;
+        }
+    }
     if books && metadata.narrator.is_empty() {
         metadata.narrator = distinct(
             raw.iter()
                 .flat_map(|(_, track)| track.composers.iter().cloned()),
         )
         .join(", ");
+        if metadata.narrator.is_empty() {
+            metadata.narrator = narrator_hint;
+        }
+        for prefix in ["Read by ", "read by ", "Narrated by ", "narrated by "] {
+            if let Some(name) = metadata.narrator.strip_prefix(prefix) {
+                metadata.narrator = name.trim().to_owned();
+            }
+        }
     }
     if books
         && metadata.synopsis.is_empty()
@@ -462,6 +560,8 @@ fn sidecar(files: &[InputFile], issues: &mut Vec<String>) -> Metadata {
             "title" | "book title" => info.title = value.into(),
             "author" | "written by" => info.artist = value.into(),
             "read by" | "narrator" => info.narrator = value.into(),
+            "series" => info.series = value.into(),
+            "series part" => info.series_part = value.parse().ok(),
             "year" => {
                 info.year = value
                     .parse::<u16>()
@@ -622,7 +722,21 @@ pub(super) fn publish(
     directory(&archive)?;
     let backup = archive.join(format!("{}-{}", drop.id, drop.revision));
     directory(&backup)?;
-    let original = backup.join(drop.path.file_name().unwrap_or_default());
+    // Keep a release from inside a larger drop at the same place in the archive.
+    let inbox = drop.root.join(INBOX);
+    let original = backup.join(
+        drop.path
+            .strip_prefix(&inbox)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(
+                || PathBuf::from(drop.path.file_name().unwrap_or_default()),
+                Path::to_path_buf,
+            ),
+    );
+    if let Some(parent) = original.parent() {
+        fs::create_dir_all(parent)?;
+    }
     directory(&artist_dir)?;
     if destination.symlink_metadata().is_ok() {
         let prior = destination.is_dir()
@@ -687,6 +801,12 @@ pub(super) fn publish(
                 track: Some(track.number.into()),
                 disc: Some(track.disc.into()),
                 year: metadata.year.map(|y| y.to_string()),
+                series: (drop.kind == Kind::Audiobook && !metadata.series.is_empty())
+                    .then(|| metadata.series.clone()),
+                series_part: metadata
+                    .series_part
+                    .filter(|_| drop.kind == Kind::Audiobook && !metadata.series.is_empty())
+                    .map(|n| n.to_string()),
                 ..Default::default()
             };
             write_tags(&path, &tags).map_err(PublishError::Review)?;
@@ -715,6 +835,19 @@ pub(super) fn publish(
         return Err(PublishError::Changed);
     }
     rename_new(&drop.path, &original)?;
+    // Once the last release in a larger drop is in, archive what's left of it
+    // (covers, ebooks, empty folders) so the inbox is clear.
+    if drop.top != drop.path && drop.top.is_dir() && !layout::has_audio(&drop.top) {
+        let rest = archive.join(format!(
+            "{}-rest",
+            digest(drop.top.as_os_str().as_encoded_bytes())
+        ));
+        directory(&rest)?;
+        rename_new(
+            &drop.top,
+            &rest.join(drop.top.file_name().unwrap_or_default()),
+        )?;
+    }
     Ok(())
 }
 
@@ -743,6 +876,12 @@ fn write_metadata(folder: &Path, drop: &Drop, metadata: &Metadata) -> io::Result
     }
     if let Some(year) = metadata.year {
         writeln!(file, "Year: {year}")?;
+    }
+    if !metadata.series.is_empty() {
+        writeln!(file, "Series: {}", line(&metadata.series))?;
+        if let Some(part) = metadata.series_part {
+            writeln!(file, "Series Part: {part}")?;
+        }
     }
     if let Some(age) = metadata.minimum_age {
         writeln!(file, "Minimum Age: {age}")?;
@@ -815,4 +954,35 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         File::open(parent)?.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `TRILL_INTAKE_DRY=/data/audiobooks cargo test dry_run -- --ignored --nocapture`
+    /// lists what intake would make of an inbox, without changing anything.
+    #[test]
+    #[ignore]
+    fn dry_run() {
+        let Some(root) = std::env::var_os("TRILL_INTAKE_DRY") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        for drop in super::inbox(&root, crate::library::Kind::Audiobook).unwrap() {
+            let rel = drop.path.strip_prefix(&root).unwrap().display().to_string();
+            match super::inspect(&drop) {
+                Ok(i) => println!(
+                    "{rel}\n    {} / {} / {:?} / {} #{:?} / narr {} / tracks {} / issues {:?}",
+                    i.metadata.artist,
+                    i.metadata.title,
+                    i.metadata.year,
+                    i.metadata.series,
+                    i.metadata.series_part,
+                    i.metadata.narrator,
+                    i.tracks.len(),
+                    i.issues
+                ),
+                Err(e) => println!("{rel}\n    ERROR {e}"),
+            }
+        }
+    }
 }

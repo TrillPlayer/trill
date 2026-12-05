@@ -191,6 +191,8 @@ fn from_catalogue(kind: Kind, item: &Value) -> Option<Metadata> {
         artist,
         year,
         narrator: text(item, "narratorName"),
+        series: String::new(),
+        series_part: None,
         synopsis: description,
         minimum_age,
         source: if book {
