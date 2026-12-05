@@ -186,8 +186,8 @@ src/
   shared.rs     one-fetch-per-group buffer for internet sources
   http.rs       axum router, admin API, artwork; http/mobile.rs for app downloads
   intake.rs     incoming/ folders: metadata research, tagging, publishing (intake/)
-  plugins/      plugin catalogue, Wasm runtime and host side of BBC Sounds,
-                Apple Podcasts (guests live in /plugins)
+  plugins/      plugin catalogue, Wasm runtime and host side of BBC Sounds
+                and Apple Podcasts (guests live in /plugins)
   audit.rs      record of admin actions
   backup.rs     daily database backups
   logfile.rs    size-capped log file
