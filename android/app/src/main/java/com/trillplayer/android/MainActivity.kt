@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
                 "css" -> "text/css"
                 "ttf" -> "font/ttf"
                 "png" -> "image/png"
+                "svg" -> "image/svg+xml"
                 else -> return unavailable()
             }
             return try {
