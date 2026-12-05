@@ -35,7 +35,7 @@ impl Args {
                 let key_ok = !is_mac
                     && !k.is_empty()
                     && k.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
-                    && !(v.starts_with("//") && matches!(k, "file" | "http" | "https" | "db" | "spotify"))
+                    && !(v.starts_with("//") && matches!(k, "file" | "http" | "https" | "db"))
                     && !crate::plugins::is_source(c)
                     && !(k == "podcast" && v.starts_with("ep:"));
                 if key_ok && !a.pos.is_empty() {
@@ -437,25 +437,6 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 Ok(crate::jive::home_menu(item, &server.plugins, &remote_rules()))
             }
         }
-        "spotify" if caller.restriction.is_none() && a.p(1) == "items" => {
-            let items = tokio::time::timeout(std::time::Duration::from_secs(3), crate::plugins::spotify::dispatch(server,
-                crate::plugins::spotify::Request::Search { term: a.tag("search").unwrap_or_default().to_owned() })).await;
-            let results: Vec<_> = match items {
-                Ok(Ok(answer)) => answer["items"].as_array().into_iter().flatten().map(|item| {
-                    let play = json!({"cmd":["spotify","play"],"params":{"uri":item["uri"],"title":item["title"]},"nextWindow":"nowPlaying"});
-                    json!({"text":format!("{}\n{}", item["title"].as_str().unwrap_or_default(),item["artist"].as_str().unwrap_or_default()),
-                        "icon":item["image"],"style":"itemplay","actions":{"go":play,"play":play}})
-                }).collect(),
-                _ => vec![json!({"text":"Spotify search unavailable. Try again.","style":"itemNoAction"})],
-            };
-            Ok(json!({"count":results.len(),"offset":0,"item_loop":results,"window":{"text":"Spotify"}}))
-        }
-        "spotify" if caller.restriction.is_none() && a.p(1) == "play" => {
-            let player = pid.ok_or("Select a Spotify player")?;
-            crate::plugins::spotify::dispatch(server, crate::plugins::spotify::Request::Route {
-                player, link: Some(a.tag("uri").ok_or("Missing Spotify track")?.to_owned()), title: a.tag("title").map(str::to_owned),
-            }).await
-        }
         "radio" if a.p(1) == "items" => crate::plugins::radio::menu(
             &server.plugins, &lib, who.as_deref().unwrap_or_default(), &remote_rules(), &a,
         ).await,
@@ -598,11 +579,9 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             if a.tag("mode") == Some("search") && let Some(term) = a.tag("search")
                 && let Some(rows) = menu["item_loop"].as_array_mut()
             {
-                let mut providers: Vec<_> = server.plugins.navigation()
+                let providers: Vec<_> = server.plugins.navigation()
                     .filter(|(plugin, _)| plugin.provides_recorded() && crate::plugins::radio::allows_recorded(&remote_rules()))
                     .map(|(plugin, nav)| (&plugin.manifest.id[..], &nav.label[..])).collect();
-                if caller.restriction.is_none() && server.soloist.catalogue.configured()
-                    && server.plugins.get("spotify").is_some_and(|p| p.active()) { providers.push(("spotify", "Spotify")); }
                 if !providers.is_empty() {
                     rows.retain(|row| row["text"] != "No matches");
                     rows.extend(providers.into_iter().map(|(id, name)| json!({"text": name,

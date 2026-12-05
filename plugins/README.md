@@ -69,9 +69,3 @@ and queue entries retain their IDs. The provider starts enabled on a new install
 podcasts work out of the box.
 
 Rebuild the guest with `./plugins/apple-podcasts/build.sh`.
-
-## Spotify
-
-[Spotify](spotify/) uses a Wasm guest for link handling, playback metadata and
-queue-based discovery. The host can start and control a locally installed
-Spotify Soloist process when the plugin is enabled.

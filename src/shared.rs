@@ -79,10 +79,6 @@ impl Tee {
         self.inner.lock().done = true;
         self.notify.notify_waiters();
     }
-
-    pub fn end_ms(&self) -> u32 {
-        (self.inner.lock().end as f64 / BYTES_PER_MS) as u32
-    }
 }
 
 /// The stream timestamp at the start of a shared HLS stream, if known.

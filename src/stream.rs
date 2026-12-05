@@ -46,7 +46,6 @@ pub enum Plan {
     Hls { url: String, pcm: bool },
     /// An internet source fetched once per group into a shared PCM buffer.
     Shared { key: String, url: String, start: u64, from_ms: u32, on_demand: bool },
-    Captured { feed: std::sync::Arc<crate::shared::Tee>, start: u64 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -136,7 +135,6 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
         Plan::Shared { .. } => ("decoded", None),
-        Plan::Captured { .. } => ("decoded", None),
     }
 }
 
@@ -368,7 +366,7 @@ const CHUNK: usize = 64 * 1024;
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
         Plan::Pcm { out_rate, bits, channels, .. } => Some((*out_rate, *bits, *channels)),
-        Plan::Shared { .. } | Plan::Captured { .. } => Some((crate::shared::RATE, 16, 2)),
+        Plan::Shared { .. } => Some((crate::shared::RATE, 16, 2)),
         Plan::Ffmpeg { pcm: true, out_rate, .. } => Some((out_rate.unwrap_or(44100), 16, 2)),
         Plan::Hls { pcm: true, .. } => Some((44100, 16, 2)),
         _ => None,
@@ -614,10 +612,6 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             drop(tx);
             let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, bin);
             Ok(("audio/L16;rate=44100;channels=2".into(), None, rx))
-        }
-        Plan::Captured { feed, start } => {
-            drop(tx);
-            Ok(("audio/L16;rate=44100;channels=2".into(), None, crate::shared::read(feed, start)))
         }
         Plan::Hls { url, pcm } => {
             use tokio::io::AsyncReadExt;

@@ -476,7 +476,7 @@ impl Core {
         let mut playing = cur.clone();
         // Remote sources are shared (and seekable by byte) when ffmpeg is
         // available; without it each player streams live on its own.
-        if remote && cur.spotify.is_none() && self.server.cfg.ffmpeg.is_none() {
+        if remote && self.server.cfg.ffmpeg.is_none() {
             self.send_stream(id, &playing, b'1');
             return;
         }

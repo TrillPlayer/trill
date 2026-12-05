@@ -50,7 +50,6 @@ pub struct Conn {
 }
 
 pub(crate) mod books;
-pub mod spotify;
 mod display;
 mod network;
 mod sync;
@@ -130,7 +129,6 @@ pub struct Playing {
     pub from_ms: u32,
     recorded_listener: Option<String>,
     recorded_saved_position_ms: u32,
-    pub spotify: Option<Arc<crate::plugins::spotify::room::Room>>,
 }
 
 pub struct PlayerRt {
@@ -825,7 +823,7 @@ impl Core {
         let recorded_listener = recorded.map(|_| self.server.listener_key(master));
         let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
         Playing { seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
-            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms, spotify: None }
+            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms }
     }
 
     fn replay_gain_param(&self, id: &str, t: TrackId) -> u32 {
@@ -881,12 +879,6 @@ impl Core {
                 };
                 (plan, fmt, self.replay_gain_param(id, *t))
             }
-            Item::Url { .. } if playing.spotify.is_some() => {
-                if !self.spotify_player_allowed(id) { return false; }
-                let room = playing.spotify.as_ref().unwrap();
-                let start = crate::shared::offset_for_ms(playing.offset_ms);
-                (Plan::Captured { feed: room.feed.clone(), start }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
-            }
             Item::Url { url: source, .. } => {
                 let Some((url, fmt)) = &playing.remote else { return false };
                 if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
@@ -921,12 +913,12 @@ impl Core {
         } else {
             String::new()
         };
-        let xfade = if playing.spotify.is_some() { 0 } else { p.prefs.crossfade_secs };
+        let xfade = p.prefs.crossfade_secs;
         let strm = Strm {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. } | Plan::Captured { .. }) { 64 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. }) { 64 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1399,11 +1391,6 @@ impl Core {
     }
 
     pub fn stop_group(&mut self, m: &str) {
-        let spotify = self.players.get(m).and_then(|p| p.cur.as_ref()).and_then(|c| c.spotify.clone());
-        if let Some(room) = &spotify {
-            room.feed.finish();
-            room.control(crate::plugins::spotify::room::Control::Stop);
-        }
         if self.players.get(m).map(|p| p.mode == Mode::Play).unwrap_or(false) {
             self.book_save(m);
         }
@@ -1412,7 +1399,6 @@ impl Core {
             self.send(id, Strm::simple(b'q', 0).encode());
             if let Some(p) = self.players.get_mut(id) {
                 p.tr.reset_stream();
-                if spotify.is_some() { p.plans.retain(|(_, plan)| !matches!(plan, Plan::Captured { .. })); }
             }
             self.restore_bedtime_volume(id);
         }
@@ -1422,18 +1408,6 @@ impl Core {
             mp.cur = None;
             mp.next = None;
             mp.sync_wait = None;
-            if let Some(room) = spotify
-                && let Some(previous) = room.previous.lock().take()
-            {
-                let additions = mp.queue.iter().filter(|item| !matches!(item, Item::Url { url, .. } if url == crate::plugins::spotify::room::SOURCE)).cloned().collect::<Vec<_>>();
-                mp.queue = previous.queue;
-                mp.queue.append(additions);
-                mp.index = previous.index;
-                mp.shuffle = previous.shuffle;
-                mp.repeat = previous.repeat;
-                mp.prefs.queue_dj = previous.dj;
-                self.touch_playlist(m);
-            }
             if was != Mode::Stop {
                 for id in members {
                     self.notify(&id, &["playlist", "stop"]);
@@ -1761,22 +1735,14 @@ impl Core {
             p.prefs.power = p.power;
             p.prefs.repeat = p.repeat;
             p.prefs.shuffle = p.shuffle;
-            let room = p.cur.as_ref().and_then(|c| c.spotify.as_ref()).map(|room| room.previous.lock());
-            let previous = room.as_deref().and_then(Option::as_ref);
-            p.prefs.index = previous.map_or(p.index, |queue| queue.index);
+            p.prefs.index = p.index;
             p.prefs.sync_master = p.master.clone();
-            let queue = previous.map_or(&p.queue, |previous| &previous.queue);
-            p.prefs.queue = queue
+            p.prefs.queue = p.queue
                 .canonical()
                 .iter()
                 .filter_map(|i| SavedItem::from_item(&lib, i))
                 .collect();
-            p.prefs.queue_order = queue.order().to_vec();
-            if let Some(previous) = previous {
-                p.prefs.shuffle = previous.shuffle;
-                p.prefs.repeat = previous.repeat;
-                p.prefs.queue_dj = previous.dj;
-            }
+            p.prefs.queue_order = p.queue.order().to_vec();
             // Keep fields that are edited elsewhere (profile, name pref, ...) from the shared state.
             let shared = st.players.entry(id.clone()).or_default();
             p.prefs.profile = shared.profile.clone();
@@ -2018,7 +1984,6 @@ impl Core {
             }
         }
         if !mp.queue.is_empty() {
-            let spotify = mp.cur.as_ref().and_then(|cur| cur.spotify.as_ref()).map(|r| r.metadata.lock().clone());
             let idx = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
             r.insert("playlist_cur_index".into(), json!(idx.to_string()));
             if mp.mode != Mode::Stop || mp.cur.is_some() {
@@ -2062,35 +2027,23 @@ impl Core {
                 Some(Item::Url { title, url }) => {
                     r.insert("remote".into(), json!(1));
                     let pod_ms = mp.cur.as_ref().filter(|c| c.recorded_listener.is_some()).map(|c| c.duration_ms).unwrap_or(0);
-                    if let Some(meta) = &spotify {
-                        let duration = meta["duration_ms"].as_f64().unwrap_or(0.0);
-                        let anchor = meta["position_ms"].as_f64().unwrap_or(0.0);
-                        let stamp = meta["timestamp_ms"].as_i64().unwrap_or(now * 1000);
-                        let advance = if meta["status"] == "playing" && mp.mode == Mode::Play {
-                            (chrono::Utc::now().timestamp_millis() - stamp).clamp(0, 3000) as f64
-                        } else { 0.0 };
-                        r.insert("duration".into(), json!(duration / 1000.0));
-                        r.insert("time".into(), json!((anchor + advance) / 1000.0));
-                        r.insert("can_seek".into(), json!((duration > 0.0) as u8));
-                    } else if pod_ms > 0 {
+                    if pod_ms > 0 {
                         r.insert("duration".into(), json!(pod_ms as f64 / 1000.0));
                         r.insert("can_seek".into(), json!(self.server.cfg.ffmpeg.is_some() as u8));
                     } else {
                         r.insert("can_seek".into(), json!(0));
                     }
-                    let current = spotify.as_ref().and_then(|meta| meta["title"].as_str()).or(mp.remote_title.as_deref()).unwrap_or(title);
+                    let current = mp.remote_title.as_deref().unwrap_or(title);
                     r.insert("current_title".into(), json!(current));
                     if let Some(h) = &mp.radio {
                         r.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
                     }
-                    let meta = if let Some(meta) = &spotify {
-                        json!({"id": url, "title": current, "artist": meta["artist"], "album": meta["album"], "artwork_url": meta["image"], "url": meta["url"], "remote": 1, "provider": "spotify"})
-                    } else { match &mp.radio {
+                    let meta = match &mp.radio {
                         Some(h) if !h.title.is_empty() => json!({"id": url, "title": h.title, "artist": h.artist, "album": h.album(), "artwork_url": h.image, "url": url, "remote": 1, "song_start_ms": h.song_start_ms}),
                         Some(h) => json!({"id": url, "title": h.programme, "artist": h.station, "artwork_url": h.image, "url": url, "remote": 1}),
                         None => json!({"id": url, "title": mp.remote_title.clone().unwrap_or_else(|| title.clone()), "artist": title, "url": url, "remote": 1,
                             "artwork_url": self.server.plugins.source(url).and_then(|plugin| plugin.bbc_episode_artwork(url))}),
-                    }};
+                    };
                     r.insert("remoteMeta".into(), meta);
                 }
                 None => {}
@@ -2151,12 +2104,6 @@ impl Core {
                                     m.insert("artwork_url".into(), json!(h.image));
                                     m.insert("remote_title".into(), json!(h.station));
                                     m.insert("programme".into(), json!({"title": h.programme, "station": h.station, "synopsis": h.synopsis, "start_ms": h.prog_start_ms, "end_ms": h.prog_end_ms}));
-                                }
-                                if url == crate::plugins::spotify::room::SOURCE && let Some(meta) = &spotify {
-                                    if meta["title"].is_string() { m.insert("title".into(), meta["title"].clone()); }
-                                    m.insert("artist".into(), meta["artist"].clone());
-                                    m.insert("album".into(), meta["album"].clone());
-                                    m.insert("artwork_url".into(), meta["image"].clone());
                                 }
                                 m
                             }
@@ -2222,14 +2169,6 @@ impl Core {
     }
 
     pub fn cmd_pause(&mut self, id: &str, on: Option<bool>) {
-        let m = self.master_of(id);
-        if let Some(p) = self.players.get(&m)
-            && let Some(room) = p.cur.as_ref().and_then(|c| c.spotify.as_ref())
-        {
-            use crate::plugins::spotify::room::Control;
-            room.control(if on.unwrap_or(p.mode == Mode::Play) { Control::Pause } else { Control::Resume });
-            return;
-        }
         self.pause_transport(id, on);
     }
 
@@ -2315,11 +2254,6 @@ impl Core {
     pub fn cmd_jump_rel(&mut self, id: &str, delta: i64) {
         let m = self.master_of(id);
         let Some(mp) = self.players.get(&m) else { return };
-        if let Some(room) = mp.cur.as_ref().and_then(|c| c.spotify.as_ref()) {
-            use crate::plugins::spotify::room::Control;
-            if delta != 0 { room.control(if delta < 0 { Control::Previous } else { Control::Next }); }
-            return;
-        }
         let n = mp.queue.len() as i64;
         if n == 0 {
             return;
@@ -2354,10 +2288,6 @@ impl Core {
     pub fn cmd_seek(&mut self, id: &str, ms: u32) {
         let m = self.master_of(id);
         let Some(mp) = self.players.get(&m) else { return };
-        if let Some(room) = mp.cur.as_ref().and_then(|c| c.spotify.as_ref()) {
-            room.control(crate::plugins::spotify::room::Control::Seek(ms));
-            return;
-        }
         let pos = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
         if mp.queue.is_empty() {
             return;
@@ -2459,8 +2389,7 @@ impl Core {
         let masters: Vec<_> = self.players.iter().filter_map(|(id, player)| {
             if player.master.is_some() { return None; }
             let current = player.cur.as_ref()?;
-            (matches!(&current.item, Item::Url { url, .. } if plugin.owns(url))
-                || plugin.manifest.id == "spotify" && current.spotify.is_some()).then(|| (id.clone(), current.seq))
+            matches!(&current.item, Item::Url { url, .. } if plugin.owns(url)).then(|| (id.clone(), current.seq))
         }).collect();
         for (id, seq) in masters {
             for member in self.group(&id) {
@@ -2539,11 +2468,6 @@ impl Core {
             return Err("Browser players can't play in sync with other players".into());
         }
         let tm = self.master_of(target);
-        if self.players.get(&tm).and_then(|p| p.cur.as_ref()).is_some_and(|c| c.spotify.is_some())
-            && !self.spotify_player_allowed(id)
-        {
-            return Err("This player cannot join Spotify playback under its current rules or capabilities".into());
-        }
         if self.master_of(id) == tm {
             return Ok(());
         }

@@ -33,7 +33,6 @@ pub struct Server {
     pub scan: Arc<ScanProgress>,
     pub intake: crate::intake::Queue,
     pub plugins: crate::plugins::Catalogue,
-    pub soloist: crate::plugins::spotify::Soloist,
     views: Mutex<HashMap<String, Arc<View>>>,
     pub start: Instant,
     rescan_pending: Mutex<Option<bool>>,
@@ -54,7 +53,6 @@ impl Server {
         };
         let state = Persisted::load(&lib.db);
         let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir);
-        let soloist = crate::plugins::spotify::Soloist::from_env(&cfg.data_dir);
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -70,7 +68,6 @@ impl Server {
             scan: Arc::new(ScanProgress::default()),
             intake: crate::intake::Queue::default(),
             plugins,
-            soloist,
             views: Mutex::new(HashMap::new()),
             start: Instant::now(),
             rescan_pending: Mutex::new(None),

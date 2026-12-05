@@ -986,9 +986,6 @@ async function refreshPluginNavigation() {
   const response = await api("GET", "/api/plugins/navigation").catch(() => null);
   if (!response) return;
   S.providers = response.plugins || [];
-  S.spotify = response.spotify;
-  S.spotifyCatalogue = response.spotify_catalogue;
-
 }
 
 async function routeNow() {
@@ -2125,11 +2122,6 @@ async function searchView(term) {
     query: () => rpc(P, [provider.id, "search", `term:${term}`]).then((r) => r.shows_loop || r.results || []),
     render: (items) => provider.navigation.rss ? grid(items, showTile, ["", ""]) : bbcProgrammeGrid(provider, items),
   }));
-  if (spotifyAvailable() && S.spotifyCatalogue) {
-    providers.push({ key: "spotify", name: "Spotify",
-      query: () => spotifyRequest("search", { term }).then((r) => r.items),
-      render: (items) => spotifyResults(items, P) });
-  }
   const queryHash = location.hash.split("/").slice(0, 3).join("/");
   if (term.trim().length >= 2 && providers.length) {
     const status = h("p", { class: "muted", role: "status" }, "Searching media providers…");
@@ -2155,35 +2147,6 @@ async function searchView(term) {
     }), 0);
   }
   return container;
-}
-
-function spotifyAvailable() {
-  return S.spotify && (S.admin || S.me?.role === "adult");
-}
-
-async function spotifyRequest(action, fields) {
-  const response = await api("POST", "/api/plugins/spotify/control", { action, ...fields });
-  if (response.error) throw new Error(response.error);
-  return response;
-}
-
-async function playSpotify(player, link, title) {
-  if (!player) throw new Error("Select a Trill player for Spotify");
-  await spotifyRequest("route", { player, link, title });
-  toast(`Spotify is playing on ${playerName(player)}`);
-}
-
-function spotifyResults(items, player, afterPlay) {
-  return h("ul", { class: "list with-track-art" }, items.map((item) => h("li", {},
-    h("img", { class: "track-thumbnail", src: item.image || "/imageproxy/none", alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
-    h("div", { class: "main-col" },
-      h("button", { class: "main-col", disabled: !player, onclick: act(async () => {
-        await playSpotify(player, item.uri, item.title);
-        afterPlay?.();
-      }) }, h("b", {}, item.title)),
-      h("small", {}, [item.artist, item.kind === "album" ? "Album" : item.album].filter(Boolean).join(" · "))),
-    h("span", { class: "d" }, item.duration_ms ? fmtMs(item.duration_ms) : ""),
-    h("a", { class: "btn quiet", href: item.url, target: "_blank", rel: "noopener noreferrer" }, "Open in Spotify"))));
 }
 
 function jumpToSearchSection(key) {
@@ -3272,8 +3235,7 @@ async function loadQueue() {
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
     h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, clear,
-      spotifyAvailable() ? h("button", { class: "btn quiet", type: "button", onclick: () => spotifyControls(player) }, "Spotify") : null));
+    items, h("footer", { class: "queue-footer" }, keepButton, clear));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;
@@ -3773,71 +3735,6 @@ function bbcAccount(plugin, onSaved) {
   dialog.showModal();
 }
 
-function spotifyPairing() {
-  const status = h("p", { role: "status", class: "muted" });
-  let timer;
-  async function update(response) {
-    clearTimeout(timer);
-    if (!dialog.open) return;
-    pair.disabled = response.pairing === "waiting";
-    if (response.pairing === "waiting") {
-      status.textContent = "In Spotify’s device picker, select Trill Search Authorization.";
-      timer = setTimeout(act(async () => update(await spotifyRequest("pair_status"))), 1500);
-    } else {
-      status.textContent = response.pairing && response.pairing !== "paired" ? response.pairing
-        : response.paired ? "Spotify search is paired." : "Pair your Spotify account to search from Trill.";
-      if (response.paired) await refreshPluginNavigation();
-    }
-  }
-  const pair = h("button", { class: "btn", type: "button", onclick: act(async () => update(await spotifyRequest("pair"))) }, "Start pairing");
-  const dialog = h("dialog", { class: "dlg", "aria-label": "Pair Spotify for search" },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Pair Spotify for search")),
-    h("div", { class: "dlg-body" }, status),
-    h("div", { class: "dlg-foot" }, pair,
-      h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
-  document.body.append(dialog);
-  dialog.addEventListener("close", () => { clearTimeout(timer); dialog.remove(); });
-  dialog.showModal();
-  void act(async () => update(await spotifyRequest("pair_status")))();
-}
-
-function spotifyControls(player = S.pid) {
-  const link = h("input", { class: "inp", type: "text", name: "spotify-link", maxlength: 512,
-    placeholder: "https://open.spotify.com/…" });
-  const device = player ? playerName(player) : null;
-  const suggestions = h("div", {});
-  const play = h("button", { class: "btn", type: "submit", disabled: !player }, device ? `Play on ${device}` : "Select a player");
-  const discover = h("button", { class: "btn quiet", type: "button", disabled: !player, onclick: act(async () => {
-    discover.disabled = true;
-    try {
-      const result = await spotifyRequest("suggestions", { player });
-      suggestions.replaceChildren(result.items.length ? spotifyResults(result.items, player, () => dialog.close())
-        : result.suggestions.length ? h("ul", {}, result.suggestions.map(({ label, query }) =>
-          h("li", {}, h("a", { href: `https://open.spotify.com/search/${enc(query)}`, target: "_blank", rel: "noopener noreferrer" }, label))))
-        : h("p", { class: "muted" }, "Queue some tagged music to get suggestions."));
-    } finally { discover.disabled = !player; }
-  }) }, "Discover from this queue");
-
-  const dialog = h("dialog", { class: "dlg", "aria-label": "Spotify" },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Spotify")),
-    h("div", { class: "dlg-body" },
-      h("form", { onsubmit: act(async (event) => {
-        event.preventDefault();
-        play.disabled = true;
-        try {
-          await playSpotify(player, link.value.trim() || undefined);
-          dialog.close();
-        } finally { play.disabled = !player; }
-      }) },
-        h("label", { class: "field" }, h("span", {}, "Spotify link", h("small", {}, "Leave blank to play your current Spotify session.")), link),
-        play),
-      h("div", { class: "spotify-discover" }, discover, suggestions)),
-    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
-  document.body.append(dialog);
-  dialog.addEventListener("close", () => dialog.remove());
-  dialog.showModal();
-}
-
 async function pluginsView() {
   const catalogue = await api("GET", "/api/plugins");
   let plugins = catalogue.plugins || [];
@@ -3883,8 +3780,6 @@ async function pluginsView() {
             h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`))))),
         h("div", { class: "plugin-actions" }, plugin.installed ? [
           toggle,
-          plugin.id === "spotify" && plugin.active ? h("button", { class: "btn quiet", type: "button", onclick: () => spotifyControls() }, "Open Spotify") : null,
-          plugin.id === "spotify" && plugin.active ? h("button", { class: "btn quiet", type: "button", onclick: spotifyPairing }, "Pair for search") : null,
           (plugin.settings.stations || plugin.settings.timing) ? h("button", { class: "btn quiet", type: "button", onclick: () => configurePlugin(plugin, update) }, "Configure") : null,
           bbc && plugin.bbc_authenticated ? h("button", { class: "btn quiet", type: "button",
             "aria-label": "Sign out of BBC Sounds", onclick: act(async (event) => {

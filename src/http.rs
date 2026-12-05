@@ -60,7 +60,6 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/plugins", get(api_plugins))
         .route("/api/plugins/navigation", get(api_plugin_navigation))
         .route("/api/plugins/{id}", put(api_plugin_change))
-        .route("/api/plugins/spotify/control", post(api_spotify))
         .route("/api/plugins/bbc/session", put(api_bbc_session))
         .route("/api/{provider}/hidden", put(api_plugin_hidden))
         .route("/events", get(events))
@@ -165,26 +164,7 @@ async fn api_plugin_navigation(State(server): S) -> axum::Json<Value> {
     let navigation: Vec<_> = server.plugins.navigation().map(|(plugin, nav)| json!({
         "id": plugin.manifest.id, "navigation": nav, "prefix": plugin.manifest.source_prefix
     })).collect();
-    axum::Json(json!({"plugins": navigation,
-        "spotify": server.plugins.get("spotify").is_some_and(|p| p.active()),
-        "spotify_catalogue": server.soloist.catalogue.configured()}))
-}
-
-async fn api_spotify(
-    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
-    axum::Json(request): axum::Json<crate::plugins::spotify::Request>,
-) -> Response {
-    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
-    let adult = caller.user.as_ref().is_some_and(|u| u.role != crate::users::Role::Child);
-    if !(caller.admin || adult && request.household_adults()) || caller.restriction.is_some()
-        || request.player().is_some_and(|player| !caller.may_control(player))
-    {
-        return (StatusCode::FORBIDDEN, axum::Json(json!({"error":"Spotify is available to signed-in adults"}))).into_response();
-    }
-    match crate::plugins::spotify::dispatch(&server, request).await {
-        Ok(result) => axum::Json(result).into_response(),
-        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
-    }
+    axum::Json(json!({"plugins": navigation}))
 }
 
 #[derive(Deserialize)]
@@ -1296,7 +1276,7 @@ struct StreamQ {
     offset: Option<u64>,
 }
 
-async fn stream(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<StreamQ>) -> Response {
+async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
     let player = q.player.to_ascii_lowercase();
     let seq = q.seq;
     let framed = q.native.is_some();
@@ -1304,13 +1284,7 @@ async fn stream(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Qu
     let token = q.native;
     let plan = server.call(move |c| match token {
         Some(token) => c.native_media(&player, seq, &token),
-        None => {
-            let plan = c.plan_for(&player, seq)?;
-            if matches!(plan, crate::stream::Plan::Captured { .. }) && !c.spotify_stream_allowed(&player, seq, addr.ip()) {
-                return None;
-            }
-            Some(plan)
-        }
+        None => c.plan_for(&player, seq),
     }).await;
     let Some(plan) = plan else {
         return (StatusCode::NOT_FOUND, "no such stream").into_response();

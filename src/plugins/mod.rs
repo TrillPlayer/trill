@@ -3,7 +3,6 @@
 mod commands;
 mod runtime;
 pub(crate) mod radio;
-pub mod spotify;
 mod bbc;
 pub(crate) mod rss;
 
@@ -29,9 +28,6 @@ pub const APPLE_PODCASTS: &str = "apple-podcasts";
 const APPLE_MANIFEST: &str = include_str!("../../plugins/apple-podcasts/manifest.json");
 const APPLE_BINARY: &[u8] = include_bytes!("../../plugins/apple-podcasts/apple-podcasts.wasm");
 const APPLE_ICON: &[u8] = include_bytes!("../../web/icons/podcasts.png");
-const SPOTIFY_MANIFEST: &str = include_str!("../../plugins/spotify/manifest.json");
-const SPOTIFY_BINARY: &[u8] = include_bytes!("../../plugins/spotify/spotify.wasm");
-const SPOTIFY_ICON: &[u8] = include_bytes!("../../web/icons/albums.png");
 
 #[derive(Deserialize)]
 struct Permission {
@@ -570,7 +566,6 @@ impl Catalogue {
     pub fn load(db: &Db, data: &std::path::Path) -> Self {
         let manifest: Manifest =
             serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
-        let spotify = serde_json::from_str(SPOTIFY_MANIFEST).expect("checked Spotify plugin manifest");
         let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
         // Podcasts work out of the box: Apple's directory starts enabled.
         let apple_default = Installation {
@@ -581,7 +576,6 @@ impl Catalogue {
         Self(vec![
             Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, Installation::default(), Some(data.join("bbc-sounds.session")))),
             Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, apple_default, None)),
-            Arc::new(Plugin::load(db, spotify, SPOTIFY_BINARY, SPOTIFY_ICON, Installation::default(), None)),
         ])
     }
 

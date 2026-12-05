@@ -25,8 +25,8 @@ Beyond the LMS compatibility layer described in the README:
 
 **Since 3 December** (not yet written up in detail below)
 * A plugin system: Wasm guests with a permission-checked HTTP broker. BBC
-  Sounds, Apple Podcasts and Spotify (through a local Soloist player) are
-  bundled. See [plugins/README.md](../plugins/README.md).
+  Sounds and Apple Podcasts are bundled. A Spotify plugin was tried and
+  removed on 5 December 2026; it's in the git history. See [plugins/README.md](../plugins/README.md).
 * Automatic intake from `incoming/` folders, with an Imports page for
   resolving metadata, and album removal with a restore map.
 * The Android phone app (offline downloads, libtrill player) and the Android
@@ -169,13 +169,9 @@ cause was never found.
 * **Testing**: 42 unit tests, plus an end-to-end smoke test with squeezelite
   (34 checks, passing on 5 December). There are no tests for the web app,
   the Android apps, or Jive/Cometd behaviour against real clients.
-* **Plugins**: BBC Sounds and Spotify still have host code keyed on their IDs
-  (`commands.rs`, `core.rs`, `http.rs`, `plugins/mod.rs`, and BBC-named
-  functions in `web/app.js`), so the plugin boundary isn't general yet.
-* **Spotify settings** come from environment variables (`TRILL_SOLOIST_*`,
-  `TRILL_SPOTON_HELPER`, `TRILL_SPOTIFY_CATALOGUE_FILE`) and a separate
-  `~/.config/trill/spotify.toml`, not the main config file. Account-paired
-  search uses Spotify's undocumented endpoints.
+* **Plugins**: BBC Sounds still has host code keyed on its ID (`commands.rs`,
+  `http.rs`, `plugins/mod.rs`, and BBC-named functions in `web/app.js`), so
+  the plugin boundary isn't general yet.
 * **Startup** checks every album for artwork in the background (about a
   minute of file reads on a 2,000-album library).
 * `web/app.js` (4,300 lines), `src/core.rs` (3,000), `src/commands.rs` and
