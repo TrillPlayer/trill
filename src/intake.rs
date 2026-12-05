@@ -270,6 +270,7 @@ pub fn start(server: Arc<Server>) {
         let mut observations = HashMap::<String, (String, Instant)>::new();
         let catalogue = research::Catalogue::new();
         let mut tick = tokio::time::interval(POLL);
+        let mut last_seen = HashSet::<String>::new();
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! { _ = tick.tick() => {}, _ = server.intake.wake.notified() => {} }
@@ -278,8 +279,29 @@ pub fn start(server: Arc<Server>) {
             else {
                 continue;
             };
+            let all_read = inboxes.iter().all(|inbox| inbox.error.is_none());
             *server.intake.inboxes.lock() = inboxes;
             let seen: HashSet<_> = drops.iter().map(|drop| drop.id.as_str()).collect();
+            // Forget saved reviews for drops that have gone (imported, removed,
+            // or split into separate books), but only when every inbox could
+            // be read, so a passing read error doesn't lose decisions.
+            let current: HashSet<String> = seen.iter().map(|id| id.to_string()).collect();
+            if all_read && current != last_seen {
+                last_seen = current;
+                let keep = &last_seen;
+                let _ = server.lib.db.write(|db| {
+                    let stale: Vec<String> = db
+                        .prepare("SELECT id FROM intake_jobs")?
+                        .query_map([], |row| row.get(0))?
+                        .filter_map(Result::ok)
+                        .filter(|id: &String| !keep.contains(id))
+                        .collect();
+                    for id in stale {
+                        db.execute("DELETE FROM intake_jobs WHERE id = ?1", [id])?;
+                    }
+                    Ok(())
+                });
+            }
             server
                 .intake
                 .entries
