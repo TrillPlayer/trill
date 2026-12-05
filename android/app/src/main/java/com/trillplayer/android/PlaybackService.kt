@@ -88,10 +88,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun updateHomeRoute(address: Pair<Network, String>?) {
         if (!binding || requestedAddress == address) return
-        if (!BuildConfig.RUST_PLAYER) { stopHome(); return }
         requestedAddress = address
         runCatching {
-            native?.send(Message.obtain(null, SqueezeliteService.ROUTE).apply {
+            native?.send(Message.obtain(null, EngineService.ROUTE).apply {
                 data = Bundle().apply { putParcelable("network", address?.first); putString("host", address?.second) }
             })
         }
@@ -102,10 +101,10 @@ class PlaybackService : MediaSessionService() {
             native = Messenger(binder)
             val (network, host) = requestedAddress ?: run { stopHome(); return }
             try {
-                native?.send(Message.obtain(null, SqueezeliteService.START).apply {
+                native?.send(Message.obtain(null, EngineService.START).apply {
                     data = Bundle().apply { putString("host", host); putString("id", api.playerId); putParcelable("network", network) }
                     replyTo = Messenger(Handler(Looper.getMainLooper()) { reply ->
-                        if (reply.what == SqueezeliteService.FAILED) stopHome()
+                        if (reply.what == EngineService.FAILED) stopHome()
                         true
                     })
                 })
@@ -252,7 +251,7 @@ class PlaybackService : MediaSessionService() {
         stopLocal()
         requestedAddress = address
         homeAccount = account
-        binding = bindService(Intent(this, SqueezeliteService::class.java), engineConnection, BIND_AUTO_CREATE)
+        binding = bindService(Intent(this, EngineService::class.java), engineConnection, BIND_AUTO_CREATE)
         check(binding) { "Can’t start the home player" }
         updateSessionPlayer()
         homeRefresh = scope.launch {
@@ -302,7 +301,7 @@ class PlaybackService : MediaSessionService() {
         homeAccount = null
         if (focusHeld) audioManager.abandonAudioFocusRequest(focusRequest)
         focusHeld = false
-        runCatching { native?.send(Message.obtain(null, SqueezeliteService.STOP)) }
+        runCatching { native?.send(Message.obtain(null, EngineService.STOP)) }
         if (binding) unbindService(engineConnection)
         binding = false
         native = null

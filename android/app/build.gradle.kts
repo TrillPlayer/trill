@@ -4,11 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.kapt")
 }
 
-val rustPlayer = providers.gradleProperty("trillRustPlayer").map { it.toBooleanStrict() }.orElse(true).get()
 val legacyPhone = providers.gradleProperty("trillLegacyPhone").map { it.toBooleanStrict() }.orElse(false).get()
-val engineLibrary = if (rustPlayer) "libtrill_rust_player.so" else "libsqueezelite.so"
-val otherEngineLibrary = if (rustPlayer) "libsqueezelite.so" else "libtrill_rust_player.so"
-val engineFile = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/$engineLibrary")
+val engineFile = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libtrill_rust_player.so")
 
 android {
     namespace = "com.trillplayer.android"
@@ -19,7 +16,6 @@ android {
         ndk.abiFilters.add("arm64-v8a")
         manifestPlaceholders["trillLabel"] = "Trill"
         manifestPlaceholders["launcherActivity"] = if (legacyPhone) "uk.co.trill.android.MainActivity" else "com.trillplayer.android.Launcher"
-        buildConfigField("boolean", "RUST_PLAYER", rustPlayer.toString())
         minSdk = 28
         targetSdk = 36
         versionCode = 1
@@ -27,8 +23,7 @@ android {
     }
 
     packaging {
-        jniLibs.keepDebugSymbols.add("**/$engineLibrary")
-        jniLibs.excludes.add("**/$otherEngineLibrary")
+        jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
     }
 
     buildFeatures {
@@ -89,30 +84,20 @@ val syncWeb by tasks.registering(Sync::class) {
 android.sourceSets.getByName("main").assets.srcDir(webAssets)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncWeb) }
 
-if (rustPlayer) {
-    val buildRustPlayer by tasks.registering(Exec::class) {
-        val script = rootProject.file("scripts/build-rust-player.sh")
-        commandLine(script)
-        inputs.file(script)
-        inputs.files(rootProject.fileTree("rust-player") {
-            include("Cargo.toml", "Cargo.lock", "jni.c", "src/**")
-        })
-        inputs.files(rootProject.fileTree("../slimproto-player") {
-            include("Cargo.toml", "Cargo.lock", "src/**")
-            exclude("src/bin/**")
-        })
-        inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
-        outputs.file(engineFile)
-    }
-    tasks.matching { it.name == "preBuild" }.configureEach {
-        dependsOn(buildRustPlayer)
-    }
-} else {
-    tasks.matching { it.name == "preBuild" }.configureEach {
-        doFirst {
-            check(engineFile.asFile.isFile) {
-                "Run android/scripts/build-squeezelite.sh before packaging the Squeezelite build."
-            }
-        }
-    }
+val buildRustPlayer by tasks.registering(Exec::class) {
+    val script = rootProject.file("scripts/build-rust-player.sh")
+    commandLine(script)
+    inputs.file(script)
+    inputs.files(rootProject.fileTree("rust-player") {
+        include("Cargo.toml", "Cargo.lock", "jni.c", "src/**")
+    })
+    inputs.files(rootProject.fileTree("../slimproto-player") {
+        include("Cargo.toml", "Cargo.lock", "src/**")
+        exclude("src/bin/**")
+    })
+    inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+    outputs.file(engineFile)
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(buildRustPlayer)
 }

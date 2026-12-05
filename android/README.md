@@ -45,9 +45,7 @@ Discovery uses the LAN.
 
 `scripts/test-server.py /path/to/trill` tests the server endpoints for
 downloads with a temporary audiobook library. Use `./gradlew :app:lintDebug`
-for Android lint. The optional Squeezelite comparison build uses
-`./scripts/build-squeezelite.sh` followed by
-`./gradlew -PtrillRustPlayer=false :app:assembleDebug`.
+for Android lint.
 
 [Trill Server](../README.md) ·
 [Trill for Android TV](../android-tv/README.md)

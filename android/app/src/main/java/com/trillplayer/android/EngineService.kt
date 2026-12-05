@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.provider.Settings
-import org.lyrion.squeezelite.Library
 import kotlin.concurrent.thread
 
 internal fun phonePlayerName(context: Context): String {
@@ -24,8 +23,8 @@ internal fun phonePlayerName(context: Context): String {
     return name
 }
 
-class SqueezeliteService : Service() {
-    private var engine: Library? = null
+/** Runs the libtrill SlimProto player in its own process. */
+class EngineService : Service() {
     private var rust: RustLibrary? = null
     private var worker: Thread? = null
     private val main = Handler(Looper.getMainLooper())
@@ -48,13 +47,9 @@ class SqueezeliteService : Service() {
                     return true
                 }
                 try {
-                    if (BuildConfig.RUST_PLAYER) {
-                        rust = rust ?: RustLibrary()
-                        rust?.prepare()
-                        rust?.updateRoute(host)
-                    } else {
-                        engine = engine ?: Library()
-                    }
+                    rust = rust ?: RustLibrary()
+                    rust?.prepare()
+                    rust?.updateRoute(host)
                 } catch (_: LinkageError) {
                     getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(null)
                     result?.send(Message.obtain(null, FAILED))
@@ -63,11 +58,7 @@ class SqueezeliteService : Service() {
                 worker = thread(name = "Trill SlimProto") {
                     var failed = false
                     try {
-                        if (BuildConfig.RUST_PLAYER) {
-                            failed = rust?.run(host, id, name.toByteArray()) != 0
-                        } else {
-                            engine?.start(host, id, name, 0, 1, 2, 0, 0, 0)
-                        }
+                        failed = rust?.run(host, id, name.toByteArray()) != 0
                     } finally {
                         main.post {
                             worker = null
@@ -78,10 +69,7 @@ class SqueezeliteService : Service() {
                 }
                 result?.send(Message.obtain(null, STARTED))
             }
-            STOP -> {
-                engine?.stop()
-                rust?.stop()
-            }
+            STOP -> rust?.stop()
             ROUTE -> if (worker?.isAlive == true) {
                 val network = message.data.getParcelable<Network>("network")
                 val host = message.data.getString("host")
@@ -99,7 +87,6 @@ class SqueezeliteService : Service() {
         getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(network)
 
     override fun onDestroy() {
-        engine?.stop()
         rust?.stop()
         super.onDestroy()
     }
