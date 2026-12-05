@@ -28,7 +28,13 @@ Beyond the LMS compatibility layer described in the README:
   Sounds and Apple Podcasts are bundled. A Spotify plugin was tried and
   removed on 5 December 2026; it's in the git history. See [plugins/README.md](../plugins/README.md).
 * Automatic intake from `incoming/` folders, with an Imports page for
-  resolving metadata, and album removal with a restore map.
+  resolving metadata, and album removal with a restore map. A nested drop
+  (`Author/Series/NN - Title/`) becomes one import per book, with the
+  creator, series, book number and year read from the folder names.
+* Podcasts are known by Apple's collection id (`id<n>`), or `feed:<url>`,
+  so links and favourites survive a fresh database. Old numeric ids still work.
+* Now Playing links a recorded programme or podcast episode back to its show.
+* Moving the queue to a switched-off player turns it on.
 * The Android phone app (offline downloads, libtrill player) and the Android
   TV app, both in this repository.
 * The standalone Rust SlimProto player, with adaptive network buffering.
