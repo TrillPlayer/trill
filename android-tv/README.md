@@ -5,8 +5,8 @@ Android 9 or later. The top row holds the playback controls, then Queue,
 Browse, Search and Settings. The right-hand pane follows the focused control:
 timed lyrics (when Trill has them) for the playback controls, otherwise that
 control's pane. Press Down to move into a pane and Back to return to Play/Pause
-and the lyrics. Browse mirrors the menus Trill gives Squeezebox players (My Music,
-Audiobooks, Favorites and everything below them). Voice search uses the TV's installed speech recognizer, with a
+and the lyrics; in a Browse sub-menu it goes up a level first. Browse mirrors the menus Trill gives Squeezebox players (My Music,
+Audiobooks, Favorites and everything below them), starting in My Music. Voice search uses the TV's installed speech recognizer, with a
 keyboard option in the same pane. Press Rewind or Fast Forward to
 skip tracks. Hold either button to scrub within seekable audio, then release
 it to seek to the displayed time.

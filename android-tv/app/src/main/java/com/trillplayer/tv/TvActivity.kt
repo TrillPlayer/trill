@@ -175,6 +175,10 @@ class TvActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    screen == Screen.PLAYER && pane == Pane.BROWSE && browseStack.size > 1 -> {
+                        browseStack.removeAt(browseStack.lastIndex)
+                        openBrowse(focusList = true)
+                    }
                     screen == Screen.PLAYER && (pane != Pane.LYRICS || currentFocus !== toggle) -> backToLyrics()
                     screen == Screen.PLAYER || connection.account == null -> finish()
                     screen == Screen.AUDIO -> playerScreen(Pane.SETTINGS)
@@ -675,18 +679,19 @@ class TvActivity : ComponentActivity() {
         button(listOf(name, detail).filter(String::isNotBlank).joinToString("  ·  "), action = action)
             .apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
 
-    /** Browse mirrors the menus Trill gives Squeezebox players (`menu`):
-     *  the home items, their sub-menus by `node` and `weight`, and every list
-     *  their actions lead to. */
-    private fun browseRoot() = BrowseLevel("Browse") {
+    /** Browse mirrors the menus Trill gives Squeezebox players (`menu`),
+     *  starting in My Music: sub-menus by `node` and `weight`, and every list
+     *  their actions lead to. Search has its own tab, so its item is left out. */
+    private fun browseRoot() = BrowseLevel("My Music") {
         val all = send("menu", 0, 500, "direct:1").optJSONArray("item_loop").rows()
         lateinit var node: (String) -> List<BrowseItem>
         node = { id ->
             all.filter { it.optString("node") == id }
                 .sortedBy { it.optDouble("weight", 100.0) }
                 .map { menuItem(it, node) }
+                .filterNot { it.search }
         }
-        node("home").let { it to it.size }
+        node("sqMusic").let { it to it.size }
     }
 
     private fun menuItem(item: JSONObject, node: ((String) -> List<BrowseItem>)? = null): BrowseItem {
@@ -728,13 +733,7 @@ class TvActivity : ComponentActivity() {
         val content = column()
         panel.addView(content, FrameLayout.LayoutParams(-1, -1))
         val heading = row()
-        if (browseStack.size > 1) {
-            heading.addView(button("‹ Back", compact = true) {
-                browseStack.removeAt(browseStack.lastIndex)
-                openBrowse(focusList = true)
-            }, LinearLayout.LayoutParams(-2, dp(48)).apply { rightMargin = dp(14) })
-        }
-        heading.addView(text(level.title, 26, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END },
+        heading.addView(text(browseStack.joinToString("  ›  ") { it.title }, 26, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.START },
             LinearLayout.LayoutParams(0, -2, 1f))
         content.addView(heading, LinearLayout.LayoutParams(-1, dp(52)))
         val results = list(content)
