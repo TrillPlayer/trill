@@ -322,16 +322,24 @@ class TvActivity : ComponentActivity() {
             setPadding(dp(26), dp(22), dp(26), dp(20))
             background = surface(navy, 18, panel)
         }
-        box.addView(text(actions.title, 24, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        box.contentDescription = actions.title
+        val options = ArrayList<View>()
         fun option(label: String, run: () -> Unit) {
-            val entry = button(label) { dialog.dismiss(); run() }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
-            box.addView(entry, itemParams())
+            val entry = button(label) { dialog.dismiss(); run() }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                id = View.generateViewId()
+            }
+            box.addView(entry, itemParams().apply { if (options.isEmpty()) topMargin = 0 })
+            options += entry
         }
         actions.play?.let { command -> option("Play now") { play(*command.toTypedArray()) } }
         actions.next?.let { command -> option("Play next") { queueUp(command, "Playing next: ${actions.title}") } }
         actions.add?.let { command -> option("Add to queue") { queueUp(command, "Added to the queue: ${actions.title}") } }
         actions.open?.let { open -> option("Open") { open() } }
+        option("Cancel") {}
+        // Up from the top goes round to Cancel, and down from Cancel to the top.
+        options.first().nextFocusUpId = options.last().id
+        options.last().nextFocusDownId = options.first().id
         dialog.setContentView(box, ViewGroup.LayoutParams(dp(520), -2))
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialog.show()
@@ -574,7 +582,7 @@ class TvActivity : ComponentActivity() {
         details.addView(trackTitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         details.addView(trackSubtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         details.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            val textWidth = View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY)
+            val textWidth = View.MeasureSpec.makeMeasureSpec(minOf(view.width, dp(560)), View.MeasureSpec.EXACTLY)
             val textHeight = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             // Measuring the title here would restart its marquee; it's one line.
             trackSubtitle.measure(textWidth, textHeight)
@@ -586,6 +594,10 @@ class TvActivity : ComponentActivity() {
                 params.width = side
                 params.height = side
                 cover.layoutParams = params
+                // The words line up with the artwork, no wider.
+                for (words in listOf(trackTitle, trackSubtitle)) {
+                    words.layoutParams = (words.layoutParams as LinearLayout.LayoutParams).apply { width = side }
+                }
             }
         }
 
