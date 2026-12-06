@@ -3652,12 +3652,14 @@ async function settingsView(tab, player) {
     body);
 }
 
-const ACTIVITY_GROUPS = [
-  ["", "All"],
+const ACTIVITY_KINDS = [
+  ["", "All events"],
   ["player.command", "Playback"],
   ["player.connected,player.disconnected", "Connections"],
   ["album.removed,album.remove_failed,album.restored", "Library"],
 ];
+const ACTIVITY_RANGES = [["1h", "Hour", 3600e3], ["24h", "24 hours", 86400e3], ["7d", "7 days", 7 * 86400e3],
+  ["30d", "30 days", 30 * 86400e3], ["all", "All", 0]];
 // Older events only recorded the command's name.
 const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or resumed", "power": "Switched on or off",
   "sync": "Changed its group", "sleep": "Set the sleep timer", "time": "Moved within the song",
@@ -3666,137 +3668,267 @@ const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or 
   "playlist index": "Jumped in the queue", "playlist jump": "Jumped in the queue", "playlist delete": "Removed a song from the queue",
   "playlist clear": "Cleared the queue", "playlist move": "Moved a song in the queue", "playlist shuffle": "Changed shuffle",
   "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
+const ACTIVITY_EVENT = { "player.command": ["Playback", "play"], "player.connected": ["Connected", "good"],
+  "player.disconnected": ["Disconnected", "quiet"], "album.removed": ["Album removed", "library"],
+  "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
 
-function activityText(event) {
-  const name = event.player ? playerName(event.player) || event.player : "";
+function activityWhat(event) {
   switch (event.kind) {
-    case "player.connected": {
-      const from = event.detail.match(/\(([^)]*)\)\s*$/)?.[1];
-      return { tone: "good", what: "Connected", title: name, more: from ? `from ${from}` : "" };
-    }
-    case "player.disconnected":
-      return { tone: "quiet", what: "Disconnected", title: name, more: event.detail.replace(/^[^:]*:\s*/, "") };
-    case "album.removed": return { tone: "library", what: "Album removed", title: event.detail };
-    case "album.restored": return { tone: "library", what: "Album put back", title: event.detail };
-    case "album.remove_failed": return { tone: "bad", what: "Album removal failed", title: event.detail };
-    case "player.command": return { tone: "play", what: ACTIVITY_OLD[event.detail] || event.detail, title: name };
-    default: return { tone: "quiet", what: event.kind, title: event.detail };
+    case "player.connected": return event.detail.match(/\(([^)]*)\)\s*$/)?.[1] ? `from ${event.detail.match(/\(([^)]*)\)\s*$/)[1]}` : "";
+    case "player.disconnected": return event.detail.replace(/^[^:]*:\s*/, "");
+    case "player.command": return ACTIVITY_OLD[event.detail] || event.detail;
+    default: return event.detail;
   }
 }
 
-function activityDay(at) {
-  const day = new Date(at); day.setHours(0, 0, 0, 0);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const ago = Math.round((today - day) / 86400000);
-  if (ago === 0) return "Today";
-  if (ago === 1) return "Yesterday";
-  return day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", ...(ago > 300 ? { year: "numeric" } : {}) });
-}
+// A <input type=datetime-local> value for a time, and back.
+const localInput = (ms) => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
+const fromLocalInput = (value) => value ? new Date(value).getTime() : null;
 
 async function activityView() {
-  const search = h("input", { class: "inp", type: "search", placeholder: "Search activity", "aria-label": "Search activity" });
+  const st = { range: "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
+  const search = h("input", { class: "inp", type: "search", placeholder: "Search", "aria-label": "Search activity" });
   const player = h("select", { class: "inp", "aria-label": "Player" }, h("option", { value: "" }, "All players"),
     S.players.map((p) => h("option", { value: p.playerid }, p.name)));
   const person = h("select", { class: "inp", "aria-label": "Person" }, h("option", { value: "" }, "Everyone"),
     (S.people || []).map((p) => h("option", { value: p.name }, p.name)));
-  let group = "";
-  const groups = h("div", { class: "seg", role: "group", "aria-label": "Kind of activity" },
-    ACTIVITY_GROUPS.map(([value, label]) => h("button", { type: "button", "aria-pressed": String(value === group),
-      onclick: act(async (e) => {
-        group = value;
-        for (const b of groups.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
-        await load();
-      }) }, label)));
+  const kind = h("select", { class: "inp", "aria-label": "Kind of event" },
+    ACTIVITY_KINDS.map(([value, label]) => h("option", { value }, label)));
+  const from = h("input", { class: "inp", type: "datetime-local", "aria-label": "From" });
+  const to = h("input", { class: "inp", type: "datetime-local", "aria-label": "To" });
+  const ranges = h("div", { class: "seg tight", role: "group", "aria-label": "Time range" },
+    ACTIVITY_RANGES.map(([id, label]) => h("button", { type: "button", "data-range": id, onclick: act(() => setRange(id)) }, label)));
   const live = h("input", { type: "checkbox", checked: true });
-  const list = h("div", { class: "activity-list", "aria-live": "polite" });
-  const more = h("button", { class: "btn quiet", hidden: true, onclick: act(() => load(true)) }, "Older activity");
-  let events = [];
-  let token = 0;
+  const count = h("span", { class: "act-count" });
+  const latest = h("button", { type: "button", class: "btn quiet act-latest", hidden: true,
+    onclick: act(async () => { st.at = null; await reload(); }) }, "Back to now");
+  const timeline = h("div", { class: "act-timeline", role: "group", "aria-label": "Activity over time: choose a time to go to it" });
+  const shown = h("div", { class: "act-shown", "aria-hidden": "true" });
+  timeline.append(shown);
+  const axis = h("div", { class: "act-axis", "aria-hidden": "true" });
+  const body = h("tbody");
+  const status = h("div", { class: "act-status muted" });
+  const scroll = h("div", { class: "act-scroll", tabindex: "0" },
+    h("table", { class: "act-table" },
+      h("colgroup", {}, ["time", "player", "event", "what", "person", "source"].map((c) => h("col", { class: `c-${c}` }))),
+      h("thead", {}, h("tr", {}, ["Time", "Player", "Event", "What happened", "Person", "From"].map((l) => h("th", { scope: "col" }, l)))),
+      body),
+    status);
 
-  function query(extra = {}) {
-    const q = new URLSearchParams({ q: search.value.trim(), player: player.value, user: person.value, kind: group, ...extra });
-    for (const [k, v] of [...q]) if (!v) q.delete(k);
+  const now = () => Date.now();
+  function windowSpan() {
+    const until = st.until ?? now();
+    const first = st.summary?.first ?? until - 86400e3;
+    return [st.since ?? first, until];
+  }
+  function bucketFor([a, b]) {
+    const span = Math.max(b - a, 3600e3);
+    for (const size of [60e3, 300e3, 900e3, 3600e3, 3 * 3600e3, 6 * 3600e3, 86400e3, 7 * 86400e3]) if (span / size <= 160) return size;
+    return 30 * 86400e3;
+  }
+  function params(extra = {}) {
+    const q = new URLSearchParams({ q: search.value.trim(), player: player.value, user: person.value, kind: kind.value });
+    if (st.since != null) q.set("since", Math.floor(st.since));
+    if (st.until != null) q.set("until", Math.floor(st.until));
+    for (const [k, v] of Object.entries(extra)) if (v != null) q.set(k, v);
+    for (const [k, v] of [...q]) if (v === "") q.delete(k);
     return q;
   }
 
-  // Runs of the same thing on the same player within a few minutes become one row.
+  function setRange(id) {
+    st.range = id;
+    const span = ACTIVITY_RANGES.find(([r]) => r === id)?.[2];
+    st.until = null;
+    st.since = span ? now() - span : null;
+    st.at = null;
+    paintRange();
+    return reload();
+  }
+  function paintRange() {
+    for (const b of ranges.children) b.setAttribute("aria-pressed", String(b.dataset.range === st.range));
+    from.value = st.since != null ? localInput(st.since) : "";
+    to.value = st.until != null ? localInput(st.until) : "";
+  }
+
+  const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
+  const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  function row(event, previous) {
+    const [label, tone] = ACTIVITY_EVENT[event.kind] || [event.kind, "quiet"];
+    const day = dayFmt.format(event.at);
+    const sameDay = previous && dayFmt.format(previous.at) === day;
+    const name = event.player ? playerName(event.player) || event.player : "";
+    const pick = (select, value) => (e) => { e.preventDefault(); select.value = value; act(reload)(); };
+    return h("tr", { class: `tone-${tone}`, "data-at": event.at },
+      h("td", { class: "c-time" }, h("time", { datetime: new Date(event.at).toISOString(), title: new Date(event.at).toLocaleString() },
+        h("span", { class: sameDay ? "act-day same" : "act-day" }, day), " ", timeFmt.format(event.at))),
+      h("td", {}, name ? h("a", { href: "#", class: "act-pick", title: `Only ${name}`, onclick: pick(player, event.player) }, name) : ""),
+      h("td", {}, h("span", { class: "act-kind" }, label)),
+      h("td", { class: "c-what" }, activityWhat(event)),
+      h("td", {}, event.user ? h("a", { href: "#", class: "act-pick", title: `Only ${event.user}`, onclick: pick(person, event.user) }, event.user) : ""),
+      h("td", { class: "c-source" }, event.source || ""));
+  }
   function render() {
-    list.replaceChildren();
-    if (!events.length) { list.append(h("p", { class: "muted activity-empty" }, "Nothing matches")); return; }
-    let day = "", run = null, section = null;
-    const flush = () => { if (run) section.append(activityRow(run)); run = null; };
-    for (const event of events) {
-      const label = activityDay(event.at);
-      if (label !== day) {
-        flush();
-        day = label;
-        section = h("ol", { class: "activity-day" });
-        list.append(h("h3", { class: "activity-date" }, label), section);
-      }
-      const same = run && run.last.kind === event.kind && run.last.player === event.player && run.last.user === event.user
-        && run.last.detail === event.detail && run.last.source === event.source && run.last.at - event.at < 5 * 60000;
-      if (same) { run.count++; run.last = event; } else { flush(); run = { first: event, last: event, count: 1 }; }
+    body.replaceChildren(...st.events.map((e, i) => row(e, st.events[i - 1])));
+    status.textContent = st.busy ? "Loading…" : !st.events.length ? "Nothing in this window" : st.older ? "" : "That's everything";
+    paintShown();
+  }
+  function append(events, atTop) {
+    if (atTop) {
+      const before = scroll.scrollHeight;
+      st.events = events.concat(st.events);
+      render();
+      scroll.scrollTop += scroll.scrollHeight - before;
+    } else { st.events = st.events.concat(events); render(); }
+  }
+
+  function paintTimeline() {
+    const sum = st.summary;
+    timeline.replaceChildren(shown);
+    if (!sum) return;
+    const [a, b] = windowSpan();
+    const size = sum.bucket;
+    const counts = new Map(sum.buckets.map(([start, n]) => [start, n]));
+    const max = Math.max(1, ...counts.values());
+    const startAt = Math.floor(a / size) * size;
+    const label = (t) => {
+      const sameDay = dayFmt.format(t) === dayFmt.format(now());
+      return `${sameDay ? "" : `${dayFmt.format(t)} `}${size >= 86400e3 ? "" : timeFmt.format(t).slice(0, 5)}`.trim();
+    };
+    axis.replaceChildren(h("span", {}, label(startAt)), h("span", {}, label(startAt + (b - startAt) / 2)),
+      h("span", {}, st.until == null ? "now" : label(b)));
+    for (let t = startAt; t <= b; t += size) {
+      const n = counts.get(t) || 0;
+      const label = `${dayFmt.format(t)} ${timeFmt.format(t).slice(0, 5)}: ${n} event${n === 1 ? "" : "s"}`;
+      timeline.append(h("button", { type: "button", class: "act-bar", title: label, "aria-label": label,
+        style: `--h:${n ? Math.max(8, Math.round(n / max * 100)) : 0}%`, onclick: act(() => jump(t + size - 1)) }));
     }
-    flush();
+    paintShown();
+  }
+  // Show which part of the timeline the table is showing.
+  function paintShown() {
+    const sum = st.summary;
+    if (!sum || !st.events.length) { shown.hidden = true; return; }
+    const rows = [...body.children];
+    const box = (wide.matches ? scroll : scroll.closest(".view") || scroll).getBoundingClientRect();
+    const visible = rows.filter((r) => { const b = r.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; });
+    if (!visible.length) { shown.hidden = true; return; }
+    const [a, b] = windowSpan();
+    const startAt = Math.floor(a / sum.bucket) * sum.bucket;
+    const span = Math.max(1, b - startAt);
+    const newest = +visible[0].dataset.at, oldest = +visible.at(-1).dataset.at;
+    shown.hidden = false;
+    shown.style.left = `${Math.max(0, (oldest - startAt) / span * 100)}%`;
+    shown.style.width = `max(3px, ${Math.max(0, (newest - oldest) / span * 100)}%)`;
   }
 
-  function activityRow({ first, last, count }) {
-    const t = activityText(first);
-    const time = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const when = time(first.at);
-    const span = count > 1 && time(last.at) !== time(first.at) ? `${count} times, ${time(last.at)} to ${time(first.at)}` : `${count} times`;
-    const source = first.source === "the player" ? "on the player" : first.source ? `from ${first.source}` : "";
-    const meta = [source, t.more].filter(Boolean).join(" · ");
-    const filterBy = (select, value) => act(async () => { select.value = value; await load(); });
-    return h("li", { class: `activity-row tone-${t.tone}`, title: new Date(first.at).toLocaleString() },
-      h("time", { datetime: new Date(first.at).toISOString() }, when),
-      h("span", { class: "activity-dot", "aria-hidden": "true" }),
-      h("div", { class: "activity-main" },
-        h("div", { class: "activity-line" },
-          t.title && first.player
-            ? h("button", { type: "button", class: "activity-link", title: `Only ${t.title}`, onclick: filterBy(player, first.player) }, t.title)
-            : t.title ? h("strong", {}, t.title) : null,
-          h("span", { class: "activity-what" }, t.what),
-          count > 1 ? h("span", { class: "activity-count", title: span }, `×${count}`) : null),
-        (first.user || meta) ? h("div", { class: "activity-meta" },
-          first.user ? h("button", { type: "button", class: "activity-link", title: `Only ${first.user}`, onclick: filterBy(person, first.user) }, first.user) : null,
-          first.user && meta ? h("span", { "aria-hidden": "true" }, "·") : null,
-          meta ? h("span", {}, meta) : null) : null));
-  }
-
-  async function load(older = false) {
-    const mine = ++token;
-    const q = query(older && events.length ? { before: events.at(-1).id } : {});
-    const result = await api("GET", `/api/activity?${q}`);
+  async function fetchEvents(extra) {
+    const result = await api("GET", `/api/activity?${params(extra)}`);
     if (result.error) throw new Error(result.error);
-    if (mine !== token) return;
-    events = older ? events.concat(result.events) : result.events;
-    more.hidden = result.events.length < 100;
+    return result;
+  }
+  async function reload() {
+    const mine = ++st.token;
+    st.busy = true; st.events = []; render();
+    const [a, b] = [st.since, st.until];
+    const result = await fetchEvents({ at: st.at, limit: 150, bucket: bucketFor([a ?? (st.summary?.first ?? now() - 86400e3), b ?? now()]) });
+    if (mine !== st.token) return;
+    st.busy = false;
+    st.summary = result.summary;
+    st.events = result.events;
+    st.older = result.events.length >= 150;
+    st.newer = st.at != null;
+    latest.hidden = st.at == null;
+    count.textContent = `${result.summary.total.toLocaleString()} event${result.summary.total === 1 ? "" : "s"}`;
     render();
+    scroll.scrollTop = 0;
+    paintTimeline();
+  }
+  // Go to a time: the table starts there, with what came just after it
+  // loaded above so there's something to scroll up to.
+  async function jump(at) {
+    st.at = at;
+    await reload();
+    await loadNewer();
+  }
+  async function loadOlder() {
+    if (st.busy || !st.older || !st.events.length) return;
+    st.busy = true;
+    const mine = st.token;
+    const result = await fetchEvents({ at: st.at, before: st.events.at(-1).id, limit: 150 }).finally(() => { st.busy = false; });
+    if (mine !== st.token) return;
+    st.older = result.events.length >= 150;
+    append(result.events, false);
+  }
+  async function loadNewer() {
+    if (st.busy || !st.newer || !st.events.length) return;
+    st.busy = true;
+    const mine = st.token;
+    const saved = st.at; st.at = null;
+    const result = await fetchEvents({ after: st.events[0].id, asc: "true", limit: 150 }).finally(() => { st.busy = false; st.at = saved; });
+    if (mine !== st.token) return;
+    if (result.events.length < 150) { st.newer = false; st.at = null; latest.hidden = true; }
+    append(result.events.reverse(), true);
   }
 
-  // Follow along: fetch anything newer every few seconds while this tab is open.
+  // On wide screens the table scrolls inside the space left on the page, so
+  // the filters and timeline stay in view; on narrow ones the page scrolls.
+  const wide = matchMedia("(min-width: 761px)");
+  function fit() {
+    const view = scroll.closest(".view");
+    if (!view || !wide.matches) { scroll.style.maxHeight = ""; return; }
+    const room = view.getBoundingClientRect().bottom - scroll.getBoundingClientRect().top - 44;
+    scroll.style.maxHeight = `${Math.max(280, Math.floor(room + view.scrollTop))}px`;
+  }
+  let ticking = false;
+  function scrolled() {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      paintShown();
+      const view = scroll.closest(".view");
+      const box = wide.matches || !view ? scroll : view;
+      if (box.scrollTop + box.clientHeight > box.scrollHeight - 400) act(loadOlder)();
+      if (wide.matches && scroll.scrollTop < 200) act(loadNewer)();
+    });
+  }
+  scroll.addEventListener("scroll", scrolled);
+  requestAnimationFrame(() => { fit(); scroll.closest(".view")?.addEventListener("scroll", scrolled, { passive: true }); });
+  window.addEventListener("resize", () => { fit(); paintShown(); });
+
+  // Live: new events appear at the top while the window runs to now.
   async function follow() {
-    if (!list.isConnected) return;
-    if (live.checked && !document.hidden && events.length) {
-      const result = await api("GET", `/api/activity?${query({ after: events[0].id })}`).catch(() => null);
-      if (result?.events?.length && list.isConnected) { events = result.events.concat(events); render(); }
-    } else if (live.checked && !document.hidden && !events.length) await load().catch(() => {});
-    setTimeout(follow, 5000);
+    if (!scroll.isConnected) return;
+    if (live.checked && !document.hidden && st.until == null && !st.newer && !st.busy && st.events.length) {
+      const mine = st.token;
+      const result = await fetchEvents({ after: st.events[0].id, asc: "true", limit: 150 }).catch(() => null);
+      if (result?.events?.length && mine === st.token && scroll.isConnected) {
+        append(result.events.reverse(), scroll.scrollTop > 40);
+        if (st.summary) { st.summary.total += result.events.length; count.textContent = `${st.summary.total.toLocaleString()} events`; }
+      }
+    }
+    setTimeout(follow, 4000);
   }
 
   let typing = 0;
-  search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(act(() => load()), 300); });
-  player.addEventListener("change", act(() => load()));
-  person.addEventListener("change", act(() => load()));
-  await load();
-  setTimeout(follow, 5000);
-  return h("section", { class: "card activity-log" },
-    h("div", { class: "activity-head" }, h("h2", {}, "Activity"),
-      h("label", { class: "activity-live" }, live, "Live")),
-    h("form", { class: "activity-filters", role: "search", onsubmit: (e) => { e.preventDefault(); act(() => load())(); } },
-      search, player, person, groups),
-    list, more);
+  search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(act(reload), 300); });
+  for (const select of [player, person, kind]) select.addEventListener("change", act(reload));
+  from.addEventListener("change", act(async () => { st.since = fromLocalInput(from.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
+  to.addEventListener("change", act(async () => { st.until = fromLocalInput(to.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
+
+  st.since = now() - 86400e3;
+  paintRange();
+  await reload();
+  setTimeout(follow, 4000);
+  return h("section", { class: "card act-card" },
+    h("div", { class: "act-head" }, h("h2", {}, "Activity"), count, latest,
+      h("label", { class: "act-live" }, live, "Live")),
+    h("form", { class: "act-filters", role: "search", onsubmit: (e) => { e.preventDefault(); act(reload)(); } },
+      search, player, person, kind,
+      h("div", { class: "act-window" }, ranges,
+        h("label", { class: "act-when" }, h("span", {}, "From"), from),
+        h("label", { class: "act-when" }, h("span", {}, "To"), to))),
+    timeline, axis, scroll);
 }
 
 async function pluginChange(plugin, change) {

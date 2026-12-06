@@ -49,6 +49,15 @@ pub struct QueueSnapshot {
     pub playing: bool,
 }
 
+/// A place to carry on playing from after a restart.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Resume {
+    pub index: usize,
+    pub ms: u32,
+    /// When it was saved (unix ms): an old place isn't resumed.
+    pub at: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct PlayerPrefs {
@@ -119,6 +128,10 @@ pub struct PlayerPrefs {
     /// when someone else starts playback, or the player stops or switches off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adult_in_charge: Option<i64>,
+    /// What it was playing when the server stopped, so it carries on when
+    /// it reconnects to the restarted server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Resume>,
     /// One-off parental timer (unix seconds): stop and switch off at
     /// `stop_at`, stay off until `resume_at`.
     pub stop_at: Option<i64>,
@@ -183,6 +196,7 @@ impl Default for PlayerPrefs {
             network_buffer_secs: 300,
             listener: None,
             adult_in_charge: None,
+            resume: None,
             stop_at: None,
             resume_at: None,
             bedtime_off_until: None,

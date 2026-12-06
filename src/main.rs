@@ -198,6 +198,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         _ = term.recv() => {}
     }
     tracing::info!("shutting down");
+    server.call(|c| c.note_resume()).await; // where players are, to carry on after the restart
     server.call(|_| ()).await; // let the core flush pending prefs
     server.mark_dirty();
     server.save_state_if_dirty();

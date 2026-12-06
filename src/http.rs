@@ -279,8 +279,12 @@ async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
     Query(filter): Query<crate::audit::Filter>,
 ) -> Response {
     if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
-    match crate::audit::list(&server.lib.db, &filter) {
-        Ok(events) => axum::Json(json!({"events":events})).into_response(),
+    let summary = match filter.bucket {
+        Some(_) => crate::audit::summary(&server.lib.db, &filter).map(Some),
+        None => Ok(None),
+    };
+    match crate::audit::list(&server.lib.db, &filter).and_then(|events| summary.map(|s| (events, s))) {
+        Ok((events, summary)) => axum::Json(json!({"events":events, "summary":summary})).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
     }
 }

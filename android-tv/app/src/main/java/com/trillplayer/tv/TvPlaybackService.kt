@@ -43,6 +43,8 @@ internal class TvPlaybackService : Service() {
     private var library: RustLibrary? = null
     private var route: Pair<Network, String>? = null
     private var started = false
+    /** Set when the service is meant to stop; until then the player restarts if it drops. */
+    @Volatile private var stopping = false
     private var playing = false
     private val mediaPress = TvMediaPress()
     private var shownTitle: Pair<String, String>? = null
@@ -91,6 +93,7 @@ internal class TvPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
+            stopping = true
             stopSelf()
             return START_NOT_STICKY
         }
@@ -116,8 +119,20 @@ internal class TvPlaybackService : Service() {
         rust.updateRoute(initial.second)
         val id = connection.playerId
         val name = deviceName()
+        // The player ends when the TV's audio output goes away (standby, an
+        // HDMI change) or the connection drops: start it again, with the
+        // route as it is now, until the service is meant to stop.
         output.execute {
-            rust.run(initial.second, id, name)
+            var host = initial.second
+            while (!stopping) {
+                rust.run(host, id, name)
+                if (stopping) break
+                Thread.sleep(2_000)
+                if (stopping) break
+                rust.prepare()
+                host = route?.second ?: continue
+                rust.updateRoute(host)
+            }
             scope.launch { stopSelf() }
         }
 
@@ -216,6 +231,7 @@ internal class TvPlaybackService : Service() {
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)).build()
 
     override fun onDestroy() {
+        stopping = true
         library?.stop()
         audioDevice = 0
         scope.cancel()

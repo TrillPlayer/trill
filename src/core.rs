@@ -580,6 +580,54 @@ impl Core {
         self.notify(&mac, &["client", if is_new { "new" } else { "reconnect" }]);
         self.server.audit("player.connected", None, Some(&mac), format!("{} ({ip})", self.players[&mac].name));
         // If this player belongs to a playing group, the sync tick re-joins it.
+        if is_new {
+            self.resume_after_restart(&mac);
+        }
+    }
+
+    /// Before the server stops: remember where each playing group is, so it
+    /// carries on when its player reconnects.
+    pub fn note_resume(&mut self) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let ids: Vec<String> = self.players.keys().cloned().collect();
+        let playing: Vec<&String> = ids.iter().filter(|id| self.players[*id].mode == Mode::Play).collect();
+        tracing::info!("noting where players are before stopping: playing {playing:?}");
+        for id in ids {
+            let place = (self.master_of(&id) == id && self.players[&id].mode == Mode::Play).then(|| {
+                let p = &self.players[&id];
+                crate::state::Resume { index: p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index), ms: self.elapsed_ms(&id), at: now }
+            });
+            if let Some(place) = &place {
+                tracing::info!("{id}: will carry on from item {} at {} ms", place.index, place.ms);
+            }
+            let p = self.players.get_mut(&id).unwrap();
+            if p.prefs.resume != place {
+                p.prefs.resume = place;
+                self.mark(&id);
+            }
+        }
+    }
+
+    /// Carry on from where the player was when the server stopped, if that
+    /// was in the last ten minutes (starting from the player's own place
+    /// directly, so bedtime timers and the rest carry over untouched).
+    fn resume_after_restart(&mut self, mac: &str) {
+        let Some(place) = self.players.get_mut(mac).and_then(|p| p.prefs.resume.take()) else {
+            tracing::debug!("{mac}: nothing to carry on from after a restart");
+            return;
+        };
+        self.mark(mac);
+        let fresh = chrono::Utc::now().timestamp_millis() - place.at < 10 * 60 * 1000;
+        let p = &self.players[mac];
+        if !fresh || !p.power || self.master_of(mac) != mac || place.index >= p.queue.len() {
+            tracing::info!("{mac}: not carrying on after the restart (fresh {fresh}, power {}, leads its group {}, item {} of {})",
+                p.power, self.master_of(mac) == mac, place.index, p.queue.len());
+            return;
+        }
+        tracing::info!("{mac}: carrying on after a restart from item {} at {} ms", place.index, place.ms);
+        if let Err(e) = self.start_item(mac, place.index, place.ms) {
+            tracing::warn!("{mac}: couldn't carry on after a restart: {e}");
+        }
     }
 
     fn on_disconnect(&mut self, mac: &str, conn_id: u64, reason: &str) {

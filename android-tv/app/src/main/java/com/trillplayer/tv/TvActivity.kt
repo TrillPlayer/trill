@@ -26,6 +26,7 @@ import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -699,11 +700,30 @@ class TvActivity : ComponentActivity() {
         } ?: return
         status = reply
         statusAt = SystemClock.elapsedRealtime()
+        keepAwake(reply)
         if (screen == Screen.PLAYER) {
             paintPlayer()
             if (queueStamp != null && reply.optString("playlist_timestamp") != queueStamp) loadQueuePane()
         }
     }
+
+    /**
+     * While Trill plays, keep the TV from going to sleep for lack of remote
+     * presses, as video apps do; and if this TV's own player has dropped out
+     * (its audio output went away in standby), start it again.
+     */
+    private fun keepAwake(reply: JSONObject) {
+        val playing = reply.optString("mode") == "play"
+        if (playing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val now = SystemClock.elapsedRealtime()
+        if (reply.optInt("player_connected", 1) == 0 && reply.optInt("power", 0) == 1 && now - lastReconnect > 5_000) {
+            lastReconnect = now
+            connectPlayer()
+        }
+    }
+
+    private var lastReconnect = 0L
 
     private fun paintPlayer() {
         val status = status
