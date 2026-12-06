@@ -2224,10 +2224,12 @@ async function booksView(authorId) {
   const prog = Object.fromEntries((inprog.books_loop || []).map((b, i) => [b.album_id, { ...b, rank: i }]));
   const toBook = (a) => ({ ...a, title: a.album, author: a.artist, duration_ms: (a.duration || 0) * 1000, position_ms: prog[a.id]?.position_ms });
   const rankOf = (ids) => Math.min(...ids.map((id) => prog[id]?.rank ?? 1e9));
-  function groupSeries(albums) {
+  // On the main shelf a series an author has more books outside of sits with
+  // that author (Zog among Julia Donaldson's); their own page shows it.
+  function groupSeries(albums, shelf = false) {
     const ids = new Set(albums.map((a) => a.id));
     const grouped = new Set();
-    const seriesTiles = (series.series_loop || []).flatMap((se) => {
+    const seriesTiles = (series.series_loop || []).filter((se) => !(shelf && se.with_author)).flatMap((se) => {
       const books = se.books.filter((b) => ids.has(b.album_id));
       if (books.length < 2) return [];
       for (const b of books) grouped.add(b.album_id);
@@ -2253,7 +2255,7 @@ async function booksView(authorId) {
   }
 
   function shelfTiles(albums) {
-    const { seriesTiles, loose } = groupSeries(albums);
+    const { seriesTiles, loose } = groupSeries(albums, true);
     const byAuthor = new Map();
     for (const a of loose) {
       const k = a.artist_id ? `author:${a.artist_id}` : `book:${a.id}`;

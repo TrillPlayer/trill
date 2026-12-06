@@ -135,7 +135,15 @@ impl Library {
                     sort_author: row.get(13)?,
                     added: row.get(14)?,
                 })
-            })?.collect()
+            })?.collect::<DbResult<Vec<ShelfBook>>>()
+        }).map(|mut books| {
+            let series = self.series_list();
+            for book in books.iter_mut().filter(|b| b.series.is_none()) {
+                if let Some(se) = series.iter().find(|se| se.books.iter().any(|(id, _)| *id == book.album_id)) {
+                    book.series = Some(se.name.clone());
+                }
+            }
+            books
         })
     }
 
@@ -329,49 +337,40 @@ impl Library {
             .unwrap_or(0)
     }
 
-    /// A book's series and position in it (from its files' tags).
+    /// A book's series and position in it.
     pub fn book_series(&self, album: AlbumId) -> Option<(String, Option<u32>)> {
-        self.db
-            .read(|c| {
-                c.query_row(
-                    "SELECT series, series_part FROM tracks WHERE album_id = ?1 AND coalesce(series, '') <> '' ORDER BY disc, track_no LIMIT 1",
-                    [album],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-                )
-                .optional()
-            })
-            .ok()
-            .flatten()
-            .map(|(s, p)| (s, p.and_then(|p| p.trim().parse().ok())))
+        self.series_list().into_iter().find_map(|se| {
+            se.books.iter().find(|(id, _)| *id == album).map(|(_, part)| (se.name.clone(), *part))
+        })
     }
 
-    /// Every series: its name and books (album, position), in reading order:
-    /// by position where known, then by year.
-    pub fn all_series(&self) -> Vec<(String, Vec<(AlbumId, Option<u32>)>)> {
-        let rows: Vec<(String, AlbumId, Option<String>, u32)> = self
+    /// Every series with its books in reading order (by position where known,
+    /// then by year), and whether it's shelved with its author.
+    ///
+    /// Books come from the files' series tags, plus untagged books that plainly
+    /// belong: by one of the series' authors, with a title that names it ("A
+    /// Party for Pooh" in Winnie-the-Pooh, "The Folklore of Discworld").
+    ///
+    /// A series stands on the shelf by itself when it's the bulk of what its
+    /// authors wrote here (Discworld, Slough House); when they have more books
+    /// outside it, it sits on their shelf instead, as on a real bookcase (Zog
+    /// among Julia Donaldson's picture books, the Charlie books among Dahl's).
+    pub fn series_list(&self) -> Vec<Series> {
+        let rows: Vec<(AlbumId, String, String, Option<String>, Option<String>, u32)> = self
             .db
             .read(|c| {
-                let mut st = c.prepare(
-                    "SELECT t.series, t.album_id, min(t.series_part), al.year FROM tracks t JOIN albums al ON al.id = t.album_id
-                     WHERE al.kind = 1 AND al.tracks > 0 AND coalesce(t.series, '') <> '' GROUP BY t.album_id",
+                let mut st = c.prepare_cached(
+                    "SELECT al.id, al.title, COALESCE(a.name, ''), part.series, part.series_part, al.year
+                     FROM albums al LEFT JOIN artists a ON a.id = al.artist_id
+                     LEFT JOIN tracks part ON part.id = (
+                         SELECT id FROM tracks WHERE album_id = al.id AND coalesce(series, '') <> '' ORDER BY disc, track_no, id LIMIT 1
+                     )
+                     WHERE al.kind = 1 AND al.tracks > 0",
                 )?;
-                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect()
             })
             .unwrap_or_default();
-        let mut by: Vec<(String, Vec<(AlbumId, Option<u32>, u32)>)> = vec![];
-        for (name, album, part, year) in rows {
-            let part = part.and_then(|p| p.trim().parse().ok());
-            match by.iter_mut().find(|(n, _)| fold(n) == fold(&name)) {
-                Some((_, v)) => v.push((album, part, year)),
-                None => by.push((name, vec![(album, part, year)])),
-            }
-        }
-        by.into_iter()
-            .map(|(n, mut v)| {
-                v.sort_by_key(|(_, p, y)| (p.is_none(), p.unwrap_or(0), *y));
-                (n, v.into_iter().map(|(a, p, _)| (a, p)).collect())
-            })
-            .collect()
+        series_from(rows)
     }
 
     pub fn forget_book(&self, player: &str, album: AlbumId) {
@@ -518,5 +517,105 @@ mod tests {
         assert_eq!(Library::book_locate(&parts, 5999), (2, 2999));
         assert_eq!(Library::book_locate(&parts, 9999), (2, 0));
         assert_eq!(hms(4_212_000), "1:10:12");
+    }
+}
+
+pub struct Series {
+    pub name: String,
+    pub books: Vec<(AlbumId, Option<u32>)>,
+    /// Shelved with its author rather than standing by itself.
+    pub with_author: bool,
+}
+
+/// The people in an author credit: "A & B", "A, B", "A and B".
+fn people(author: &str) -> Vec<String> {
+    author.replace(" and ", "&").split(['&', ','])
+        .map(fold).filter(|p| !p.is_empty()).collect()
+}
+
+/// The words of a title or series name that could identify a series.
+fn naming_words(text: &str) -> Vec<String> {
+    const COMMON: &[&str] = &["the", "and", "with", "from", "series", "collection", "classic", "edition", "full", "cast",
+        "book", "books", "chronicles", "adventures", "stories", "tales"];
+    fold(&text.replace(['-', '\''], " ")).split(' ')
+        .filter(|w| w.len() >= 4 && !COMMON.contains(w)).map(str::to_string).collect()
+}
+
+/// Series from each book's (id, title, author, series tag, part tag, year).
+fn series_from(rows: Vec<(AlbumId, String, String, Option<String>, Option<String>, u32)>) -> Vec<Series> {
+    struct Group { name: String, books: Vec<(AlbumId, Option<u32>, u32)>, authors: Vec<String>, words: Vec<String> }
+    let mut groups: Vec<Group> = vec![];
+    for (album, _, author, series, part, year) in &rows {
+        let Some(name) = series.as_deref().filter(|n| !n.trim().is_empty()) else { continue };
+        let part = part.as_deref().and_then(|p| p.trim().parse().ok());
+        let i = match groups.iter().position(|g| fold(&g.name) == fold(name)) {
+            Some(i) => i,
+            None => {
+                groups.push(Group { name: name.to_string(), books: vec![], authors: vec![], words: naming_words(name) });
+                groups.len() - 1
+            }
+        };
+        groups[i].books.push((*album, part, *year));
+        for p in people(author) {
+            if !groups[i].authors.contains(&p) { groups[i].authors.push(p); }
+        }
+    }
+    // Untagged books that name a series by one of its authors join it.
+    let mut loose: Vec<(&String, Vec<String>)> = vec![];
+    for (album, title, author, series, _, year) in &rows {
+        if series.as_deref().is_some_and(|n| !n.trim().is_empty()) { continue; }
+        let by = people(author);
+        let words = naming_words(title);
+        match groups.iter_mut().find(|g| g.authors.iter().any(|a| by.contains(a)) && g.words.iter().any(|w| words.contains(w))) {
+            Some(g) => g.books.push((*album, None, *year)),
+            None => loose.push((author, by)),
+        }
+    }
+    groups.into_iter().map(|mut g| {
+        g.books.sort_by_key(|(_, p, y)| (p.is_none(), p.unwrap_or(0), *y));
+        let elsewhere = loose.iter().filter(|(_, by)| by.iter().any(|p| g.authors.contains(p))).count();
+        Series { with_author: elsewhere > g.books.len(), name: g.name, books: g.books.into_iter().map(|(a, p, _)| (a, p)).collect() }
+    }).collect()
+}
+
+#[cfg(test)]
+mod series_tests {
+    use super::*;
+
+    fn book(id: AlbumId, title: &str, author: &str, series: Option<&str>, part: Option<&str>) -> (AlbumId, String, String, Option<String>, Option<String>, u32) {
+        (id, title.into(), author.into(), series.map(Into::into), part.map(Into::into), 2000)
+    }
+
+    #[test]
+    fn untagged_books_that_name_a_series_join_it() {
+        let s = series_from(vec![
+            book(1, "Winnie the Pooh", "A. A. Milne", Some("Winnie-the-Pooh"), Some("1")),
+            book(2, "The House at Pooh Corner", "A. A. Milne", Some("Winnie-the-Pooh"), Some("2")),
+            book(3, "A Party For Pooh", "A. A. Milne", None, None),
+            book(4, "Mort", "Terry Pratchett", Some("Discworld"), Some("4")),
+            book(5, "The Folklore of Discworld", "Terry Pratchett & Jacqueline Simpson", None, None),
+            book(6, "Discworld Diaries", "Someone Else", None, None),
+        ]);
+        let pooh = s.iter().find(|x| x.name == "Winnie-the-Pooh").unwrap();
+        assert_eq!(pooh.books, vec![(1, Some(1)), (2, Some(2)), (3, None)]);
+        let disc = s.iter().find(|x| x.name == "Discworld").unwrap();
+        assert_eq!(disc.books, vec![(4, Some(4)), (5, None)]);
+    }
+
+    #[test]
+    fn small_series_sit_with_a_bigger_author() {
+        let mut rows = vec![
+            book(1, "Zog", "Julia Donaldson", Some("Zog"), Some("1")),
+            book(2, "Zog and the Flying Doctors", "Julia Donaldson", Some("Zog"), Some("2")),
+            book(3, "Mort", "Terry Pratchett", Some("Discworld"), Some("4")),
+            book(4, "Sourcery", "Terry Pratchett", Some("Discworld"), Some("5")),
+            book(5, "Nation", "Terry Pratchett", None, None),
+        ];
+        for (i, t) in ["Room on the Broom", "Superworm", "Monkey Puzzle"].iter().enumerate() {
+            rows.push(book(10 + i as AlbumId, t, "Julia Donaldson", None, None));
+        }
+        let s = series_from(rows);
+        assert!(s.iter().find(|x| x.name == "Zog").unwrap().with_author);
+        assert!(!s.iter().find(|x| x.name == "Discworld").unwrap().with_author);
     }
 }

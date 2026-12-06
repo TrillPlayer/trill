@@ -1552,9 +1552,9 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         // order; books this player may not play are left out.
         "books" if c1 == "series" => {
             let rows: Vec<Value> = lib
-                .all_series()
+                .series_list()
                 .into_iter()
-                .filter_map(|(name, books)| {
+                .filter_map(|crate::library::books::Series { name, books, with_author }| {
                     let books: Vec<Value> = books
                         .into_iter()
                         .filter(|(album, _)| v.as_ref().map(|v| lib.album_track_ids(*album).iter().any(|t| v.tracks.get(*t))).unwrap_or(true))
@@ -1564,7 +1564,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                                 "artwork_track_id": al.art_track, "year": al.year, "duration_ms": al.duration_ms}))
                         })
                         .collect();
-                    (!books.is_empty()).then(|| json!({"name": name, "count": books.len(), "books": books}))
+                    (!books.is_empty()).then(|| json!({"name": name, "count": books.len(), "books": books, "with_author": with_author}))
                 })
                 .collect();
             Ok(json!({"count": rows.len(), "series_loop": rows}))
