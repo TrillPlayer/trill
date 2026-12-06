@@ -156,9 +156,6 @@ async fn greeting(stream: TcpStream) -> std::io::Result<(String, BufReader<TcpSt
 }
 
 async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr) -> std::io::Result<()> {
-    if relay.shut_out(peer.ip()) {
-        return Ok(());
-    }
     stream.set_nodelay(true)?;
     let (line, reader) = greeting(stream).await?;
     let words: Vec<&str> = line.split(' ').collect();
@@ -194,8 +191,10 @@ async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr
             }
             Ok(())
         }
+        // An address that keeps failing is shut out, except the home server
+        // itself with its valid token: under CGNAT a neighbour shares its address.
         ["TRILL-CLIENT", "2", server, device, time, nonce, proof] => {
-            if !relay.admit(server, device, time, nonce, proof) {
+            if relay.shut_out(peer.ip()) || !relay.admit(server, device, time, nonce, proof) {
                 // Say nothing: a stranger learns nothing about what's here.
                 relay.failed(peer.ip());
                 return Ok(());

@@ -247,8 +247,11 @@ fn valid_id(id: &str) -> bool { (1..=24).contains(&id.len()) && id.bytes().all(|
 /// A programme (brand), or a BBC Sounds playlist (curation): the "Playlists"
 /// shelf holds curations, which share the ID space.
 fn programme_info(pid: &str) -> Result<Value, String> {
-    let found = container_info(pid, "brand")?;
-    if found.is_null() { container_info(pid, "curation") } else { Ok(found) }
+    // Asking for a playlist as a programme is a 404, so try it either way.
+    match container_info(pid, "brand") {
+        Ok(found) if !found.is_null() => Ok(found),
+        first => container_info(pid, "curation").or(first),
+    }
 }
 
 fn container_info(pid: &str, kind: &str) -> Result<Value, String> {

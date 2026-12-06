@@ -167,3 +167,17 @@
 
 # Where backups go. Default: <data_dir>/backups
 #dir = "/var/backups/trill"
+
+
+[remote]
+# Reaching Trill away from home without opening ports or a public address:
+# Trill keeps a connection open to a relay (trill-relay, on a machine with a
+# public address such as a small VPS), and the Trill app goes through it when
+# it can't reach home directly. Apps pair themselves when used at home.
+# See packaging/relay/README. Unset: off.
+#relay = "relay.example.com:7443"
+
+# This server's name and token on the relay; the same pair goes on a line in
+# the relay's /etc/trill-relay/servers.
+#server = "home"
+#token = "a long random string (openssl rand -hex 24)"

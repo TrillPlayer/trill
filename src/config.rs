@@ -606,7 +606,7 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key", "log.file", "backup.dir"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token"];
 
     #[test]
     fn template_documents_every_setting() {
@@ -620,6 +620,7 @@ mod tests {
         d.network.advertise = Some(IpAddr::from([10, 0, 0, 1]));
         d.log.file = Some("/x".into());
         d.backup.dir = Some("/x".into());
+        d.remote.relay = Some("x".into());
         let all = leaf_paths(toml::Value::try_from(&d).unwrap().as_table().unwrap(), "");
         let known = known_settings();
         for p in &all {
@@ -648,6 +649,7 @@ mod tests {
         t.network.advertise = None;
         t.log.file = None;
         t.backup.dir = None;
+        t.remote = d.remote.clone();
         assert_eq!(t, d, "a default in contrib/squeeze-rs.toml differs from the code");
         for c in COMPUTED {
             assert!(known_settings().iter().any(|k| k == c));
