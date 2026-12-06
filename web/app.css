@@ -1109,14 +1109,14 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .act-shown { position: absolute; top: 0; bottom: -1px; background: color-mix(in srgb, var(--ink) 9%, transparent);
   border-inline: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); border-bottom: 2px solid var(--ink); pointer-events: none; }
 .act-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-2); padding: 2px 0 6px; font-variant-numeric: tabular-nums; }
-.act-scroll { max-height: max(320px, calc(100dvh - 400px)); overflow: auto; border-top: 1px solid var(--line); }
+.act-scroll { border-top: 1px solid var(--line); }
 .act-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.35; table-layout: fixed; }
 .act-table col.c-time { width: 10.5em; }
 .act-table col.c-player { width: 12%; }
 .act-table col.c-event { width: 8.5em; }
 .act-table col.c-person { width: 9%; }
 .act-table col.c-source { width: 11%; }
-.act-table thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; font-weight: 700; font-size: 12px;
+.act-table thead th { position: sticky; top: -16px; z-index: 1; background: var(--panel); text-align: left; font-weight: 700; font-size: 12px;
   color: var(--ink-2); padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .act-table td { padding: 4px 8px; border-bottom: 1px solid var(--line-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
 .act-table td.c-what { white-space: normal; overflow-wrap: anywhere; }
@@ -1137,7 +1137,6 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .act-status { padding: 10px 8px; font-size: 13px; }
 .act-status:empty { display: none; }
 @media (max-width: 760px) {
-  .act-scroll { max-height: none; overflow: visible; }
   .act-filters select.inp { flex: 1 1 30%; }
   .act-when { flex: 1 1 100%; }
   .act-when .inp { flex: 1; }

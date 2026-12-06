@@ -3708,7 +3708,7 @@ async function activityView() {
   const axis = h("div", { class: "act-axis", "aria-hidden": "true" });
   const body = h("tbody");
   const status = h("div", { class: "act-status muted" });
-  const scroll = h("div", { class: "act-scroll", tabindex: "0" },
+  const scroll = h("div", { class: "act-scroll" },
     h("table", { class: "act-table" },
       h("colgroup", {}, ["time", "player", "event", "what", "person", "source"].map((c) => h("col", { class: `c-${c}` }))),
       h("thead", {}, h("tr", {}, ["Time", "Player", "Event", "What happened", "Person", "From"].map((l) => h("th", { scope: "col" }, l)))),
@@ -3774,10 +3774,11 @@ async function activityView() {
   }
   function append(events, atTop) {
     if (atTop) {
-      const before = scroll.scrollHeight;
+      const view = page();
+      const before = view.scrollHeight;
       st.events = events.concat(st.events);
       render();
-      scroll.scrollTop += scroll.scrollHeight - before;
+      if (view.scrollTop > 0 || st.at != null) view.scrollTop += view.scrollHeight - before;
     } else { st.events = st.events.concat(events); render(); }
   }
 
@@ -3809,7 +3810,7 @@ async function activityView() {
     const sum = st.summary;
     if (!sum || !st.events.length) { shown.hidden = true; return; }
     const rows = [...body.children];
-    const box = (wide.matches ? scroll : scroll.closest(".view") || scroll).getBoundingClientRect();
+    const box = page().getBoundingClientRect();
     const visible = rows.filter((r) => { const b = r.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; });
     if (!visible.length) { shown.hidden = true; return; }
     const [a, b] = windowSpan();
@@ -3840,7 +3841,8 @@ async function activityView() {
     latest.hidden = st.at == null;
     count.textContent = `${result.summary.total.toLocaleString()} event${result.summary.total === 1 ? "" : "s"}`;
     render();
-    scroll.scrollTop = 0;
+    const view = page();
+    if (view.scrollTop > scroll.offsetTop) view.scrollTop = Math.max(0, scroll.offsetTop - 260);
     paintTimeline();
   }
   // Go to a time: the table starts there, with what came just after it
@@ -3870,15 +3872,9 @@ async function activityView() {
     append(result.events.reverse(), true);
   }
 
-  // On wide screens the table scrolls inside the space left on the page, so
-  // the filters and timeline stay in view; on narrow ones the page scrolls.
-  const wide = matchMedia("(min-width: 761px)");
-  function fit() {
-    const view = scroll.closest(".view");
-    if (!view || !wide.matches) { scroll.style.maxHeight = ""; return; }
-    const room = view.getBoundingClientRect().bottom - scroll.getBoundingClientRect().top - 44;
-    scroll.style.maxHeight = `${Math.max(280, Math.floor(room + view.scrollTop))}px`;
-  }
+  // The page scrolls, not the table: more loads near the bottom, and after
+  // a jump, newer events load when the top of the table comes into view.
+  const page = () => scroll.closest(".view") || document.scrollingElement;
   let ticking = false;
   function scrolled() {
     if (ticking) return;
@@ -3886,15 +3882,16 @@ async function activityView() {
     requestAnimationFrame(() => {
       ticking = false;
       paintShown();
-      const view = scroll.closest(".view");
-      const box = wide.matches || !view ? scroll : view;
-      if (box.scrollTop + box.clientHeight > box.scrollHeight - 400) act(loadOlder)();
-      if (wide.matches && scroll.scrollTop < 200) act(loadNewer)();
+      const view = page();
+      if (view.scrollTop + view.clientHeight > view.scrollHeight - 600) act(loadOlder)();
+      if (scroll.getBoundingClientRect().top > view.getBoundingClientRect().top - 300) act(loadNewer)();
     });
   }
-  scroll.addEventListener("scroll", scrolled);
-  requestAnimationFrame(() => { fit(); scroll.closest(".view")?.addEventListener("scroll", scrolled, { passive: true }); });
-  window.addEventListener("resize", () => { fit(); paintShown(); });
+  // Listen at the document (scroll events from the page's scroller reach it
+  // when captured), and stop once this view has gone.
+  const onScroll = () => { if (scroll.isConnected) scrolled(); else document.removeEventListener("scroll", onScroll, true); };
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  window.addEventListener("resize", paintShown);
 
   // Live: new events appear at the top while the window runs to now.
   async function follow() {
@@ -3903,7 +3900,7 @@ async function activityView() {
       const mine = st.token;
       const result = await fetchEvents({ after: st.events[0].id, asc: "true", limit: 150 }).catch(() => null);
       if (result?.events?.length && mine === st.token && scroll.isConnected) {
-        append(result.events.reverse(), scroll.scrollTop > 40);
+        append(result.events.reverse(), page().scrollTop > scroll.offsetTop);
         if (st.summary) { st.summary.total += result.events.length; count.textContent = `${st.summary.total.toLocaleString()} events`; }
       }
     }
