@@ -2560,6 +2560,15 @@ impl Core {
             p.next = None;
             p.tr.reset_stream();
         }
+        // Joining a group means listening to it: a player that was switched
+        // off would otherwise follow the group in silence.
+        if let Some(p) = self.players.get_mut(id)
+            && !p.power
+        {
+            p.power = true;
+            self.send(id, slimproto::aude(true));
+            self.notify(id, &["power", "1"]);
+        }
         self.mark(id);
         if self.players.get(&tm).map(|p| p.mode == Mode::Play).unwrap_or(false) {
             // Join without interrupting the rooms already playing.

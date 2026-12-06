@@ -219,7 +219,10 @@ class TvActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (connection.account != null) connectPlayer()
+        if (connection.account != null) {
+            connectPlayer()
+            switchOn()
+        }
         if (visualOn) startVisualiser()
     }
 
@@ -1260,6 +1263,22 @@ class TvActivity : ComponentActivity() {
     private suspend fun send(vararg command: Any): JSONObject = withContext(Dispatchers.IO) {
         val account: Account = connection.account ?: error("Sign in to Trill")
         connection.rpc(account, connection.playerId, *command)
+    }
+
+    /** The TV has no power button: opening the app means listening on it. */
+    private fun switchOn() {
+        lifecycleScope.launch {
+            runCatching {
+                repeat(24) {
+                    val state = send("status", "-", 0)
+                    if (state.optInt("player_connected") == 1) {
+                        if (state.optInt("power", 1) == 0) send("power", 1)
+                        return@launch
+                    }
+                    delay(250)
+                }
+            }
+        }
     }
 
     private fun connectPlayer() {
