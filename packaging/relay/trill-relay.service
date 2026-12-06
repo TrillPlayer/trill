@@ -1,0 +1,22 @@
+[Unit]
+Description=Trill relay
+Documentation=file:///usr/share/doc/trill-relay/README
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/trill-relay --listen 0.0.0.0:7443 --servers /etc/trill-relay/servers
+Restart=always
+RestartSec=2
+User=trill-relay
+Group=trill-relay
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

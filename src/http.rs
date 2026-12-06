@@ -45,6 +45,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/sync", get(api_sync))
         .route("/api/rate", post(api_rate))
         .route("/api/security", put(api_put_security))
+        .route("/api/remote", get(api_remote))
+        .route("/api/remote/pair", post(api_remote_pair))
+        .route("/api/remote/devices/{id}", axum::routing::delete(api_remote_forget))
         .route("/api/books/{id}/child-safe", put(api_child_safe))
         .route("/api/tracks/{id}/explicit", put(api_track_explicit))
         .route("/api/books/{id}/age-rating", put(api_book_age_rating))
@@ -749,6 +752,68 @@ async fn api_dismiss_pending(State(server): S, ConnectInfo(addr): ConnectInfo<So
     axum::Json(json!({"ok": true})).into_response()
 }
 
+
+// ------------------------------------------------------------------ remote access
+
+/// Remote access: whether it's set up and connected, and (for admins) the
+/// paired devices.
+async fn api_remote(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let cfg = &server.cfg.remote;
+    let enabled = cfg.relay.as_deref().is_some_and(|r| !r.trim().is_empty());
+    let mut out = json!({"enabled": enabled, "connected": crate::remote::CONNECTED.load(std::sync::atomic::Ordering::Relaxed),
+        "relay": cfg.relay, "server": cfg.server, "remote": crate::remote::device_of(addr.ip()).is_some(),
+        "fingerprint": crate::remote::identity(&server.cfg.data_dir).ok().filter(|_| enabled).map(|i| i.fingerprint())});
+    if me.admin {
+        out["devices"] = json!(crate::remote::devices(&server.lib.db));
+    }
+    axum::Json(out).into_response()
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    #[serde(default)]
+    name: String,
+}
+
+/// Pair a device for use away from home. Only at home, by someone signed in
+/// (not a child); the answer holds the device's token, shown only this once.
+async fn api_remote_pair(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(req): axum::Json<PairRequest>) -> Response {
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let refuse = |msg: &str| (StatusCode::FORBIDDEN, axum::Json(json!({"error": msg}))).into_response();
+    let cfg = &server.cfg.remote;
+    let Some(relay) = cfg.relay.clone().filter(|r| !r.trim().is_empty()) else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Remote access isn't set up on this server"}))).into_response();
+    };
+    if crate::remote::device_of(addr.ip()).is_some() {
+        return refuse("Pair new devices at home");
+    }
+    let child = me.user.as_ref().is_some_and(|u| u.role == crate::users::Role::Child);
+    if child || (me.user.is_none() && !me.admin) {
+        return refuse("Sign in to use Trill away from home");
+    }
+    let identity = match crate::remote::identity(&server.cfg.data_dir) {
+        Ok(i) => i,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e.to_string()}))).into_response(),
+    };
+    let who = me.user.as_ref().map(|u| u.name.clone()).unwrap_or_default();
+    let name = if req.name.trim().is_empty() { who.clone() } else if who.is_empty() { req.name.clone() } else { format!("{}: {}", who, req.name.trim()) };
+    match crate::remote::pair(&server.lib.db, &name) {
+        Ok((id, token)) => {
+            server.audit("remote.paired", me.user.as_ref(), None, format!("Paired {name} for use away from home"));
+            axum::Json(json!({"relay": relay, "server": cfg.server, "fingerprint": identity.fingerprint(), "token": token,
+                "device_id": id, "address": crate::remote::device_address(id).to_string()})).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+async fn api_remote_forget(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    axum::Json(json!({"ok": crate::remote::forget(&server.lib.db, id)})).into_response()
+}
 
 // ------------------------------------------------------------------ web UI
 

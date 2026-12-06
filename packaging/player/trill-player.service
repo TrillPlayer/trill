@@ -1,0 +1,13 @@
+[Unit]
+Description=Trill player
+Documentation=file:///usr/share/doc/trill-player/README
+After=pipewire-pulse.service pulseaudio.service
+
+[Service]
+EnvironmentFile=-%h/.config/trill-player/player.conf
+ExecStart=/usr/lib/trill-player/trill-player-service
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

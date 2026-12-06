@@ -24,6 +24,7 @@ mod logfile;
 mod parental;
 mod podcasts;
 mod queue;
+mod remote;
 mod security;
 mod server;
 mod shared;
@@ -163,6 +164,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     spawn_net("discovery", Box::pin(slimproto::run_discovery(server.clone(), server.cfg.network.slimproto_port)));
     spawn_net("http", Box::pin(http::run(server.clone())));
     spawn_net("cli", Box::pin(cli::run(server.clone())));
+    tokio::spawn(remote::run(server.clone()));
 
     // Incremental scan at startup is cheap (only changed files are read).
     // When the rules for splitting artist credits change, re-read everything once.

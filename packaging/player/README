@@ -1,0 +1,26 @@
+Trill player
+============
+
+Plays music from Trill through this computer's sound. It runs as you, inside
+your desktop session, so it uses your PipeWire (or PulseAudio) and shows up
+in the desktop's sound settings like any other app.
+
+Switch it on (and on at every login):
+
+    systemctl --user enable --now trill-player
+
+It finds the Trill server on your network by itself and appears in Trill
+under this computer's name. Each person who switches it on gets a player of
+their own; its identity is kept in ~/.config/trill-player/id.
+
+Settings: copy /usr/share/doc/trill-player/player.conf.example to
+~/.config/trill-player/player.conf, edit it, then
+
+    systemctl --user restart trill-player
+
+To keep playing after you log out (a computer without a desktop):
+
+    sudo loginctl enable-linger $USER
+
+Logs: journalctl --user -u trill-player
+Switch it off: systemctl --user disable --now trill-player

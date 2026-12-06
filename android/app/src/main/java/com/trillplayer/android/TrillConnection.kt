@@ -83,6 +83,63 @@ internal class TrillConnection(private val context: Context) {
 
     val address: String? get() = prefs.getString("address", null) ?: account?.server
 
+    /** How to reach Trill away from home, if this device has been paired. */
+    private val remotePairing: RemotePairing?
+        get() = prefs.getString("remote", null)?.let { runCatching { unprotect(it) }.getOrNull() }?.let(RemotePairing::fromJson)
+
+    init {
+        RemoteTunnel.configure(remotePairing)
+        RemoteTunnel.onRevoked = {
+            prefs.edit().remove("remote").apply()
+            RemoteTunnel.configure(null)
+        }
+    }
+
+    /**
+     * At home and signed in: if Trill offers remote access, pair this device
+     * once so it can reach Trill through the relay when away.
+     */
+    fun ensureRemote(account: Account) {
+        if (account.guest || !atHome()) return
+        remotePairing?.let { pairing ->
+            // Keep the relay's address up to date (it can move); a server
+            // with a different key means pairing again.
+            val info = request(account.server, "/api/remote", cookie(account)).use { responseJson(it) }
+            if (!info.optBoolean("enabled")) return
+            val relay = info.optString("relay")
+            val server = info.optString("server")
+            val fingerprint = info.optString("fingerprint")
+            if (fingerprint.isNotEmpty() && fingerprint != pairing.fingerprint) {
+                prefs.edit().remove("remote").apply()
+                RemoteTunnel.configure(null)
+            } else {
+                if (relay.isNotEmpty() && server.isNotEmpty() && (relay != pairing.relay || server != pairing.server)) {
+                    val moved = pairing.copy(relay = relay, server = server)
+                    prefs.edit().putString("remote", protect(moved.toJson())).apply()
+                    RemoteTunnel.configure(moved)
+                }
+                return
+            }
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPairAttempt < 6 * 60 * 60 * 1000L && lastPairAttempt != 0L) return
+        lastPairAttempt = now
+        val info = request(account.server, "/api/remote", cookie(account)).use { responseJson(it) }
+        if (!info.optBoolean("enabled") || info.optBoolean("remote")) return
+        val body = JSONObject().put("name", android.os.Build.MODEL)
+        val paired = request(account.server, "/api/remote/pair", cookie(account), "POST", body).use { responseJson(it) }
+        val pairing = RemotePairing(paired.getString("relay"), paired.getString("server"), paired.getString("fingerprint"), paired.getString("token"))
+        prefs.edit().putString("remote", protect(pairing.toJson())).apply()
+        RemoteTunnel.configure(pairing)
+    }
+
+    /** Is Trill reachable directly (at home, or over a VPN)? */
+    private fun atHome(): Boolean = SystemClock.elapsedRealtime() >= awayUntil && runCatching { homeNetwork() }.isSuccess
+
+    private fun markAway() {
+        awayUntil = SystemClock.elapsedRealtime() + 60_000
+    }
+
     fun rememberAddress(address: String?) {
         prefs.edit().putString("address", address).apply()
     }
@@ -117,11 +174,27 @@ internal class TrillConnection(private val context: Context) {
     }
 
     fun homeAddress(server: String): Pair<Network, String> {
-        val route = homeNetwork()
-        val host = route.addresses(server.toHttpUrl().host).firstOrNull()?.hostAddress
-            ?: throw AwayFromHome()
-        return route.network to host
+        val url = server.toHttpUrl()
+        try {
+            if (SystemClock.elapsedRealtime() < awayUntil && RemoteTunnel.paired) throw AwayFromHome()
+            val route = homeNetwork()
+            val host = route.addresses(url.host).firstOrNull()?.hostAddress ?: throw AwayFromHome()
+            if (RemoteTunnel.paired && !reachable(route.network, host, url.port)) throw AwayFromHome()
+            return route.network to host
+        } catch (away: AwayFromHome) {
+            if (!RemoteTunnel.paired) throw away
+            markAway()
+            // The phone's player connects to Trill's player port and fetches
+            // audio from its web port, both through the tunnel.
+            RemoteTunnel.start(url.port, PLAYER_PORT)
+            val network = networkManager.activeNetwork ?: throw away
+            return network to RemoteTunnel.host
+        }
     }
+
+    private fun reachable(network: Network, host: String, port: Int): Boolean = runCatching {
+        network.socketFactory.createSocket().use { it.connect(java.net.InetSocketAddress(host, port), 1_500) }
+    }.isSuccess
 
     private fun homeNetwork(): HomeNetwork {
         val network = networkManager.activeNetwork ?: throw AwayFromHome()
@@ -214,11 +287,23 @@ internal class TrillConnection(private val context: Context) {
         require(url.scheme == destination.scheme && url.host == destination.host && url.port == destination.port) {
             "Invalid Trill request"
         }
-        val client = clientFor(homeNetwork())
         val request = Request.Builder().url(url).header("User-Agent", "Trill Android")
         cookie?.let { request.header("Cookie", it) }
         headers.forEach { (name, value) -> request.header(name, value) }
-        return client.newCall(request.method(method, requestBody).build()).execute()
+        val call = request.method(method, requestBody).build()
+        if (SystemClock.elapsedRealtime() >= awayUntil || !RemoteTunnel.paired) {
+            try {
+                return clientFor(homeNetwork()).newCall(call).execute()
+            } catch (e: IOException) {
+                // Couldn't connect at all (away, or on someone else's Wi-Fi):
+                // nothing was sent, so it's safe to go through the relay instead.
+                val unreached = e is AwayFromHome || e is java.net.ConnectException || e is UnknownHostException ||
+                    e is java.net.NoRouteToHostException || (e is SocketTimeoutException && e.message?.contains("connect") == true)
+                if (!unreached || !RemoteTunnel.paired) throw e
+                markAway()
+            }
+        }
+        return remoteClient().newCall(call).execute()
     }
 
     private fun responseJson(response: Response): JSONObject {
@@ -325,6 +410,19 @@ internal class TrillConnection(private val context: Context) {
     companion object {
         private var lastRoute: HomeNetwork? = null
         private var lastClient: OkHttpClient? = null
+        private var remote: OkHttpClient? = null
+        @Volatile private var awayUntil = 0L
+        @Volatile private var lastPairAttempt = 0L
+        internal const val PLAYER_PORT = 3483
+
+        @Synchronized
+        private fun remoteClient(): OkHttpClient = remote ?: OkHttpClient.Builder()
+            .socketFactory(RemoteTunnel.socketFactory())
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build().also { remote = it }
 
         @Synchronized
         private fun clientFor(route: HomeNetwork): OkHttpClient {

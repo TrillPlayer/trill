@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts the Trill player for the systemd user service, with the settings in
+# ~/.config/trill-player/player.conf (all optional).
+id="${XDG_CONFIG_HOME:-$HOME/.config}/trill-player/id"
+set -- --id-file "$id"
+[ -n "${TRILL_SERVER:-}" ] && set -- "$@" --server "$TRILL_SERVER"
+[ -n "${TRILL_NAME:-}" ] && set -- "$@" --name "$TRILL_NAME"
+if [ -n "${TRILL_ALSA:-}" ]; then set -- "$@" --alsa "$TRILL_ALSA"
+elif [ -n "${TRILL_SINK:-}" ]; then set -- "$@" --pulse "$TRILL_SINK"
+fi
+exec /usr/bin/trill-player "$@"

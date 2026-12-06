@@ -39,3 +39,4 @@ __pycache__/
 .aws/
 .codex/
 /website/.openai/
+packaging/out/

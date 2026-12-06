@@ -1,0 +1,9 @@
+# Trill servers allowed to use this relay: one per line,
+#   <name> <token>
+# The same name and token go in that server's config file:
+#   [remote]
+#   relay = "this-machine.example.com:7443"
+#   server = "<name>"
+#   token = "<token>"
+# Make a token with:  openssl rand -hex 24
+# Changes are picked up without a restart.

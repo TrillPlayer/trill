@@ -1,0 +1,13 @@
+[package]
+name = "trill-relay"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Forwards encrypted connections from Trill apps to a Trill server behind NAT"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+
+[profile.release]
+lto = true
+strip = true

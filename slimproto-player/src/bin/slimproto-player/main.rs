@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use trill_slimproto_player::{Config, Format, Output};
 
-const USAGE: &str = "Usage: slimproto-player SERVER[:PORT] [-m MAC] [-n NAME] [--pulse [SINK] | --alsa DEVICE | --clock]";
+const USAGE: &str = "Usage: slimproto-player [SERVER[:PORT]] [-m MAC | --id-file FILE] [-n NAME] [--pulse [SINK] | --alsa DEVICE | --clock]";
 const SLIMPROTO_PORT: u16 = 3483;
 
 #[derive(Default)]
@@ -41,7 +41,7 @@ fn run() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "{USAGE}\n\n  -s, --server SERVER   IP address or hostname (default port {SLIMPROTO_PORT})\n  -m, --mac MAC        Player identity (defaults to a network interface MAC)\n  -n, --name NAME      Player name (defaults to the system hostname)"
+            "{USAGE}\n\n  -s, --server SERVER   IP address or hostname (default port {SLIMPROTO_PORT}); without one, the\n                        first Trill server that answers on the local network\n  -m, --mac MAC        Player identity (defaults to a network interface MAC)\n      --id-file FILE   Keep the player identity in FILE, made up the first time\n  -n, --name NAME      Player name (defaults to the system hostname)"
         );
         return Ok(());
     }
@@ -50,12 +50,14 @@ fn run() -> io::Result<()> {
     let mut server = None;
     let mut mac = None;
     let mut name = None;
+    let mut id_file = None;
     let mut output = None;
     while let Some(argument) = arguments.next() {
         let field = match argument {
             "-s" | "--server" => &mut server,
             "-m" | "--mac" => &mut mac,
             "-n" | "--name" => &mut name,
+            "--id-file" => &mut id_file,
             _ => {
                 let mode = match argument {
                     "--clock" => OutputMode::Clock,
@@ -94,8 +96,9 @@ fn run() -> io::Result<()> {
 
     let positional = positional.as_slice();
     let (server, legacy) = match (server, positional) {
-        (Some(server), []) => (server, &[][..]),
-        (None, [server, legacy @ ..]) => (*server, legacy),
+        (Some(server), []) => (Some(server), &[][..]),
+        (None, []) => (None, &[][..]),
+        (None, [server, legacy @ ..]) => (Some(*server), legacy),
         _ => return Err(invalid_argument(USAGE)),
     };
     let (mac, name) = match legacy {
@@ -104,9 +107,18 @@ fn run() -> io::Result<()> {
         [old_mac, old_name] if mac.is_none() && name.is_none() => (Some(*old_mac), Some(*old_name)),
         _ => return Err(invalid_argument(USAGE)),
     };
+    let server = match server {
+        Some(server) => resolve_server(server)?,
+        None => discover()?,
+    };
+    let address = match (mac, id_file) {
+        (Some(mac), _) => parse_mac(mac)?,
+        (None, Some(file)) => kept_mac(file)?,
+        (None, None) => default_mac()?,
+    };
     let config = Config {
-        server: resolve_server(server)?,
-        address: mac.map_or_else(default_mac, parse_mac)?,
+        server,
+        address,
         name: name.map_or_else(default_name, str::to_owned),
         local_volume: false,
     };
@@ -134,6 +146,61 @@ fn run() -> io::Result<()> {
             "Choose an audio output. This build omits PulseAudio.",
         )),
     }
+}
+
+/// Find a Trill server on the local network (SlimProto discovery), retrying
+/// until one answers.
+fn discover() -> io::Result<SocketAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+    socket.set_broadcast(true)?;
+    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let request = b"eIPAD\0NAME\0JSON\0";
+    let mut announced = false;
+    loop {
+        socket.send_to(request, ("255.255.255.255", SLIMPROTO_PORT))?;
+        let mut buffer = [0u8; 1500];
+        if let Ok((n, from)) = socket.recv_from(&mut buffer)
+            && buffer.first() == Some(&b'E')
+        {
+            let reply = &buffer[1..n];
+            let mut address = from.ip();
+            let mut name = String::new();
+            let mut i = 0;
+            while i + 5 <= reply.len() {
+                let length = reply[i + 4] as usize;
+                let value = reply.get(i + 5..i + 5 + length).unwrap_or_default();
+                match &reply[i..i + 4] {
+                    b"IPAD" => if let Some(ip) = std::str::from_utf8(value).ok().and_then(|v| v.parse::<IpAddr>().ok()) { address = ip },
+                    b"NAME" => name = String::from_utf8_lossy(value).into_owned(),
+                    _ => {}
+                }
+                i += 5 + length;
+            }
+            eprintln!("Found {} at {address}", if name.is_empty() { "a server" } else { &name });
+            return Ok(SocketAddr::new(address, SLIMPROTO_PORT));
+        }
+        if !announced {
+            eprintln!("Looking for a Trill server on the local network…");
+            announced = true;
+        }
+    }
+}
+
+/// The identity kept in `file`; made up (locally administered) and saved the
+/// first time, so each person's player stays the same player.
+fn kept_mac(file: &str) -> io::Result<[u8; 6]> {
+    if let Ok(saved) = fs::read_to_string(file) {
+        return parse_mac(saved.trim());
+    }
+    let mut bytes = [0u8; 6];
+    fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, &mut bytes))?;
+    bytes[0] = (bytes[0] & 0xfc) | 0x02;
+    let text = bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":");
+    if let Some(dir) = std::path::Path::new(file).parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, format!("{text}\n"))?;
+    Ok(bytes)
 }
 
 fn invalid_argument(message: impl Into<String>) -> io::Error {

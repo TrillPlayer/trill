@@ -2711,6 +2711,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "reqwest",
+ "ring",
  "rubato",
  "rusqlite",
  "rustls",

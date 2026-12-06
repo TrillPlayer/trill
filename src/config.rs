@@ -104,6 +104,7 @@ pub struct Config {
     pub cast: CastConfig,
     pub log: LogConfig,
     pub backup: BackupConfig,
+    pub remote: crate::remote::RemoteConfig,
     /// Optional web asset directory for a development run.
     #[serde(skip)]
     pub web_dir: Option<PathBuf>,
@@ -293,6 +294,7 @@ impl Default for Config {
             cast: CastConfig::default(),
             log: LogConfig::default(),
             backup: BackupConfig::default(),
+            remote: Default::default(),
             web_dir: None,
             source: None,
             warnings: vec![],

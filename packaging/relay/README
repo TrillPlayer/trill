@@ -1,0 +1,30 @@
+Trill relay
+===========
+
+Lets Trill apps reach your Trill server when you're away from home, without
+opening ports at home or having a public address (it works behind CGNAT).
+
+    phone --TLS--> relay (this machine) <--outgoing connection-- Trill at home
+
+The home server keeps a connection open to the relay. The apps and Trill talk
+TLS 1.3 end to end, checked against the server's key that each app was given
+when it was paired at home; the relay only passes the encrypted bytes on and
+can't read them. Only paired devices are let in, by Trill.
+
+1. Add the server to /etc/trill-relay/servers:
+
+       echo "home $(openssl rand -hex 24)" | sudo tee -a /etc/trill-relay/servers
+
+2. Open TCP port 7443 in the firewall (e.g. sudo ufw allow 7443/tcp).
+
+3. On the Trill server, add the same to its config file and restart Trill:
+
+       [remote]
+       relay = "relay.example.com:7443"
+       server = "home"
+       token = "<the token>"
+
+4. Open the Trill app on your phone at home: it pairs itself. Away from home
+   it goes through the relay whenever it can't reach Trill directly.
+
+Logs: journalctl -u trill-relay
