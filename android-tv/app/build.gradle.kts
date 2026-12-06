@@ -68,7 +68,7 @@ dependencies {
 
 val syncPhoneCode by tasks.registering(Sync::class) {
     into(sharedCode)
-    from(mobile.resolve("app/src/main/java")) { include("**/TrillConnection.kt", "**/RustLibrary.kt") }
+    from(mobile.resolve("app/src/main/java")) { include("**/TrillConnection.kt", "**/RustLibrary.kt", "**/RemoteTunnel.kt") }
 }
 val syncTvArt by tasks.registering(Sync::class) {
     into(tvArt)

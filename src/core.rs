@@ -991,10 +991,22 @@ impl Core {
                 }
             }
         };
+        // Away from home (through the relay), lossless audio goes as AAC.
+        let (plan, fmt) = match plan {
+            Plan::Direct { ref path, .. } | Plan::FlacFrom { ref path, .. } | Plan::Pcm { ref path, .. }
+                if plan.lossless() && self.tunnelled(id) && self.server.cfg.ffmpeg.is_some() =>
+            {
+                (Plan::Aac { path: path.clone(), seek_ms: playing.offset_ms, filter: None }, StrmFormat::auto(b'a'))
+            }
+            Plan::Ffmpeg { path, seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
+                (Plan::Aac { path, seek_ms, filter }, StrmFormat::auto(b'a'))
+            }
+            plan => (plan, fmt),
+        };
         tracing::debug!("{id}: stream seq {} -> {:?}", playing.seq, plan);
         self.send_network_settings(id, false);
         let p = self.players.get_mut(id).unwrap();
-        let native = if matches!(plan, Plan::Pcm { .. } | Plan::Ffmpeg { pcm: true, .. }) {
+        let native = if plan.resumable() {
             p.native_session().map(|session| format!("&native={session}")).unwrap_or_default()
         } else {
             String::new()
@@ -1034,6 +1046,13 @@ impl Core {
     }
 
     /// The HTTP stream handler asks which plan belongs to (player, seq).
+    /// Is this player reached through the relay, and able to take AAC?
+    fn tunnelled(&self, id: &str) -> bool {
+        self.players.get(id).is_some_and(|p| {
+            p.caps.has("aac") && p.conn.as_ref().is_some_and(|c| crate::remote::device_of(c.ip).is_some())
+        })
+    }
+
     pub fn plan_for(&self, id: &str, seq: u32) -> Option<Plan> {
         self.players.get(id)?.plans.iter().find(|(s, _)| *s == seq).map(|(_, p)| p.clone())
     }

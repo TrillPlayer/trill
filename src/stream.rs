@@ -41,11 +41,31 @@ pub enum Plan {
     Pcm { path: PathBuf, seek_ms: u32, out_rate: u32, bits: u8, channels: u8 },
     Ffmpeg { path: PathBuf, seek_ms: u32, out_rate: Option<u32>, pcm: bool, filter: Option<String> },
     LowBandwidth { path: PathBuf, seek_ms: u32, filter: Option<String> },
+    /// Lossless audio as AAC, for a player reached through the relay.
+    Aac { path: PathBuf, seek_ms: u32, filter: Option<String> },
     Remote { url: String },
     /// HLS (e.g. BBC live radio), converted by ffmpeg to FLAC or raw PCM.
     Hls { url: String, pcm: bool },
     /// An internet source fetched once per group into a shared PCM buffer.
     Shared { key: String, url: String, start: u64, from_ms: u32, on_demand: bool },
+}
+
+impl Plan {
+    /// Can the stream be made again byte for byte, so a player that lost its
+    /// connection can carry on from the byte it got to?
+    pub fn resumable(&self) -> bool {
+        matches!(self, Plan::Direct { .. } | Plan::FlacFrom { .. } | Plan::Adts { .. } | Plan::Aac { .. }
+            | Plan::Pcm { .. } | Plan::Ffmpeg { .. })
+    }
+
+    /// Is the audio sent without loss (so worth compressing over a slow link)?
+    pub fn lossless(&self) -> bool {
+        match self {
+            Plan::Direct { mime, .. } => *mime == "audio/flac",
+            Plan::FlacFrom { .. } | Plan::Pcm { .. } | Plan::Ffmpeg { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,6 +151,7 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         }
         Plan::Ffmpeg { filter: Some(_), .. } => ("converted", Some("of this player's sound settings".into())),
         Plan::LowBandwidth { .. } => ("converted", Some("this player is using low-bandwidth audio".into())),
+        Plan::Aac { .. } => ("converted", Some("the player is away from home, so it gets compressed audio".into())),
         Plan::Hls { .. } => ("converted", Some("live radio comes in pieces the player can't join up".into())),
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
@@ -407,7 +428,7 @@ pub type ByteRx = mpsc::Receiver<Result<Bytes, std::io::Error>>;
 
 /// Resume a finite PCM response at an exact byte boundary, preserving decoder,
 /// resampler and filter state even for sources without precise seek points.
-pub fn resume_pcm(rx: ByteRx, offset: u64) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
+pub fn resume_from(rx: ByteRx, offset: u64) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
     futures_util::stream::unfold((rx, offset), |(mut rx, mut offset)| async move {
         while let Some(item) = rx.recv().await {
             match item {
@@ -537,6 +558,39 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
                     }
                 }
                 let _ = child.kill().await;
+            });
+            Ok(("audio/aac".into(), None, rx))
+        }
+        Plan::Aac { path, seek_ms, filter } => {
+            use tokio::io::AsyncReadExt;
+            let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg not available"))?;
+            let mut cmd = tokio::process::Command::new(bin);
+            cmd.args(["-hide_banner", "-loglevel", "error"]);
+            if seek_ms > 0 {
+                cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
+            }
+            cmd.arg("-i").arg(&path).args(["-map", "0:a:0", "-vn"]);
+            if let Some(f) = &filter {
+                cmd.args(["-af", f]);
+            }
+            // One thread, so the same request gives the same bytes (resuming
+            // after a dropped connection skips what the player already has).
+            cmd.args(["-threads", "1", "-ar", "44100", "-ac", "2", "-c:a", "aac", "-b:a", "192k", "-f", "adts", "-"])
+                .stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+            let mut child = cmd.spawn()?;
+            let mut out = child.stdout.take().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let mut buf = bytes::BytesMut::with_capacity(CHUNK);
+                    match out.read_buf(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(_) => if tx.send(Ok(buf.freeze())).await.is_err() { return },
+                        Err(err) => { let _ = tx.send(Err(err)).await; return },
+                    }
+                }
+                if !child.wait().await.is_ok_and(|status| status.success()) {
+                    let _ = tx.send(Err(std::io::Error::other("AAC encoder failed"))).await;
+                }
             });
             Ok(("audio/aac".into(), None, rx))
         }

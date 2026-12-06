@@ -1,4 +1,5 @@
-use crate::wire::{self, Format, Start};
+use crate::decode::{self, PipeReader};
+use crate::wire::{self, Codec, Format, Start};
 use crate::network::{Route, Transfer, temporary};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 
 pub enum Part {
     Open,
+    /// Compressed audio's real format, found by the decoder before its audio.
+    Format(Format),
     Audio(Vec<i32>, usize),
     End,
     Failed(io::Error),
@@ -33,10 +36,20 @@ impl Stream {
         let worker_socket = socket.clone();
         let transfer = Arc::new(Transfer::default());
         let worker_transfer = transfer.clone();
+        let sink = if start.codec == Codec::Pcm {
+            Sink::Pcm(start.format)
+        } else {
+            let (pipe, chunks) = mpsc::sync_channel(8);
+            let (codec, decoded) = (start.codec, send.clone());
+            thread::Builder::new()
+                .name("slimproto decoder".into())
+                .spawn(move || decode::run(codec, PipeReader::new(chunks), &decoded))?;
+            Sink::Pipe(pipe)
+        };
         thread::Builder::new()
-            .name("slimproto PCM input".into())
+            .name("slimproto input".into())
             .spawn(move || {
-                if let Err(error) = receive(start, &route, &send, &worker_cancel, &worker_socket, &worker_transfer)
+                if let Err(error) = receive(start, &route, &send, &sink, &worker_cancel, &worker_socket, &worker_transfer)
                     && !worker_cancel.load(Ordering::Relaxed)
                 {
                     let _ = send.send(Part::Failed(error));
@@ -61,10 +74,42 @@ impl Drop for Stream {
     }
 }
 
+/// Where received audio goes: unpacked here (PCM), or on to the decoder.
+enum Sink {
+    Pcm(Format),
+    Pipe(SyncSender<Vec<u8>>),
+}
+
+impl Sink {
+    /// How many bytes make a whole unit of audio.
+    fn unit(&self) -> usize {
+        match self {
+            Sink::Pcm(format) => format.frame_bytes(),
+            Sink::Pipe(_) => 1,
+        }
+    }
+
+    /// False when nobody wants the audio any more.
+    fn audio(&self, send: &SyncSender<Part>, bytes: &[u8]) -> bool {
+        match self {
+            Sink::Pcm(format) => send.send(Part::Audio(unpack(*format, bytes), bytes.len())).is_ok(),
+            Sink::Pipe(pipe) => pipe.send(bytes.to_vec()).is_ok(),
+        }
+    }
+
+    fn end(&self, send: &SyncSender<Part>) {
+        // The decoder says when it has finished, once the pipe closes.
+        if let Sink::Pcm(_) = self {
+            let _ = send.send(Part::End);
+        }
+    }
+}
+
 fn receive(
     start: Start,
     route: &Route,
     send: &SyncSender<Part>,
+    sink: &Sink,
     cancelled: &AtomicBool,
     active: &Mutex<Option<TcpStream>>,
     transfer: &Transfer,
@@ -115,7 +160,7 @@ fn receive(
             let mut pace = Instant::now();
             let mut raw = [0; 8192];
             let mut carry = 0;
-            let frame_bytes = start.format.frame_bytes();
+            let frame_bytes = sink.unit();
             loop {
                 if route.current().1 != generation {
                     return Err(io::Error::new(io::ErrorKind::Interrupted, "audio route changed"));
@@ -127,7 +172,7 @@ fn receive(
                     if carry != 0 {
                         return Err(wire::invalid("PCM stream ended mid-frame"));
                     }
-                    let _ = send.send(Part::End);
+                    sink.end(send);
                     return Ok(());
                 }
                 if received == 0 || transfer.retrying.load(Ordering::Relaxed) {
@@ -143,7 +188,7 @@ fn receive(
                 }
                 let total = carry + n;
                 let aligned = total / frame_bytes * frame_bytes;
-                if aligned > 0 && send.send(Part::Audio(unpack(start.format, &raw[..aligned]), aligned)).is_err() {
+                if aligned > 0 && !sink.audio(send, &raw[..aligned]) {
                     return Ok(());
                 }
                 received += aligned as u64;

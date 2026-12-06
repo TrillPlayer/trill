@@ -5,6 +5,7 @@
 //! output rather than at the network reader or write cursor.
 
 mod control;
+mod decode;
 mod network;
 mod rate;
 mod stream;
@@ -79,6 +80,12 @@ struct Track {
     format: Format,
     samples: PcmBuffer,
     threshold: usize,
+    /// For compressed audio: the start threshold in time, set in frames once
+    /// the decoder knows the sample rate.
+    threshold_ms: u32,
+    compressed: bool,
+    /// Frames decoded so far, to work out compressed audio's bitrate.
+    decoded: u64,
     received: u64,
     cursor: u64,
     rendered: u64,
@@ -98,6 +105,8 @@ impl Track {
     fn open(id: u64, start: Start, route: Route) -> io::Result<Self> {
         let format = start.format;
         let threshold = start.threshold_frames;
+        let threshold_ms = start.threshold_ms;
+        let compressed = start.codec != wire::Codec::Pcm;
         let gain = start.gain;
         let generation = start.generation;
         Ok(Self {
@@ -106,6 +115,9 @@ impl Track {
             format,
             samples: PcmBuffer::default(),
             threshold,
+            threshold_ms,
+            compressed,
+            decoded: 0,
             received: 0,
             cursor: 0,
             rendered: 0,
@@ -134,6 +146,19 @@ impl Track {
         self.frames() >= self.threshold || (self.ended && self.frames() > 0)
     }
 
+    /// The audio's rate on the wire, in kbit/s.
+    fn wire_kbps(&self) -> u32 {
+        let rate = u64::from(self.format.rate);
+        if !self.compressed {
+            return (rate * self.format.frame_bytes() as u64 * 8 / 1000) as u32;
+        }
+        // Until a second has been decoded, assume a high bitrate.
+        if self.decoded < rate || rate == 0 {
+            return 320;
+        }
+        (self.received * 8 * rate / self.decoded / 1000).clamp(32, 1500) as u32
+    }
+
     fn buffered_ms(&self) -> u32 {
         (self.frames() as u64 * 1000 / u64::from(self.format.rate)) as u32
     }
@@ -145,7 +170,14 @@ impl Track {
         while self.frames() < capacity && !self.ended {
             match self.input.parts.try_recv() {
                 Ok(Part::Open) => self.opened = true,
+                Ok(Part::Format(format)) => {
+                    self.format = format;
+                    let wanted = format.rate as usize * self.threshold_ms as usize / 1000;
+                    self.threshold = wanted.min(wire::BUFFER_BYTES / format.frame_bytes()).max(1);
+                    break;
+                }
                 Ok(Part::Audio(samples, bytes)) => {
+                    self.decoded += (samples.len() / self.channels()) as u64;
                     self.samples.push(samples);
                     self.received += bytes as u64;
                 }
@@ -406,7 +438,7 @@ impl<'a, A: Output> Engine<'a, A> {
             track.failures = count;
         }
         let current = self.tracks.front();
-        let audio_rate = current.map_or(0, |t| t.format.rate * t.format.frame_bytes() as u32 * 8 / 1000);
+        let audio_rate = current.map_or(0, Track::wire_kbps);
         let throughput = current.map_or(0, |t| t.input.transfer.kbps.load(Ordering::Relaxed));
         self.adaptive.update(Instant::now(), failures, (throughput > 0).then_some((throughput, audio_rate)), self.paused);
         let buffered = self.tracks.iter().map(Track::buffered_ms).sum::<u32>();
@@ -415,7 +447,7 @@ impl<'a, A: Output> Engine<'a, A> {
         } else { 0 };
         // Current audio takes priority over speculative audio at the next boundary.
         for (index, track) in self.tracks.iter().enumerate() {
-            let rate = track.format.rate * track.format.frame_bytes() as u32 * 8 / 1000;
+            let rate = track.wire_kbps();
             let fill = if index == 0 { track.buffered_ms() } else { buffered };
             track.input.transfer.limit_kbps.store(self.adaptive.limit(rate, fill), Ordering::Relaxed);
         }

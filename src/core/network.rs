@@ -58,7 +58,7 @@ impl Core {
             && self.native_buffer_seconds(id) > 0 && p.mode == Mode::Play && !p.tr.paused
             && on_player.is_some_and(|seq| p.tr.sent.contains(&seq))
             && p.cur.as_ref().is_some_and(|cur| p.plans.iter().any(|(seq, plan)| {
-                *seq == cur.seq && matches!(plan, Plan::Pcm { .. } | Plan::Ffmpeg { pcm: true, .. })
+                *seq == cur.seq && plan.resumable()
             }))
             && p.tr.network.disconnected.is_none_or(|t| t.elapsed() < Duration::from_secs(315))
     }

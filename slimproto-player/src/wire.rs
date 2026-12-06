@@ -75,7 +75,7 @@ pub fn hello(id: [u8; 6], local_volume: bool, session: u64, resume: Option<u32>)
     payload[0] = 12;
     payload[1] = 1;
     payload[2..8].copy_from_slice(&id);
-    payload.extend_from_slice(b"Model=trill-player,ModelName=Trill Rust Player,MaxSampleRate=48000,AccuratePlayPoints=1,TrillSync=1,pcm");
+    payload.extend_from_slice(b"Model=trill-player,ModelName=Trill Rust Player,MaxSampleRate=48000,AccuratePlayPoints=1,TrillSync=1,flc,mp3,aac,ogg,pcm");
     if local_volume {
         payload.extend_from_slice(b",LocalVolume=1");
     }
@@ -100,8 +100,23 @@ impl Format {
     }
 }
 
+/// How the audio is sent: raw PCM, or a file format the player decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Pcm,
+    Flac,
+    Mp3,
+    Aac,
+    Ogg,
+}
+
 pub struct Start {
+    pub codec: Codec,
+    /// For PCM, the stream's format. For compressed audio, a placeholder
+    /// until the decoder finds the real one.
     pub format: Format,
+    /// For compressed audio, how much decoded sound to gather before starting.
+    pub threshold_ms: u32,
     pub threshold_frames: usize,
     pub automatic: bool,
     pub gain: f64,
@@ -112,8 +127,17 @@ pub struct Start {
 
 impl Start {
     pub fn from_payload(data: &[u8], peer: SocketAddr) -> io::Result<Self> {
-        if data.len() < 24 || data[2] != b'p' {
-            return Err(invalid("the player only accepts PCM streams"));
+        let codec = match data.get(2) {
+            _ if data.len() < 24 => return Err(invalid("short stream request")),
+            Some(b'p') => Codec::Pcm,
+            Some(b'f') => Codec::Flac,
+            Some(b'm') => Codec::Mp3,
+            Some(b'a') => Codec::Aac,
+            Some(b'o') => Codec::Ogg,
+            _ => return Err(invalid("the player can't play this stream's format")),
+        };
+        if codec != Codec::Pcm {
+            return Self::compressed(codec, data, peer);
         }
         let automatic = match data[1] {
             b'0' => false,
@@ -173,6 +197,8 @@ impl Start {
             .and_then(|(_, tail)| tail.split(['&', ' ']).next())
             .and_then(|seq| seq.parse().ok());
         Ok(Self {
+            codec,
+            threshold_ms: 0,
             format,
             threshold_frames: network_threshold
                 .max(audio_threshold)
@@ -188,6 +214,22 @@ impl Start {
             request,
             generation,
         })
+    }
+}
+
+impl Start {
+    fn compressed(codec: Codec, data: &[u8], peer: SocketAddr) -> io::Result<Self> {
+        let mut pcm = data.to_vec();
+        // Parse the rest as if it were 44.1 kHz stereo PCM, then fix up.
+        pcm[2..7].copy_from_slice(b"p3321");
+        let mut start = Self::from_payload(&pcm, peer)?;
+        start.codec = codec;
+        start.format.bits = 32;
+        start.format.little_endian = cfg!(target_endian = "little");
+        // About as much sound as Trill's PCM start threshold gives.
+        start.threshold_ms = (u32::from(data[12]) * 100).max(750);
+        start.threshold_frames = start.format.rate as usize * start.threshold_ms as usize / 1000;
+        Ok(start)
     }
 }
 

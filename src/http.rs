@@ -1414,8 +1414,8 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
     let paced = matches!(plan, crate::stream::Plan::LowBandwidth { .. });
     if framed {
         let frame_bytes = crate::stream::pcm_format(&plan).map(|(_, bits, channels)| u64::from(bits / 8) * u64::from(channels));
-        if !matches!(plan, crate::stream::Plan::Pcm { .. } | crate::stream::Plan::Ffmpeg { pcm: true, .. })
-            || frame_bytes.is_none_or(|width| !offset.is_multiple_of(width)) || q.wav.is_some()
+        // Raw PCM resumes on a whole frame; compressed audio at any byte.
+        if !plan.resumable() || frame_bytes.is_some_and(|width| !offset.is_multiple_of(width)) || q.wav.is_some()
         {
             return (StatusCode::BAD_REQUEST, "invalid native PCM request").into_response();
         }
@@ -1431,7 +1431,7 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
             };
             let body = if framed {
                 use futures_util::StreamExt;
-                let chunks = crate::stream::resume_pcm(rx, offset).map(|part| part.map(|bytes| {
+                let chunks = crate::stream::resume_from(rx, offset).map(|part| part.map(|bytes| {
                     use bytes::BufMut;
                     let mut frame = bytes::BytesMut::with_capacity(4 + bytes.len());
                     frame.put_u32(bytes.len() as u32);
