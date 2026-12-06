@@ -39,6 +39,9 @@ JNIEXPORT jlong JNICALL Java_com_trillplayer_tv_Milkdrop_create(
     projectm_set_preset_duration(engine, 30.0);
     projectm_set_soft_cut_duration(engine, 2.5);
     projectm_set_hard_cut_enabled(engine, false);
+    /* Halve how far beats swing the levels presets react to (our projectM
+     * patch makes this setting work), so fewer presets strobe. */
+    projectm_set_beat_sensitivity(engine, 0.5f);
     projectm_set_aspect_correction(engine, true);
     projectm_set_window_size(engine, (size_t)width, (size_t)height);
     projectm_set_preset_switch_requested_event_callback(engine, switch_requested, milkdrop);

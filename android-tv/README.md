@@ -59,7 +59,11 @@ git clone --depth 1 --branch v4.1.8 --recurse-submodules --shallow-submodules \
 git clone --depth 1 https://github.com/projectM-visualizer/presets-cream-of-the-crop.git .tooling/presets
 ```
 
-`scripts/build-milkdrop.sh` builds projectM and the wrapper with the NDK, and
+`scripts/build-milkdrop.sh` applies one change to projectM,
+`milkdrop/projectm-beat-sensitivity.patch`, which makes its beat sensitivity
+setting scale how far the beat levels swing; the TV uses 0.5, so presets that
+flash on every beat are calmer. The script then builds projectM and the
+wrapper with the NDK, and
 Gradle packs the presets as numbered assets with an index of their names.
 It leaves out presets that draw custom shapes more than 300 times a frame,
 which the TV can't run smoothly. The app times every other preset once it has

@@ -1,0 +1,30 @@
+diff --git a/src/libprojectM/ProjectM.cpp b/src/libprojectM/ProjectM.cpp
+index 88fa014..5defaca 100644
+--- a/src/libprojectM/ProjectM.cpp
++++ b/src/libprojectM/ProjectM.cpp
+@@ -105,6 +105,19 @@ void ProjectM::RenderFrame()
+     m_audioStorage.UpdateFrameAudioData(m_timeKeeper->SecondsSinceLastFrame(), m_frameCount);
+     auto audioData = m_audioStorage.GetFrameAudioData();
+ 
++    // Trill: honour the beat sensitivity (otherwise unused) by scaling how far
++    // the beat values swing from their long-term average of 1. Below 1, presets
++    // that flash on every beat calm down.
++    auto scaleBeat = [this](float value) { return 1.0f + (value - 1.0f) * m_beatSensitivity; };
++    audioData.bass = scaleBeat(audioData.bass);
++    audioData.mid = scaleBeat(audioData.mid);
++    audioData.treb = scaleBeat(audioData.treb);
++    audioData.bassAtt = scaleBeat(audioData.bassAtt);
++    audioData.midAtt = scaleBeat(audioData.midAtt);
++    audioData.trebAtt = scaleBeat(audioData.trebAtt);
++    audioData.vol = scaleBeat(audioData.vol);
++    audioData.volAtt = scaleBeat(audioData.volAtt);
++
+     // Check if the preset isn't locked, and we've not already notified the user
+     if (!m_presetChangeNotified)
+     {
+diff --git a/vendor/projectm-eval b/vendor/projectm-eval
+--- a/vendor/projectm-eval
++++ b/vendor/projectm-eval
+@@ -1 +1 @@
+-Subproject commit e8c311e86f4d8c082e96e02b6a33525034eee6d4
++Subproject commit e8c311e86f4d8c082e96e02b6a33525034eee6d4-dirty

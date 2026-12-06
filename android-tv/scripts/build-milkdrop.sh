@@ -14,6 +14,12 @@ test -f "$source/CMakeLists.txt" || {
   exit 1
 }
 
+# Trill's change to projectM (LGPL: the patch is the modified source).
+patch="$tv/milkdrop/projectm-beat-sensitivity.patch"
+if ! git -C "$source" apply --reverse --check "$patch" 2>/dev/null; then
+  git -C "$source" apply "$patch"
+fi
+
 cmake -S "$source" -B "$build" -G Ninja -Wno-dev -Wno-deprecated \
   -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \

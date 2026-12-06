@@ -113,6 +113,7 @@ val buildMilkdrop by tasks.registering(Exec::class) {
     commandLine(script, out.get().asFile)
     inputs.file(script)
     inputs.file(rootProject.file("milkdrop/milkdrop.c"))
+    inputs.file(rootProject.file("milkdrop/projectm-beat-sensitivity.patch"))
     inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
     outputs.dir(milkdropLibs)
 }
