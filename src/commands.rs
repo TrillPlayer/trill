@@ -522,6 +522,16 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             }
             Ok(crate::jive::trackinfo(&lib, id))
         }
+        // The long description of a recorded programme or podcast episode,
+        // to read while it plays: `episodenotes url:<queue url>`.
+        "episodenotes" => {
+            let url = a.tag("url").ok_or("missing url")?;
+            let text = match crate::podcasts::episode_id(url) {
+                Some(id) => crate::podcasts::episode_description(&server.lib, id),
+                None => server.plugins.source(url).and_then(|p| p.episode_metadata(url)).map(|e| e.description),
+            };
+            Ok(json!({"description": text.unwrap_or_default()}))
+        }
         "lyrics" => {
             let fetch = a.tag("fetch") != Some("0") && server.cfg.lyrics.fetch;
             // A song outside the library: given by artist/title, or the

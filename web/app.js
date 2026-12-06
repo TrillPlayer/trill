@@ -120,7 +120,7 @@ function noticeSavedQueue(player, st) {
   const saved = st.queue_saved;
   const seen = seenSavedQueue.get(player);
   seenSavedQueue.set(player, saved?.id ?? null);
-  if (seen === undefined || !saved || saved.id === seen || saved.reason === "moved") return;
+  if (seen === undefined || !saved || saved.id === seen || saved.reason === "moved" || saved.reason === "restored") return;
   if (Date.now() / 1000 - saved.saved > 20) return;
   toastAction(saved.reason === "cleared" ? "Queue cleared" : "Queue replaced", "Undo", () => restoreQueue(player, saved));
 }
@@ -609,11 +609,36 @@ function connectEvents() {
     });
   });
   es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
+  es.addEventListener("hello", (e) => {
+    const { build } = JSON.parse(e.data);
+    if (S.build && build !== S.build) whenIdle("reload", () => { saveScroll(); location.reload(); });
+    S.build = build;
+  });
+  es.addEventListener("library", () => {
+    const top = (location.hash || "#/music").split("/")[1] || "music";
+    if (LIBRARY_PAGES.has(top)) whenIdle("library", () => { saveScroll(); route(); }, 2500);
+  });
   es.addEventListener("players", (e) => {
     if (events !== es) return;
     const d = JSON.parse(e.data);
     if (receivePlayers(d.players, d.states, d.local_player)) connectEvents();
   });
+}
+// Pages that show the library, redrawn when it changes (an import, a scan).
+const LIBRARY_PAGES = new Set(["music", "album", "artist", "search", "books", "book", "series", "favourites", "christmas"]);
+// Run a refresh once the person isn't in the middle of something: typing,
+// a dialog, a drag, a page still loading, or the tab out of sight.
+const idleJobs = new Map();
+function whenIdle(key, run, settle = 0) {
+  clearTimeout(idleJobs.get(key));
+  idleJobs.set(key, setTimeout(function attempt() {
+    const el = document.activeElement;
+    const busy = document.hidden || routing || document.querySelector("dialog[open]") || S.seeking || S.volDrag
+      || (el && el.id !== "search" && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)));
+    if (busy) { idleJobs.set(key, setTimeout(attempt, 1500)); return; }
+    idleJobs.delete(key);
+    run();
+  }, settle));
 }
 // The sidebar's "what the server is doing": lookups, scans, artwork.
 let activityTimer = 0;
@@ -2174,6 +2199,15 @@ async function searchView(term) {
     query: () => rpc(P, [provider.id, "search", `term:${term}`]).then((r) => r.shows_loop || r.results || []),
     render: (items) => provider.navigation.rss ? grid(items, showTile, ["", ""]) : bbcProgrammeGrid(provider, items),
   }));
+  // Live stations, by name, from every provider that has them.
+  for (const provider of S.providers.filter((p) => p.navigation.live)) {
+    providers.push({
+      key: `${provider.id}-stations`, name: `${provider.navigation.label} stations`,
+      query: () => rpc(P, [provider.id, "stations", "all:1"]).then((r) => (r.stations_loop || [])
+        .filter((st) => words.every((w) => st.title.toLowerCase().includes(w)))),
+      render: (items) => h("div", { class: "stations" }, items.map((st) => stationCard(provider, st, null, P))),
+    });
+  }
   const queryHash = location.hash.split("/").slice(0, 3).join("/");
   if (term.trim().length >= 2 && providers.length) {
     const status = h("p", { class: "muted", role: "status" }, "Searching media providers…");
@@ -2350,8 +2384,6 @@ async function radioView(providerId, arg, detail) {
   if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
     S.admin ? "Enable a provider in Settings → Plugins." : ""));
   const { id, navigation } = provider;
-  const searchResults = h("div", { class: "radio-results", "aria-live": "polite" });
-  head.append(radioSearch(provider, searchResults));
   let content;
   if (navigation.rss) {
     content = await podcastsView(arg, detail);
@@ -2372,7 +2404,7 @@ async function radioView(providerId, arg, detail) {
       !live?.stations_loop?.length && !browse?.shelves?.length && (browse?.blocked || live?.blocked)
         ? empty(browse?.blocked || live.blocked, "") : null);
   }
-  return h("div", {}, head, searchResults, content);
+  return h("div", {}, head, content);
 }
 async function radioOverview(providers) {
   const player = S.pid;
@@ -2448,46 +2480,6 @@ function liveProviderView(provider, catalogue, saved, P) {
     national.length ? h("div", { class: "stations" }, national.map(stationRow)) : null,
     localSt.length ? h("div", {}, h("h3", {}, navigation.local_label || "Local stations"), h("div", { class: "stations" }, localSt.map(stationRow))) : null,
     live.length ? null : h("p", { class: "muted" }, catalogue ? "No stations selected by the server." : "Live stations are unavailable."));
-}
-function radioSearch(provider, results) {
-  const { id, navigation } = provider;
-  const label = navigation.recorded ? navigation.search_label || `Search ${navigation.label}` : "Find a station";
-  let request = 0;
-  return h("form", { class: "bar-row radio-search", role: "search", "aria-label": navigation.label, onsubmit: act(async (e) => {
-    e.preventDefault();
-    const q = e.currentTarget.elements.q.value.trim();
-    const token = ++request;
-    const content = results.nextElementSibling;
-    if (!q) {
-      results.replaceChildren();
-      if (content) content.hidden = false;
-      return;
-    }
-    if (content) content.hidden = true;
-    results.replaceChildren(h("p", { class: "muted", role: "status" }, "Searching…"));
-    try {
-      const r = await rpc(S.pid, [id, ...(navigation.recorded ? ["search", `term:${q}`] : ["stations", "all:1"])]);
-      if (token !== request) return;
-      const stations = r.stations_loop?.filter((st) => st.title.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
-      const matches = navigation.recorded
-        ? r.count && (navigation.rss ? h("div", { class: "grid" }, r.results.map(showTile)) : bbcProgrammeGrid(provider, r.shows_loop))
-        : stations?.length && h("div", { class: "stations" }, stations.map((st) => stationCard(provider, st, null, S.pid)));
-      results.replaceChildren(
-        h("div", { class: "head radio-section-head" }, h("h2", {}, `Results for “${q}”`), h("span", { class: "grow" }),
-          h("button", { type: "button", class: "btn quiet", onclick: () => {
-            ++request;
-            results.replaceChildren();
-            if (content) content.hidden = false;
-          } }, "Back to browse")),
-        matches || empty(r.blocked || (navigation.recorded ? "No matching programmes" : "No matching stations"), ""));
-    } catch (error) {
-      if (token !== request) return;
-      if (content) content.hidden = false;
-      results.replaceChildren();
-      throw error;
-    }
-  }) }, h("input", { type: "search", name: "q", class: "inp", placeholder: `Search ${navigation.short_label || navigation.label}`, "aria-label": label }),
-    h("button", { class: "mini radio-search-submit", type: "submit", title: "Search", "aria-label": "Search" }, svgIcon("search")));
 }
 function programmeArt(image, size = 320) {
   return image ? `/imageproxy/${enc(image)}/image_${size}x${size}_m.jpg` : "/imageproxy/none";
@@ -3242,7 +3234,7 @@ async function loadQueue() {
     const queues = r.queues || [];
     openMoreMenu(anchor, (close) => queues.length ? queues.map((saved) => h("button", { type: "button", onclick: () => { close(); restoreQueue(player, saved); } },
       h("span", {}, [saved.title, saved.artist].filter(Boolean).join(" · ") || "Queue"),
-      h("small", {}, `${saved.count} ${saved.count === 1 ? "item" : "items"} · ${saved.reason === "moved" ? "set aside for a moved queue" : saved.reason} ${ago(saved.saved)}`)))
+      h("small", {}, `${saved.count} ${saved.count === 1 ? "item" : "items"} · ${saved.reason === "moved" ? "set aside for a moved queue" : saved.reason === "restored" ? "replaced by an earlier queue" : saved.reason} ${ago(saved.saved)}`)))
       : [h("p", { class: "muted" }, "No earlier queues yet.")]);
   }) }, "Earlier Queues");
   let repeat = Number(st["playlist repeat"] ?? 0);
@@ -3307,7 +3299,7 @@ async function loadQueue() {
 async function loadLyrics(cur) {
   const box = $("#lyrics"); if (!box || !cur) return;
   const remote = Number(cur.id) < 0;
-  if (remote && !cur.song_start_ms) { box.className = "lyrics"; box.replaceChildren(h("p", { class: "none" }, "")); return; }
+  if (remote && !cur.song_start_ms) return loadNotes(box, cur);
   const key = remote ? `${cur.artist}\n${cur.title}` : cur.id;
   if (S.lyrics.id !== key) {
     S.lyrics = { id: key, data: null };
@@ -3324,6 +3316,27 @@ async function loadLyrics(cur) {
       h("button", { onclick: () => nudgeLyrics(1000) }, "They're early"), h("button", { onclick: () => nudgeLyrics(-1000) }, "They're late")));
   }
   else { box.className = "lyrics plain"; box.replaceChildren(...d.plain.split("\n").map((l) => h("p", {}, l || " "))); }
+}
+// A recorded programme or podcast episode has no lyrics: show its
+// description there instead. Feeds often send HTML; only its text is used.
+async function loadNotes(box, cur) {
+  const key = `notes\n${cur.url}`;
+  box.className = "lyrics";
+  if (S.lyrics.id !== key) {
+    S.lyrics = { id: key, data: null };
+    box.replaceChildren();
+    S.lyrics.data = cur.url ? await rpc("", ["episodenotes", `url:${cur.url}`]).catch(() => null) : null;
+    if (S.lyrics.id !== key) return;
+  }
+  const text = notesText(S.lyrics.data?.description || "");
+  if (!text) { box.replaceChildren(h("p", { class: "none" }, "")); return; }
+  box.className = "lyrics plain notes";
+  box.replaceChildren(...text.split(/\n{2,}/).map((para) => h("p", {}, para)));
+}
+function notesText(raw) {
+  if (!/<[a-z!/]/i.test(raw)) return raw.trim();
+  const doc = new DOMParser().parseFromString(raw.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li|h\d)>/gi, "\n\n"), "text/html");
+  return (doc.body.textContent || "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 function rowOptions(title, label, content) {
   return h("button", { class: "row-options", type: "button", title: label,

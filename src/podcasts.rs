@@ -532,6 +532,13 @@ pub fn episode_source(lib: &Library, id: i64) -> Option<(String, bool, String, S
         .flatten()
 }
 
+pub fn episode_description(lib: &Library, id: i64) -> Option<String> {
+    lib.db
+        .read(|c| c.query_row("SELECT description FROM podcast_episodes WHERE id = ?1", [id], |r| r.get(0)).optional())
+        .ok()
+        .flatten()
+}
+
 pub fn episode_id(url: &str) -> Option<i64> {
     url.strip_prefix("podcast:ep:")?.parse().ok()
 }

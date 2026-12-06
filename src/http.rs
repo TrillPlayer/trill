@@ -753,6 +753,19 @@ async fn api_dismiss_pending(State(server): S, ConnectInfo(addr): ConnectInfo<So
 // ------------------------------------------------------------------ web UI
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
+
+/// Identifies this build: the version, the web page and the executable's
+/// timestamp, so any upgrade gives a new id.
+fn build_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (env!("CARGO_PKG_VERSION"), INDEX_HTML, APP_JS, APP_CSS).hash(&mut h);
+        std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).ok().hash(&mut h);
+        format!("{:016x}", h.finish())
+    })
+}
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
 
@@ -1175,6 +1188,11 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
             }
         };
         let send = |name: &'static str, v: Value| SseEvent::default().event(name).data(v.to_string());
+        // Which build of Trill this is, so open pages reload after an upgrade.
+        if tx.send(send("hello", json!({"build": build_id()}))).await.is_err() {
+            return;
+        }
+        let mut generation = server.lib.generation();
         if let Some(v) = players().await
             && tx.send(send("players", v)).await.is_err()
         {
@@ -1224,6 +1242,13 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                     continue;
                 }
                 _ = tick.tick() => {
+                    // The library changed (an import, a scan, an edit): pages
+                    // showing it can refresh.
+                    let now = server.lib.generation();
+                    if now != generation {
+                        generation = now;
+                        if tx.send(send("library", json!({"generation": now}))).await.is_err() { return; }
+                    }
                     // Progress of a scan or the artwork job.
                     let busy = server.scan.running.load(std::sync::atomic::Ordering::Relaxed) || crate::artfetch::status().running;
                     if (busy || was_busy) && tx.send(send("activity", activity(server.clone()))).await.is_err() { return; }

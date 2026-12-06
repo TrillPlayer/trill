@@ -37,7 +37,7 @@ impl SavedItem {
 pub struct QueueSnapshot {
     /// When it was saved (unix milliseconds); also its id.
     pub saved_ms: i64,
-    /// What took its place: "replaced", "cleared" or "moved" (a queue
+    /// What took its place: "replaced", "cleared", "restored" (an earlier one brought back) or "moved" (a queue
     /// moved here from another player).
     pub reason: String,
     pub items: Vec<SavedItem>,

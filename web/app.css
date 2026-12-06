@@ -157,41 +157,9 @@ svg { flex: none; }
 .subtabs { margin: -6px 0 16px; }
 .subtabs a[aria-current="page"] { background: var(--alloy); color: var(--ink); }
 .radio-head { gap: 10px 18px; }
-.radio-head:has(.radio-search) {
-  display: grid;
-  grid-template: "title tabs search" auto / auto minmax(0, 1fr) minmax(150px, 270px);
-}
-.radio-head > h1 { grid-area: title; }
-.radio-head .radio-tabs { grid-area: tabs; }
-.radio-head .radio-search {
-  grid-area: search;
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 0;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
-  background: var(--alloy);
-}
-.radio-search:focus-within { border-color: var(--signal); }
-.radio-search .inp { min-width: 0; flex: 1; border: 0; outline: none; background: none; }
-.radio-search .radio-search-submit {
-  align-self: stretch;
-  flex: none;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--r-s);
-  background: transparent;
-  color: var(--ink);
-}
-.radio-search .radio-search-submit:hover { background: var(--line); }
-.radio-search .radio-search-submit svg { display: block; width: 18px; height: 18px; }
 .radio-section-head { margin: 0 0 12px; gap: 6px 12px; }
 .radio-overview > section + section, .podcast-discovery > section + section { margin-top: 28px; }
 .radio-categories a[aria-current="page"] { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
-@media (max-width: 920px) {
-  .radio-head:has(.radio-search) { grid-template: "title search" auto "tabs tabs" auto / auto minmax(0, 270px); justify-content: space-between; }
-}
 .empty { padding: 34px 20px; text-align: center; color: var(--ink-2); background: var(--panel); border: 1px dashed var(--line); border-radius: var(--r-l); }
 .empty strong { display: block; color: var(--ink); font-size: 17px; margin-bottom: 4px; }
 .muted { color: var(--ink-2); }
@@ -791,6 +759,7 @@ a.chip { text-decoration: none; }
 .lyrics p.on { color: var(--phosphor); }
 .lyrics.plain { padding: 20px 12px 20px 0; mask-image: none; }
 .lyrics.plain p { color: var(--glass-ink-2); font-size: 18px; margin-bottom: 6px; }
+.lyrics.notes p { white-space: pre-line; font-size: 17px; line-height: 1.5; margin-bottom: 14px; }
 .lyrics .none { color: var(--glass-muted); font-size: 16px; }
 .queue { background: var(--glass); border-left: 1px solid var(--glass-2); display: flex; flex-direction: column; min-height: 0; }
 .queue-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
@@ -922,7 +891,8 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .toast { position: fixed; inset: auto auto 104px 50%; margin: 0; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border: 0; border-radius: var(--r-s); background: var(--ink); color: var(--panel); box-shadow: 0 8px 22px rgba(15, 21, 32, .28); font-size: 14px; overflow-wrap: anywhere; pointer-events: none; }
 .toast.err { background: var(--danger); color: var(--signal-ink); }
 .toast.act { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
-.toast.act button { border: 0; background: none; color: var(--signal); font: inherit; font-weight: 700; padding: 2px 4px; cursor: pointer; }
+.toast.act button { border: 1px solid currentColor; border-radius: var(--r-s); background: none; color: inherit; font: inherit; font-weight: 700; padding: 2px 10px; cursor: pointer; }
+.toast.act button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
 
 /* mid widths: cover and titles side by side, lyrics underneath, narrower queue */
 @media (min-width: 861px) and (max-width: 1500px) {
@@ -1066,7 +1036,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .hero > div > p:first-of-type { grid-column: 2; margin: 0; align-self: start; }
   .hero > div > :not(h1):not(p:first-of-type) { grid-column: 1 / -1; margin: 0; }
 }
-.desc { margin: 0 0 12px; color: var(--ink-2); max-width: 70ch; }
+.desc { margin: 0 0 12px; color: var(--ink-2); }
 .desc.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .desc-wrap .linkish { border: 0; background: none; padding: 0; color: var(--signal); font: inherit; font-size: 14px; cursor: pointer; margin: -8px 0 12px; }
 .mini { display: inline-flex; align-items: center; gap: 4px; }

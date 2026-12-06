@@ -80,7 +80,8 @@ impl Core {
         if play {
             self.check_power_on(id)?;
         }
-        self.snapshot_queue(&m, "replaced");
+        // Saved as "restored": apps don't offer to undo an undo.
+        self.snapshot_queue(&m, "restored");
         self.put_queue(&m, items, &snapshot);
         if let Some(p) = self.players.get_mut(&m) {
             p.prefs.queue_history.retain(|s| s.saved_ms != saved_ms);
