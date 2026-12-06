@@ -37,7 +37,7 @@ JNIEXPORT jlong JNICALL Java_com_trillplayer_tv_Milkdrop_create(
     projectm_set_mesh_size(engine, 48, 32);
     projectm_set_fps(engine, 30);
     projectm_set_preset_duration(engine, 30.0);
-    projectm_set_soft_cut_duration(engine, 4.0);
+    projectm_set_soft_cut_duration(engine, 2.5);
     projectm_set_hard_cut_enabled(engine, false);
     projectm_set_aspect_correction(engine, true);
     projectm_set_window_size(engine, (size_t)width, (size_t)height);

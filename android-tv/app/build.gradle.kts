@@ -119,7 +119,16 @@ val buildMilkdrop by tasks.registering(Exec::class) {
 
 // MilkDrop presets as numbered assets plus an index of their names: the asset
 // packer skips some file names, such as folders starting with "_". The
-// "! Transition" presets only fade to black, so they're left out.
+// "! Transition" presets only fade to black, so they're left out, and so are
+// presets that draw custom shapes hundreds of times a frame: projectM runs
+// each instance's code on the CPU, and on the TV those manage 5-14 fps. The
+// app also skips and remembers any other preset that turns out to be slow.
+val maxShapeInstances = 300
+fun shapeInstances(preset: String): Int {
+    val enabled = Regex("""^shapecode_(\d+)_enabled=1""", RegexOption.MULTILINE).findAll(preset).map { it.groupValues[1] }.toSet()
+    return Regex("""^shapecode_(\d+)_num_inst=(\d+)""", RegexOption.MULTILINE).findAll(preset)
+        .filter { it.groupValues[1] in enabled }.sumOf { it.groupValues[2].toInt() }
+}
 val syncPresets by tasks.registering {
     val milks = fileTree(presetSource) {
         include("**/*.milk")
@@ -132,6 +141,7 @@ val syncPresets by tasks.registering {
         out.deleteRecursively()
         out.mkdirs()
         val files = milks.files.sortedBy { it.relativeTo(presetSource).invariantSeparatorsPath }
+            .filter { shapeInstances(it.readText()) <= maxShapeInstances }
         check(files.isNotEmpty()) { "MilkDrop presets required at $presetSource (see README.md)" }
         files.forEachIndexed { index, file -> file.copyTo(out.resolve("$index.milk")) }
         out.resolve("index.txt").writeText(files.joinToString("\n", postfix = "\n") {
