@@ -95,12 +95,6 @@ function toast(msg, err, ms = 3200) {
   toastBox.textContent = msg;
   try { raiseToast(); } catch { hideToast(); }
 }
-// A toast with one action button (e.g. Undo).
-function toastAction(msg, label, run) {
-  toast(msg, false, 5000);
-  toastBox.classList.add("act");
-  toastBox.append(" ", h("button", { type: "button", onclick: () => { hideToast(); run(); } }, label));
-}
 // Swipe a toast away (sideways or down).
 {
   let start = null;
@@ -131,17 +125,6 @@ const restoreQueue = (player, saved) => act(async () => {
   await refreshStatus();
   if (queueState?.list?.isConnected) await loadQueue();
 })();
-// Offer to undo when the queue was just replaced or cleared (the server
-// saved the old one). Moves between players don't count: that queue went on.
-const seenSavedQueue = new Map();
-function noticeSavedQueue(player, st) {
-  const saved = st.queue_saved;
-  const seen = seenSavedQueue.get(player);
-  seenSavedQueue.set(player, saved?.id ?? null);
-  if (seen === undefined || !saved || saved.id === seen || saved.reason === "moved" || saved.reason === "restored") return;
-  if (Date.now() / 1000 - saved.saved > 20) return;
-  toastAction(saved.reason === "cleared" ? "Queue cleared" : "Queue replaced", "Undo", () => restoreQueue(player, saved));
-}
 document.addEventListener("toggle", (e) => {
   if (toastTimer && e.target instanceof HTMLDialogElement && e.newState === "open") raiseToast();
 }, true);
@@ -592,7 +575,6 @@ function applyStatus(st) {
       || S.status?.audiobook?.album_id !== st.audiobook?.album_id
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
-    if (S.pid) noticeSavedQueue(S.pid, st);
     S.status = st; statusAt = performance.now();
     renderBar(); renderChip();
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }

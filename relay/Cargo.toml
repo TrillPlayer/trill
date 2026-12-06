@@ -1,6 +1,6 @@
 [package]
 name = "trill-relay"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 description = "Forwards encrypted connections from Trill apps to a Trill server behind NAT"
