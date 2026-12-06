@@ -36,6 +36,13 @@ pub(super) struct Drop {
     files: Result<Vec<InputFile>, String>,
 }
 
+impl Drop {
+    /// The inbox entry this release came in with.
+    pub(super) fn top(&self) -> &Path {
+        &self.top
+    }
+}
+
 pub(super) struct Track {
     source: PathBuf,
     title: String,

@@ -327,6 +327,46 @@ pub fn start(server: Arc<Server>) {
                     server.intake.update(&entry);
                     continue;
                 }
+                // A removed album moved back into the inbox goes back where it was.
+                let top = drop.top().to_path_buf();
+                if !drop.path.exists() {
+                    continue;
+                }
+                if top.join(crate::library::removal::RESTORE).is_file() {
+                    let host = server.clone();
+                    let folder = top.clone();
+                    let restored = tokio::task::spawn_blocking(move || {
+                        crate::library::removal::restore_album(&host.cfg, &folder)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match restored {
+                        Ok(count) => {
+                            tracing::info!("put {count} removed file(s) back from {}", top.display());
+                            server.audit("album.restored", None, None,
+                                format!("{count} files put back from {}", top.display()));
+                            let _ = server.lib.db.write(|db| {
+                                db.execute("DELETE FROM intake_jobs WHERE id = ?1", [&entry.id])
+                            });
+                            server.intake.entries.lock().remove(&entry.id);
+                            observations.remove(&entry.id);
+                            server.rescan(false);
+                        }
+                        Err(issue) => {
+                            entry.status = "review";
+                            entry.review = Some(Review {
+                                metadata: Metadata::default(),
+                                candidates: vec![],
+                                issues: vec![format!("This is a removed album, but it can't go back: {issue}")],
+                                can_import: false,
+                                needs_order: false,
+                                approved: false,
+                            });
+                            server.intake.update(&entry);
+                        }
+                    }
+                    continue;
+                }
                 let previous = load(&server, &entry);
                 if let Some(review) = &previous
                     && !review.approved

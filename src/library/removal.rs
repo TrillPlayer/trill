@@ -2,18 +2,21 @@ use crate::{
     config::Config,
     library::{Kind, Library},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct FileMove {
     original: PathBuf,
     recovered: PathBuf,
 }
+
+/// The file map a removed album's folder carries.
+pub const RESTORE: &str = "restore.json";
 
 static REMOVAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -55,12 +58,7 @@ pub fn move_album(
 
     // Resolve all paths before moving anything. Preserve relative paths even for
     // an album spread across several library roots or shared with other albums.
-    let mut originals = BTreeSet::new();
-    for track in tracks.drain(..) {
-        if !fs::symlink_metadata(&track.path).is_ok_and(|m| m.file_type().is_file()) {
-            return Err("An album file is missing or is not a regular file".into());
-        }
-        let canonical = fs::canonicalize(&track.path).map_err(|e| e.to_string())?;
+    let place = |canonical: PathBuf| -> Result<(PathBuf, PathBuf), String> {
         let (index, relative) = roots
             .iter()
             .enumerate()
@@ -68,7 +66,40 @@ pub fn move_album(
             .max_by_key(|(i, _)| roots[*i].components().count())
             .ok_or("An album file is outside the configured music folders")?;
         let relative = PathBuf::from(format!("library-{}", index + 1)).join(relative);
-        originals.insert((canonical, relative));
+        Ok((canonical, relative))
+    };
+    let mut originals = BTreeSet::new();
+    for track in tracks.drain(..) {
+        if !fs::symlink_metadata(&track.path).is_ok_and(|m| m.file_type().is_file()) {
+            return Err("An album file is missing or is not a regular file".into());
+        }
+        let canonical = fs::canonicalize(&track.path).map_err(|e| e.to_string())?;
+        originals.insert(place(canonical)?);
+    }
+    // The songs' lyrics and other files named after them go too, and so does
+    // everything else (covers, notes) in a folder the album has to itself, so
+    // the folder doesn't linger and block a later reimport.
+    let songs: BTreeSet<PathBuf> = originals.iter().map(|(path, _)| path.clone()).collect();
+    let folders: BTreeSet<PathBuf> = songs.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+    for folder in &folders {
+        let Ok(entries) = fs::read_dir(folder) else { continue };
+        let files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.path())
+            .collect();
+        let own_folder = files.iter().all(|f| !is_audio(f) || songs.contains(f));
+        for file in files {
+            if songs.contains(&file) || is_audio(&file) {
+                continue;
+            }
+            let named_after_a_song = songs.iter().any(|song| {
+                song.parent() == file.parent() && song.file_stem() == file.file_stem()
+            });
+            if own_folder || named_after_a_song {
+                originals.insert(place(file)?);
+            }
+        }
     }
     // Avoid creating subdirectories or moving files back into a scanned root.
     let parent = destination
@@ -133,7 +164,82 @@ pub fn move_album(
             });
         }
     }
+    for emptied in &folders {
+        let _ = fs::remove_dir(emptied);
+    }
     Ok((folder, album.title, moves.len()))
+}
+
+fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .and_then(crate::library::Format::from_ext)
+        .is_some()
+}
+
+/// Put a removed album's files back where they were, from the file map in
+/// `folder` (a removed album's folder, wherever it has been moved since).
+/// Nothing moves unless every file can go back. Returns how many did.
+pub fn restore_album(cfg: &Config, folder: &Path) -> Result<usize, String> {
+    let _restore = REMOVAL.lock();
+    let map = fs::read_to_string(folder.join(RESTORE)).map_err(|e| e.to_string())?;
+    let moves: Vec<FileMove> =
+        serde_json::from_str(&map).map_err(|e| format!("{RESTORE} can't be read: {e}"))?;
+    let roots: Vec<_> = cfg
+        .library
+        .music_dirs
+        .iter()
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect();
+    let mut plan = Vec::new();
+    for file in &moves {
+        // The map names the folder where the album was first put; find each
+        // file by its place under that folder instead.
+        let relative: PathBuf = file
+            .recovered
+            .components()
+            .skip_while(|c| !c.as_os_str().to_string_lossy().starts_with("library-"))
+            .collect();
+        let safe = |p: &Path| p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::RootDir));
+        if relative.as_os_str().is_empty() || !safe(&relative) || !safe(&file.original) {
+            return Err(format!("{RESTORE} has an unexpected path: {}", file.recovered.display()));
+        }
+        if !roots.iter().any(|root| file.original.starts_with(root)) {
+            return Err(format!("{} isn't in a music folder", file.original.display()));
+        }
+        let source = folder.join(&relative);
+        let here = source.symlink_metadata().is_ok_and(|m| m.is_file());
+        let back = file.original.symlink_metadata().is_ok();
+        match (here, back) {
+            (true, false) => plan.push((source, file.original.clone())),
+            (false, true) => {} // already back
+            (true, true) => return Err(format!("{} is already in the library", file.original.display())),
+            (false, false) => return Err(format!("{} is missing", source.display())),
+        }
+    }
+    for (index, (source, original)) in plan.iter().enumerate() {
+        if let Err(error) = move_file(source, original) {
+            for (source, original) in plan[..index].iter().rev() {
+                let _ = move_file(original, source);
+            }
+            return Err(format!("Couldn't put {} back: {error}", original.display()));
+        }
+    }
+    let _ = fs::remove_file(folder.join(RESTORE));
+    remove_empty(folder);
+    Ok(plan.len())
+}
+
+/// Remove `dir` and the folders in it if they hold no files.
+fn remove_empty(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_empty(&entry.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
