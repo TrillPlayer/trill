@@ -3652,36 +3652,150 @@ async function settingsView(tab, player) {
     body);
 }
 
+const ACTIVITY_GROUPS = [
+  ["", "Everything"],
+  ["player.command", "Playback"],
+  ["player.connected,player.disconnected", "Connections"],
+  ["album.removed,album.remove_failed,album.restored", "Library"],
+];
+// Older events only recorded the command's name.
+const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or resumed", "power": "Switched on or off",
+  "sync": "Changed its group", "sleep": "Set the sleep timer", "time": "Moved within the song",
+  "mixer volume": "Changed the volume", "mixer muting": "Muted or unmuted", "playlist play": "Played something",
+  "playlist load": "Played something", "playlist add": "Added to the queue", "playlist insert": "Queued something next",
+  "playlist index": "Jumped in the queue", "playlist jump": "Jumped in the queue", "playlist delete": "Removed a song from the queue",
+  "playlist clear": "Cleared the queue", "playlist move": "Moved a song in the queue", "playlist shuffle": "Changed shuffle",
+  "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
+
+function activityText(event) {
+  const name = event.player ? playerName(event.player) || event.player : "";
+  switch (event.kind) {
+    case "player.connected": {
+      const from = event.detail.match(/\(([^)]*)\)\s*$/)?.[1];
+      return { tone: "good", what: "Connected", title: name, more: from ? `from ${from}` : "" };
+    }
+    case "player.disconnected":
+      return { tone: "quiet", what: "Disconnected", title: name, more: event.detail.replace(/^[^:]*:\s*/, "") };
+    case "album.removed": return { tone: "library", what: "Album removed", title: event.detail };
+    case "album.restored": return { tone: "library", what: "Album put back", title: event.detail };
+    case "album.remove_failed": return { tone: "bad", what: "Album removal failed", title: event.detail };
+    case "player.command": return { tone: "play", what: ACTIVITY_OLD[event.detail] || event.detail, title: name };
+    default: return { tone: "quiet", what: event.kind, title: event.detail };
+  }
+}
+
+function activityDay(at) {
+  const day = new Date(at); day.setHours(0, 0, 0, 0);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const ago = Math.round((today - day) / 86400000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", ...(ago > 300 ? { year: "numeric" } : {}) });
+}
+
 async function activityView() {
-  const user = h("input", { class: "inp", type: "search", placeholder: "User name or ID", "aria-label": "User name or ID" });
+  const search = h("input", { class: "inp", type: "search", placeholder: "Search activity", "aria-label": "Search activity" });
   const player = h("select", { class: "inp", "aria-label": "Player" }, h("option", { value: "" }, "All players"),
     S.players.map((p) => h("option", { value: p.playerid }, p.name)));
-  const labels = { "player.connected": "Connected", "player.disconnected": "Disconnected", "player.command": "Player command",
-    "album.removed": "Album removed", "album.remove_failed": "Album removal failed" };
-  const kind = h("select", { class: "inp", "aria-label": "Event type" }, h("option", { value: "" }, "All events"),
-    Object.entries(labels).map(([key, label]) => h("option", { value: key }, label)));
-  const rows = h("tbody");
-  let before;
-  const more = h("button", { class: "btn quiet", hidden: true, onclick: act(() => load(true)) }, "Older events");
-  async function load(append = false) {
-    const query = new URLSearchParams({ user: user.value.trim(), player: player.value, kind: kind.value });
-    if (append && before) query.set("before", before);
-    const result = await api("GET", `/api/activity?${query}`);
-    if (result.error) throw new Error(result.error);
-    if (!append) rows.replaceChildren();
-    for (const event of result.events) rows.append(h("tr", {},
-      h("td", {}, new Date(event.at).toLocaleString()), h("td", {}, labels[event.kind] || event.kind),
-      h("td", {}, event.user || ""), h("td", {}, event.player ? playerName(event.player) : ""), h("td", {}, event.detail)));
-    if (!rows.childElementCount) rows.append(h("tr", {}, h("td", { colspan: 5, class: "muted" }, "No matching events")));
-    before = result.events.at(-1)?.id;
-    more.hidden = result.events.length < 100;
+  const person = h("select", { class: "inp", "aria-label": "Person" }, h("option", { value: "" }, "Everyone"),
+    (S.people || []).map((p) => h("option", { value: p.name }, p.name)));
+  let group = "";
+  const groups = h("div", { class: "seg", role: "group", "aria-label": "Kind of activity" },
+    ACTIVITY_GROUPS.map(([value, label]) => h("button", { type: "button", "aria-pressed": String(value === group),
+      onclick: act(async (e) => {
+        group = value;
+        for (const b of groups.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+        await load();
+      }) }, label)));
+  const live = h("input", { type: "checkbox", checked: true });
+  const list = h("div", { class: "activity-list", "aria-live": "polite" });
+  const more = h("button", { class: "btn quiet", hidden: true, onclick: act(() => load(true)) }, "Older activity");
+  let events = [];
+  let token = 0;
+
+  function query(extra = {}) {
+    const q = new URLSearchParams({ q: search.value.trim(), player: player.value, user: person.value, kind: group, ...extra });
+    for (const [k, v] of [...q]) if (!v) q.delete(k);
+    return q;
   }
+
+  // Runs of the same thing on the same player within a few minutes become one row.
+  function render() {
+    list.replaceChildren();
+    if (!events.length) { list.append(h("p", { class: "muted activity-empty" }, "Nothing matches")); return; }
+    let day = "", run = null, section = null;
+    const flush = () => { if (run) section.append(activityRow(run)); run = null; };
+    for (const event of events) {
+      const label = activityDay(event.at);
+      if (label !== day) {
+        flush();
+        day = label;
+        section = h("ol", { class: "activity-day" });
+        list.append(h("h3", { class: "activity-date" }, label), section);
+      }
+      const same = run && run.last.kind === event.kind && run.last.player === event.player && run.last.user === event.user
+        && run.last.detail === event.detail && run.last.source === event.source && run.last.at - event.at < 5 * 60000;
+      if (same) { run.count++; run.last = event; } else { flush(); run = { first: event, last: event, count: 1 }; }
+    }
+    flush();
+  }
+
+  function activityRow({ first, last, count }) {
+    const t = activityText(first);
+    const time = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const when = count > 1 && time(last.at) !== time(first.at) ? `${time(last.at)}–${time(first.at)}` : time(first.at);
+    const source = first.source === "the player" ? "on the player" : first.source ? `from ${first.source}` : "";
+    const meta = [source, t.more].filter(Boolean).join(" · ");
+    const filterBy = (select, value) => act(async () => { select.value = value; await load(); });
+    return h("li", { class: `activity-row tone-${t.tone}`, title: new Date(first.at).toLocaleString() },
+      h("time", { datetime: new Date(first.at).toISOString() }, when),
+      h("span", { class: "activity-dot", "aria-hidden": "true" }),
+      h("div", { class: "activity-main" },
+        h("div", { class: "activity-line" },
+          t.title && first.player
+            ? h("button", { type: "button", class: "activity-link", title: `Only ${t.title}`, onclick: filterBy(player, first.player) }, t.title)
+            : t.title ? h("strong", {}, t.title) : null,
+          h("span", { class: "activity-what" }, t.what),
+          count > 1 ? h("span", { class: "activity-count", title: `${count} times` }, `×${count}`) : null),
+        (first.user || meta) ? h("div", { class: "activity-meta" },
+          first.user ? h("button", { type: "button", class: "activity-link", title: `Only ${first.user}`, onclick: filterBy(person, first.user) }, first.user) : null,
+          first.user && meta ? h("span", { "aria-hidden": "true" }, "·") : null,
+          meta ? h("span", {}, meta) : null) : null));
+  }
+
+  async function load(older = false) {
+    const mine = ++token;
+    const q = query(older && events.length ? { before: events.at(-1).id } : {});
+    const result = await api("GET", `/api/activity?${q}`);
+    if (result.error) throw new Error(result.error);
+    if (mine !== token) return;
+    events = older ? events.concat(result.events) : result.events;
+    more.hidden = result.events.length < 100;
+    render();
+  }
+
+  // Follow along: fetch anything newer every few seconds while this tab is open.
+  async function follow() {
+    if (!list.isConnected) return;
+    if (live.checked && !document.hidden && events.length) {
+      const result = await api("GET", `/api/activity?${query({ after: events[0].id })}`).catch(() => null);
+      if (result?.events?.length && list.isConnected) { events = result.events.concat(events); render(); }
+    } else if (live.checked && !document.hidden && !events.length) await load().catch(() => {});
+    setTimeout(follow, 5000);
+  }
+
+  let typing = 0;
+  search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(act(() => load()), 300); });
+  player.addEventListener("change", act(() => load()));
+  person.addEventListener("change", act(() => load()));
   await load();
-  return h("section", { class: "card" }, h("h2", {}, "Activity"),
-    h("form", { class: "bar-row", onsubmit: act(async (e) => { e.preventDefault(); await load(); }) }, user, player, kind,
-      h("button", { class: "btn quiet", type: "submit" }, "Filter")),
-    h("div", { class: "table-scroll" }, h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, ["Time", "Event", "User", "Player", "Details"].map((label) => h("th", {}, label)))), rows)), more);
+  setTimeout(follow, 5000);
+  return h("section", { class: "card activity" },
+    h("div", { class: "activity-head" }, h("h2", {}, "Activity"),
+      h("label", { class: "activity-live" }, live, "Live")),
+    h("form", { class: "bar-row activity-filters", onsubmit: (e) => { e.preventDefault(); act(() => load())(); } },
+      search, groups, player, person),
+    list, more);
 }
 
 async function pluginChange(plugin, change) {

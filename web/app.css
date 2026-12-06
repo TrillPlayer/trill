@@ -1086,3 +1086,36 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .balance output { grid-column: 1 / -1; font-size: 13px; color: var(--ink-2); }
 .cv-search { display: flex; gap: 8px; margin-bottom: 10px; }
 .cv-search .inp { flex: 1; min-width: 0; }
+
+/* Activity */
+.activity-head { display: flex; align-items: center; gap: 12px; }
+.activity-head h2 { margin-right: auto; }
+.activity-live { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-weight: 600; font-size: 14px; }
+.activity-filters { margin: 4px 0 8px; }
+.activity-filters input[type="search"] { flex: 1 1 220px; }
+.activity-date { position: sticky; top: 0; z-index: 1; margin: 18px 0 4px; padding: 6px 0; font-size: 13px; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--ink-2); background: var(--card); }
+.activity-day { list-style: none; margin: 0; padding: 0; }
+.activity-row { display: grid; grid-template-columns: 7.5em 14px 1fr; gap: 10px; align-items: start; padding: 9px 6px;
+  border-top: 1px solid var(--line-2); border-radius: var(--r-s); }
+.activity-row:hover { background: var(--panel); }
+.activity-row time { color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 14px; padding-top: 2px; white-space: nowrap; }
+.activity-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--ink-2); }
+.tone-play .activity-dot { background: var(--signal); }
+.tone-good .activity-dot { background: var(--success); }
+.tone-quiet .activity-dot { background: transparent; border: 2px solid var(--ink-2); }
+.tone-library .activity-dot { background: var(--rules); }
+.tone-bad .activity-dot { background: var(--danger); }
+.tone-bad .activity-what { color: var(--danger); }
+.activity-main { min-width: 0; }
+.activity-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; overflow-wrap: anywhere; }
+.activity-line strong, .activity-line > .activity-link { font-weight: 800; }
+.activity-what { color: var(--ink); }
+.activity-count { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); }
+.activity-meta { margin-top: 2px; font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 0 6px; }
+.activity-link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.activity-link:hover, .activity-link:focus-visible { text-decoration: underline; }
+.activity-empty { padding: 18px 0; }
+@media (max-width: 600px) {
+  .activity-row { grid-template-columns: 4.2em 12px 1fr; gap: 8px; }
+}

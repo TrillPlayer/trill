@@ -187,16 +187,11 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         _ => None,
     };
     if let Some(player) = &pid {
-        let action = match (a.p(0), a.p(1), a.p(2)) {
-            ("play" | "stop" | "pause", arg, _) if arg != "?" => Some(a.p(0).to_owned()),
-            ("power" | "sync" | "sleep" | "time", arg, _) if !arg.is_empty() && arg != "?" => Some(a.p(0).to_owned()),
-            ("mixer", "volume" | "muting", arg) if !arg.is_empty() && arg != "?" => Some(format!("mixer {}", a.p(1))),
-            ("playlist", "play" | "load" | "add" | "insert" | "index" | "jump" | "delete" | "clear" | "move" | "shuffle" | "repeat", arg) if arg != "?" => Some(format!("playlist {}", a.p(1))),
-            ("playlistcontrol", _, _) => Some("playlist control".into()),
-            ("queuehistory", "restore", _) => Some("queue restore".into()),
-            _ => None,
-        };
-        if let Some(action) = action { server.audit("player.command", caller.user.as_ref(), Some(player), action); }
+        let action = describe(server, &a).await;
+        if let Some(action) = action {
+            let source = command_source(server, &caller, player).await;
+            server.audit_from("player.command", caller.user.as_ref(), Some(player), action, source);
+        }
     }
     match a.p(0) {
         // ------------------------------------------------ server queries
@@ -2045,4 +2040,129 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
         }
         _ => err(format!("unknown playlist command: {sub}")),
     }
+}
+
+/// Where a command came from, for the activity log: the player itself,
+/// another player's device (such as the TV app), or the address it came from.
+async fn command_source(server: &Arc<Server>, caller: &Caller, player: &str) -> Option<String> {
+    let ip = caller.ip;
+    let mac = caller.mac.clone();
+    let player = player.to_owned();
+    server.call(move |c| {
+        if let Some(mac) = mac {
+            if mac.eq_ignore_ascii_case(&player) {
+                return Some("the player".to_owned());
+            }
+            if let Some(p) = c.players.get(&mac) {
+                return Some(p.name.clone());
+            }
+        }
+        let ip = ip?;
+        Some(c.players.values().find(|p| p.conn.as_ref().is_some_and(|conn| conn.ip == ip))
+            .map(|p| if p.id.eq_ignore_ascii_case(&player) { "the player".to_owned() } else { p.name.clone() })
+            .unwrap_or_else(|| ip.to_string()))
+    }).await
+}
+
+/// A command as people would say it, for the activity log; None for
+/// queries and commands not worth recording.
+async fn describe(server: &Arc<Server>, a: &Args) -> Option<String> {
+    if a.pos.iter().any(|p| p == "?") {
+        return None;
+    }
+    let turn = |v: &str, on: &str, off: &str, toggle: &str| match v { "1" => on.to_owned(), "0" => off.to_owned(), _ => toggle.to_owned() };
+    Some(match (a.p(0), a.p(1), a.p(2)) {
+        ("play", _, _) => "Played".into(),
+        ("stop", _, _) => "Stopped".into(),
+        ("pause", v, _) => turn(v, "Paused", "Resumed", "Paused or resumed"),
+        ("power", v, _) => turn(v, "Switched on", "Switched off", "Switched on or off"),
+        ("sync", "-", _) => "Left its group".into(),
+        ("sync", other, _) if !other.is_empty() => {
+            let other = other.to_owned();
+            let name = server.call(move |c| c.players.get(&other).map(|p| p.name.clone())).await;
+            format!("Joined {}", name.unwrap_or_else(|| "another player".into()))
+        }
+        ("sleep", v, _) if !v.is_empty() => match v.parse::<f64>() {
+            Ok(secs) if secs > 0.0 => format!("Sleep timer: {} min", (secs / 60.0).round()),
+            _ => "Cancelled the sleep timer".into(),
+        },
+        ("time", t, _) if !t.is_empty() => match t.chars().next() {
+            Some('+' | '-') => format!("Skipped {t} s"),
+            _ => format!("Moved to {}", clock(t.parse::<f64>().unwrap_or(0.0))),
+        },
+        ("mixer", "volume", v) if !v.is_empty() => match v.chars().next() {
+            Some('+' | '-') => format!("Volume {v}"),
+            _ => format!("Volume set to {v}"),
+        },
+        ("mixer", "muting", v) => turn(v, "Muted", "Unmuted", "Muted or unmuted"),
+        ("playlist", "play" | "load", item) => format!("Played {}", item_name(item)),
+        ("playlist", "add", item) => format!("Added {} to the queue", item_name(item)),
+        ("playlist", "insert", item) => format!("Queued {} to play next", item_name(item)),
+        ("playlist", "index" | "jump", i) => match i {
+            "+1" => "Skipped to the next song".into(),
+            "-1" => "Went back a song".into(),
+            n => n.parse::<i64>().map(|n| format!("Jumped to song {} in the queue", n + 1)).unwrap_or_else(|_| "Jumped in the queue".into()),
+        },
+        ("playlist", "delete", _) => "Removed a song from the queue".into(),
+        ("playlist", "clear", _) => "Cleared the queue".into(),
+        ("playlist", "move", _) => "Moved a song in the queue".into(),
+        ("playlist", "shuffle", v) => match v { "0" => "Shuffle off".into(), "" => "Changed shuffle".into(), _ => "Shuffle on".into() },
+        ("playlist", "repeat", v) => match v { "0" => "Repeat off".into(), "1" => "Repeat one song".into(), "2" => "Repeat the queue".into(), _ => "Changed repeat".into() },
+        ("playlistcontrol", _, _) => {
+            let thing = library_item(server, a);
+            match a.tag("cmd").unwrap_or("load") {
+                "add" => format!("Added {thing} to the queue"),
+                "insert" => format!("Queued {thing} to play next"),
+                "delete" => format!("Removed {thing} from the queue"),
+                _ => format!("Played {thing}"),
+            }
+        }
+        ("queuehistory", "restore", _) => "Restored an earlier queue".into(),
+        _ => return None,
+    })
+}
+
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A song, file or stream named by its last path part.
+fn item_name(item: &str) -> String {
+    let name = item.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or("");
+    let name = name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && ext.len() <= 4).map_or(name, |(stem, _)| stem);
+    if name.is_empty() { "something".into() } else { format!("“{}”", name.replace("%20", " ")) }
+}
+
+/// What a `playlistcontrol` command names, in words.
+fn library_item(server: &Arc<Server>, a: &Args) -> String {
+    let lib = &server.lib;
+    if let Some(id) = a.tag("album_id").and_then(|v| v.parse().ok()) {
+        if let Some(album) = lib.album(id) {
+            return if album.artist.is_empty() || album.artist == "Various Artists" { format!("the album “{}”", album.title) }
+                else { format!("“{}” by {}", album.title, album.artist) };
+        }
+        return "an album".into();
+    }
+    if let Some(id) = a.tag("track_id").and_then(|v| v.split(',').next().and_then(|v| v.parse().ok())) {
+        if let Some(t) = lib.track(id) {
+            let artist = t.artist_names();
+            return if artist.is_empty() { format!("“{}”", t.title) } else { format!("“{}” by {}", t.title, artist) };
+        }
+        return "a song".into();
+    }
+    let name = |table: &str, key: &str| -> Option<String> {
+        let id: i64 = a.tag(key)?.parse().ok()?;
+        lib.db.read(|c| c.query_row(&format!("SELECT name FROM {table} WHERE id = ?1"), [id], |r| r.get(0))).ok()
+    };
+    if let Some(artist) = name("artists", "artist_id") {
+        return format!("songs by {artist}");
+    }
+    if let Some(genre) = name("genres", "genre_id") {
+        return format!("{genre} music");
+    }
+    if let Some(year) = a.tag("year") {
+        return format!("music from {year}");
+    }
+    "music".into()
 }
