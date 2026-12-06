@@ -19,6 +19,7 @@ import android.speech.RecognizerIntent
 import android.text.InputType
 import android.text.TextUtils
 import android.util.LruCache
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -73,7 +74,7 @@ class TvActivity : ComponentActivity() {
     private val muted = Color.rgb(164, 194, 210)
     private val regular by lazy { font(500) }
     private val strong by lazy { font(800) }
-    private val wordmark by lazy { font(900) }
+    private val wordmark by lazy { font(760) }
     private val buildTime by lazy {
         val stamp = assets.open("trill-build-time.txt").bufferedReader().use { Instant.parse(it.readText().trim()) }
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z", Locale.ROOT)
@@ -102,8 +103,10 @@ class TvActivity : ComponentActivity() {
     private var timeline: ProgressBar? = null
     private var times: TextView? = null
     private var toggle: ImageButton? = null
-    private var searchControl: Button? = null
-    private var queueControl: Button? = null
+    private var pane: Pane? = null
+    private val tabs = mutableMapOf<Pane, View>()
+    private var browseJob: Job? = null
+    private val browseStack = ArrayList<BrowseLevel>()
     private var djControl: Button? = null
     private var backThirty: Button? = null
     private var forwardThirty: Button? = null
@@ -133,13 +136,22 @@ class TvActivity : ComponentActivity() {
         }
     }
 
-    private enum class Screen { PLAYER, SEARCH, AUDIO, SETUP, SETTINGS }
+    private enum class Screen { PLAYER, AUDIO, SETUP }
+
+    /** What the right-hand side of the player shows: it follows the focused control. */
+    private enum class Pane { LYRICS, QUEUE, BROWSE, SEARCH, SETTINGS }
+
+    private class BrowseItem(val label: String, val detail: String = "", val open: BrowseLevel? = null, val play: List<Any>? = null)
+
+    private class BrowseLevel(val title: String, val load: suspend () -> List<BrowseItem>) {
+        var items: List<BrowseItem>? = null
+    }
 
     private val voice = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (result.resultCode == RESULT_OK && !words.isNullOrBlank()) {
             query = words.trim()
-            searchScreen(autoRun = true)
+            openSearch(autoRun = true)
         }
     }
 
@@ -149,12 +161,9 @@ class TvActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
-                    screen == Screen.PLAYER && queuePane != null -> {
-                        toggleQueue()
-                        queueControl?.requestFocus()
-                    }
+                    screen == Screen.PLAYER && (pane != Pane.LYRICS || currentFocus !== toggle) -> backToLyrics()
                     screen == Screen.PLAYER || connection.account == null -> finish()
-                    screen == Screen.AUDIO -> settingsScreen()
+                    screen == Screen.AUDIO -> playerScreen(Pane.SETTINGS)
                     else -> playerScreen()
                 }
             }
@@ -200,10 +209,38 @@ class TvActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && leavePaneUpwards(event)) return true
         val media = TvMediaKey.from(event.keyCode)
         if (media == null || connection.account == null) return super.dispatchKeyEvent(event)
         mediaPress.dispatch(event, media, ::runMediaCommand)
         return true
+    }
+
+    /** Up from the top of a pane goes back to the control that opened it, not
+     *  to whichever control happens to sit above, which would change the pane. */
+    private fun leavePaneUpwards(event: KeyEvent): Boolean {
+        val panel = playerPanel ?: return false
+        val focused = currentFocus ?: return false
+        if (screen != Screen.PLAYER || !focused.inside(panel)) return false
+        val next = FocusFinder.getInstance().findNextFocus(root, focused, View.FOCUS_UP)
+        if (next != null && next.inside(panel)) return false
+        if (event.action == KeyEvent.ACTION_DOWN) (pane?.let(tabs::get) ?: toggle)?.requestFocus()
+        return true
+    }
+
+    private fun View.inside(parent: View): Boolean {
+        var view: View? = this
+        while (view != null) {
+            if (view === parent) return true
+            view = view.parent as? View
+        }
+        return false
+    }
+
+    private fun backToLyrics() {
+        if (screen != Screen.PLAYER) playerScreen()
+        showPane(Pane.LYRICS)
+        toggle?.requestFocus()
     }
 
     private fun runMediaCommand(media: TvMediaKey, delta: Double?) {
@@ -222,6 +259,7 @@ class TvActivity : ComponentActivity() {
     private fun frame(destination: Screen, transport: View? = null) {
         screen = destination
         searchJob?.cancel()
+        browseJob?.cancel()
         artJob?.cancel()
         lyricsJob?.cancel()
         clearQueuePane()
@@ -230,8 +268,8 @@ class TvActivity : ComponentActivity() {
         art = null
         lyrics = null
         playerPanel = null
-        searchControl = null
-        queueControl = null
+        pane = null
+        tabs.clear()
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(48), dp(28), dp(48), dp(22))
@@ -261,13 +299,10 @@ class TvActivity : ComponentActivity() {
                     header.addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
                 }
                 val compact = resources.configuration.screenWidthDp < 850
-                val search = button("Search", compact = compact) { searchScreen() }
-                searchControl = search
-                header spaced search
-                val paneToggle = button("Queue", compact = compact) { toggleQueue() }
-                queueControl = paneToggle
-                header spaced paneToggle
-                header spaced button("Settings", compact = compact) { settingsScreen() }
+                header spaced tab(Pane.QUEUE, button("Queue", compact = compact) { enterPane(Pane.QUEUE) })
+                header spaced tab(Pane.BROWSE, button("Browse", compact = compact) { enterPane(Pane.BROWSE) })
+                header spaced tab(Pane.SEARCH, iconButton("Search", R.drawable.trill_tv_search) { enterPane(Pane.SEARCH) })
+                header spaced tab(Pane.SETTINGS, iconButton("Settings", R.drawable.trill_tv_settings) { enterPane(Pane.SETTINGS) })
             } else header spaced button("Now playing") { playerScreen() }
         }
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -281,7 +316,7 @@ class TvActivity : ComponentActivity() {
         setContentView(root)
     }
 
-    private fun playerScreen() {
+    private fun playerScreen(initial: Pane = Pane.LYRICS) {
         frame(Screen.PLAYER, playerTransport())
         val layout = row().apply { gravity = Gravity.TOP }
         body.addView(layout, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -343,13 +378,57 @@ class TvActivity : ComponentActivity() {
         val panel = FrameLayout(this)
         playerPanel = panel
         layout.addView(panel, LinearLayout.LayoutParams(0, -1, .6f).apply { leftMargin = dp(32) })
-        val songLyrics = TvLyricsView(this, regular, ink, muted, gold).apply { visibility = View.GONE }
-        lyrics = songLyrics
-        panel.addView(songLyrics, FrameLayout.LayoutParams(-1, -1))
+        lyrics = TvLyricsView(this, regular, ink, muted, gold).apply { visibility = View.GONE }
 
         paintPlayer()
-        if ((status?.optInt("playlist_tracks", 0) ?: 0) > 0) toggle?.requestFocus()
-        else searchControl?.requestFocus()
+        showPane(initial)
+        when {
+            initial != Pane.LYRICS -> tabs[initial]?.requestFocus()
+            status == null || status!!.optInt("playlist_tracks", 0) > 0 -> toggle?.requestFocus()
+            else -> tabs[Pane.SEARCH]?.requestFocus()
+        }
+    }
+
+    /** A header control that shows its pane while it has focus. */
+    private fun tab(which: Pane, view: View): View = view.apply {
+        tabs[which] = this
+        setOnFocusChangeListener { _, focused -> if (focused) showPane(which) }
+    }
+
+    /** Pressing a tab moves into its pane. */
+    private fun enterPane(which: Pane) {
+        showPane(which)
+        val panel = playerPanel ?: return
+        FocusFinder.getInstance().findNextFocus(root, tabs[which], View.FOCUS_DOWN)
+            ?.takeIf { it.inside(panel) }?.requestFocus()
+    }
+
+    /** Before removing a focused view from the pane, give focus to the pane's
+     *  tab: otherwise Android hands it to the first control, which shows the lyrics. */
+    private fun holdFocus() {
+        val panel = playerPanel ?: return
+        if (currentFocus?.inside(panel) == true) pane?.let(tabs::get)?.requestFocus()
+    }
+
+    private fun showPane(which: Pane) {
+        val panel = playerPanel ?: return
+        if (pane == which) return
+        if (pane == Pane.QUEUE) clearQueuePane()
+        if (pane == Pane.SEARCH) searchJob?.cancel()
+        if (pane == Pane.BROWSE) browseJob?.cancel()
+        pane = which
+        panel.removeAllViews()
+        message("")
+        when (which) {
+            Pane.LYRICS -> {
+                lyrics?.let { panel.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+                paintPosition()
+            }
+            Pane.QUEUE -> queuePane(panel)
+            Pane.BROWSE -> browsePane(panel)
+            Pane.SEARCH -> searchPane(panel)
+            Pane.SETTINGS -> settingsPane(panel)
+        }
     }
 
     private fun playerTransport(): LinearLayout {
@@ -365,11 +444,10 @@ class TvActivity : ComponentActivity() {
         }
         forwardThirty = button("+30s", compact = true) { seek(30) }
         val next = transportButton("Next track", R.drawable.trill_tv_next) { command("playlist", "index", "+1") }
-        transport spaced previous
-        transport spaced checkNotNull(backThirty)
-        transport spaced checkNotNull(toggle)
-        transport spaced checkNotNull(forwardThirty)
-        transport spaced next
+        for (control in listOf(previous, checkNotNull(backThirty), checkNotNull(toggle), checkNotNull(forwardThirty), next)) {
+            control.setOnFocusChangeListener { _, focused -> if (focused) showPane(Pane.LYRICS) }
+            transport spaced control
+        }
         return transport
     }
 
@@ -475,7 +553,7 @@ class TvActivity : ComponentActivity() {
             if (times?.text != label) times?.text = label
         }
         val songStart = current?.optJSONArray("playlist_loop")?.optJSONObject(0)?.optLong("song_start_ms", 0) ?: 0
-        if (queuePane == null) {
+        if (pane == Pane.LYRICS) {
             lyrics?.follow(if (songStart > 0) System.currentTimeMillis() - songStart else (position * 1000).toLong())
         }
     }
@@ -494,17 +572,33 @@ class TvActivity : ComponentActivity() {
         try {
             voice.launch(intent)
         } catch (_: ActivityNotFoundException) {
-            if (screen != Screen.SEARCH) searchScreen()
+            openSearch()
             message("Voice search is unavailable on this device. Use the keyboard to search.")
         }
     }
 
-    private fun searchScreen(autoRun: Boolean = false) {
-        frame(Screen.SEARCH)
+    /** Show the search pane with the Search tab focused, searching for `query` straight away if asked. */
+    private fun openSearch(autoRun: Boolean = false) {
+        if (screen != Screen.PLAYER) playerScreen()
+        tabs[Pane.SEARCH]?.requestFocus()
+        val panel = playerPanel ?: return
+        if (autoRun) {
+            pane = null
+            showPane(Pane.SEARCH)
+            if (panel.childCount > 0) runSearch?.invoke()
+        }
+    }
+
+    private var runSearch: (() -> Unit)? = null
+
+    private fun searchPane(panel: FrameLayout) {
+        val content = column()
+        panel.addView(content, FrameLayout.LayoutParams(-1, -1))
         val controls = row()
         val input = field("Search music and audiobooks", query)
         controls.addView(input, LinearLayout.LayoutParams(0, dp(54), 1f))
-        val results = list(body)
+        content.addView(controls)
+        val results = list(content)
         fun search() {
             query = input.text.toString().trim()
             if (query.isEmpty()) return
@@ -535,14 +629,7 @@ class TvActivity : ComponentActivity() {
                         val name = item.optString(if (tag == "track_id") "title" else "album")
                         val artist = item.optString("artist")
                         val id = item.optLong("id", -1)
-                        val entry = button(listOf(name, artist).filter(String::isNotBlank).joinToString("  ·  ")) {
-                            act {
-                                ensurePlayer()
-                                send("playlistcontrol", "cmd:load", "$tag:$id")
-                                updateStatus()
-                                playerScreen()
-                            }
-                        }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+                        val entry = listButton(name, artist) { play("playlistcontrol", "cmd:load", "$tag:$id") }
                         results.addView(entry, itemParams())
                         if (first == null) first = entry
                     }
@@ -551,31 +638,112 @@ class TvActivity : ComponentActivity() {
                 first?.requestFocus()
             }
         }
+        runSearch = ::search
         input.imeOptions = EditorInfo.IME_ACTION_SEARCH
         input.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH) false else { search(); true }
         }
         controls spaced button("Search") { search() }
-        controls spaced button("Voice search") { voiceSearch() }
-        body.addView(controls, 0)
-        controls.getChildAt(2).requestFocus()
-        if (autoRun) search()
+        controls spaced button("Voice") { voiceSearch() }.apply { contentDescription = "Voice search" }
     }
 
-    private fun toggleQueue() {
-        val panel = playerPanel ?: return
-        panel.removeAllViews()
-        if (queuePane != null) {
-            clearQueuePane()
-            queueControl?.text = "Queue"
-            lyrics?.let { panel.addView(it, FrameLayout.LayoutParams(-1, -1)) }
-            paintPosition()
-            return
+    /** Start something from a pane, then go back to the lyrics. */
+    private fun play(vararg command: Any) {
+        act {
+            ensurePlayer()
+            send(*command)
+            updateStatus()
+            backToLyrics()
         }
+    }
 
+    private fun listButton(name: String, detail: String, action: () -> Unit) =
+        button(listOf(name, detail).filter(String::isNotBlank).joinToString("  ·  "), action = action)
+            .apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+
+    private fun browseRoot() = BrowseLevel("Browse") {
+        fun albums(title: String, vararg filter: Any) = BrowseLevel(title) {
+            send("albums", 0, 100, "tags:aj", *filter).optJSONArray("albums_loop").rows().map {
+                BrowseItem(it.optString("album"), it.optString("artist"),
+                    play = listOf("playlistcontrol", "cmd:load", "album_id:${it.optLong("id")}"))
+            }
+        }
+        listOf(
+            BrowseItem("Favourites", open = BrowseLevel("Favourites") {
+                send("favorites", "items", 0, 200).optJSONArray("loop_loop").rows()
+                    .filter { it.optInt("isaudio") == 1 }
+                    .map { BrowseItem(it.optString("name"), play = listOf("favorites", "playlist", "play", "item_id:${it.optString("id")}")) }
+            }),
+            BrowseItem("Recently added", open = albums("Recently added", "sort:new")),
+            BrowseItem("Audiobooks", open = albums("Audiobooks", "sort:new", "library_id:audiobooks")),
+            BrowseItem("Artists", open = BrowseLevel("Artists") {
+                val artists = send("artists", 0, 5_000, "album_artists:1").optJSONArray("artists_loop").rows()
+                artists.groupBy { it.optString("textkey").takeIf { key -> key.length == 1 && key[0].isLetter() } ?: "#" }
+                    .toSortedMap(compareBy<String> { it == "#" }.thenBy { it }).map { (letter, group) ->
+                    BrowseItem(letter, if (group.size == 1) "1 artist" else "${group.size} artists", open = BrowseLevel("Artists · $letter") {
+                        group.map { artist ->
+                            val name = artist.optString("artist")
+                            BrowseItem(name, open = albums(name, "artist_id:${artist.optLong("id")}", "sort:yearalbum"))
+                        }
+                    })
+                }
+            }),
+        )
+    }
+
+    private fun browsePane(panel: FrameLayout, focusList: Boolean = false) {
+        if (browseStack.isEmpty()) browseStack += browseRoot()
+        val level = browseStack.last()
+        val content = column()
+        panel.addView(content, FrameLayout.LayoutParams(-1, -1))
+        val heading = row()
+        if (browseStack.size > 1) {
+            heading.addView(button("‹ Back", compact = true) {
+                browseStack.removeAt(browseStack.lastIndex)
+                openBrowse(focusList = true)
+            }, LinearLayout.LayoutParams(-2, dp(48)).apply { rightMargin = dp(14) })
+        }
+        heading.addView(text(level.title, 26, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(heading, LinearLayout.LayoutParams(-1, dp(52)))
+        val results = list(content)
+        fun fill(items: List<BrowseItem>) {
+            results.removeAllViews()
+            if (items.isEmpty()) results.addView(text("Nothing here", 22, muted))
+            items.forEachIndexed { index, item ->
+                val entry = listButton(item.label, item.detail) {
+                    when {
+                        item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
+                        item.play != null -> play(*item.play.toTypedArray())
+                    }
+                }
+                results.addView(entry, itemParams())
+                if (index == 0 && focusList) entry.requestFocus()
+            }
+        }
+        level.items?.let(::fill) ?: run {
+            results.addView(text("Loading…", 22, muted))
+            browseJob?.cancel()
+            browseJob = act {
+                val items = level.load()
+                level.items = items
+                if (pane == Pane.BROWSE && browseStack.lastOrNull() === level) fill(items)
+            }
+        }
+    }
+
+    private fun openBrowse(focusList: Boolean) {
+        val panel = playerPanel ?: return
+        browseJob?.cancel()
+        holdFocus()
+        panel.removeAllViews()
+        pane = Pane.BROWSE
+        browsePane(panel, focusList)
+    }
+
+    private fun queuePane(panel: FrameLayout) {
         val pane = column()
         queuePane = pane
-        queueControl?.text = "Lyrics"
         panel.addView(pane, FrameLayout.LayoutParams(-1, -1))
         val tools = row().apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         val dj = button("DJ Off", compact = true) {
@@ -584,11 +752,6 @@ class TvActivity : ComponentActivity() {
             act { send("playlist", "mode", next); updateStatus() }
         }.apply { id = View.generateViewId() }
         djControl = dj
-        queueControl?.let { control ->
-            if (control.id == View.NO_ID) control.id = View.generateViewId()
-            control.nextFocusDownId = dj.id
-            dj.nextFocusUpId = control.id
-        }
         tools.addView(dj, LinearLayout.LayoutParams(-2, dp(48)))
         pane.addView(tools, LinearLayout.LayoutParams(-1, -2))
         paintDj()
@@ -618,6 +781,7 @@ class TvActivity : ComponentActivity() {
             val focused = queueRows.entries.firstOrNull { it.value.row.hasFocus() }?.key
             queueArtJob?.cancel()
             scroller.setOnScrollChangeListener(null as View.OnScrollChangeListener?)
+            holdFocus()
             results.removeAllViews()
             queueStamp = queue.optString("playlist_timestamp")
             queueCurrent = -1
@@ -667,7 +831,6 @@ class TvActivity : ComponentActivity() {
         djControl = null
         queueRows = emptyMap()
         queueCurrent = -1
-        queueControl?.nextFocusDownId = View.NO_ID
     }
 
     private fun queueRow(item: JSONObject, action: () -> Unit): QueueRow {
@@ -860,15 +1023,14 @@ class TvActivity : ComponentActivity() {
         }
     }
 
-    private fun settingsScreen() {
-        frame(Screen.SETTINGS)
-        body.addView(text("Settings", 36, ink, true))
-        body.addView(text(connection.account?.server.orEmpty(), 24, muted))
-        body.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
-        val audioOutput = button("Audio output") { audioScreen() }
-        body.addView(audioOutput, itemParams())
-        body.addView(button("Switch listener or server") { setupScreen() }, itemParams())
-        body.addView(button("Sign out") {
+    private fun settingsPane(panel: FrameLayout) {
+        val content = column()
+        panel.addView(content, FrameLayout.LayoutParams(-1, -1))
+        content.addView(text(connection.account?.server.orEmpty(), 24, muted))
+        content.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        content.addView(button("Audio output") { audioScreen() }, itemParams())
+        content.addView(button("Switch listener or server") { setupScreen() }, itemParams())
+        content.addView(button("Sign out") {
             act {
                 stopService(Intent(this, TvPlaybackService::class.java))
                 withContext(Dispatchers.IO) { connection.logout() }
@@ -876,7 +1038,6 @@ class TvActivity : ComponentActivity() {
                 setupScreen()
             }
         }, itemParams())
-        audioOutput.requestFocus()
     }
 
     private fun setupScreen() {
@@ -1029,6 +1190,9 @@ class TvActivity : ComponentActivity() {
                 intArrayOf(navy, ink))
             setOnClickListener { action() }
         }
+
+    private fun iconButton(label: String, icon: Int, action: () -> Unit) =
+        transportButton(label, icon, action = action).apply { layoutParams = LinearLayout.LayoutParams(dp(54), dp(52)) }
 
     private fun field(hint: String, value: String) = EditText(this).apply {
         this.hint = hint

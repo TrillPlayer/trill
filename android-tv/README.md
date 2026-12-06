@@ -1,10 +1,13 @@
 # Trill for Android TV
 
 A native remote-first player for 32-bit ARM Android TV devices running
-Android 9 or later. Use a remote to browse the queue, search music and
-audiobooks, and control playback. Now Playing follows timed lyrics when
-Trill has them. Voice search uses the TV's installed speech recognizer,
-with a keyboard option on the same screen. Press Rewind or Fast Forward to
+Android 9 or later. The top row holds the playback controls, then Queue,
+Browse, Search and Settings. The right-hand pane follows the focused control:
+timed lyrics (when Trill has them) for the playback controls, otherwise that
+control's pane. Press Down to move into a pane and Back to return to Play/Pause
+and the lyrics. Browse covers favourites, recently added albums, audiobooks and
+artists. Voice search uses the TV's installed speech recognizer, with a
+keyboard option in the same pane. Press Rewind or Fast Forward to
 skip tracks. Hold either button to scrub within seekable audio, then release
 it to seek to the displayed time.
 
