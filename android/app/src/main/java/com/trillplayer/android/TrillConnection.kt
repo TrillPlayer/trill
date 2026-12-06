@@ -128,7 +128,8 @@ internal class TrillConnection(private val context: Context) {
         if (!info.optBoolean("enabled") || info.optBoolean("remote")) return
         val body = JSONObject().put("name", android.os.Build.MODEL)
         val paired = request(account.server, "/api/remote/pair", cookie(account), "POST", body).use { responseJson(it) }
-        val pairing = RemotePairing(paired.getString("relay"), paired.getString("server"), paired.getString("fingerprint"), paired.getString("token"))
+        val pairing = RemotePairing(paired.getString("relay"), paired.getString("server"), paired.getString("fingerprint"),
+            paired.getString("token"), paired.getLong("device_id"), paired.getString("door"))
         prefs.edit().putString("remote", protect(pairing.toJson())).apply()
         RemoteTunnel.configure(pairing)
     }

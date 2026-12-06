@@ -10,6 +10,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.SocketFactory
@@ -19,17 +22,33 @@ import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
 /** What pairing at home gave this device, to reach Trill through the relay. */
-internal data class RemotePairing(val relay: String, val server: String, val fingerprint: String, val token: String) {
+internal data class RemotePairing(
+    val relay: String, val server: String, val fingerprint: String, val token: String,
+    val device: Long, val door: String,
+) {
     fun toJson(): String = JSONObject().put("relay", relay).put("server", server)
-        .put("fingerprint", fingerprint).put("token", token).toString()
+        .put("fingerprint", fingerprint).put("token", token).put("device", device).put("door", door).toString()
+
+    /** The relay's front door: proof that this is a paired device, good for one connection. */
+    fun greeting(): String {
+        val time = System.currentTimeMillis() / 1000
+        val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }.hex()
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(door.unhex(), "HmacSHA256")) }
+        val proof = mac.doFinal("trill-relay|$server|$device|$time|$nonce".toByteArray()).hex()
+        return "TRILL-CLIENT 2 $server $device $time $nonce $proof\n"
+    }
 
     companion object {
         fun fromJson(raw: String): RemotePairing? = runCatching {
             val o = JSONObject(raw)
-            RemotePairing(o.getString("relay"), o.getString("server"), o.getString("fingerprint"), o.getString("token"))
+            RemotePairing(o.getString("relay"), o.getString("server"), o.getString("fingerprint"), o.getString("token"),
+                o.getLong("device"), o.getString("door"))
         }.getOrNull()
     }
 }
+
+private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+private fun String.unhex() = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
 /**
  * Away from home, Trill is reached through the relay. Everything in the app
@@ -127,7 +146,7 @@ internal object RemoteTunnel {
             raw.keepAlive = true
             raw.connect(InetSocketAddress(relayHost, relayPort), 8_000)
             raw.soTimeout = 15_000
-            raw.getOutputStream().write("TRILL-CLIENT 1 ${p.server}\n".toByteArray())
+            raw.getOutputStream().write(p.greeting().toByteArray())
             val joined = readLine(raw.getInputStream())
             if (joined != "OK") throw IOException(if (joined == "ERR offline") "Trill isn't connected to the relay" else "The relay said: $joined")
             val secure = context(p).socketFactory.createSocket(raw, relayHost, relayPort, true) as SSLSocket

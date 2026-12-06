@@ -799,10 +799,10 @@ async fn api_remote_pair(State(server): S, ConnectInfo(addr): ConnectInfo<Socket
     let who = me.user.as_ref().map(|u| u.name.clone()).unwrap_or_default();
     let name = if req.name.trim().is_empty() { who.clone() } else if who.is_empty() { req.name.clone() } else { format!("{}: {}", who, req.name.trim()) };
     match crate::remote::pair(&server.lib.db, &name) {
-        Ok((id, token)) => {
+        Ok(paired) => {
             server.audit("remote.paired", me.user.as_ref(), None, format!("Paired {name} for use away from home"));
-            axum::Json(json!({"relay": relay, "server": cfg.server, "fingerprint": identity.fingerprint(), "token": token,
-                "device_id": id, "address": crate::remote::device_address(id).to_string()})).into_response()
+            axum::Json(json!({"relay": relay, "server": cfg.server, "fingerprint": identity.fingerprint(), "token": paired.token,
+                "door": paired.door, "device_id": paired.id, "address": crate::remote::device_address(paired.id).to_string()})).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e}))).into_response(),
     }

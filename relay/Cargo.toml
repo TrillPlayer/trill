@@ -6,6 +6,7 @@ license = "Apache-2.0"
 description = "Forwards encrypted connections from Trill apps to a Trill server behind NAT"
 
 [dependencies]
+sha2 = "0.11.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
 
 [profile.release]

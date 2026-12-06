@@ -25,7 +25,7 @@ use tokio::net::TcpStream;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS remote_devices(id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
-  created INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
+  door TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
 ";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -39,6 +39,8 @@ pub struct RemoteConfig {
 }
 
 pub static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// Devices were paired or removed: the relay needs the new door keys.
+static DEVICES_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[derive(Serialize)]
 pub struct Device {
@@ -73,20 +75,40 @@ fn random_hex(n: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Pair a device: returns its id and the token it presents (shown once).
-pub fn pair(db: &crate::library::Db, name: &str) -> Result<(i64, String), String> {
+/// What a device is given when it's paired (shown only then).
+pub struct Paired {
+    pub id: i64,
+    /// Proves the device to Trill, inside the TLS.
+    pub token: String,
+    /// Opens the relay's door (the relay knows it; it doesn't open Trill).
+    pub door: String,
+}
+
+/// Pair a device.
+pub fn pair(db: &crate::library::Db, name: &str) -> Result<Paired, String> {
     let token = random_hex(32);
+    let door = random_hex(32);
     let now = chrono::Utc::now().timestamp();
     let name: String = name.trim().chars().take(80).collect();
     let id = db.write(|c| {
-        c.execute("INSERT INTO remote_devices(name, token_hash, created) VALUES(?1, ?2, ?3)",
-            rusqlite::params![if name.is_empty() { "A device" } else { &name }, hash(&token), now])?;
+        c.execute("INSERT INTO remote_devices(name, token_hash, door, created) VALUES(?1, ?2, ?3, ?4)",
+            rusqlite::params![if name.is_empty() { "A device" } else { &name }, hash(&token), door, now])?;
         Ok(c.last_insert_rowid())
     }).map_err(|e| e.to_string())?;
     if id > 0xffff {
+        forget(db, id);
         return Err("Too many devices have been paired".into());
     }
-    Ok((id, token))
+    DEVICES_CHANGED.notify_one();
+    Ok(Paired { id, token, door })
+}
+
+/// The relay's list of door keys: `<device>:<key>,...`.
+fn doors(db: &crate::library::Db) -> String {
+    db.read(|c| {
+        let mut st = c.prepare("SELECT id, door FROM remote_devices ORDER BY id")?;
+        st.query_map([], |r| Ok(format!("{}:{}", r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()
+    }).unwrap_or_default().join(",")
 }
 
 pub fn devices(db: &crate::library::Db) -> Vec<Device> {
@@ -100,7 +122,11 @@ pub fn devices(db: &crate::library::Db) -> Vec<Device> {
 }
 
 pub fn forget(db: &crate::library::Db, id: i64) -> bool {
-    db.write(|c| c.execute("DELETE FROM remote_devices WHERE id = ?1", [id])).unwrap_or(0) > 0
+    let gone = db.write(|c| c.execute("DELETE FROM remote_devices WHERE id = ?1", [id])).unwrap_or(0) > 0;
+    if gone {
+        DEVICES_CHANGED.notify_one();
+    }
+    gone
 }
 
 fn device_for_token(db: &crate::library::Db, token: &str) -> Option<i64> {
@@ -263,13 +289,19 @@ impl Link {
         }
         tracing::info!("remote access: connected to relay {} as {}", self.relay, self.name);
         CONNECTED.store(true, Ordering::Relaxed);
+        write.write_all(format!("KEYS {}\n", doors(&self.server.lib.db)).as_bytes()).await?;
         for _ in 0..2 {
             tokio::spawn(self.clone().spare());
         }
         loop {
-            let line = tokio::time::timeout(Duration::from_secs(90), lines.next_line())
-                .await
-                .map_err(|_| std::io::Error::other("relay went quiet"))??;
+            let line = tokio::select! {
+                line = tokio::time::timeout(Duration::from_secs(90), lines.next_line()) =>
+                    line.map_err(|_| std::io::Error::other("relay went quiet"))??,
+                _ = DEVICES_CHANGED.notified() => {
+                    write.write_all(format!("KEYS {}\n", doors(&self.server.lib.db)).as_bytes()).await?;
+                    continue;
+                }
+            };
             match line.as_deref() {
                 None => return Ok(()),
                 Some("PING") => write.write_all(b"PONG\n").await?,

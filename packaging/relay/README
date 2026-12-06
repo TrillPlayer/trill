@@ -6,10 +6,18 @@ opening ports at home or having a public address (it works behind CGNAT).
 
     phone --TLS--> relay (this machine) <--outgoing connection-- Trill at home
 
-The home server keeps a connection open to the relay. The apps and Trill talk
-TLS 1.3 end to end, checked against the server's key that each app was given
-when it was paired at home; the relay only passes the encrypted bytes on and
-can't read them. Only paired devices are let in, by Trill.
+The home server keeps a connection open to the relay. Two locks:
+
+* The front door, at the relay: each paired device has a door key, which
+  Trill gives the relay over its connection. An app signs every connection
+  with it (good for one use, within two minutes). Anything else is dropped
+  without a reply, and an address that keeps failing is shut out for ten
+  minutes, so strangers never reach your home server or use up its
+  connections.
+* Trill itself: the app and Trill talk TLS 1.3 end to end, checked against
+  the server's key the app was given when it was paired at home, and the app
+  shows its own token. The relay can't read or change any of it, and a door
+  key alone doesn't get anyone into Trill.
 
 1. Add the server to /etc/trill-relay/servers:
 
