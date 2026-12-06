@@ -244,8 +244,15 @@ fn catchup(item: &Value) -> Option<Value> {
 
 fn valid_id(id: &str) -> bool { (1..=24).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric()) }
 
+/// A programme (brand), or a BBC Sounds playlist (curation): the "Playlists"
+/// shelf holds curations, which share the ID space.
 fn programme_info(pid: &str) -> Result<Value, String> {
-    let answer = get_json(&format!("{RMS}/experience/inline/container/urn:bbc:radio:brand:{pid}?hero_enabled=true&limit=1"), 300)?;
+    let found = container_info(pid, "brand")?;
+    if found.is_null() { container_info(pid, "curation") } else { Ok(found) }
+}
+
+fn container_info(pid: &str, kind: &str) -> Result<Value, String> {
+    let answer = get_json(&format!("{RMS}/experience/inline/container/urn:bbc:radio:{kind}:{pid}?hero_enabled=true&limit=1"), 300)?;
     let item = answer["data"].as_array().into_iter().flatten()
         .filter(|section| section["id"] == "container")
         .map(|section| &section["data"])
@@ -278,9 +285,15 @@ fn episode_art(vpid: &str) -> Result<Value, String> {
 }
 
 fn archive(pid: &str, offset: u64) -> Result<Value, String> {
-    let answer = get_json(&format!("{RMS}/programmes/playable?container={pid}&sort=sequential&type=episode&experience=domestic&offset={offset}&limit=30"), 120)?;
+    let mut answer = get_json(&format!("{RMS}/programmes/playable?container={pid}&sort=sequential&type=episode&experience=domestic&offset={offset}&limit=30"), 120)?;
+    let mut playlist = false;
+    if answer["data"].as_array().is_none_or(|rows| rows.is_empty()) {
+        // Not a programme: a playlist's episodes, in the playlist's order.
+        answer = get_json(&format!("{RMS}/curations/{pid}/members/playable?experience=domestic&offset={offset}&limit=30"), 120)?;
+        playlist = true;
+    }
     let rows: Vec<_> = answer["data"].as_array().into_iter().flatten().filter_map(catchup).collect();
-    let title = answer["data"][0]["container"]["title"].as_str().unwrap_or_default();
+    let title = if playlist { "" } else { answer["data"][0]["container"]["title"].as_str().unwrap_or_default() };
     Ok(json!({"title": title, "episodes":rows, "more":rows.len() == 30}))
 }
 
