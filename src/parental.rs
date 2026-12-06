@@ -26,6 +26,9 @@ pub struct Window {
 #[serde(default)]
 pub struct Profile {
     pub block_explicit: bool,
+    /// Explicit music is allowed while a signed-in adult is in charge of the
+    /// player (they started what's playing from their own device).
+    pub adults_allow_explicit: bool,
     /// "Only allow": if either list has entries, a song must be by one of
     /// these artists OR carry one of these tags (genres).
     pub allowed_genres: Vec<String>,

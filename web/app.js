@@ -1855,6 +1855,14 @@ async function peopleTab(house) {
 }
 
 // ---------------------------------------------------------------- album editor
+const explicitChoice = (mark) => (mark === true ? "explicit" : mark === false ? "clean" : "auto");
+// Explicit by tags and lyrics ("Auto"), or decided by hand.
+function explicitSelect(t) {
+  const auto = t.explicit_mark == null ? (t.explicit ? `Auto: explicit (${t.explicit_reason})` : t.explicit_reason ? `Auto: clean (${t.explicit_reason})` : "Auto: clean")
+    : "Auto (tags and lyrics)";
+  const opt = (value, label) => h("option", { value, selected: explicitChoice(t.explicit_mark) === value ? true : null }, label);
+  return h("select", { class: "inp", name: "explicit", "aria-label": "Explicit" }, opt("auto", auto), opt("explicit", "Explicit"), opt("clean", "Clean"));
+}
 // Edits the tags in the files themselves (then the library rescans them),
 // and uploads cover art.
 async function editAlbum(id) {
@@ -1871,7 +1879,8 @@ async function editAlbum(id) {
     h("td", {}, h("input", { class: "inp num", name: "track", value: t.track || "", inputmode: "numeric", "aria-label": "Track number" })),
     h("td", {}, h("input", { class: "inp", name: "title", value: t.title, "aria-label": "Title" })),
     h("td", {}, h("input", { class: "inp", name: "artist", value: t.artist, "aria-label": book ? "Author or narrator" : "Artist" })),
-    h("td", {}, h("input", { class: "inp num", name: "disc", value: t.disc || "", inputmode: "numeric", "aria-label": "Disc" }))));
+    h("td", {}, h("input", { class: "inp num", name: "disc", value: t.disc || "", inputmode: "numeric", "aria-label": "Disc" })),
+    book ? null : h("td", {}, explicitSelect(t))));
   const form = h("form", { class: "dlg-body ed" },
     h("div", { class: "ed-top" },
       coverBtn,
@@ -1886,7 +1895,7 @@ async function editAlbum(id) {
         book ? h("div", { class: "ed-pair" }, field("series", "Series", a.series, { placeholder: "None" }),
           field("series_part", "Number", a.series_part, { inputmode: "numeric", style: "max-width:90px" })) : null,
         book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"))),
-    h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"))), h("tbody", {}, rows)));
+    h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"), book ? null : h("th", {}, "Explicit"))), h("tbody", {}, rows)));
   const status = h("span", { class: "muted" }, "Saving writes these tags into the files.");
   const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Edit album" },
     h("div", { class: "dlg-head" }, h("h2", {}, book ? "Edit book details" : "Edit album details")),
@@ -1911,6 +1920,12 @@ async function editAlbum(id) {
             if (Number(q("track") || 0) !== Number(t.track || 0)) e2.track = Number(q("track") || 0);
             if (Number(q("disc") || 0) !== Number(t.disc || 0)) e2.disc = Number(q("disc") || 0);
             if (Object.keys(e2).length > 1) tracks.push(e2);
+          }
+          for (const [i, tr] of rows.entries()) {
+            const sel = tr.querySelector("[name=explicit]"), t = d.tracks[i];
+            if (!sel || sel.value === explicitChoice(t.explicit_mark)) continue;
+            const r = await api("PUT", `/api/tracks/${t.id}/explicit`, { explicit: sel.value === "auto" ? null : sel.value === "explicit" });
+            if (!r.ok) throw new Error(r.error || "Couldn't mark the song");
           }
           if (Object.values(album).some((v) => v !== undefined) || tracks.length) {
             status.textContent = "Writing tags…";
@@ -3880,6 +3895,7 @@ async function libraryTab(house) {
     configCard(house, "Lyrics, radio and caches", null, [
       ["Look up missing lyrics", (c) => (c.lyrics.fetch ? "Yes, from lrclib.net" : "No"), "lyrics"],
       ["Lyrics for radio songs", () => house.lyrics_cache_dir, "lyrics"],
+      ["Explicit words in lyrics", (c) => `${c.lyrics.explicit_words.length} words and phrases`, "lyrics"],
       ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
       ["Artwork cache", () => house.artwork_cache_dir, "library"],
       ["Removed albums", (c) => c.library.deleted_albums_dir || `${c.data_dir}/removed-albums`, "library"],
@@ -4180,7 +4196,7 @@ function profileEditor(house, name) {
       return;
     }
     const f = form.elements;
-    draft.block_explicit = f.explicit.checked; draft.allow_remote = f.remote.checked;
+    draft.block_explicit = f.explicit.checked; draft.adults_allow_explicit = f.explicit_adults.checked; draft.allow_remote = f.remote.checked;
     draft.allow_podcasts = f.podcasts.checked; draft.block_explicit_podcasts = f.explicit_podcasts.checked;
     draft.daily_limit_min = f.limit.value ? Number(f.limit.value) : null;
     draft.block_audiobooks = f.books.value === "none";
@@ -4192,7 +4208,9 @@ function profileEditor(house, name) {
     });
   } },
     h("label", { class: "field" }, h("span", {}, "Name"), nameInput),
-    h("div", { class: "field" }, h("span", {}, "Explicit content"), h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit", checked: draft.block_explicit ? true : null }), "Block songs tagged explicit")),
+    h("div", { class: "field" }, h("span", {}, "Explicit content"), h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit", checked: draft.block_explicit ? true : null }), "Block explicit songs (tagged, marked, or with explicit lyrics)"),
+      h("label", { class: "switch" }, h("input", { type: "checkbox", name: "explicit_adults", checked: draft.adults_allow_explicit ? true : null }), "Allow them while an adult is in charge"),
+      h("small", { class: "muted" }, "When a signed-in adult starts the music from their own device. Ends when someone starts something without signing in, or the player stops or switches off.")),
     h("div", { class: "field" }, h("span", {}, "Only allow", h("small", {}, "Music by any of these artists or with any of these tags. Empty allows everything.")), ruleList("allowed_artists", "allowed_genres", "Everything")),
     h("div", { class: "field" }, h("span", {}, "Never allow", h("small", {}, "Music by any of these artists or with any of these tags.")), ruleList("blocked_artists", "blocked_genres", "Nothing")),
     h("div", { class: "field" }, h("span", {}, "Maximum volume"), h("div", { class: "bar-row", style: "margin:0" }, maxVol, maxVolLabel)),

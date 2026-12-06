@@ -46,6 +46,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/rate", post(api_rate))
         .route("/api/security", put(api_put_security))
         .route("/api/books/{id}/child-safe", put(api_child_safe))
+        .route("/api/tracks/{id}/explicit", put(api_track_explicit))
         .route("/api/books/{id}/age-rating", put(api_book_age_rating))
         .route("/api/book-shelves", get(api_book_shelves))
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
@@ -336,10 +337,12 @@ async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
                     album["title"] = json!(a);
                 }
             }
+            let mark = lib.explicit_mark(t);
             tracks.push(json!({"id": t.id, "file": t.path.file_name().map(|f| f.to_string_lossy().to_string()),
                 "title": tag.and_then(|g| g.title()).map(|s| s.to_string()).unwrap_or_else(|| t.title.clone()),
                 "artist": text(ItemKey::TrackArtist).unwrap_or_else(|| t.artist_names()),
-                "track": t.track_no, "disc": t.disc}));
+                "track": t.track_no, "disc": t.disc, "explicit": t.explicit(), "explicit_mark": mark,
+                "explicit_reason": crate::library::explicit::reason(t.flags, mark)}));
         }
         Some(json!({"album": album, "tracks": tracks}))
     })
@@ -588,6 +591,28 @@ async fn api_child_safe(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
     let ok = tokio::task::spawn_blocking(move || lib.set_book_child_safe(id, b.safe)).await.unwrap_or(false);
     server.invalidate_views();
     axum::Json(json!({"ok": ok})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExplicitMark {
+    /// true or false to decide by hand; null to go by tags and lyrics.
+    explicit: Option<bool>,
+}
+
+async fn api_track_explicit(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(b): axum::Json<ExplicitMark>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let explicit = tokio::task::spawn_blocking(move || {
+        lib.mark_explicit(id, b.explicit);
+        lib.track(id).map(|t| t.explicit())
+    }).await.ok().flatten();
+    match explicit {
+        Some(explicit) => axum::Json(json!({"ok": true, "explicit": explicit})).into_response(),
+        None => (StatusCode::NOT_FOUND, axum::Json(json!({"error": "unknown track"}))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

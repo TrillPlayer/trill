@@ -61,7 +61,11 @@ internal fun InetAddress.isTailnetAddress(): Boolean {
 
 internal data class Account(val server: String, val id: Long, val name: String) {
     val key: String get() = digest("$server|$id")
+    /** Nobody signed in (a TV used anonymously): the player's parental rules apply. */
+    val guest: Boolean get() = id == GUEST
 }
+
+internal const val GUEST = 0L
 
 internal fun digest(input: String): String =
     MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -249,14 +253,24 @@ internal class TrillConnection(private val context: Context) {
         }
     }
 
+    /** Use the server without signing in; Trill applies the player's own rules. */
+    fun useWithoutSigningIn(server: String): Account {
+        logout()
+        check(prefs.edit().putString("server", server).putLong("id", GUEST).putString("name", "").remove("session").commit()) {
+            "Couldn’t save the Trill server"
+        }
+        return Account(server, GUEST, "")
+    }
+
     fun logout() {
         val current = account ?: return
-        runCatching { request(current.server, "/api/logout", cookie(current), "POST", JSONObject()).close() }
+        if (!current.guest) runCatching { request(current.server, "/api/logout", cookie(current), "POST", JSONObject()).close() }
         prefs.edit().remove("server").remove("id").remove("name").remove("session").apply()
     }
 
-    private fun cookie(account: Account): String {
+    private fun cookie(account: Account): String? {
         if (account != this.account) throw IOException("Listener changed")
+        if (account.guest) return null
         val sealed = prefs.getString("session", null) ?: throw IOException("Sign in to Trill")
         // A session this install's key can't open (restored from a backup, or
         // copied from another install) means signing in again, not a crash.

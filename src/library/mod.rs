@@ -7,6 +7,7 @@
 
 pub mod artwork;
 pub mod books;
+pub mod explicit;
 pub mod lyrics;
 pub mod query;
 pub mod removal;
@@ -101,9 +102,15 @@ impl Format {
 }
 
 pub mod flags {
+    /// Treat as explicit: the verdict from the reasons below (see `explicit`).
     pub const EXPLICIT: u8 = 1;
+    /// The file's advisory tag says clean.
     pub const CLEAN: u8 = 2;
     pub const COMPILATION: u8 = 4;
+    /// The file's advisory tag says explicit.
+    pub const TAG_EXPLICIT: u8 = 8;
+    /// The lyrics use a word from `lyrics.explicit_words`.
+    pub const LYRICS_EXPLICIT: u8 = 16;
 }
 
 /// Replay gain in hundredths of a dB; `RG_NONE` when absent.
@@ -272,6 +279,7 @@ CREATE TABLE IF NOT EXISTS book_sessions(id INTEGER PRIMARY KEY, player TEXT NOT
 CREATE INDEX IF NOT EXISTS book_sessions_player ON book_sessions(player, album_id, ended);
 CREATE TABLE IF NOT EXISTS bedtime_books(listener TEXT PRIMARY KEY, album_key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyrics_lookups(path TEXT PRIMARY KEY, checked INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS explicit_marks(path TEXT PRIMARY KEY, explicit INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS child_safe_books(album_key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS collapsed_book_shelves(user_id INTEGER NOT NULL, band INTEGER NOT NULL, PRIMARY KEY(user_id, band));
 CREATE TABLE IF NOT EXISTS intake_jobs(id TEXT PRIMARY KEY, revision TEXT NOT NULL, job TEXT NOT NULL);
@@ -337,6 +345,13 @@ impl Db {
         let has_series: bool = w.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'series'")?.exists([])?;
         if !has_series {
             w.execute_batch("ALTER TABLE tracks ADD COLUMN series TEXT; ALTER TABLE tracks ADD COLUMN series_part TEXT;")?;
+        }
+        // The explicit bit became a verdict; until now it only came from tags.
+        if !w.prepare("SELECT 1 FROM settings WHERE key = 'explicit_reasons'")?.exists([])? {
+            w.execute_batch(&format!(
+                "UPDATE tracks SET flags = flags | {} WHERE (flags & {}) != 0; INSERT INTO settings(key, value) VALUES('explicit_reasons', '1');",
+                flags::TAG_EXPLICIT, flags::EXPLICIT,
+            ))?;
         }
         let v: Option<i64> = w
             .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get::<_, String>(0))

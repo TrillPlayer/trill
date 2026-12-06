@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::core::{Core, CoreMsg};
 use crate::library::query::View;
 use crate::library::scan::ScanProgress;
-use crate::library::{Kind, Library, SharedLibrary};
+use crate::library::{Kind, Library, SharedLibrary, TrackId};
 use crate::parental::Profile;
 use crate::state::Persisted;
 use parking_lot::Mutex;
@@ -38,6 +38,9 @@ pub struct Server {
     rescan_pending: Mutex<Option<bool>>,
     /// Recently seen API/CLI clients, for the household settings page.
     pub callers: Mutex<VecDeque<crate::access::Seen>>,
+    /// Songs just added to a queue that need lyrics looked up (see `prepare_lyrics`).
+    lyrics_prep: mpsc::UnboundedSender<TrackId>,
+    lyrics_prep_rx: Mutex<Option<mpsc::UnboundedReceiver<TrackId>>>,
 }
 
 impl Server {
@@ -57,6 +60,7 @@ impl Server {
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
+        let (lyrics_prep, lyrics_prep_rx) = mpsc::unbounded_channel();
         let s = Arc::new(Server {
             uuid: cfg.uuid.clone().filter(|u| !u.trim().is_empty()).map(|u| u.trim().to_string()).unwrap_or_else(|| state.uuid.clone()),
             cfg,
@@ -72,8 +76,40 @@ impl Server {
             start: Instant::now(),
             rescan_pending: Mutex::new(None),
             callers: Mutex::new(VecDeque::new()),
+            lyrics_prep,
+            lyrics_prep_rx: Mutex::new(Some(lyrics_prep_rx)),
         });
         (s, rx)
+    }
+
+    /// Look up lyrics for songs just added to a queue that have none yet, so
+    /// their words can mark them explicit before they play. Only the first
+    /// few of a big add: the rest are checked when someone views them.
+    pub fn prepare_lyrics(&self, items: &[crate::queue::Item]) {
+        if !self.cfg.lyrics.fetch {
+            return;
+        }
+        for item in items.iter().take(50) {
+            if let crate::queue::Item::Track(id) = item {
+                let _ = self.lyrics_prep.send(*id);
+            }
+        }
+    }
+
+    /// Fetch queued songs' lyrics one at a time, gently.
+    pub async fn run_lyrics_prep(self: Arc<Self>) {
+        let Some(mut rx) = self.lyrics_prep_rx.lock().take() else { return };
+        while let Some(id) = rx.recv().await {
+            let Some(t) = self.lib.track(id) else { continue };
+            if t.kind != Kind::Music || t.lyrics {
+                continue;
+            }
+            let lib = self.lib.clone();
+            if let Err(e) = tokio::spawn(async move { lib.lyrics(id, true).await }).await {
+                tracing::warn!("lyrics lookup for track {id} failed: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
     }
 
     pub fn core(&self, msg: CoreMsg) {
@@ -176,6 +212,10 @@ impl Server {
     pub fn view_for_player(&self, mac: &str) -> Option<Arc<View>> {
         let age = self.book_age_for_player(mac);
         match self.profile_for_player(mac) {
+            Some((name, mut p)) if p.block_explicit && p.adults_allow_explicit && self.adult_in_charge(mac) => {
+                p.block_explicit = false;
+                self.view_for_profile(&format!("{name}\u{1f}adult"), &p, age)
+            }
             Some((name, p)) => self.view_for_profile(&name, &p, age),
             None => self.view_for_profile_name("", age),
         }
@@ -233,6 +273,28 @@ impl Server {
         if p.listener != new {
             p.listener = new;
             drop(st);
+            self.mark_dirty();
+        }
+    }
+
+    /// Whether a signed-in adult started what's playing on `player`.
+    pub fn adult_in_charge(&self, player: &str) -> bool {
+        self.state.lock().players.get(player).is_some_and(|p| p.adult_in_charge.is_some())
+    }
+
+    pub fn set_adult_in_charge(&self, players: &[String], user: Option<i64>) {
+        let mut st = self.state.lock();
+        let mut changed = false;
+        for id in players {
+            if let Some(p) = st.players.get_mut(id)
+                && p.adult_in_charge != user
+            {
+                p.adult_in_charge = user;
+                changed = true;
+            }
+        }
+        drop(st);
+        if changed {
             self.mark_dirty();
         }
     }

@@ -173,11 +173,17 @@ impl Default for NetworkConfig {
 pub struct LyricsConfig {
     pub fetch: bool,
     pub cache_dir: Option<PathBuf>,
+    /// Words and phrases that make a song explicit when its lyrics use them.
+    pub explicit_words: Vec<String>,
 }
 
 impl Default for LyricsConfig {
     fn default() -> Self {
-        LyricsConfig { fetch: true, cache_dir: None }
+        LyricsConfig {
+            fetch: true,
+            cache_dir: None,
+            explicit_words: crate::library::explicit::DEFAULT_WORDS.iter().map(|w| w.to_string()).collect(),
+        }
     }
 }
 

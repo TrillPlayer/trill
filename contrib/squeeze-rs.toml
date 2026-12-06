@@ -108,6 +108,14 @@
 # Default: <data_dir>/lyrics
 #cache_dir = "/var/lib/squeeze-rs/lyrics"
 
+# Songs whose lyrics use any of these words or phrases count as explicit
+# (unless the file is tagged clean, or someone marks the song clean), so
+# parental rules and baby mode leave them out. Matching ignores case and
+# punctuation and only matches whole words; a * at the end matches any
+# ending ("fuck*" also matches "fucking"). Setting this replaces the whole
+# list, so start from the default:
+#explicit_words = ["fuck*", "motherfuck*", "f*ck*", "f**k*", "fck*", "shit*", "bullshit*", "sh*t*", "cunt*", "bitch*", "b*tch*", "nigga*", "nigger*", "whore*", "slut*", "twat*", "wank*", "faggot*", "dickhead*", "cocksuck*"]
+
 
 [podcasts]
 # Two-letter country code for the podcast charts and search, e.g. "gb", "us",

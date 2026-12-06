@@ -419,6 +419,13 @@ impl Core {
     }
 
     fn item_allowed(&self, item: &Item, members: &[String]) -> Result<(), Denied> {
+        // Baby mode never plays explicit songs, however they were queued.
+        if let Item::Track(t) = item
+            && members.first().is_some_and(|m| self.baby_mode(m))
+            && self.lib().track(*t).is_some_and(|t| t.explicit())
+        {
+            return Err(Denied::Content);
+        }
         for id in members {
             match item {
                 Item::Url { url, .. } => {
@@ -787,6 +794,7 @@ impl Core {
             }
         }
         tracing::info!("{m}: end of playlist");
+        self.set_adult_in_charge(m, None);
         let members = self.group(m);
         let mp = self.players.get_mut(m).unwrap();
         mp.mode = Mode::Stop;
@@ -1360,7 +1368,15 @@ impl Core {
             let _ = self.start_item(m, pos, 0);
         } else {
             self.stop_group(m);
+            self.set_adult_in_charge(m, None);
         }
+    }
+
+    /// Who's in charge of the group's music for parental rules that let
+    /// adults allow explicit songs (see `Profile::adults_allow_explicit`).
+    pub fn set_adult_in_charge(&mut self, id: &str, user: Option<i64>) {
+        let members = self.group(&self.master_of(id));
+        self.server.set_adult_in_charge(&members, user);
     }
 
     pub fn baby_mode(&self, id: &str) -> bool {
@@ -2287,6 +2303,7 @@ impl Core {
     pub fn cmd_stop(&mut self, id: &str) {
         let m = self.master_of(id);
         self.stop_group(&m);
+        self.set_adult_in_charge(&m, None);
         for member in self.group(&m) {
             self.end_bedtime(&member);
         }
@@ -2426,6 +2443,7 @@ impl Core {
         self.send(id, slimproto::aude(on));
         let m = self.master_of(id);
         if !on {
+            self.server.set_adult_in_charge(&[id.to_string()], None);
             if m == id && self.active_members(&m).is_empty() {
                 self.stop_group(&m);
             } else if m == id {
@@ -2716,6 +2734,7 @@ impl Core {
         for member in members {
             self.end_bedtime(&member);
         }
+        self.server.prepare_lyrics(&items);
         let Some(p) = self.players.get_mut(&m) else { return Err("unknown player".into()) };
         p.prefs.queue_dj = None;
         p.queue = Queue::default();
@@ -2739,6 +2758,7 @@ impl Core {
 
     pub fn queue_add(&mut self, id: &str, items: Vec<Item>) -> usize {
         let m = self.master_of(id);
+        self.server.prepare_lyrics(&items);
         let Some(p) = self.players.get_mut(&m) else { return 0 };
         let n = p.queue.append(items);
         self.touch_playlist(&m);
@@ -2749,6 +2769,7 @@ impl Core {
     /// Insert after the current item ("play next").
     pub fn queue_insert(&mut self, id: &str, items: Vec<Item>) -> usize {
         let m = self.master_of(id);
+        self.server.prepare_lyrics(&items);
         let Some(p) = self.players.get_mut(&m) else { return 0 };
         let at = if p.queue.is_empty() { 0 } else { p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index) + 1 };
         let n = p.queue.insert(at, items);

@@ -695,9 +695,9 @@ class TvActivity : ComponentActivity() {
                     val account = requireNotNull(connection.account)
                     val term = "search:$query"
                     coroutineScope {
-                        val tracks = async { connection.rpc(account, "", "titles", 0, 20, term, "tags:ad") }
-                        val albums = async { connection.rpc(account, "", "albums", 0, 12, term, "tags:aj") }
-                        val books = async { connection.rpc(account, "", "albums", 0, 12, term, "tags:aj", "library_id:audiobooks") }
+                        val tracks = async { connection.rpc(account, connection.playerId, "titles", 0, 20, term, "tags:ad") }
+                        val albums = async { connection.rpc(account, connection.playerId, "albums", 0, 12, term, "tags:aj") }
+                        val books = async { connection.rpc(account, connection.playerId, "albums", 0, 12, term, "tags:aj", "library_id:audiobooks") }
                         listOf(
                             Triple("Songs", "track_id", tracks.await().optJSONArray("titles_loop")),
                             Triple("Albums", "album_id", albums.await().optJSONArray("albums_loop")),
@@ -1141,12 +1141,27 @@ class TvActivity : ComponentActivity() {
     private fun settingsPane(panel: FrameLayout) {
         val content = column()
         panel.addView(content, FrameLayout.LayoutParams(-1, -1))
-        content.addView(text(connection.account?.server.orEmpty(), 24, muted))
+        val account = connection.account
+        content.addView(text(account?.server.orEmpty(), 24, muted))
+        val who = text(if (account?.guest == true) "Not signed in" else "Signed in as ${account?.name.orEmpty()}", 21, ink)
+            .apply { setPadding(0, dp(8), 0, 0) }
+        content.addView(who)
+        if (account?.guest == true) act {
+            val rules = withContext(Dispatchers.IO) {
+                runCatching {
+                    connection.webRequest(account.server, "/api/state").use { response ->
+                        JSONObject(response.body?.string().orEmpty()).optJSONObject("me")?.optString("restricted_to")
+                    }
+                }.getOrNull()
+            }
+            who.text = if (!rules.isNullOrEmpty() && rules != "null") "Not signed in · “$rules” parental rules apply"
+                else "Not signed in · no parental rules on this TV (set them in Trill’s settings)"
+        }
         content.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, 0) })
         content.addView(text("MilkDrop visualisations by projectM (LGPL-2.1)", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         content.addView(button("Audio output") { audioScreen() }, itemParams())
-        content.addView(button("Switch listener or server") { setupScreen() }, itemParams())
-        content.addView(button("Sign out") {
+        content.addView(button(if (account?.guest == true) "Sign in or change server" else "Switch listener or server") { setupScreen() }, itemParams())
+        if (account?.guest != true) content.addView(button("Sign out") {
             act {
                 stopService(Intent(this, TvPlaybackService::class.java))
                 withContext(Dispatchers.IO) { connection.logout() }
@@ -1171,10 +1186,20 @@ class TvActivity : ComponentActivity() {
                 val server = connection.verifyServer(address.text.toString())
                 message("Connecting…")
                 val people = withContext(Dispatchers.IO) { connection.people(server) }
-                require(people.isNotEmpty()) { "There are no adult listeners on this server." }
                 connection.rememberAddress(server)
                 results.removeAllViews()
-                results.addView(text("Choose a listener", 24, ink, true))
+                results.addView(button("Use without signing in", primary = true) {
+                    act {
+                        val before = connection.account
+                        val account = withContext(Dispatchers.IO) { connection.useWithoutSigningIn(server) }
+                        if (before != account) stopService(Intent(this, TvPlaybackService::class.java))
+                        status = null
+                        connectPlayer()
+                        playerScreen()
+                    }
+                }, itemParams())
+                results.addView(text("This TV’s parental rules apply. Or sign in as an adult:", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+                results.addView(text(if (people.isEmpty()) "There are no adult listeners on this server." else "Choose a listener", 24, ink, true))
                 val pin = field("PIN", "").apply {
                     inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                     visibility = View.GONE
@@ -1203,7 +1228,7 @@ class TvActivity : ComponentActivity() {
                 results.addView(pin, itemParams())
                 results.addView(confirm, itemParams())
                 message("")
-                results.getChildAt(1).requestFocus()
+                results.getChildAt(0).requestFocus()
             }
         }
         fun discover() {

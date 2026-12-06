@@ -170,6 +170,10 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         let p2 = p.clone();
         let m = server.call(move |c| c.master_of(&p2)).await;
         server.set_listener(&m, caller.user.as_ref().map(|u| u.id));
+        // An adult starting it from their own device is in charge; anyone
+        // else starting something (the TV's own remote, a child) ends that.
+        let adult = caller.user.as_ref().filter(|u| matches!(u.role, crate::users::Role::Admin | crate::users::Role::Adult)).map(|u| u.id);
+        server.call(move |c| c.set_adult_in_charge(&m, adult)).await;
     }
     // Whose audiobook places, podcasts and favourites to use: the signed-in
     // person, else whoever is listening on the player.

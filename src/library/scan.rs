@@ -727,10 +727,14 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
             };
             let mut fl = 0u8;
             match r.explicit {
-                Some(true) => fl |= flags::EXPLICIT,
+                Some(true) => fl |= flags::TAG_EXPLICIT,
                 Some(false) => fl |= flags::CLEAN,
                 None => {}
             }
+            if kind == Kind::Music && super::explicit::lyrics_explicit(&r.path) {
+                fl |= flags::LYRICS_EXPLICIT;
+            }
+            fl = super::explicit::verdict(fl, super::explicit::marked(&tx, &r.path.to_string_lossy())?);
             if r.compilation {
                 fl |= flags::COMPILATION;
             }

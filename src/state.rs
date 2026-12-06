@@ -114,6 +114,11 @@ pub struct PlayerPrefs {
     /// else the assumed user). Persisted so it survives restarts.
     #[serde(default)]
     pub listener: Option<i64>,
+    /// A signed-in adult started what's playing (their user id), so a rule
+    /// set with `adults_allow_explicit` lets explicit music through. Ends
+    /// when someone else starts playback, or the player stops or switches off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adult_in_charge: Option<i64>,
     /// One-off parental timer (unix seconds): stop and switch off at
     /// `stop_at`, stay off until `resume_at`.
     pub stop_at: Option<i64>,
@@ -177,6 +182,7 @@ impl Default for PlayerPrefs {
             network_mode: 1,
             network_buffer_secs: 300,
             listener: None,
+            adult_in_charge: None,
             stop_at: None,
             resume_at: None,
             bedtime_off_until: None,

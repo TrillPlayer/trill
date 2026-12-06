@@ -320,6 +320,7 @@ impl Library {
         let local = read(&t.path);
         if local.is_some() && !t.lyrics {
             let _ = self.db.write(|c| c.execute("UPDATE tracks SET lyrics = 1 WHERE id = ?1", [id]));
+            self.refresh_explicit(&[id]);
         }
         let key = format!("track:v2:{}", t.path.to_string_lossy());
         if !fetch || t.kind != Kind::Music || local.as_ref().is_some_and(|l| !l.synced.is_empty()) || self.lyrics_checked(&key) {
@@ -327,8 +328,11 @@ impl Library {
         }
         let download = self.lyrics_result(&key, fetch_lrclib(&t).await);
         if let Some(download) = download.filter(|d| d.lrc.is_some() || local.is_none()) {
-            if Self::save_lyrics(&t.path, &download) && !t.lyrics {
-                let _ = self.db.write(|c| c.execute("UPDATE tracks SET lyrics = 1 WHERE id = ?1", [id]));
+            if Self::save_lyrics(&t.path, &download) {
+                if !t.lyrics {
+                    let _ = self.db.write(|c| c.execute("UPDATE tracks SET lyrics = 1 WHERE id = ?1", [id]));
+                }
+                self.refresh_explicit(&[id]);
             }
             return Some(download.lyrics);
         }

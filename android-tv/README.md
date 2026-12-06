@@ -13,9 +13,15 @@ after ten seconds without a key press, and any key brings it back. Press Rewind 
 skip tracks. Hold either button to scrub within seekable audio, then release
 it to seek to the displayed time.
 
-Connect to a local Trill server and choose an adult listener. The debug
+Connect to a local Trill server, then either use it without signing in or
+choose an adult listener. Without signing in, Trill treats the TV app as the
+TV player's own controls: give the TV player a parental rule set in Trill's
+settings and Browse, Search, radio and DJ Mode follow it (explicit music, book
+ages and the rest), and the app can only control players using that rule
+set. Settings shows which rule set applies. Signed in, Browse and Search
+still use the TV player's rules, since they ask on its behalf. The debug
 APK accepts a home IP address or hostname and defaults to port 9000
-when you omit it. Once signed in, the TV appears in the player list and can
+when you omit it. Once connected, the TV appears in the player list and can
 join sync groups under its device name with a `Trill TV` suffix.
 
 **Settings → Audio output** shows the current route, HDMI formats Android reports for

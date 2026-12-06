@@ -51,7 +51,17 @@ writes that file and caps its size. It backs up its database once a day into
   genre block/allow lists, artist blocks, maximum volume, listening schedules,
   daily limits, audiobook age ratings, podcast and radio controls, and
   scheduled off-times. Locked
-  players can only be changed by an admin.
+  players can only be changed by an admin. A rule set can let explicit music
+  through while a signed-in adult is in charge: they started what's playing
+  from their own device. That ends when someone starts something without
+  signing in, or the player stops, runs out of music or switches off.
+* **Explicit songs**: a song is explicit when an admin marks it so (album
+  editor), otherwise when its file is tagged explicit, otherwise when its
+  lyrics use a word or phrase from `lyrics.explicit_words`. A clean tag beats
+  the lyrics, because lyrics sites give radio edits the uncensored words.
+  Songs are checked when their lyrics are saved, and songs added to a queue
+  without lyrics get them looked up straight away. Changing the word list
+  rechecks the library at the next start.
 * **People**: admins, adults and children. Each browser says who is using it
   (picker, optional PIN); audiobook places, podcasts and favourites belong to
   the person, whichever player they use. In Settings → Security → People, an
@@ -66,7 +76,8 @@ writes that file and caps its size. It backs up its database once a day into
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. Baby Mode removes explicit songs from the
-  current queue when enabled and keeps them out of automatic selections.
+  current queue when enabled, keeps them out of automatic selections, and
+  skips any that are queued anyway.
 * **Play counts and ratings** stored by path, so they survive rescans.
 * **Favourites**, including internet radio (playlists `.pls`/`.m3u` resolved).
 * **Audiobooks** as a separate library (never mixed into music), grouped into

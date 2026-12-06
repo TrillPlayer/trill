@@ -128,7 +128,18 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if cfg.ffmpeg.is_none() {
         tracing::info!("ffmpeg not found: WavPack/APE (and Opus for players without Opus) won't play");
     }
+    library::explicit::configure(&cfg.lyrics.explicit_words);
     let (server, core_rx) = server::Server::new(cfg);
+    tokio::spawn(server.clone().run_lyrics_prep());
+    // Check every song's lyrics for explicit words when the list has changed.
+    {
+        let s = server.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(n) = s.lib.explicit_pass(&s.cfg.lyrics.explicit_words) {
+                tracing::info!("checked lyrics for explicit words: {n} song(s) changed");
+            }
+        });
+    }
     tokio::spawn(core::run(server.clone(), core_rx));
     tokio::spawn(cometd::run(server.clone()));
     // Which albums lack covers, worked out in the background for Settings.
