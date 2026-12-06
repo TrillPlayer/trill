@@ -71,6 +71,9 @@ import com.trillplayer.android.TrillConnection
 import kotlin.math.roundToInt
 
 private const val BROWSE_PAGE = 100
+/** How long up or down is held before a long list moves a letter at a time, and how often it moves. */
+private const val HOLD_MS = 1_200L
+private const val STEP_MS = 350L
 
 class TvActivity : ComponentActivity() {
     private val navy = Color.rgb(16, 29, 42)
@@ -179,6 +182,8 @@ class TvActivity : ComponentActivity() {
         val next: List<Any>? = null,
         val add: List<Any>? = null,
         val icon: String = "",
+        /** What the server sorts it by, when it says. */
+        val key: String = "",
     )
 
     /** A list in the player menus, loaded a page at a time. */
@@ -278,6 +283,7 @@ class TvActivity : ComponentActivity() {
             }
             return true
         }
+        if (pane == Pane.BROWSE && letterJump?.key(event) == true) return true
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && leavePaneUpwards(event)) return true
         val media = TvMediaKey.from(event.keyCode)
         if (media == TvMediaKey.TOGGLE && playOnRow(event)) return true
@@ -940,6 +946,7 @@ class TvActivity : ComponentActivity() {
         val go = actions?.optJSONObject("go")
         val play = actions?.optJSONObject("play")
         val playNow = play?.let { menuCommand(it) }
+        val key = item.optString("textkey")
         val next = actions?.optJSONObject("add-hold")?.let { menuCommand(it) }
         val add = actions?.optJSONObject("add")?.let { menuCommand(it) }
         val icon = item.optString("icon-id").takeIf(String::isNotBlank)?.let { "/music/$it/cover_144x144_m.jpg" }
@@ -952,7 +959,7 @@ class TvActivity : ComponentActivity() {
                 play = playNow, next = next, add = add, icon = icon)
             play != null -> BrowseItem(label, detail, run = playNow, nowPlaying = true, next = next, add = add, play = playNow, icon = icon)
             else -> BrowseItem(label, detail, icon = icon)
-        }
+        }.let { if (key.isBlank()) it else BrowseItem(it.label, it.detail, it.open, it.run, it.nowPlaying, it.search, it.play, it.next, it.add, it.icon, key) }
     }
 
     /** An action's command: its words, then its params as `name:value`. */
@@ -978,24 +985,26 @@ class TvActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         content.addView(heading, LinearLayout.LayoutParams(-1, dp(52)))
         val results = list(content)
-        lateinit var fill: (Int?) -> Unit
-
-        fun loadMore(focusAt: Int?) {
-            browseJob?.cancel()
-            browseJob = act {
-                val (items, total) = level.load(level.items.size)
-                level.items += items
-                level.total = if (items.isEmpty()) level.items.size else total
-                if (pane == Pane.BROWSE && browseStack.lastOrNull() === level) fill(focusAt)
-            }
+        val scroller = results.parent as ScrollView
+        val badge = text("", 64, navy, true).apply {
+            gravity = Gravity.CENTER
+            background = surface(gold, 24)
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        panel.addView(badge, FrameLayout.LayoutParams(dp(120), dp(120), Gravity.CENTER))
+        val slots = ArrayList<ArtSlot>()
+        val jump = LetterJump(results, badge)
+        letterJump = jump
+        var tail: View? = null
+        lateinit var loadMore: (Int?) -> Unit
 
-        fill = { focusAt ->
-            browseArtJob?.cancel()
-            results.removeAllViews()
-            val slots = ArrayList<ArtSlot>()
+        fun add(from: Int, focusAt: Int?) {
+            tail?.let(results::removeView)
+            tail = null
             if (level.items.isEmpty()) results.addView(text("Nothing here", 22, muted))
-            level.items.forEachIndexed { index, item ->
+            for (index in from until level.items.size) {
+                val item = level.items[index]
                 val entry = if (item.open == null && item.run == null && !item.search) {
                     text(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString("  ·  "), 21, muted, true)
                         .apply { setPadding(dp(4), dp(14), 0, dp(2)) }
@@ -1010,23 +1019,106 @@ class TvActivity : ComponentActivity() {
                         }
                     }
                     val actions = RowActions(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString(" · "), item.play, item.next, item.add, open.takeIf { item.open != null })
-                    listRow(item.label, item.detail, item.icon, actions, slots) { open() }
+                    listRow(item.label, item.detail, item.icon, actions, slots) { open() }.also { row ->
+                        jump.rows += row to sortLetter(item)
+                        // Fetch the next page before the end comes into view.
+                        row.setOnFocusChangeListener { _, focused ->
+                            if (focused && index >= level.items.size - 12 && level.total > level.items.size) loadMore(null)
+                        }
+                    }
                 }
                 results.addView(entry, if (entry is Button) itemParams() else LinearLayout.LayoutParams(-1, -2))
                 if (index == focusAt) entry.post { if (entry.isFocusable) entry.requestFocus() else entry.focusSearch(View.FOCUS_DOWN)?.requestFocus() }
             }
-            browseArtJob = loadListArt(results.parent as ScrollView, slots)
-            val left = level.total - level.items.size
-            if (left > 0) {
-                val more = button("Show more · $left left") { holdFocus(); loadMore(level.items.size) }
-                results.addView(more, itemParams())
+            browseArtJob?.cancel()
+            browseArtJob = loadListArt(scroller, slots)
+            if (level.total > level.items.size) {
+                tail = text("Loading more…", 20, muted).apply { setPadding(dp(4), dp(14), 0, dp(14)) }
+                results.addView(tail)
             }
         }
+
+        loadMore = { focusAt ->
+            if (browseJob?.isActive != true) browseJob = act {
+                val from = level.items.size
+                val (items, total) = level.load(from)
+                level.items += items
+                level.total = if (items.isEmpty()) level.items.size else total
+                if (pane == Pane.BROWSE && browseStack.lastOrNull() === level && letterJump === jump) {
+                    if (from == 0) results.removeAllViews()
+                    add(from, focusAt)
+                }
+            }
+        }
+        jump.more = { if (level.total > level.items.size) loadMore(null) }
 
         if (level.total < 0) {
             results.addView(text("Loading…", 22, muted))
             loadMore(if (focusList) 0 else null)
-        } else fill(if (focusList) level.focus else null)
+        } else add(0, if (focusList) level.focus else null)
+    }
+
+    /** The letter a row sorts under: the server's sort key, else its name
+     *  without a leading "The". Digits and symbols all count as "#". */
+    private fun sortLetter(item: BrowseItem): Char {
+        val source = item.key.ifBlank { item.label.trim().removePrefix("The ").removePrefix("the ") }
+        val first = source.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '#'
+        return if (first.isLetter()) first else '#'
+    }
+
+    private var letterJump: LetterJump? = null
+
+    /**
+     * Holding up or down in a long list moves a row at a time at first, then,
+     * after a moment, a letter at a time, showing the letter.
+     */
+    private inner class LetterJump(val results: LinearLayout, val badge: TextView) {
+        val rows = ArrayList<Pair<View, Char>>()
+        var more: () -> Unit = {}
+        private var lastJump = 0L
+
+        fun key(event: KeyEvent): Boolean {
+            val down = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> true
+                KeyEvent.KEYCODE_DPAD_UP -> false
+                else -> return false
+            }
+            val focused = currentFocus ?: return false
+            val at = rows.indexOfFirst { it.first === focused }
+            if (at < 0 || rows.size < 30) return false
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (badge.visibility != View.VISIBLE) return false
+                badge.animate().alpha(0f).setDuration(400).withEndAction { badge.visibility = View.GONE }.start()
+                return true
+            }
+            if (event.repeatCount == 0 || event.eventTime - event.downTime < HOLD_MS) return false
+            if (event.eventTime - lastJump < STEP_MS) return true
+            lastJump = event.eventTime
+            val letter = rows[at].second
+            val target = if (down) {
+                val next = (at + 1 until rows.size).firstOrNull { rows[it].second != letter }
+                if (next == null) { more(); show(letter); return true }
+                next
+            } else {
+                val previous = (at - 1 downTo 0).firstOrNull { rows[it].second != letter }
+                if (previous == null) 0 else {
+                    val other = rows[previous].second
+                    var start = previous
+                    while (start > 0 && rows[start - 1].second == other) start--
+                    start
+                }
+            }
+            rows[target].first.requestFocus()
+            show(rows[target].second)
+            return true
+        }
+
+        private fun show(letter: Char) {
+            badge.animate().cancel()
+            badge.alpha = 1f
+            badge.text = letter.toString()
+            badge.visibility = View.VISIBLE
+        }
     }
 
     private fun openBrowse(focusList: Boolean) {
