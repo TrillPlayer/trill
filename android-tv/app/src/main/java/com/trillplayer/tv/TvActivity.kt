@@ -1,9 +1,12 @@
 package com.trillplayer.tv
 
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -38,6 +41,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -127,6 +131,19 @@ class TvActivity : ComponentActivity() {
     private var queueArtJob: Job? = null
     private var queueRows = emptyMap<Int, QueueRow>()
     private var queueCurrent = -1
+    private var browseArtJob: Job? = null
+    /** The list row the play key went down on, until it comes up. */
+    private var playKeyRow: View? = null
+    private var nowCard: LinearLayout? = null
+    private var nowCardArt: ImageView? = null
+    private var nowCardTitle: TextView? = null
+    private var nowCardArtist: TextView? = null
+
+    /** What a list row can do besides opening: play it now, next, or last. */
+    private class RowActions(val title: String, val play: List<Any>?, val next: List<Any>?, val add: List<Any>?, val open: (() -> Unit)?)
+
+    /** One picture in a list, loaded when it scrolls into view. */
+    private class ArtSlot(val view: View, val source: String, val key: String, val show: (Bitmap) -> Unit)
 
     private data class QueueRow(
         val row: FrameLayout,
@@ -158,6 +175,10 @@ class TvActivity : ComponentActivity() {
         val run: List<Any>? = null,
         val nowPlaying: Boolean = false,
         val search: Boolean = false,
+        val play: List<Any>? = null,
+        val next: List<Any>? = null,
+        val add: List<Any>? = null,
+        val icon: String = "",
     )
 
     /** A list in the player menus, loaded a page at a time. */
@@ -194,6 +215,7 @@ class TvActivity : ComponentActivity() {
         })
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         setContentView(stage)
+        nowPlayingCard()
         if (connection.account == null) setupScreen() else playerScreen()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -251,15 +273,79 @@ class TvActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 root.animate().cancel()
                 root.alpha = 1f
+                showNowCard(false)
                 swallowKeyUp = event.keyCode
             }
             return true
         }
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && leavePaneUpwards(event)) return true
         val media = TvMediaKey.from(event.keyCode)
+        if (media == TvMediaKey.TOGGLE && playOnRow(event)) return true
         if (media == null || connection.account == null) return super.dispatchKeyEvent(event)
         mediaPress.dispatch(event, media, ::runMediaCommand)
         return true
+    }
+
+    /** On a list row, the play key plays that row; held, it offers the choices. */
+    private fun playOnRow(event: KeyEvent): Boolean {
+        val focused = currentFocus
+        val actions = focused?.tag as? RowActions
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    if (actions?.play == null) return false
+                    playKeyRow = focused
+                    return true
+                }
+                if (playKeyRow == null) return actions?.play != null
+                if (playKeyRow === focused && event.eventTime - event.downTime >= 500) {
+                    playKeyRow = null
+                    actions?.let(::showRowOptions)
+                }
+                return true
+            }
+            KeyEvent.ACTION_UP -> {
+                val row = playKeyRow ?: return false
+                playKeyRow = null
+                val play = (row.tag as? RowActions)?.play
+                if (!event.isCanceled && play != null) play(*play.toTypedArray())
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Play now, play next, add to the queue, or open. */
+    private fun showRowOptions(actions: RowActions) {
+        val dialog = Dialog(this)
+        val box = column().apply {
+            setPadding(dp(26), dp(22), dp(26), dp(20))
+            background = surface(navy, 18, panel)
+        }
+        box.addView(text(actions.title, 24, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        fun option(label: String, run: () -> Unit) {
+            val entry = button(label) { dialog.dismiss(); run() }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
+            box.addView(entry, itemParams())
+        }
+        actions.play?.let { command -> option("Play now") { play(*command.toTypedArray()) } }
+        actions.next?.let { command -> option("Play next") { queueUp(command, "Playing next: ${actions.title}") } }
+        actions.add?.let { command -> option("Add to queue") { queueUp(command, "Added to the queue: ${actions.title}") } }
+        actions.open?.let { open -> option("Open") { open() } }
+        dialog.setContentView(box, ViewGroup.LayoutParams(dp(520), -2))
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+    }
+
+    private fun queueUp(command: List<Any>, done: String) {
+        act {
+            ensurePlayer()
+            send(*command.toTypedArray())
+            updateStatus()
+            message(done)
+            delay(4_000)
+            if (notice.text == done) message("")
+        }
     }
 
     /** Up from the top of a pane goes back to the control that opened it, not
@@ -296,6 +382,7 @@ class TvActivity : ComponentActivity() {
         lamp?.contentDescription = if (visualOn) "Visualiser on. Turn off" else "Visualiser off. Turn on"
         root.background = rootBackground()
         root.alpha = 1f
+        showNowCard(false)
     }
 
     private fun startVisualiser() {
@@ -311,12 +398,16 @@ class TvActivity : ComponentActivity() {
         stage.removeView(view)
         root.animate().cancel()
         root.alpha = 1f
+        showNowCard(false)
     }
 
     /** With the visualiser on, the player fades away after a while without a key press. */
     private fun fadeOverVisualiser() {
         if (visualiser == null || root.alpha < 1f) return
-        if (SystemClock.uptimeMillis() - lastKey > 10_000) root.animate().alpha(0f).setDuration(900).start()
+        if (SystemClock.uptimeMillis() - lastKey > 10_000) {
+            root.animate().alpha(0f).setDuration(900).start()
+            showNowCard(true)
+        }
     }
 
     private fun rootBackground() = if (visualOn) ColorDrawable(Color.argb(150, 10, 19, 29))
@@ -339,6 +430,7 @@ class TvActivity : ComponentActivity() {
         screen = destination
         searchJob?.cancel()
         browseJob?.cancel()
+        browseArtJob?.cancel()
         artJob?.cancel()
         lyricsJob?.cancel()
         clearQueuePane()
@@ -393,6 +485,48 @@ class TvActivity : ComponentActivity() {
         }
         root.addView(notice, LinearLayout.LayoutParams(-1, -2))
         stage.addView(root, FrameLayout.LayoutParams(-1, -1))
+        nowCard?.bringToFront()
+    }
+
+    /** Artwork, title and artist in the bottom-left corner, shown while the
+     *  player has faded away over the visualiser. */
+    private fun nowPlayingCard() {
+        val card = row().apply {
+            alpha = 0f
+            setPadding(dp(14), dp(14), dp(26), dp(14))
+            background = surface(Color.argb(170, 10, 19, 29), 18)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        val cover = ImageView(this).apply {
+            setImageResource(R.drawable.trill_tv_wren)
+            background = surface(navy, 10)
+            clipToOutline = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        card.addView(cover, LinearLayout.LayoutParams(dp(112), dp(112)))
+        val words = column().apply { setPadding(dp(18), 0, 0, 0) }
+        val heading = text("", 28, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END }
+        val credits = text("", 20, muted).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END }
+        words.addView(heading, LinearLayout.LayoutParams(-2, -2))
+        words.addView(credits, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        card.addView(words, LinearLayout.LayoutParams(-2, -2))
+        stage.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = dp(48)
+            bottomMargin = dp(40)
+        })
+        words.layoutParams = (words.layoutParams as LinearLayout.LayoutParams).apply { width = -2 }
+        heading.maxWidth = dp(620)
+        credits.maxWidth = dp(620)
+        nowCard = card
+        nowCardArt = cover
+        nowCardTitle = heading
+        nowCardArtist = credits
+    }
+
+    private fun showNowCard(visible: Boolean) {
+        val card = nowCard ?: return
+        card.animate().cancel()
+        if (visible) card.animate().alpha(1f).setDuration(900).start() else card.alpha = 0f
     }
 
     private fun playerScreen(initial: Pane = Pane.LYRICS) {
@@ -442,9 +576,10 @@ class TvActivity : ComponentActivity() {
         details.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             val textWidth = View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY)
             val textHeight = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            trackTitle.measure(textWidth, textHeight)
+            // Measuring the title here would restart its marquee; it's one line.
             trackSubtitle.measure(textWidth, textHeight)
-            val available = (view.height - trackTitle.measuredHeight - trackSubtitle.measuredHeight - dp(16)).coerceAtLeast(0)
+            val titleHeight = trackTitle.lineHeight + trackTitle.paddingTop + trackTitle.paddingBottom
+            val available = (view.height - titleHeight - trackSubtitle.measuredHeight - dp(16)).coerceAtLeast(0)
             val side = minOf(view.width, available, dp(560))
             val params = cover.layoutParams
             if (params.width != side) {
@@ -495,6 +630,7 @@ class TvActivity : ComponentActivity() {
         if (pane == Pane.QUEUE) clearQueuePane()
         if (pane == Pane.SEARCH) searchJob?.cancel()
         if (pane == Pane.BROWSE) browseJob?.cancel()
+        browseArtJob?.cancel()
         pane = which
         panel.removeAllViews()
         message("")
@@ -565,6 +701,9 @@ class TvActivity : ComponentActivity() {
         val credits = if (track == null) "Search your Trill library"
             else listOf(artistName, secondary, year).filter(String::isNotBlank).distinct().joinToString(" · ")
         subtitle?.show(credits)
+        if (nowCardTitle?.text?.contentEquals(heading) != true) nowCardTitle?.text = heading
+        val cardCredits = if (track == null) "" else listOf(artistName, secondary).filter(String::isNotBlank).distinct().joinToString(" · ")
+        if (nowCardArtist?.text?.contentEquals(cardCredits) != true) nowCardArtist?.text = cardCredits
         paintDj()
         val playing = status?.optString("mode") == "play"
         toggle?.setImageResource(if (playing) R.drawable.trill_tv_pause else R.drawable.trill_tv_play)
@@ -592,6 +731,8 @@ class TvActivity : ComponentActivity() {
         val image = art ?: return
         image.scaleType = ImageView.ScaleType.CENTER_INSIDE
         image.setImageResource(R.drawable.trill_tv_wren)
+        nowCardArt?.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        nowCardArt?.setImageResource(R.drawable.trill_tv_wren)
         if (source.isBlank()) return
         artJob = lifecycleScope.launch {
             val thumbnail = withContext(Dispatchers.IO) {
@@ -604,6 +745,8 @@ class TvActivity : ComponentActivity() {
             if (thumbnail != null && artworkKey == source) {
                 image.setImageBitmap(thumbnail)
                 image.scaleType = ImageView.ScaleType.FIT_CENTER
+                nowCardArt?.setImageBitmap(thumbnail)
+                nowCardArt?.scaleType = ImageView.ScaleType.CENTER_CROP
             }
         }
     }
@@ -709,6 +852,7 @@ class TvActivity : ComponentActivity() {
                     }
                 }
                 var first: View? = null
+                val slots = ArrayList<ArtSlot>()
                 for ((label, tag, items) in sections) {
                     val rows = items.rows()
                     if (rows.isNotEmpty()) results.addView(text(label, 22, muted, true))
@@ -716,11 +860,18 @@ class TvActivity : ComponentActivity() {
                         val name = item.optString(if (tag == "track_id") "title" else "album")
                         val artist = item.optString("artist")
                         val id = item.optLong("id", -1)
-                        val entry = listButton(name, artist) { play("playlistcontrol", "cmd:load", "$tag:$id") }
+                        val artTrack = if (tag == "track_id") id.toString() else item.optString("artwork_track_id")
+                        val icon = if (artTrack.isBlank() || artTrack == "-1") "" else "/music/$artTrack/cover_144x144_m.jpg"
+                        val load = listOf<Any>("playlistcontrol", "cmd:load", "$tag:$id")
+                        val actions = RowActions(listOf(name, artist).filter(String::isNotBlank).joinToString(" · "), load, listOf("playlistcontrol", "cmd:insert", "$tag:$id"),
+                            listOf("playlistcontrol", "cmd:add", "$tag:$id"), null)
+                        val entry = listRow(name, artist, icon, actions, slots) { play(*load.toTypedArray()) }
                         results.addView(entry, itemParams())
                         if (first == null) first = entry
                     }
                 }
+                browseArtJob?.cancel()
+                browseArtJob = loadListArt(results.parent as ScrollView, slots)
                 message(if (first == null) "No matches for $query" else "")
                 first?.requestFocus()
             }
@@ -769,17 +920,26 @@ class TvActivity : ComponentActivity() {
         val detail = lines.drop(1).joinToString(" · ")
         if (item.optInt("isANode") == 1 && node != null) {
             val id = item.optString("id")
-            return BrowseItem(label, open = BrowseLevel(label) { node(id).let { it to it.size } })
+            val icon = item.optString("icon").takeIf(String::isNotBlank)?.let { if (it.contains("://") || it.startsWith("/")) it else "/$it" }.orEmpty()
+            return BrowseItem(label, open = BrowseLevel(label) { node(id).let { it to it.size } }, icon = icon)
         }
         if (item.has("input")) return BrowseItem(label, detail, search = true)
         val actions = item.optJSONObject("actions")
         val go = actions?.optJSONObject("go")
         val play = actions?.optJSONObject("play")
+        val playNow = play?.let { menuCommand(it) }
+        val next = actions?.optJSONObject("add-hold")?.let { menuCommand(it) }
+        val add = actions?.optJSONObject("add")?.let { menuCommand(it) }
+        val icon = item.optString("icon-id").takeIf(String::isNotBlank)?.let { "/music/$it/cover_144x144_m.jpg" }
+            ?: item.optString("icon").takeIf(String::isNotBlank)?.let { if (it.contains("://") || it.startsWith("/")) it else "/$it" }
+            ?: ""
         return when {
-            go != null && !go.has("nextWindow") -> BrowseItem(label, detail, open = BrowseLevel(label) { offset -> menuPage(go, offset) })
-            go != null -> BrowseItem(label, detail, run = menuCommand(go), nowPlaying = go.optString("nextWindow") == "nowPlaying")
-            play != null -> BrowseItem(label, detail, run = menuCommand(play), nowPlaying = true)
-            else -> BrowseItem(label, detail)
+            go != null && !go.has("nextWindow") -> BrowseItem(label, detail, open = BrowseLevel(label) { offset -> menuPage(go, offset) },
+                play = playNow, next = next, add = add, icon = icon)
+            go != null -> BrowseItem(label, detail, run = menuCommand(go), nowPlaying = go.optString("nextWindow") == "nowPlaying",
+                play = playNow, next = next, add = add, icon = icon)
+            play != null -> BrowseItem(label, detail, run = playNow, nowPlaying = true, next = next, add = add, play = playNow, icon = icon)
+            else -> BrowseItem(label, detail, icon = icon)
         }
     }
 
@@ -819,24 +979,31 @@ class TvActivity : ComponentActivity() {
         }
 
         fill = { focusAt ->
+            browseArtJob?.cancel()
             results.removeAllViews()
+            val slots = ArrayList<ArtSlot>()
             if (level.items.isEmpty()) results.addView(text("Nothing here", 22, muted))
             level.items.forEachIndexed { index, item ->
                 val entry = if (item.open == null && item.run == null && !item.search) {
                     text(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString("  ·  "), 21, muted, true)
                         .apply { setPadding(dp(4), dp(14), 0, dp(2)) }
-                } else listButton(item.label, item.detail) {
-                    level.focus = index
-                    when {
-                        item.search -> { tabs[Pane.SEARCH]?.requestFocus(); enterPane(Pane.SEARCH) }
-                        item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
-                        item.nowPlaying -> play(*checkNotNull(item.run).toTypedArray())
-                        else -> act { ensurePlayer(); send(*checkNotNull(item.run).toTypedArray()); updateStatus() }
+                } else {
+                    val open: () -> Unit = {
+                        level.focus = index
+                        when {
+                            item.search -> { tabs[Pane.SEARCH]?.requestFocus(); enterPane(Pane.SEARCH) }
+                            item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
+                            item.nowPlaying -> play(*checkNotNull(item.run).toTypedArray())
+                            else -> act { ensurePlayer(); send(*checkNotNull(item.run).toTypedArray()); updateStatus() }
+                        }
                     }
+                    val actions = RowActions(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString(" · "), item.play, item.next, item.add, open.takeIf { item.open != null })
+                    listRow(item.label, item.detail, item.icon, actions, slots) { open() }
                 }
                 results.addView(entry, if (entry is Button) itemParams() else LinearLayout.LayoutParams(-1, -2))
                 if (index == focusAt) entry.post { if (entry.isFocusable) entry.requestFocus() else entry.focusSearch(View.FOCUS_DOWN)?.requestFocus() }
             }
+            browseArtJob = loadListArt(results.parent as ScrollView, slots)
             val left = level.total - level.items.size
             if (left > 0) {
                 val more = button("Show more · $left left") { holdFocus(); loadMore(level.items.size) }
@@ -935,7 +1102,10 @@ class TvActivity : ComponentActivity() {
         val control = djControl ?: return
         val mode = status?.optString("playlist mode").orEmpty()
         val enabled = mode == "on"
-        control.text = if (enabled) "DJ On" else "DJ Off"
+        // Setting the same text again still lays the screen out again, which
+        // restarts the title's marquee.
+        val label = if (enabled) "DJ On" else "DJ Off"
+        if (!control.text.contentEquals(label)) control.text = label
         control.contentDescription = if (enabled) "DJ mode on. Turn off" else "DJ mode off. Turn on"
         control.isEnabled = mode == "on" || mode == "off"
     }
@@ -1033,28 +1203,34 @@ class TvActivity : ComponentActivity() {
     }
 
     private fun loadQueueArt(scroller: ScrollView, rows: Collection<QueueRow>) {
-        val account = connection.account ?: return
+        queueArtJob = loadListArt(scroller, rows.map { entry ->
+            ArtSlot(entry.row, entry.artSource, entry.artKey) { entry.cover.setImageBitmap(it) }
+        })
+    }
+
+    /** Load each slot's picture once it's near the visible part of the list. */
+    private fun loadListArt(scroller: ScrollView, slots: List<ArtSlot>): Job? {
+        val account = connection.account ?: return null
         val job = Job(lifecycleScope.coroutineContext[Job])
-        queueArtJob = job
         val scope = CoroutineScope(lifecycleScope.coroutineContext + job)
         val requested = mutableSetOf<String>()
-        val byArt = rows.groupBy { it.artKey }
+        val byArt = slots.groupBy { it.key }
         fun loadVisible() {
-            if (!scroller.isAttachedToWindow || scroller.height == 0) return
+            if (!job.isActive || !scroller.isAttachedToWindow || scroller.height == 0) return
             val top = scroller.scrollY - dp(76)
             val bottom = scroller.scrollY + scroller.height + dp(76)
-            for (entry in rows) {
-                if (entry.artSource.isBlank() || entry.row.bottom <= top || entry.row.top >= bottom) continue
-                val key = "${account.server}/${entry.artKey}"
+            for (slot in slots) {
+                if (slot.source.isBlank() || slot.view.bottom <= top || slot.view.top >= bottom) continue
+                val key = "${account.server}/${slot.key}"
                 val cached = queueArtCache.get(key)
                 if (cached != null) {
-                    entry.cover.setImageBitmap(cached)
+                    slot.show(cached)
                 } else if (requested.add(key)) {
                     scope.launch {
                         val bitmap = queueArtSlots.withPermit {
                             withContext(Dispatchers.IO) {
                                 runCatching {
-                                    connection.playbackArtwork(account, entry.artSource)?.let {
+                                    connection.playbackArtwork(account, slot.source)?.let {
                                         BitmapFactory.decodeByteArray(it, 0, it.size)
                                     }
                                 }.getOrNull()
@@ -1062,14 +1238,63 @@ class TvActivity : ComponentActivity() {
                         }
                         if (bitmap != null) {
                             queueArtCache.put(key, bitmap)
-                            byArt[entry.artKey]?.forEach { it.cover.setImageBitmap(bitmap) }
+                            byArt[slot.key]?.forEach { it.show(bitmap) }
                         }
                     }
                 }
             }
         }
         scroller.setOnScrollChangeListener { _, _, _, _, _ -> loadVisible() }
-        loadVisible()
+        scroller.doOnPreDraw { loadVisible() }
+        return job
+    }
+
+    /** A list row with a picture: artwork when there is some, otherwise the
+     *  name's first letter. Select opens or plays it, holding select (or the
+     *  play key) offers the choices, and the play key plays it. */
+    private fun listRow(
+        name: String, detail: String, icon: String, actions: RowActions,
+        slots: MutableList<ArtSlot>, action: () -> Unit,
+    ): Button {
+        val side = dp(41)
+        val entry = listButton(name, detail, action)
+        entry.tag = actions
+        entry.compoundDrawablePadding = dp(14)
+        entry.setPadding(dp(8), 0, dp(17), 0)
+        fun picture(bitmap: Bitmap) = RoundedBitmapDrawableFactory.create(resources, bitmap).apply {
+            cornerRadius = dp(6).toFloat()
+            setBounds(0, 0, side, side)
+        }
+        entry.setCompoundDrawablesRelative(picture(initialTile(name)), null, null, null)
+        if (icon.isNotBlank()) slots += ArtSlot(entry, icon, icon) { bitmap ->
+            entry.setCompoundDrawablesRelative(picture(bitmap), null, null, null)
+        }
+        if (actions.play != null || actions.next != null || actions.add != null) {
+            entry.setOnLongClickListener { showRowOptions(actions); true }
+        }
+        return entry
+    }
+
+    private val tileCache = LruCache<String, Bitmap>(40)
+
+    /** The first letter of a name on a coloured square, for rows without artwork. */
+    private fun initialTile(name: String): Bitmap {
+        val letter = name.trim().removePrefix("The ").firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "♪"
+        tileCache.get(letter)?.let { return it }
+        val size = dp(41)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val shades = intArrayOf(Color.rgb(44, 82, 107), Color.rgb(70, 62, 110), Color.rgb(36, 94, 84), Color.rgb(108, 72, 48), Color.rgb(96, 50, 74))
+        canvas.drawColor(shades[(letter.hashCode() and 0x7fffffff) % shades.size])
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            typeface = strong
+            textSize = size * .5f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText(letter, size / 2f, size / 2f - (paint.descent() + paint.ascent()) / 2, paint)
+        tileCache.put(letter, bitmap)
+        return bitmap
     }
 
     private fun audioScreen() {

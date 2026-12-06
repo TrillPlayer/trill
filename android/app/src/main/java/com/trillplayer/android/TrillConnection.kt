@@ -296,7 +296,7 @@ internal class TrillConnection(private val context: Context) {
     fun playbackArtwork(account: Account, source: String): ByteArray? {
         val uri = Uri.parse(source)
         val path = when {
-            source.startsWith("/imageproxy/") || source.startsWith("/music/") -> source
+            source.startsWith("/imageproxy/") || source.startsWith("/music/") || source.startsWith("/icons/") -> source
             uri.scheme == "https" || uri.scheme == "http" -> "/imageproxy/${Uri.encode(source)}/image_440x440_m.png"
             else -> return null
         }
