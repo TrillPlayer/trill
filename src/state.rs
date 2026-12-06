@@ -56,6 +56,9 @@ pub struct Resume {
     pub ms: u32,
     /// When it was saved (unix ms): an old place isn't resumed.
     pub at: i64,
+    /// It was paused there, so it comes back paused.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

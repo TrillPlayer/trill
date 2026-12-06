@@ -174,13 +174,41 @@ internal class TrillConnection(private val context: Context) {
         return if (!resolved.isHttps && resolved.port == 80) "$canonical:80" else canonical
     }
 
+    /**
+     * The current network, recognisably: its gateway and its own subnet. A
+     * network where Trill was reached directly is remembered, so the app
+     * goes back to the direct route there instead of staying on the relay.
+     */
+    private fun networkMark(network: Network): String? {
+        val link = networkManager.getLinkProperties(network) ?: return null
+        val gateway = link.routes.firstOrNull { it.isDefaultRoute && it.gateway != null }?.gateway?.hostAddress ?: return null
+        val subnet = link.linkAddresses.firstOrNull { it.address is java.net.Inet4Address }?.let { "${it.address.hostAddress}/${it.prefixLength}" }
+            ?: return null
+        return "$gateway|$subnet"
+    }
+
+    private fun knownHomes(): Set<String> = prefs.getStringSet("direct_networks", emptySet()) ?: emptySet()
+
+    /** Is the phone on a network where it has reached Trill directly before? */
+    fun onKnownHomeNetwork(): Boolean = runCatching {
+        val route = homeNetwork()
+        !route.vpn && networkMark(route.network) in knownHomes()
+    }.getOrDefault(false)
+
     fun homeAddress(server: String): Pair<Network, String> {
         val url = server.toHttpUrl()
         try {
-            if (SystemClock.elapsedRealtime() < awayUntil && RemoteTunnel.paired) throw AwayFromHome()
+            // Away recently: don't keep probing, unless this is a network
+            // where Trill has been reached directly.
+            if (SystemClock.elapsedRealtime() < awayUntil && RemoteTunnel.paired && !onKnownHomeNetwork()) throw AwayFromHome()
             val route = homeNetwork()
             val host = route.addresses(url.host).firstOrNull()?.hostAddress ?: throw AwayFromHome()
             if (RemoteTunnel.paired && !reachable(route.network, host, url.port)) throw AwayFromHome()
+            if (!route.vpn) networkMark(route.network)?.let { mark ->
+                val homes = knownHomes()
+                if (mark !in homes) prefs.edit().putStringSet("direct_networks", (homes + mark).toList().takeLast(8).toSet()).apply()
+            }
+            awayUntil = 0L
             return route.network to host
         } catch (away: AwayFromHome) {
             if (!RemoteTunnel.paired) throw away

@@ -593,12 +593,14 @@ impl Core {
         let playing: Vec<&String> = ids.iter().filter(|id| self.players[*id].mode == Mode::Play).collect();
         tracing::info!("noting where players are before stopping: playing {playing:?}");
         for id in ids {
-            let place = (self.master_of(&id) == id && self.players[&id].mode == Mode::Play).then(|| {
+            let mode = self.players[&id].mode;
+            let place = (self.master_of(&id) == id && mode != Mode::Stop).then(|| {
                 let p = &self.players[&id];
-                crate::state::Resume { index: p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index), ms: self.elapsed_ms(&id), at: now }
+                crate::state::Resume { index: p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index), ms: self.elapsed_ms(&id), at: now,
+                    paused: mode == Mode::Pause }
             });
             if let Some(place) = &place {
-                tracing::info!("{id}: will carry on from item {} at {} ms", place.index, place.ms);
+                tracing::info!("{id}: will carry on from item {} at {} ms{}", place.index, place.ms, if place.paused { ", paused" } else { "" });
             }
             let p = self.players.get_mut(&id).unwrap();
             if p.prefs.resume != place {
@@ -627,6 +629,9 @@ impl Core {
         tracing::info!("{mac}: carrying on after a restart from item {} at {} ms", place.index, place.ms);
         if let Err(e) = self.start_item(mac, place.index, place.ms) {
             tracing::warn!("{mac}: couldn't carry on after a restart: {e}");
+        } else if place.paused {
+            // Paused before it has buffered enough to start, so nothing is heard.
+            self.cmd_pause(mac, Some(true));
         }
     }
 
@@ -967,7 +972,14 @@ impl Core {
             }
             Item::Url { url: source, .. } => {
                 let Some((url, fmt)) = &playing.remote else { return false };
-                if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
+                // A lone Trill player decodes compressed audio itself.
+                let carry = (self.server.cfg.ffmpeg.is_some() && p.native_session().is_some()
+                    && p.caps.has("mp3") && p.caps.has("aac") && self.group(id).len() == 1)
+                    .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id)));
+                let recorded = playing.recorded_listener.is_some() || crate::podcasts::episode_id(source).is_some();
+                if let Some(carry) = carry.filter(|_| recorded) {
+                    (Plan::Passthrough { url: url.clone(), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
+                } else if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
                     && crate::podcasts::episode_id(source).is_some()
                 {
                     (Plan::Ffmpeg { path: url.into(), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
@@ -977,7 +989,11 @@ impl Core {
                     let key = format!("{}/{}", self.master_of(id), playing.seq);
                     let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
                     let on_demand = self.server.plugins.source(source).is_some_and(|plugin| plugin.live_id(source).is_none());
-                    (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0)
+                    // Compressed audio can't start part-way into the buffer.
+                    match carry.filter(|_| start == 0) {
+                        Some(carry) => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: Some(carry) }, carry.strm(), 0),
+                        None => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: None }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0),
+                    }
                 } else if url.contains(".m3u8") {
                     if self.server.cfg.ffmpeg.is_none() {
                         tracing::warn!("{id}: HLS stream needs ffmpeg");

@@ -137,7 +137,7 @@ fn reap() {
 }
 
 /// Get the shared stream `key` (created on first use), reading from `url`.
-fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, ffmpeg: PathBuf) -> Arc<Tee> {
+fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> Arc<Tee> {
     reap();
     if let Some(t) = TEES.lock().get(key) {
         return t.clone();
@@ -166,10 +166,12 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, ffmpeg: Pat
             // Seek in the remote file (HTTP range requests), not by decoding up to it.
             cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
         }
-        cmd.arg("-i")
-            .arg(&url)
-            .args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"])
-            .stdout(std::process::Stdio::piped())
+        cmd.arg("-i").arg(&url);
+        match carry {
+            Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
+            None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
+        };
+        cmd.stdout(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         let mut child = match cmd.spawn() {
@@ -263,8 +265,8 @@ impl Drop for ReaderGuard {
 }
 
 /// Open a reader on shared stream `key` from byte `start`.
-pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
-    let tee = get_or_start(key, url, from_ms, on_demand, ffmpeg);
+pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+    let tee = get_or_start(key, url, from_ms, on_demand, carry, ffmpeg);
     read(tee, start)
 }
 

@@ -196,7 +196,11 @@ async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr
         ["TRILL-CLIENT", "2", server, device, time, nonce, proof] => {
             if relay.shut_out(peer.ip()) || !relay.admit(server, device, time, nonce, proof) {
                 // Say nothing: a stranger learns nothing about what's here.
-                relay.failed(peer.ip());
+                // Before Trill has connected since the relay started, its
+                // keys aren't known yet, so its own devices can't count against it.
+                if relay.homes.lock().unwrap().contains_key(*server) {
+                    relay.failed(peer.ip());
+                }
                 return Ok(());
             }
             client(relay, server.to_string(), reader, peer).await
@@ -253,7 +257,11 @@ async fn home(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>, p
     if let Some(h) = homes.get_mut(&server)
         && h.more.as_ref().is_some_and(|m| m.same_channel(&tx))
     {
-        homes.remove(&server);
+        // Keep the door keys: a paired device knocking while Trill restarts
+        // is told it's offline, not taken for a stranger (and locked out).
+        h.more = None;
+        h.spares.clear();
+        h.waiting.clear();
     }
     log(format!("{peer}: home for {server} went away"));
     result
@@ -266,6 +274,7 @@ async fn client(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>,
         let mut homes = relay.homes.lock().unwrap();
         match homes.get_mut(&server) {
             None => None,
+            Some(h) if h.more.is_none() => None,
             Some(h) => {
                 if let Some(m) = &h.more { let _ = m.send(()); }
                 match h.spares.pop_front() {

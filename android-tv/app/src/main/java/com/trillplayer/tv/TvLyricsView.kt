@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.text.HtmlCompat
 import androidx.core.view.doOnLayout
 import org.json.JSONObject
 import kotlin.math.abs
@@ -63,6 +64,23 @@ internal class TvLyricsView(
             timed.forEach { lines.addView(label(it.text, 28f, ink)) }
             padLastLine()
         }
+    }
+
+    /** An episode's notes (often HTML), as plain paragraphs to scroll through. */
+    fun notes(raw: String) {
+        val text = if (Regex("<[a-zA-Z!/]").containsMatchIn(raw)) {
+            HtmlCompat.fromHtml(raw, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+        } else raw
+        val paragraphs = text.replace(Regex("[ \t]+\n"), "\n").split(Regex("\n{2,}")).map(String::trim).filter(String::isNotEmpty)
+        if (paragraphs.isEmpty()) {
+            message("No notes for this episode")
+            return
+        }
+        clear()
+        visibility = View.VISIBLE
+        isFocusable = true
+        isVerticalScrollBarEnabled = true
+        paragraphs.forEach { lines.addView(label(it, 24f, ink).apply { setLineSpacing(dp(5).toFloat(), 1f); setPadding(0, dp(4), 0, dp(16)) }) }
     }
 
     fun follow(positionMs: Long) {

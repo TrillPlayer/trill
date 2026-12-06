@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
+import android.os.SystemClock
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
@@ -255,7 +256,18 @@ class PlaybackService : MediaSessionService() {
         check(binding) { "Can’t start the home player" }
         updateSessionPlayer()
         homeRefresh = scope.launch {
+            var lastDirectTry = 0L
             while (api.account == account) {
+                // On the relay at home (e.g. Trill restarted, or Wi-Fi was
+                // slow to come up): go back to the direct route once it works.
+                val now = SystemClock.elapsedRealtime()
+                if (requestedAddress?.second == RemoteTunnel.host && now - lastDirectTry >= 10_000) {
+                    lastDirectTry = now
+                    val direct = withContext(Dispatchers.IO) {
+                        if (api.onKnownHomeNetwork()) runCatching { api.homeAddress(account.server) }.getOrNull() else null
+                    }
+                    if (direct != null && direct.second != RemoteTunnel.host && homeAccount == account) updateHomeRoute(direct)
+                }
                 val index = home.queueIndex()
                 if (requestedAddress == null) {
                     refreshHomeRoute()

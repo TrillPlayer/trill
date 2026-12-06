@@ -46,15 +46,60 @@ pub enum Plan {
     Remote { url: String },
     /// HLS (e.g. BBC live radio), converted by ffmpeg to FLAC or raw PCM.
     Hls { url: String, pcm: bool },
-    /// An internet source fetched once per group into a shared PCM buffer.
-    Shared { key: String, url: String, start: u64, from_ms: u32, on_demand: bool },
+    /// An internet source fetched once per group into a shared buffer: PCM,
+    /// or compressed (`carry`) for a lone player that decodes it itself.
+    Shared { key: String, url: String, start: u64, from_ms: u32, on_demand: bool, carry: Option<Carry> },
+    /// A recorded internet source (a podcast episode) passed on compressed,
+    /// for a lone player that decodes it itself. Resumable.
+    Passthrough { url: String, seek_ms: u32, carry: Carry },
+}
+
+/// How compressed internet audio goes on to a player that decodes it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// MP3 as it comes.
+    Mp3,
+    /// FLAC as it comes.
+    Flac,
+    /// Converted to plain AAC (AAC-LC): broadcasters' HE-AAC, Ogg and the
+    /// rest, which the player can't decode as they come.
+    Aac,
+}
+
+impl Carry {
+    /// From the source's detected format (a strm format letter).
+    pub fn for_source(url: &str, format: u8, tunnelled: bool) -> Carry {
+        match format {
+            _ if url.contains(".m3u8") => Carry::Aac,
+            b'm' => Carry::Mp3,
+            b'f' if !tunnelled => Carry::Flac,
+            _ => Carry::Aac,
+        }
+    }
+
+    pub fn strm(self) -> StrmFormat {
+        StrmFormat::auto(match self { Carry::Mp3 => b'm', Carry::Flac => b'f', Carry::Aac => b'a' })
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self { Carry::Mp3 => "audio/mpeg", Carry::Flac => "audio/flac", Carry::Aac => "audio/aac" }
+    }
+
+    /// ffmpeg's output arguments (one thread, so the same input gives the same bytes).
+    pub fn ffmpeg_args(self) -> &'static [&'static str] {
+        match self {
+            Carry::Mp3 => &["-c:a", "copy", "-f", "mp3", "-"],
+            Carry::Flac => &["-c:a", "copy", "-f", "flac", "-"],
+            Carry::Aac => &["-threads", "1", "-ac", "2", "-c:a", "aac", "-b:a", "160k", "-f", "adts", "-"],
+        }
+    }
 }
 
 impl Plan {
     /// Can the stream be made again byte for byte, so a player that lost its
     /// connection can carry on from the byte it got to?
     pub fn resumable(&self) -> bool {
-        matches!(self, Plan::Direct { .. } | Plan::FlacFrom { .. } | Plan::Adts { .. } | Plan::Aac { .. }
+        matches!(self, Plan::Direct { .. } | Plan::FlacFrom { .. } | Plan::Adts { .. } | Plan::Aac { .. } | Plan::Passthrough { .. }
             | Plan::Pcm { .. } | Plan::Ffmpeg { .. })
     }
 
@@ -153,6 +198,10 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::LowBandwidth { .. } => ("converted", Some("this player is using low-bandwidth audio".into())),
         Plan::Aac { .. } => ("converted", Some("the player is away from home, so it gets compressed audio".into())),
         Plan::Hls { .. } => ("converted", Some("live radio comes in pieces the player can't join up".into())),
+        Plan::Passthrough { url, .. } if !url.starts_with("http") => ("direct", None),
+        Plan::Shared { carry: Some(Carry::Aac), .. } | Plan::Passthrough { carry: Carry::Aac, .. } =>
+            ("converted", Some("the player can't decode this source's own audio".into())),
+        Plan::Shared { carry: Some(_), .. } | Plan::Passthrough { .. } => ("internet", None),
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
         Plan::Shared { .. } => ("decoded", None),
@@ -180,6 +229,10 @@ pub fn plan(path: &Path, src: SourceInfo, caps: &Caps, seek_ms: u32, ffmpeg: boo
         && let Some((header_end, offset)) = flac_seek_point(path, seek_ms)
     {
         return Some((Plan::FlacFrom { path: path.to_path_buf(), header_end, offset }, StrmFormat::auto(b'f')));
+    }
+    // An MP3 from part-way: cut at the nearest frame, not decoded.
+    if seek_ms > 0 && rate_ok && matches!(src.format, Format::Mp3) && caps.has("mp3") && ffmpeg {
+        return Some((Plan::Passthrough { url: path.to_string_lossy().into_owned(), seek_ms, carry: Carry::Mp3 }, StrmFormat::auto(b'm')));
     }
     // AAC players get the AAC itself, just out of its MP4 wrapper.
     if matches!(src.format, Format::Aac) && caps.has("aac") && ffmpeg && rate_ok {
@@ -387,7 +440,7 @@ const CHUNK: usize = 64 * 1024;
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
         Plan::Pcm { out_rate, bits, channels, .. } => Some((*out_rate, *bits, *channels)),
-        Plan::Shared { .. } => Some((crate::shared::RATE, 16, 2)),
+        Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         Plan::Ffmpeg { pcm: true, out_rate, .. } => Some((out_rate.unwrap_or(44100), 16, 2)),
         Plan::Hls { pcm: true, .. } => Some((44100, 16, 2)),
         _ => None,
@@ -661,11 +714,41 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             });
             Ok((if pcm { "audio/L16".into() } else { "audio/flac".into() }, None, rx))
         }
-        Plan::Shared { key, url, start, from_ms, on_demand } => {
+        Plan::Shared { key, url, start, from_ms, on_demand, carry } => {
             let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg is needed for shared streams"))?;
             drop(tx);
-            let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, bin);
-            Ok(("audio/L16;rate=44100;channels=2".into(), None, rx))
+            let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry, bin);
+            Ok((carry.map_or("audio/L16;rate=44100;channels=2", Carry::mime).into(), None, rx))
+        }
+        Plan::Passthrough { url, seek_ms, carry } => {
+            use tokio::io::AsyncReadExt;
+            let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg not available"))?;
+            let mut cmd = tokio::process::Command::new(bin);
+            cmd.args(["-hide_banner", "-loglevel", "error"]);
+            if url.starts_with("http") {
+                cmd.args(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
+            }
+            if seek_ms > 0 {
+                cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
+            }
+            cmd.arg("-i").arg(&url).args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args())
+                .stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+            let mut child = cmd.spawn()?;
+            let mut out = child.stdout.take().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let mut buf = bytes::BytesMut::with_capacity(CHUNK);
+                    match out.read_buf(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(_) => if tx.send(Ok(buf.freeze())).await.is_err() { return },
+                        Err(err) => { let _ = tx.send(Err(err)).await; return },
+                    }
+                }
+                if !child.wait().await.is_ok_and(|status| status.success()) {
+                    let _ = tx.send(Err(std::io::Error::other("couldn't fetch the episode"))).await;
+                }
+            });
+            Ok((carry.mime().into(), None, rx))
         }
         Plan::Hls { url, pcm } => {
             use tokio::io::AsyncReadExt;

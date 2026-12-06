@@ -753,7 +753,10 @@ class TvActivity : ComponentActivity() {
         val songStart = track?.optLong("song_start_ms", 0) ?: 0
         val artist = track?.optString("artist").orEmpty()
         val song = track?.optString("title").orEmpty()
+        val url = track?.optString("url").orEmpty()
         loadLyrics(when {
+            // Podcasts and recorded radio show their episode's notes instead.
+            id < 0 && songStart == 0L && url.isNotBlank() -> listOf(NOTES, "url:$url")
             spoken -> null
             id >= 0 -> listOf("track_id:$id")
             songStart > 0 && artist.isNotBlank() && song.isNotBlank() -> listOf("artist:$artist", "title:$song")
@@ -789,20 +792,26 @@ class TvActivity : ComponentActivity() {
         }
     }
 
+    private companion object { const val NOTES = "episodenotes" }
+
     private fun loadLyrics(request: List<String>?) {
         if (lyricsRequest == request) return
         lyricsRequest = request
         lyricsJob?.cancel()
         val view = lyrics ?: return
-        view.message(if (request == null) null else "Loading lyrics…")
+        val notes = request?.firstOrNull() == NOTES
+        view.message(if (request == null) null else if (notes) "Loading notes…" else "Loading lyrics…")
         if (request == null) return
         lyricsJob = lifecycleScope.launch {
             val data = withContext(Dispatchers.IO) {
                 val account = connection.account ?: return@withContext null
-                runCatching { connection.rpc(account, "", "lyrics", *request.toTypedArray()) }.getOrNull()
+                runCatching {
+                    if (notes) connection.rpc(account, "", NOTES, *request.drop(1).toTypedArray())
+                    else connection.rpc(account, "", "lyrics", *request.toTypedArray())
+                }.getOrNull()
             }
             if (lyrics === view && lyricsRequest == request) {
-                view.show(data)
+                if (notes) view.notes(data?.optString("description").orEmpty()) else view.show(data)
                 paintPosition()
             }
         }
