@@ -9,6 +9,10 @@ internal class RustLibrary {
     external fun stop()
     external fun updateRoute(host: String?)
     external fun deviceId(): Int
+    /** Keep a copy of recent output for a visualiser (the TV's MilkDrop). */
+    external fun tap(on: Boolean)
+    /** Recent output as interleaved stereo; returns the frames copied. */
+    external fun tapRead(out: FloatArray): Int
 
     companion object {
         init {

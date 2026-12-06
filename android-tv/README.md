@@ -7,7 +7,9 @@ timed lyrics (when Trill has them) for the playback controls, otherwise that
 control's pane. Press Down to move into a pane and Back to return to Play/Pause
 and the lyrics; in a Browse sub-menu it goes up a level first. Browse mirrors the menus Trill gives Squeezebox players (My Music,
 Audiobooks, Favorites and everything below them), starting in My Music. Voice search uses the TV's installed speech recognizer, with a
-keyboard option in the same pane. Press Rewind or Fast Forward to
+keyboard option in the same pane. The lava lamp left of the playback controls turns on MilkDrop
+visualisations of what the TV is playing, behind the player; it fades away
+after ten seconds without a key press, and any key brings it back. Press Rewind or Fast Forward to
 skip tracks. Hold either button to scrub within seekable audio, then release
 it to seek to the displayed time.
 
@@ -42,3 +44,20 @@ Open **Trill** from the Android TV launcher.
 
 [Trill Server](../README.md) ·
 [Trill for Android](../android/README.md)
+
+## MilkDrop visualisations
+
+The visualiser is [projectM](https://github.com/projectM-visualizer/projectm)
+v4.1.8 (LGPL-2.1), built from source as its own shared library,
+`libprojectM-4.so`, beside Trill's JNI wrapper (`milkdrop/milkdrop.c`). It
+plays the [cream of the crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)
+preset pack. The build expects both under `.tooling/`:
+
+```sh
+git clone --depth 1 --branch v4.1.8 --recurse-submodules --shallow-submodules \
+  https://github.com/projectM-visualizer/projectm.git .tooling/projectm
+git clone --depth 1 https://github.com/projectM-visualizer/presets-cream-of-the-crop.git .tooling/presets
+```
+
+`scripts/build-milkdrop.sh` builds projectM and the wrapper with the NDK, and
+Gradle packs the presets as numbered assets with an index of their names.

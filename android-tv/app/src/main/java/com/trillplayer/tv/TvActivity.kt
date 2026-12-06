@@ -83,7 +83,13 @@ class TvActivity : ComponentActivity() {
             .withZone(ZoneId.systemDefault()).format(stamp)
     }
     private lateinit var connection: TrillConnection
+    private lateinit var stage: FrameLayout
     private lateinit var root: LinearLayout
+    private var visualiser: TvVisualiser? = null
+    private var visualOn = false
+    private var lamp: ImageButton? = null
+    private var lastKey = 0L
+    private var swallowKeyUp = -1
     private lateinit var body: LinearLayout
     private lateinit var notice: TextView
     private var status: JSONObject? = null
@@ -186,6 +192,8 @@ class TvActivity : ComponentActivity() {
                 }
             }
         })
+        stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        setContentView(stage)
         if (connection.account == null) setupScreen() else playerScreen()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -201,6 +209,7 @@ class TvActivity : ComponentActivity() {
                             paintPosition()
                             if (queuePane != null) paintQueue()
                         }
+                        fadeOverVisualiser()
                         delay(100)
                     }
                 }
@@ -211,6 +220,7 @@ class TvActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (connection.account != null) connectPlayer()
+        if (visualOn) startVisualiser()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -223,10 +233,25 @@ class TvActivity : ComponentActivity() {
 
     override fun onStop() {
         mediaPress.clear()
+        releaseVisualiser()
         super.onStop()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        lastKey = SystemClock.uptimeMillis()
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowKeyUp) {
+            swallowKeyUp = -1
+            return true
+        }
+        // Over the visualiser, the first press only brings the player back.
+        if (visualOn && root.alpha < 1f && TvMediaKey.from(event.keyCode) == null) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                root.animate().cancel()
+                root.alpha = 1f
+                swallowKeyUp = event.keyCode
+            }
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && leavePaneUpwards(event)) return true
         val media = TvMediaKey.from(event.keyCode)
         if (media == null || connection.account == null) return super.dispatchKeyEvent(event)
@@ -261,6 +286,39 @@ class TvActivity : ComponentActivity() {
         toggle?.requestFocus()
     }
 
+    private fun toggleVisualiser() {
+        visualOn = !visualOn
+        if (visualOn) startVisualiser() else releaseVisualiser()
+        lamp?.isActivated = visualOn
+        lamp?.contentDescription = if (visualOn) "Visualiser on. Turn off" else "Visualiser off. Turn on"
+        root.background = rootBackground()
+        root.alpha = 1f
+    }
+
+    private fun startVisualiser() {
+        if (visualiser != null) return
+        visualiser = TvVisualiser(this).also { stage.addView(it, 0, FrameLayout.LayoutParams(-1, -1)) }
+        lastKey = SystemClock.uptimeMillis()
+    }
+
+    private fun releaseVisualiser() {
+        val view = visualiser ?: return
+        visualiser = null
+        view.release()
+        stage.removeView(view)
+        root.animate().cancel()
+        root.alpha = 1f
+    }
+
+    /** With the visualiser on, the player fades away after a while without a key press. */
+    private fun fadeOverVisualiser() {
+        if (visualiser == null || root.alpha < 1f) return
+        if (SystemClock.uptimeMillis() - lastKey > 10_000) root.animate().alpha(0f).setDuration(900).start()
+    }
+
+    private fun rootBackground() = if (visualOn) ColorDrawable(Color.argb(150, 10, 19, 29))
+        else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(21, 49, 69), navy, Color.rgb(10, 19, 29)))
+
     private fun runMediaCommand(media: TvMediaKey, delta: Double?) {
         act {
             ensurePlayer()
@@ -288,11 +346,11 @@ class TvActivity : ComponentActivity() {
         playerPanel = null
         pane = null
         tabs.clear()
+        if (::root.isInitialized) stage.removeView(root)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(48), dp(28), dp(48), dp(22))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.rgb(21, 49, 69), navy, Color.rgb(10, 19, 29)))
+            background = rootBackground()
         }
         val header = row()
         val logo = row().apply {
@@ -331,7 +389,7 @@ class TvActivity : ComponentActivity() {
             visibility = View.GONE
         }
         root.addView(notice, LinearLayout.LayoutParams(-1, -2))
-        setContentView(root)
+        stage.addView(root, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun playerScreen(initial: Pane = Pane.LYRICS) {
@@ -451,6 +509,14 @@ class TvActivity : ComponentActivity() {
 
     private fun playerTransport(): LinearLayout {
         val transport = row().apply { gravity = Gravity.CENTER }
+        lamp = transportButton("Visualiser off. Turn on", R.drawable.trill_tv_lava_lamp) { toggleVisualiser() }.apply {
+            isActivated = visualOn
+            if (visualOn) contentDescription = "Visualiser on. Turn off"
+            imageTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_activated), intArrayOf()),
+                intArrayOf(navy, gold, ink),
+            )
+        }
         val previous = transportButton("Previous track", R.drawable.trill_tv_previous) { command("playlist", "index", "-1") }
         backThirty = button("−30s", compact = true) { seek(-30) }
         toggle = transportButton("Play", R.drawable.trill_tv_play, large = true) {
@@ -462,7 +528,7 @@ class TvActivity : ComponentActivity() {
         }
         forwardThirty = button("+30s", compact = true) { seek(30) }
         val next = transportButton("Next track", R.drawable.trill_tv_next) { command("playlist", "index", "+1") }
-        for (control in listOf(previous, checkNotNull(backThirty), checkNotNull(toggle), checkNotNull(forwardThirty), next)) {
+        for (control in listOf(checkNotNull(lamp), previous, checkNotNull(backThirty), checkNotNull(toggle), checkNotNull(forwardThirty), next)) {
             control.setOnFocusChangeListener { _, focused -> if (focused) showPane(Pane.LYRICS) }
             transport spaced control
         }
@@ -1076,7 +1142,8 @@ class TvActivity : ComponentActivity() {
         val content = column()
         panel.addView(content, FrameLayout.LayoutParams(-1, -1))
         content.addView(text(connection.account?.server.orEmpty(), 24, muted))
-        content.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        content.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, 0) })
+        content.addView(text("MilkDrop visualisations by projectM (LGPL-2.1)", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         content.addView(button("Audio output") { audioScreen() }, itemParams())
         content.addView(button("Switch listener or server") { setupScreen() }, itemParams())
         content.addView(button("Sign out") {

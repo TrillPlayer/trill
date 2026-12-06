@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build projectM (the MilkDrop engine, LGPL-2.1) as its own shared library and
+# Trill's small JNI wrapper beside it, for 32-bit ARM Android TV.
+#   build-milkdrop.sh <output jniLibs/armeabi-v7a dir>
+set -euo pipefail
+
+tv="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+ndk="${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point at NDK r27c}"
+out="${1:?output directory}"
+source="$tv/.tooling/projectm"
+build="$tv/.tooling/projectm-build"
+test -f "$source/CMakeLists.txt" || {
+  printf 'projectM v4.1.8 source required at %s (see android-tv/README.md)\n' "$source" >&2
+  exit 1
+}
+
+cmake -S "$source" -B "$build" -G Ninja -Wno-dev -Wno-deprecated \
+  -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DENABLE_SYSTEM_PROJECTM_EVAL=OFF -DENABLE_PLAYLIST=OFF -DENABLE_DEBUG_POSTFIX=OFF \
+  -DBUILD_TESTING=OFF -DBUILD_DOCS=OFF -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" >/dev/null
+cmake --build "$build" >/dev/null
+
+engine="$(find "$build" -name 'libprojectM-4.so' | head -1)"
+headers="$(dirname "$(find "$build" "$source/src/api/include" -name 'projectM_export.h' | head -1)")"
+mkdir -p "$out"
+cp "$engine" "$out/libprojectM-4.so"
+clang="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang"
+"$clang" -shared -O2 -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
+  -I"$source/src/api/include" -I"$headers" -I"$build/src/api/include" \
+  "$tv/milkdrop/milkdrop.c" -L"$out" -lprojectM-4 -lGLESv3 -llog -o "$out/libtrill_milkdrop.so"
+strip="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+"$strip" --strip-unneeded "$out/libprojectM-4.so" "$out/libtrill_milkdrop.so"

@@ -16,6 +16,9 @@ val buildInfo = generated.map { it.dir("buildInfo") }
 val buildStamp = buildInfo.map { it.file("trill-build-time.txt") }
 val tvJniDir = generated.map { it.dir("jniLibs") }
 val engine = tvJniDir.map { it.file("armeabi-v7a/libtrill_rust_player.so") }
+val milkdropLibs = generated.map { it.dir("milkdropJni") }
+val presets = generated.map { it.dir("presets") }
+val presetSource = rootProject.file(".tooling/presets")
 
 android {
     // Match the shared JNI bindings and TrillConnection's BuildConfig.
@@ -39,6 +42,8 @@ android {
         assets.srcDir(fonts)
         assets.srcDir(buildInfo)
         jniLibs.srcDir(tvJniDir)
+        jniLibs.srcDir(milkdropLibs)
+        assets.srcDir(presets)
     }
     packaging.jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
 }
@@ -101,4 +106,37 @@ val buildTvPlayer by tasks.registering(Exec::class) {
     inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
     outputs.file(engine)
 }
-tasks.named("preBuild") { dependsOn(syncPhoneCode, syncTvArt, syncFonts, writeBuildStamp, buildTvPlayer) }
+// projectM (MilkDrop, LGPL-2.1) and Trill's JNI wrapper, as separate shared libraries.
+val buildMilkdrop by tasks.registering(Exec::class) {
+    val script = rootProject.file("scripts/build-milkdrop.sh")
+    val out = milkdropLibs.map { it.dir("armeabi-v7a") }
+    commandLine(script, out.get().asFile)
+    inputs.file(script)
+    inputs.file(rootProject.file("milkdrop/milkdrop.c"))
+    inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+    outputs.dir(milkdropLibs)
+}
+
+// MilkDrop presets as numbered assets plus an index of their names: the asset
+// packer skips some file names, such as folders starting with "_". The
+// "! Transition" presets only fade to black, so they're left out.
+val syncPresets by tasks.registering {
+    val milks = fileTree(presetSource) {
+        include("**/*.milk")
+        exclude("! Transition/**", ".git/**")
+    }
+    inputs.files(milks)
+    outputs.dir(presets)
+    doLast {
+        val out = presets.get().asFile.resolve("milkdrop")
+        out.deleteRecursively()
+        out.mkdirs()
+        val files = milks.files.sortedBy { it.relativeTo(presetSource).invariantSeparatorsPath }
+        check(files.isNotEmpty()) { "MilkDrop presets required at $presetSource (see README.md)" }
+        files.forEachIndexed { index, file -> file.copyTo(out.resolve("$index.milk")) }
+        out.resolve("index.txt").writeText(files.joinToString("\n", postfix = "\n") {
+            it.relativeTo(presetSource).invariantSeparatorsPath.removeSuffix(".milk")
+        })
+    }
+}
+tasks.named("preBuild") { dependsOn(syncPhoneCode, syncTvArt, syncFonts, writeBuildStamp, buildTvPlayer, buildMilkdrop, syncPresets) }

@@ -13,6 +13,55 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static DEVICE_ID: AtomicI32 = AtomicI32::new(0);
 static ROUTE: Mutex<Option<Route>> = Mutex::new(None);
 
+/// A copy of what was last written to AAudio, as interleaved stereo, for the
+/// TV's visualiser. Filled only while a visualiser is reading it.
+static TAP_ON: AtomicBool = AtomicBool::new(false);
+static TAP: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
+const TAP_FRAMES: usize = 4096;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn trill_rust_tap(on: bool) {
+    TAP_ON.store(on, Ordering::Relaxed);
+    if let Ok(mut tap) = TAP.lock() {
+        tap.clear();
+    }
+}
+
+/// Move up to `max_frames` stereo frames of recent output into `out`; returns
+/// how many frames were copied.
+///
+/// # Safety
+/// `out` must point to room for `max_frames * 2` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trill_rust_tap_read(out: *mut f32, max_frames: c_int) -> c_int {
+    if out.is_null() || max_frames <= 0 {
+        return 0;
+    }
+    let Ok(mut tap) = TAP.lock() else { return 0 };
+    let frames = (tap.len() / 2).min(max_frames as usize);
+    let out = unsafe { std::slice::from_raw_parts_mut(out, frames * 2) };
+    for (slot, sample) in out.iter_mut().zip(tap.drain(..frames * 2)) {
+        *slot = sample;
+    }
+    frames as c_int
+}
+
+/// Keep a stereo copy of written samples. Never blocks the audio thread: if
+/// the visualiser holds the lock, this batch is skipped.
+fn tap(samples: &[f32], channels: usize) {
+    if channels == 0 || !TAP_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut tap) = TAP.try_lock() else { return };
+    for frame in samples.chunks_exact(channels) {
+        let left = frame[0];
+        tap.push_back(left);
+        tap.push_back(if channels > 1 { frame[1] } else { left });
+    }
+    let excess = tap.len().saturating_sub(TAP_FRAMES * 2);
+    tap.drain(..excess);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn trill_rust_prepare() {
     *ROUTE.lock().expect("Android player route") = None;
@@ -234,7 +283,9 @@ impl Output for Device {
         // Zero timeout keeps the SlimProto loop responsive to stop and status.
         let written =
             unsafe { AAudioStream_write(stream.as_ptr(), self.samples.as_ptr().cast(), frames, 0) };
-        result(written).map(|frames| frames as usize)
+        let written = result(written)? as usize;
+        tap(&self.samples[..written * self.channels], self.channels);
+        Ok(written)
     }
 
     fn queued_frames(&mut self) -> io::Result<usize> {
