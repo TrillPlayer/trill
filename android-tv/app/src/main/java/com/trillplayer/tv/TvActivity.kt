@@ -66,6 +66,8 @@ import com.trillplayer.android.R
 import com.trillplayer.android.TrillConnection
 import kotlin.math.roundToInt
 
+private const val BROWSE_PAGE = 100
+
 class TvActivity : ComponentActivity() {
     private val navy = Color.rgb(16, 29, 42)
     private val panel = Color.rgb(28, 49, 65)
@@ -141,10 +143,22 @@ class TvActivity : ComponentActivity() {
     /** What the right-hand side of the player shows: it follows the focused control. */
     private enum class Pane { LYRICS, QUEUE, BROWSE, SEARCH, SETTINGS }
 
-    private class BrowseItem(val label: String, val detail: String = "", val open: BrowseLevel? = null, val play: List<Any>? = null)
+    /** One row of the player menus. With neither `open`, `run` nor `search`
+     *  it's a heading, such as "Live stations". */
+    private class BrowseItem(
+        val label: String,
+        val detail: String = "",
+        val open: BrowseLevel? = null,
+        val run: List<Any>? = null,
+        val nowPlaying: Boolean = false,
+        val search: Boolean = false,
+    )
 
-    private class BrowseLevel(val title: String, val load: suspend () -> List<BrowseItem>) {
-        var items: List<BrowseItem>? = null
+    /** A list in the player menus, loaded a page at a time. */
+    private class BrowseLevel(val title: String, val load: suspend (offset: Int) -> Pair<List<BrowseItem>, Int>) {
+        val items = ArrayList<BrowseItem>()
+        var total = -1
+        var focus = 0
     }
 
     private val voice = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -661,34 +675,51 @@ class TvActivity : ComponentActivity() {
         button(listOf(name, detail).filter(String::isNotBlank).joinToString("  ·  "), action = action)
             .apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START }
 
+    /** Browse mirrors the menus Trill gives Squeezebox players (`menu`):
+     *  the home items, their sub-menus by `node` and `weight`, and every list
+     *  their actions lead to. */
     private fun browseRoot() = BrowseLevel("Browse") {
-        fun albums(title: String, vararg filter: Any) = BrowseLevel(title) {
-            send("albums", 0, 100, "tags:aj", *filter).optJSONArray("albums_loop").rows().map {
-                BrowseItem(it.optString("album"), it.optString("artist"),
-                    play = listOf("playlistcontrol", "cmd:load", "album_id:${it.optLong("id")}"))
-            }
+        val all = send("menu", 0, 500, "direct:1").optJSONArray("item_loop").rows()
+        lateinit var node: (String) -> List<BrowseItem>
+        node = { id ->
+            all.filter { it.optString("node") == id }
+                .sortedBy { it.optDouble("weight", 100.0) }
+                .map { menuItem(it, node) }
         }
-        listOf(
-            BrowseItem("Favourites", open = BrowseLevel("Favourites") {
-                send("favorites", "items", 0, 200).optJSONArray("loop_loop").rows()
-                    .filter { it.optInt("isaudio") == 1 }
-                    .map { BrowseItem(it.optString("name"), play = listOf("favorites", "playlist", "play", "item_id:${it.optString("id")}")) }
-            }),
-            BrowseItem("Recently added", open = albums("Recently added", "sort:new")),
-            BrowseItem("Audiobooks", open = albums("Audiobooks", "sort:new", "library_id:audiobooks")),
-            BrowseItem("Artists", open = BrowseLevel("Artists") {
-                val artists = send("artists", 0, 5_000, "album_artists:1").optJSONArray("artists_loop").rows()
-                artists.groupBy { it.optString("textkey").takeIf { key -> key.length == 1 && key[0].isLetter() } ?: "#" }
-                    .toSortedMap(compareBy<String> { it == "#" }.thenBy { it }).map { (letter, group) ->
-                    BrowseItem(letter, if (group.size == 1) "1 artist" else "${group.size} artists", open = BrowseLevel("Artists · $letter") {
-                        group.map { artist ->
-                            val name = artist.optString("artist")
-                            BrowseItem(name, open = albums(name, "artist_id:${artist.optLong("id")}", "sort:yearalbum"))
-                        }
-                    })
-                }
-            }),
-        )
+        node("home").let { it to it.size }
+    }
+
+    private fun menuItem(item: JSONObject, node: ((String) -> List<BrowseItem>)? = null): BrowseItem {
+        val lines = item.optString("text").split('\n').map(String::trim).filter(String::isNotEmpty)
+        val label = lines.firstOrNull().orEmpty()
+        val detail = lines.drop(1).joinToString(" · ")
+        if (item.optInt("isANode") == 1 && node != null) {
+            val id = item.optString("id")
+            return BrowseItem(label, open = BrowseLevel(label) { node(id).let { it to it.size } })
+        }
+        if (item.has("input")) return BrowseItem(label, detail, search = true)
+        val actions = item.optJSONObject("actions")
+        val go = actions?.optJSONObject("go")
+        val play = actions?.optJSONObject("play")
+        return when {
+            go != null && !go.has("nextWindow") -> BrowseItem(label, detail, open = BrowseLevel(label) { offset -> menuPage(go, offset) })
+            go != null -> BrowseItem(label, detail, run = menuCommand(go), nowPlaying = go.optString("nextWindow") == "nowPlaying")
+            play != null -> BrowseItem(label, detail, run = menuCommand(play), nowPlaying = true)
+            else -> BrowseItem(label, detail)
+        }
+    }
+
+    /** An action's command: its words, then its params as `name:value`. */
+    private fun menuCommand(action: JSONObject, vararg range: Int): List<Any> {
+        val words = action.optJSONArray("cmd")?.let { cmd -> (0 until cmd.length()).map { cmd.get(it) } }.orEmpty()
+        val params = action.optJSONObject("params")?.let { p -> p.keys().asSequence().map { "$it:${p.get(it)}" }.toList() }.orEmpty()
+        return words + range.toList() + params
+    }
+
+    private suspend fun menuPage(action: JSONObject, offset: Int): Pair<List<BrowseItem>, Int> {
+        val reply = send(*menuCommand(action, offset, BROWSE_PAGE).toTypedArray())
+        val items = reply.optJSONArray("item_loop").rows().map { menuItem(it) }
+        return items to reply.optInt("count", offset + items.size)
     }
 
     private fun browsePane(panel: FrameLayout, focusList: Boolean = false) {
@@ -707,29 +738,48 @@ class TvActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         content.addView(heading, LinearLayout.LayoutParams(-1, dp(52)))
         val results = list(content)
-        fun fill(items: List<BrowseItem>) {
-            results.removeAllViews()
-            if (items.isEmpty()) results.addView(text("Nothing here", 22, muted))
-            items.forEachIndexed { index, item ->
-                val entry = listButton(item.label, item.detail) {
-                    when {
-                        item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
-                        item.play != null -> play(*item.play.toTypedArray())
-                    }
-                }
-                results.addView(entry, itemParams())
-                if (index == 0 && focusList) entry.requestFocus()
-            }
-        }
-        level.items?.let(::fill) ?: run {
-            results.addView(text("Loading…", 22, muted))
+        lateinit var fill: (Int?) -> Unit
+
+        fun loadMore(focusAt: Int?) {
             browseJob?.cancel()
             browseJob = act {
-                val items = level.load()
-                level.items = items
-                if (pane == Pane.BROWSE && browseStack.lastOrNull() === level) fill(items)
+                val (items, total) = level.load(level.items.size)
+                level.items += items
+                level.total = if (items.isEmpty()) level.items.size else total
+                if (pane == Pane.BROWSE && browseStack.lastOrNull() === level) fill(focusAt)
             }
         }
+
+        fill = { focusAt ->
+            results.removeAllViews()
+            if (level.items.isEmpty()) results.addView(text("Nothing here", 22, muted))
+            level.items.forEachIndexed { index, item ->
+                val entry = if (item.open == null && item.run == null && !item.search) {
+                    text(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString("  ·  "), 21, muted, true)
+                        .apply { setPadding(dp(4), dp(14), 0, dp(2)) }
+                } else listButton(item.label, item.detail) {
+                    level.focus = index
+                    when {
+                        item.search -> { tabs[Pane.SEARCH]?.requestFocus(); enterPane(Pane.SEARCH) }
+                        item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
+                        item.nowPlaying -> play(*checkNotNull(item.run).toTypedArray())
+                        else -> act { ensurePlayer(); send(*checkNotNull(item.run).toTypedArray()); updateStatus() }
+                    }
+                }
+                results.addView(entry, if (entry is Button) itemParams() else LinearLayout.LayoutParams(-1, -2))
+                if (index == focusAt) entry.post { if (entry.isFocusable) entry.requestFocus() else entry.focusSearch(View.FOCUS_DOWN)?.requestFocus() }
+            }
+            val left = level.total - level.items.size
+            if (left > 0) {
+                val more = button("Show more · $left left") { holdFocus(); loadMore(level.items.size) }
+                results.addView(more, itemParams())
+            }
+        }
+
+        if (level.total < 0) {
+            results.addView(text("Loading…", 22, muted))
+            loadMore(if (focusList) 0 else null)
+        } else fill(if (focusList) level.focus else null)
     }
 
     private fun openBrowse(focusList: Boolean) {
