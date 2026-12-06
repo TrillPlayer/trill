@@ -1087,35 +1087,39 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .cv-search { display: flex; gap: 8px; margin-bottom: 10px; }
 .cv-search .inp { flex: 1; min-width: 0; }
 
-/* Activity */
+/* Activity log (Settings). Not .activity: that's the sidebar's box. */
 .activity-head { display: flex; align-items: center; gap: 12px; }
-.activity-head h2 { margin-right: auto; }
+.activity-head h2 { margin: 0 auto 0 0; }
 .activity-live { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-weight: 600; font-size: 14px; }
-.activity-filters { margin: 4px 0 8px; }
-.activity-filters input[type="search"] { flex: 1 1 220px; }
-.activity-date { position: sticky; top: 0; z-index: 1; margin: 18px 0 4px; padding: 6px 0; font-size: 13px; letter-spacing: .04em;
-  text-transform: uppercase; color: var(--ink-2); background: var(--card); }
+.activity-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; margin: 12px 0 4px; }
+.activity-filters .inp { width: auto; max-width: none; min-width: 0; }
+.activity-filters .seg { grid-column: 1 / -1; min-width: 0; }
+.activity-filters .seg button { padding: 4px 12px; font-size: 14px; }
+.activity-date { position: sticky; top: -16px; z-index: 1; margin: 14px 0 0; padding: 8px 0 6px; font-size: 12px; font-weight: 700;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--ink-2); background: var(--panel); border-bottom: 1px solid var(--line); }
 .activity-day { list-style: none; margin: 0; padding: 0; }
-.activity-row { display: grid; grid-template-columns: 7.5em 14px 1fr; gap: 10px; align-items: start; padding: 9px 6px;
-  border-top: 1px solid var(--line-2); border-radius: var(--r-s); }
-.activity-row:hover { background: var(--panel); }
-.activity-row time { color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 14px; padding-top: 2px; white-space: nowrap; }
-.activity-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--ink-2); }
+.activity-row { display: grid; grid-template-columns: 3.3em 8px minmax(0, 1fr); gap: 12px; align-items: start; padding: 8px 6px;
+  border-bottom: 1px solid var(--line-2); }
+.activity-row:last-child { border-bottom: 0; }
+.activity-row time { color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 13px; line-height: 21px; white-space: nowrap; }
+.activity-dot { margin-top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-2); }
 .tone-play .activity-dot { background: var(--signal); }
 .tone-good .activity-dot { background: var(--success); }
-.tone-quiet .activity-dot { background: transparent; border: 2px solid var(--ink-2); }
+.tone-quiet .activity-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
 .tone-library .activity-dot { background: var(--rules); }
 .tone-bad .activity-dot { background: var(--danger); }
 .tone-bad .activity-what { color: var(--danger); }
 .activity-main { min-width: 0; }
-.activity-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; overflow-wrap: anywhere; }
-.activity-line strong, .activity-line > .activity-link { font-weight: 800; }
-.activity-what { color: var(--ink); }
-.activity-count { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); }
-.activity-meta { margin-top: 2px; font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 0 6px; }
+.activity-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; font-size: 15px; line-height: 21px; }
+.activity-line strong, .activity-line > .activity-link { font-weight: 750; }
+.activity-count { font-size: 12px; font-weight: 700; padding: 0 7px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); }
+.activity-meta { font-size: 13px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 0 6px; overflow-wrap: anywhere; }
 .activity-link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 .activity-link:hover, .activity-link:focus-visible { text-decoration: underline; }
 .activity-empty { padding: 18px 0; }
-@media (max-width: 600px) {
-  .activity-row { grid-template-columns: 4.2em 12px 1fr; gap: 8px; }
+.activity-log > .btn { margin-top: 12px; }
+@media (max-width: 640px) {
+  .activity-filters { grid-template-columns: 1fr 1fr; }
+  .activity-filters input[type="search"] { grid-column: 1 / -1; }
+  .activity-row { gap: 8px; }
 }

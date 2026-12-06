@@ -3653,7 +3653,7 @@ async function settingsView(tab, player) {
 }
 
 const ACTIVITY_GROUPS = [
-  ["", "Everything"],
+  ["", "All"],
   ["player.command", "Playback"],
   ["player.connected,player.disconnected", "Connections"],
   ["album.removed,album.remove_failed,album.restored", "Library"],
@@ -3743,7 +3743,8 @@ async function activityView() {
   function activityRow({ first, last, count }) {
     const t = activityText(first);
     const time = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const when = count > 1 && time(last.at) !== time(first.at) ? `${time(last.at)}–${time(first.at)}` : time(first.at);
+    const when = time(first.at);
+    const span = count > 1 && time(last.at) !== time(first.at) ? `${count} times, ${time(last.at)} to ${time(first.at)}` : `${count} times`;
     const source = first.source === "the player" ? "on the player" : first.source ? `from ${first.source}` : "";
     const meta = [source, t.more].filter(Boolean).join(" · ");
     const filterBy = (select, value) => act(async () => { select.value = value; await load(); });
@@ -3756,7 +3757,7 @@ async function activityView() {
             ? h("button", { type: "button", class: "activity-link", title: `Only ${t.title}`, onclick: filterBy(player, first.player) }, t.title)
             : t.title ? h("strong", {}, t.title) : null,
           h("span", { class: "activity-what" }, t.what),
-          count > 1 ? h("span", { class: "activity-count", title: `${count} times` }, `×${count}`) : null),
+          count > 1 ? h("span", { class: "activity-count", title: span }, `×${count}`) : null),
         (first.user || meta) ? h("div", { class: "activity-meta" },
           first.user ? h("button", { type: "button", class: "activity-link", title: `Only ${first.user}`, onclick: filterBy(person, first.user) }, first.user) : null,
           first.user && meta ? h("span", { "aria-hidden": "true" }, "·") : null,
@@ -3790,11 +3791,11 @@ async function activityView() {
   person.addEventListener("change", act(() => load()));
   await load();
   setTimeout(follow, 5000);
-  return h("section", { class: "card activity" },
+  return h("section", { class: "card activity-log" },
     h("div", { class: "activity-head" }, h("h2", {}, "Activity"),
       h("label", { class: "activity-live" }, live, "Live")),
-    h("form", { class: "bar-row activity-filters", onsubmit: (e) => { e.preventDefault(); act(() => load())(); } },
-      search, groups, player, person),
+    h("form", { class: "activity-filters", role: "search", onsubmit: (e) => { e.preventDefault(); act(() => load())(); } },
+      search, player, person, groups),
     list, more);
 }
 
