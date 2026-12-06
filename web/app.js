@@ -79,33 +79,51 @@ function raiseToast() {
   if (toastBox.parentNode !== host) host.append(toastBox);
   toastBox.showPopover();
 }
-function toast(msg, err) {
-  toastBox.className = err ? "toast err" : "toast";
-  raiseToast();
-  toastBox.textContent = msg;
+// Every toast goes, whatever else happens: after its time, on a swipe, or
+// when its button is used. Hiding can't fail halfway and leave it showing.
+function hideToast() {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastTimer = null;
-    toastBox.hidePopover();
-    document.body.append(toastBox);
-  }, 3200);
+  toastTimer = null;
+  try { if (toastBox.matches(":popover-open")) toastBox.hidePopover(); } catch {}
+  toastBox.style.transform = toastBox.style.opacity = "";
+  document.body.append(toastBox);
 }
-// A toast with one action button (e.g. Undo), shown a little longer.
-function toastAction(msg, label, run) {
-  toast(msg);
-  toastBox.classList.add("act");
-  toastBox.append(" ", h("button", { type: "button", onclick: () => {
-    clearTimeout(toastTimer);
-    toastTimer = null;
-    toastBox.hidePopover();
-    run();
-  } }, label));
+function toast(msg, err, ms = 3200) {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastTimer = null;
-    toastBox.hidePopover();
-    document.body.append(toastBox);
-  }, 8000);
+  toastTimer = setTimeout(hideToast, ms);
+  toastBox.className = err ? "toast err" : "toast";
+  toastBox.textContent = msg;
+  try { raiseToast(); } catch { hideToast(); }
+}
+// A toast with one action button (e.g. Undo).
+function toastAction(msg, label, run) {
+  toast(msg, false, 5000);
+  toastBox.classList.add("act");
+  toastBox.append(" ", h("button", { type: "button", onclick: () => { hideToast(); run(); } }, label));
+}
+// Swipe a toast away (sideways or down).
+{
+  let start = null;
+  toastBox.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button")) return;
+    start = { x: e.clientX, y: e.clientY };
+    toastBox.setPointerCapture(e.pointerId);
+  });
+  toastBox.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = Math.max(0, e.clientY - start.y);
+    toastBox.style.transform = `translate(calc(-50% + ${dx}px), ${dy}px)`;
+    toastBox.style.opacity = String(Math.max(0.2, 1 - Math.max(Math.abs(dx), dy) / 160));
+  });
+  const end = (e) => {
+    if (!start) return;
+    const far = Math.abs(e.clientX - start.x) > 50 || e.clientY - start.y > 30;
+    start = null;
+    if (far) hideToast();
+    else toastBox.style.transform = toastBox.style.opacity = "";
+  };
+  toastBox.addEventListener("pointerup", end);
+  toastBox.addEventListener("pointercancel", end);
 }
 const restoreQueue = (player, saved) => act(async () => {
   await rpc(player, ["queuehistory", "restore", `id:${saved.id}`, ...(saved.playing ? ["play:1"] : [])]);
