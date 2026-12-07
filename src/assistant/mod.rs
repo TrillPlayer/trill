@@ -152,6 +152,12 @@ pub(crate) fn announce(server: &Server, pid: &str, sid: Option<i64>, text: &str)
     server.emit(Some(pid), &["assistant", "note"]);
 }
 
+fn clear_note(server: &Server, pid: &str) {
+    if LIVE.lock().notes.remove(pid).is_some() {
+        server.emit(Some(pid), &["assistant", "note"]);
+    }
+}
+
 pub(crate) fn start_session(server: &Server, sid: i64, pid: &str, kind: &str, brief: &str) -> Result<(), String> {
     // One session per player: a new one replaces any other there.
     let others: Vec<i64> = server.lib.db.read(|c| {
@@ -168,8 +174,13 @@ pub(crate) fn start_session(server: &Server, sid: i64, pid: &str, kind: &str, br
 }
 
 pub(crate) fn end_session(server: &Server, sid: i64, why: &str) {
+    let player = load(server, sid).and_then(|s| s.player);
     let changed = server.lib.db.write(|c| c.execute("UPDATE assistant_sessions SET active = 0 WHERE id = ?1 AND active = 1", [sid])).unwrap_or(0);
-    if changed > 0 { add_message(server, sid, "event", &format!("Session ended: {why}")); }
+    if changed > 0 {
+        add_message(server, sid, "event", &format!("Session ended: {why}"));
+        // Its note leaves the player's Now Playing with it.
+        if let Some(p) = player { clear_note(server, &p); }
+    }
     let mut live = LIVE.lock();
     live.skipped.remove(&sid);
     live.pending.remove(&sid);
@@ -231,7 +242,11 @@ async fn watch(server: Arc<Server>) {
         let Some(pid) = event.player.clone() else { continue };
         let newsong = event.cmd.first().is_some_and(|c| c == "playlist") && event.cmd.get(1).is_some_and(|c| c == "newsong");
         let power_off = event.cmd.first().is_some_and(|c| c == "power") && event.cmd.get(1).is_some_and(|c| c == "0");
-        if !newsong && !power_off { continue; }
+        // The queue replaced or cleared: by the agent, or by someone taking over.
+        let replaced = event.cmd.first().is_some_and(|c| c == "playlist") && event.cmd.get(1).is_some_and(|c| c == "load" || c == "clear");
+        // A note belongs to the song it was written for.
+        if newsong { clear_note(&server, &pid); }
+        if !newsong && !power_off && !replaced { continue; }
         let sessions: Vec<(i64, String, i64)> = server.lib.db.read(|c| {
             let mut st = c.prepare("SELECT id, kind, started FROM assistant_sessions WHERE active = 1 AND player = ?1")?;
             st.query_map([&pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
@@ -239,6 +254,13 @@ async fn watch(server: Arc<Server>) {
         if sessions.is_empty() { continue; }
         if power_off {
             for (sid, ..) in sessions { end_session(&server, sid, "the player was switched off"); }
+            continue;
+        }
+        if replaced {
+            for (sid, ..) in sessions {
+                let own = LIVE.lock().own_change.get(&sid).is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+                if !own { end_session(&server, sid, "something else was played"); }
+            }
             continue;
         }
         let caller = agent_caller();

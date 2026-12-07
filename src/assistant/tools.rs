@@ -168,8 +168,8 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             else if let Some(g) = n("genre_id") { format!("genre_id:{g}") }
             else if let Some(y) = n("year") { format!("year:{y}") }
             else { return Err("Give track_ids, album_id, artist_id, genre_id or year".into()) };
-            let r = exec(ctx, Some(&pid), &["playlistcontrol", &format!("cmd:{mode}"), &filter]).await?;
             if let Some(sid) = ctx.session { super::mark_own_change(sid); }
+            let r = exec(ctx, Some(&pid), &["playlistcontrol", &format!("cmd:{mode}"), &filter]).await?;
             Ok(json!({"ok": true, "message": r["message"], "count": r["count"]}))
         }
         "queue" => {
@@ -197,6 +197,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
                 other => return Err(format!("Unknown action {other}")),
             };
             let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+            if let Some(sid) = ctx.session { super::mark_own_change(sid); }
             exec(ctx, Some(&pid), &refs).await?;
             Ok(json!({"ok": true}))
         }
@@ -227,6 +228,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             let cmd: Vec<String> = args["command"].as_array().ok_or("command is a list of strings")?
                 .iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect();
             let pid = match s("player") { Some(p) => Some(player_id(ctx, p).await?), None => None };
+            if let Some(sid) = ctx.session { super::mark_own_change(sid); }
             crate::commands::execute(&ctx.server, &ctx.caller, pid.as_deref(), &cmd).await
         }
         "trill_api" => {
