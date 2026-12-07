@@ -27,7 +27,18 @@ CREATE TABLE IF NOT EXISTS artist_info(artist_fold TEXT PRIMARY KEY, fetched INT
 CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT, source TEXT, fetched INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS genre_suggestions(album_key TEXT PRIMARY KEY, checked INTEGER NOT NULL, info TEXT);
 CREATE TABLE IF NOT EXISTS album_info(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS file_checks(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ape_bad INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reports(name TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
 "#;
+
+/// The last saved copy of a report (such as the Medic's), as JSON.
+pub fn report(name: &str) -> Option<String> {
+    with(|c| c.query_row("SELECT json FROM reports WHERE name = ?1", [name], |r| r.get(0)).optional()).flatten()
+}
+
+pub fn keep_report(name: &str, json: &str) {
+    with(|c| c.execute("INSERT OR REPLACE INTO reports(name, at, json) VALUES(?1, ?2, ?3)", rusqlite::params![name, now(), json]));
+}
 
 // ------------------------------------------------------------------ metadata.db
 
@@ -67,7 +78,7 @@ pub fn open(path: &Path, music: &crate::library::Db) -> Result<(), String> {
     Ok(())
 }
 
-fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+pub(crate) fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
     let store = STORE.get()?;
     match f(&store.lock()) {
         Ok(v) => Some(v),

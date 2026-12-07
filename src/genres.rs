@@ -119,7 +119,7 @@ async fn named(lib: &Arc<Library>, album: AlbumId, title: String, artist: String
     (!genres.is_empty()).then(|| Suggestion { album_id: album, title, artist, genres, source })
 }
 
-fn albums_without_genres(lib: &Library) -> Vec<(AlbumId, String)> {
+pub fn albums_without_genres(lib: &Library) -> Vec<(AlbumId, String)> {
     lib.db.read(|c| {
         let mut st = c.prepare(
             "SELECT al.id, al.key FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id WHERE al.kind = 0 AND al.tracks > 0

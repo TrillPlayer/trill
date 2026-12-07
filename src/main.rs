@@ -19,6 +19,7 @@ mod fields;
 mod genres;
 mod http;
 mod agents;
+mod medic;
 mod intake;
 mod jive;
 mod library;
@@ -200,6 +201,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         intake::start(server.clone());
     }
     genres::resume(server.lib.clone());
+    medic::start(server.clone());
     if server.cfg.cast.enabled {
         cast::start(server.clone());
     }

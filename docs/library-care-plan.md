@@ -1,7 +1,12 @@
-# Library care: a plan
+# The Medic: library care
 
-Status: draft, started 2026-12-07. Nothing here is built yet beyond what
-"Already in place" lists.
+Status: started 2026-12-07. Phase 1 is built: Settings → Library → Medic
+(`src/medic.rs`) checks tags (MP3Gain APE miscounts), covers, genres, track
+numbers, audiobook years, bins and empty folders inside the library, lyrics
+without songs, disk space and imports waiting, with fixes for the safe ones.
+The cover and genre lookups live in its cards. Files it has read are
+remembered (`file_checks` in metadata.db), so later checks take under a
+minute. The rest of this plan is still to do.
 
 The goal is a server that looks after its own library. It finds problems in
 the files, fixes the safe ones by itself and keeps a record, and brings the
@@ -58,8 +63,9 @@ small and independent.
 - **Missing information:** covers, genres (600 albums today), years
   (41 audiobooks today), lyrics, and book synopses or series.
 - **Leftovers:** `.Trash-*` folders inside the library (51 MB now), empty
-  folders, stray sidecars whose audio is gone, and old `.trill-imported`
-  archives and `.to-be-deleted` albums (43 now) past a retention age.
+  folders, and stray sidecars whose audio is gone. `.to-be-deleted` is the
+  owner's to empty: Trill never cleans it, and removed albums leave the
+  database as soon as they're moved there.
 - **Disk:** `/data` is 97% full. Warn early, and say what's reclaimable.
 
 ## 2. Automatic fixes, always recorded

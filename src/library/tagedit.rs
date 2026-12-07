@@ -70,9 +70,18 @@ fn explain(error: &str) -> String {
 
 /// Fix an APEv2 tag whose header and footer claim more items than it holds.
 /// True if the file was changed.
-fn repair_ape_count(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn repair_ape_count(path: &Path) -> std::io::Result<bool> {
+    ape_miscount(path, true)
+}
+
+/// Does the file's APEv2 tag claim more items than it holds? (Only reads.)
+pub(crate) fn ape_miscounted(path: &Path) -> bool {
+    ape_miscount(path, false).unwrap_or(false)
+}
+
+fn ape_miscount(path: &Path, fix: bool) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom, Write};
-    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new().read(true).write(fix).open(path)?;
     let len = f.metadata()?.len();
     // The footer is last, or just before a 128-byte ID3v1 tag.
     let mut footer_at = None;
@@ -114,6 +123,9 @@ fn repair_ape_count(path: &Path) -> std::io::Result<bool> {
     }
     if items == count || items == 0 {
         return Ok(false);
+    }
+    if !fix {
+        return Ok(true);
     }
     f.seek(SeekFrom::Start(at + 16))?;
     f.write_all(&items.to_le_bytes())?;

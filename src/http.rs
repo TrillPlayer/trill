@@ -87,6 +87,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/logout", post(api_logout))
         .route("/api/artwork", get(api_artwork_status).post(api_artwork_start).delete(api_artwork_cancel))
         .route("/api/artwork/missing", get(api_artwork_missing))
+        .route("/api/medic", get(api_medic).post(api_medic_check))
+        .route("/api/medic/fix/{action}", post(api_medic_fix))
         .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
@@ -333,6 +335,46 @@ async fn api_artwork_missing(State(server): S, ConnectInfo(addr): ConnectInfo<So
         .map(|(id, title, artist, kind, year)| json!({"id": id, "title": title, "artist": artist, "book": kind == crate::library::Kind::Audiobook, "year": year}))
         .collect();
     axum::Json(json!({"albums": albums})).into_response()
+}
+
+/// The Medic's last report, whether it is checking now, and the progress of
+/// the cover and genre lookups it offers.
+async fn api_medic(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let (report, running) = crate::medic::report();
+    if report.is_none() && !running {
+        crate::medic::check(server.clone());
+    }
+    axum::Json(json!({"report": report, "running": running || report.is_none(), "artwork": crate::artfetch::status(), "genres": crate::genres::status()})).into_response()
+}
+
+async fn api_medic_check(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let started = crate::medic::check(server.clone());
+    axum::Json(json!({"ok": true, "started": started})).into_response()
+}
+
+async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(action): Path<String>) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(r) => return r,
+    };
+    let host = server.clone();
+    let a = action.clone();
+    let result = tokio::task::spawn_blocking(move || crate::medic::fix(&host, &a)).await.unwrap_or_else(|e| Err(e.to_string()));
+    match result {
+        Ok(done) => {
+            server.audit("medic.fix", me.user.as_ref(), None, format!("{action}: {done}"));
+            rescan_and_wait(&server).await;
+            crate::medic::check(server.clone());
+            axum::Json(json!({"ok": true, "message": done})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
 }
 
 async fn api_artwork_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {

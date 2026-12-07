@@ -3741,9 +3741,11 @@ function configCard(house, title, intro, rows, section) {
 }
 const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
-const LIBRARY_TABS = [["library", "Overview"], ["intake", "Imports"], ["artwork", "Artwork"], ["genres", "Genres"]];
+const LIBRARY_TABS = [["library", "Overview"], ["medic", "Medic"], ["intake", "Imports"]];
 async function settingsView(tab, player) {
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "artwork", "genres"].includes(tab)) tab = "players";
+  // Artwork and genres now live in the Medic.
+  if (tab === "artwork" || tab === "genres") tab = "medic";
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "players";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
   const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
@@ -3755,8 +3757,7 @@ async function settingsView(tab, player) {
     tab = "security";
   }
   else if (tab === "intake") body = intakeTab();
-  else if (tab === "artwork") body = artworkTab();
-  else if (tab === "genres") body = genresTab();
+  else if (tab === "medic") body = medicTab();
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
   else body = await libraryTab(house);
@@ -4480,7 +4481,7 @@ function intakeReview(entry, refresh) {
 
 // Finding cover art runs as a background job on the server; this card
 // follows its progress while it's open.
-function artworkTab() {
+function artworkJob() {
   const box = h("div", {});
   let timer;
   const draw = async () => {
@@ -4510,26 +4511,77 @@ function artworkTab() {
     if (st.running) timer = setTimeout(draw, 2000);
   };
   draw();
-  // Albums with no cover at all: click one to give it a cover.
-  const missing = h("section", { class: "card" }, h("h2", {}, "Albums without artwork"), h("p", { class: "muted" }, "Looking through the library…"));
-  const list = async () => {
-    const r = await api("GET", "/api/artwork/missing").catch(() => null);
-    if (!r || !missing.isConnected && missing.dataset.drawn) return;
-    missing.dataset.drawn = "1";
-    const al = r.albums || [];
-    fill(missing, h("h2", {}, `Albums without artwork (${al.length})`),
-      al.length ? [h("p", { class: "muted" }, "Click an album to choose a cover. It's saved when you close the window."),
-        h("ul", { class: "list" }, al.map((a) => h("li", {}, h("span", { class: "n" }),
-          h("button", { class: "main-col", onclick: act(async () => {
-            const d = await api("GET", `/api/albums/${a.id}/details`);
-            if (d.error) throw new Error(d.error);
-            coverDialog(a.id, d.album, list, null, true);
-          }) }, h("b", {}, a.title || "Untitled"), h("small", {}, [a.book ? "Audiobook" : null, a.artist, a.year || null].filter(Boolean).join(", "))),
-          h("a", { class: "mini", href: `#/${a.book ? "book" : "album"}/${a.id}` }, "Open"), h("span"))))]
-        : h("p", {}, "Every album has a cover."));
+  return box;
+}
+
+// Choose a cover for one album by hand.
+const pickCover = (id, after) => act(async () => {
+  const d = await api("GET", `/api/albums/${id}/details`);
+  if (d.error) throw new Error(d.error);
+  coverDialog(id, d.album, after, null, true);
+});
+
+// The Medic: what needs attention in the library, each with an
+// explanation and a fix. The cover and genre lookups live in its cards.
+const MEDIC_LABEL = { problem: "Needs fixing", tidy: "Worth tidying", info: "For your information" };
+function medicTab() {
+  const box = h("div", {});
+  const head = h("section", { class: "card medic-head" });
+  const list = h("div", {});
+  box.append(head, list);
+  // Kept between redraws so their state (and typing) survives.
+  const art = artworkJob();
+  const genres = genresTab();
+  let timer, shownAt = null, wasRunning = null, showAll = new Set();
+  const itemRow = (i, f) => h("li", {}, h("span", { class: "n" }),
+    i.album_id ? h("a", { class: "main-col", href: `#/${i.book ? "book" : "album"}/${i.album_id}` }, h("b", {}, i.label), i.note ? h("small", {}, i.note) : null)
+      : h("span", { class: "main-col" }, h("b", { class: "medic-path" }, i.label), i.note ? h("small", {}, i.note) : null),
+    f.id === "missing_covers" && i.album_id ? h("button", { class: "mini", type: "button", onclick: pickCover(i.album_id, () => refresh(true)) }, "Choose…") : null,
+    h("span"));
+  const card = (f) => {
+    const all = showAll.has(f.id);
+    const items = all ? f.items : f.items.slice(0, 12);
+    return h("section", { class: `card medic-finding ${f.severity}` },
+      h("div", { class: "head" }, h("div", {}, h("small", { class: "medic-sev" }, MEDIC_LABEL[f.severity] || ""), h("h2", {}, f.title)), h("span", { class: "grow" }),
+        f.actions.map((a) => h("button", { class: "btn", type: "button", onclick: act(async (e) => {
+          if (a.confirm && !confirm(a.confirm)) return;
+          const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
+          const r = await api("POST", `/api/medic/fix/${a.id}`);
+          if (!r.ok) throw new Error(r.error || "That didn't work");
+          toast(r.message); refresh(true);
+        }) }, a.label))),
+      h("p", {}, f.explain),
+      f.id === "missing_covers" ? art : null,
+      f.id === "missing_genres" ? h("details", { class: "medic-embed" }, h("summary", {}, "Look up genres and review suggestions"), genres) : null,
+      items.length ? h("ul", { class: "list medic-items" }, items.map((i) => itemRow(i, f))) : null,
+      f.total > items.length ? h("button", { class: "linkish", type: "button", onclick: () => { all ? showAll.delete(f.id) : showAll.add(f.id); draw(last); } },
+        all || f.items.length <= items.length ? `${f.total - f.items.length} more not listed` : `Show all ${f.total}`) : null);
   };
-  list();
-  return h("div", {}, box, missing);
+  let last = null;
+  const draw = (r) => {
+    last = r;
+    const rep = r.report;
+    const n = rep ? rep.findings.filter((f) => f.severity !== "info").length : 0;
+    fill(head, h("div", { class: "head" }, h("h2", {}, "Medic"), h("span", { class: "grow" }),
+        h("button", { class: "btn quiet", type: "button", disabled: r.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, r.running ? "Checking…" : "Check now")),
+      h("p", {}, !rep ? "Looking over the library for the first time. Reading every file's tags takes a few minutes; later checks only read what changed."
+        : n ? `${n} thing${n === 1 ? "" : "s"} could do with your attention.` : "All good: nothing needs fixing."),
+      rep ? h("p", { class: "muted" }, `Checked ${ago(rep.at)}, ${rep.files.toLocaleString()} files, in ${(rep.took_ms / 1000).toFixed(1)} s. The Medic checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.`) : null);
+    fill(list, rep ? [rep.findings.map(card),
+      rep.passed.length ? h("section", { class: "card" }, h("h2", {}, "Fine"), h("ul", { class: "medic-passed" }, rep.passed.map((p) => h("li", {}, "✓ ", p)))) : null] : null);
+  };
+  const refresh = async (force) => {
+    clearTimeout(timer);
+    if (box.dataset.drawn && !box.isConnected) return;
+    box.dataset.drawn = "1";
+    const r = await api("GET", "/api/medic").catch(() => null);
+    if (!r) return;
+    const at = r.report?.at ?? null;
+    if (force || at !== shownAt || r.running !== wasRunning) { shownAt = at; wasRunning = r.running; draw(r); }
+    timer = setTimeout(() => refresh(false), r.running ? 3000 : 20000);
+  };
+  refresh(true);
+  return box;
 }
 
 // Genres for albums that have none: a background lookup finds suggestions;
