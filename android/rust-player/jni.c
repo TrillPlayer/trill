@@ -6,6 +6,7 @@ extern void trill_rust_route(const char *host);
 extern int trill_rust_device_id(void);
 extern int trill_rust_play(const char *host, const char *mac, const char *name);
 extern void trill_rust_tap(_Bool on);
+extern void trill_rust_host_volume(_Bool on);
 extern int trill_rust_tap_read(float *out, int max_frames);
 
 JNIEXPORT void JNICALL Java_com_trillplayer_android_RustLibrary_prepare(JNIEnv *env, jobject library) {
@@ -90,4 +91,10 @@ JNIEXPORT jint JNICALL Java_com_trillplayer_android_RustLibrary_tapRead(
     int frames = trill_rust_tap_read(samples, length / 2);
     (*env)->ReleasePrimitiveArrayCritical(env, out, samples, 0);
     return frames;
+}
+
+JNIEXPORT void JNICALL Java_com_trillplayer_android_RustLibrary_hostVolume(JNIEnv *env, jobject library, jboolean on) {
+    (void)env;
+    (void)library;
+    trill_rust_host_volume(on == JNI_TRUE);
 }

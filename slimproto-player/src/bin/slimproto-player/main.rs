@@ -121,6 +121,7 @@ fn run() -> io::Result<()> {
         address,
         name: name.map_or_else(default_name, str::to_owned),
         local_volume: false,
+        host_volume: false,
     };
     let stop = AtomicBool::new(false);
     match output.unwrap_or_default() {

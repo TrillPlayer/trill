@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -48,6 +51,14 @@ internal class TvPlaybackService : Service() {
     private var playing = false
     private val mediaPress = TvMediaPress()
     private var shownTitle: Pair<String, String>? = null
+    private val volume = TvVolume()
+    /** The remote's volume buttons (the TV, or the AVR through it): tell Trill. */
+    private val volumeChanged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.getIntExtra(EXTRA_STREAM, -1) != AudioManager.STREAM_MUSIC) return
+            volume.local(audio)?.let { command("mixer", "volume", it) }
+        }
+    }
 
     override fun onBind(intent: Intent): IBinder? = null
 
@@ -56,6 +67,7 @@ internal class TvPlaybackService : Service() {
         connection = TrillConnection(this)
         connectivity = getSystemService(ConnectivityManager::class.java)
         audio = getSystemService(AudioManager::class.java)
+        registerReceiver(volumeChanged, IntentFilter(VOLUME_CHANGED))
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Trill playback", NotificationManager.IMPORTANCE_LOW),
         )
@@ -116,6 +128,7 @@ internal class TvPlaybackService : Service() {
         val rust = try { RustLibrary() } catch (_: LinkageError) { stopSelf(); return }
         library = rust
         rust.prepare()
+        rust.hostVolume(true)
         rust.updateRoute(initial.second)
         val id = connection.playerId
         val name = deviceName()
@@ -189,6 +202,7 @@ internal class TvPlaybackService : Service() {
     }
 
     private fun showStatus(status: JSONObject) {
+        volume.server(audio, status.optInt("mixer volume", Int.MIN_VALUE))?.let { command("mixer", "volume", it) }
         val track = status.optJSONArray("playlist_loop")?.optJSONObject(0)
         val title = track?.optString("title").orEmpty().ifBlank { "Trill" }
         val artist = track?.optString("artist").orEmpty()
@@ -238,6 +252,7 @@ internal class TvPlaybackService : Service() {
         connectivity.bindProcessToNetwork(null)
         output.shutdown()
         if (focused) audio.abandonAudioFocusRequest(focus)
+        runCatching { unregisterReceiver(volumeChanged) }
         session.release()
         super.onDestroy()
     }
@@ -246,6 +261,8 @@ internal class TvPlaybackService : Service() {
         const val STOP = "com.trillplayer.tv.STOP"
         private const val CHANNEL = "trill-tv-playback"
         private const val NOTIFICATION = 1
+        private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         @Volatile var audioDevice = 0
             private set
     }

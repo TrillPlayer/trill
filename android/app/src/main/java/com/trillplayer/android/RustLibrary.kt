@@ -13,6 +13,11 @@ internal class RustLibrary {
     external fun tap(on: Boolean)
     /** Recent output as interleaved stereo; returns the frames copied. */
     external fun tapRead(out: FloatArray): Int
+    /**
+     * Let the server control the volume, with the app applying it to the
+     * device's own volume (the TV, and through it an AVR). Set before [run].
+     */
+    external fun hostVolume(on: Boolean)
 
     companion object {
         init {

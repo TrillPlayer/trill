@@ -50,6 +50,9 @@ pub struct Config {
     pub name: String,
     /// The operating system owns the listening volume on this device.
     pub local_volume: bool,
+    /// The server sets the volume, but the host application applies it (to a
+    /// TV's or amplifier's own volume), so the samples stay at full level.
+    pub host_volume: bool,
 }
 
 /// Run the player on a fixed server address, including reconnection to Trill.
@@ -504,7 +507,9 @@ impl<'a, A: Output> Engine<'a, A> {
                 link.send(b"SETD", &payload);
             }
             b"audg" if data.len() >= 18 => {
-                if data[8] != 0 {
+                if config.host_volume {
+                    self.gain = [1.0; 2];
+                } else if data[8] != 0 {
                     self.gain = [fixed(data, 10).unwrap_or(0), fixed(data, 14).unwrap_or(0)]
                         .map(|gain| f64::from(gain) / 65_536.0);
                 } else {

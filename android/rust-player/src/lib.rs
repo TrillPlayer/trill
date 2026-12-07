@@ -12,6 +12,14 @@ use trill_slimproto_player::{Config, Format, Output, Route};
 static STOP: AtomicBool = AtomicBool::new(false);
 static DEVICE_ID: AtomicI32 = AtomicI32::new(0);
 static ROUTE: Mutex<Option<Route>> = Mutex::new(None);
+/// Set by the TV: the server's volume control is shown, and the app passes
+/// it on to the TV's own volume (and so to an AVR) instead of scaling samples.
+static HOST_VOLUME: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn trill_rust_host_volume(on: bool) {
+    HOST_VOLUME.store(on, Ordering::Relaxed);
+}
 
 /// A copy of what was last written to AAudio, as interleaved stereo, for the
 /// TV's visualiser. Filled only while a visualiser is reading it.
@@ -134,7 +142,8 @@ pub unsafe extern "C" fn trill_rust_play(
             server: SocketAddr::new(ip, 3483),
             address,
             name: name.into(),
-            local_volume: true,
+            local_volume: !HOST_VOLUME.load(Ordering::Relaxed),
+            host_volume: HOST_VOLUME.load(Ordering::Relaxed),
         };
         let route = ROUTE.lock().expect("Android player route").get_or_insert_with(|| Route::new(config.server)).clone();
         trill_slimproto_player::play_on_route(&config, &mut Device::default(), &STOP, &route)
