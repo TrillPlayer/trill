@@ -2388,15 +2388,20 @@ async function artistView(id, label) {
       const have = items.filter((i) => i.track_id);
       let showAll = false;
       const list = h("ol", { class: "list tops with-track-art" });
+      // Popularity as a faint bar behind each row, from the least popular
+      // song in the list to the most (Deezer's scores sit close together).
+      const scores = items.map((i) => i.plays).filter((n) => n > 0);
+      const lo = Math.min(...scores), hi = Math.max(...scores);
+      const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
       const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
       const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
-        ? h("li", {}, lead(i),
+        ? h("li", { style: pop(i), title: i.plays ? "Bar: how popular it is, against the others here" : null }, lead(i),
             h("div", { class: "main-col" },
               h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
               h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
             h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
             h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
-        : h("li", { class: "missing" }, lead(i),
+        : h("li", { class: "missing", style: pop(i) }, lead(i),
             h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library")),
             h("span", {}),
             pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));

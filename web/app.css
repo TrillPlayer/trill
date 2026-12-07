@@ -375,6 +375,7 @@ a.chip { text-decoration: none; }
 .top-tracks { margin-bottom: 8px; }
 .top-tracks .head { margin-bottom: 8px; }
 .list.tops li.missing { opacity: .55; }
+.list.tops li[style*="--pop"] { background: linear-gradient(90deg, color-mix(in srgb, var(--signal) 9%, transparent) calc(var(--pop) * 100%), transparent 0); }
 .list.tops li.missing .main-col small { font-style: italic; }
 .top-tracks .linkish { border: 0; background: none; padding: 8px 0; color: var(--signal); font: inherit; font-size: 14px; cursor: pointer; }
 .top-tracks .src { display: block; margin-top: 4px; }
