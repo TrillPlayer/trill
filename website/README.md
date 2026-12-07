@@ -1,21 +1,37 @@
 # Trill project website
 
-A static introduction to Trill and its listening clients. The page uses the
-Trill palette, wren artwork, and the Nunito font. The player illustration
-contains example content.
-
-## Preview
+A small [Astro](https://astro.build/) site: one page, built to static files
+in `dist/`.
 
 ```sh
-python3 -m http.server 8080 --bind 127.0.0.1
+npm install
+npm run dev          # http://localhost:4321, live reload
+npm run build        # dist/, for the host to publish
 ```
 
-Open http://127.0.0.1:8080. A static deployment needs only `index.html`,
-`style.css` and `assets/`. Keep the included SIL Open Font License with
-the Nunito font.
+## Layout
 
-## Projects
+- `src/pages/index.astro`: the page, with the feature grid's cards listed
+  at the top.
+- `src/components/Shot.astro`: a screenshot shown in the reader's colour
+  scheme, resized to WebP at build time.
+- `src/components/Picto.astro`: the drawings for features without a
+  screenshot.
+- `public/assets/`: the font (keep `OFL.txt` with it), icons and the wren.
 
-- [Trill Server and Web app](https://github.com/TrillPlayer/trill)
-- [Trill for Android](https://github.com/TrillPlayer/trill/tree/main/android)
-- [Trill for Android TV](https://github.com/TrillPlayer/trill/tree/main/android-tv)
+## Screenshots
+
+Each screenshot is named for what it shows, in `src/assets/screens/` as
+`<name>-light.png` and `<name>-dark.png` (or `<name>.png` when the app has a
+single theme, like the TV). Retake them all from a running Trill after the
+app changes:
+
+```sh
+npm run screenshots              # every shot
+npm run screenshots -- web-medic # just the ones whose names contain this
+```
+
+`scripts/screenshots.mjs` lists each shot with what it should show. The
+browser shots open the app as an agent (a token from `agent-tokens`, see
+`docs/agent-access.md`), so they need no sign-in and change nothing. The TV
+shot is taken over adb, and only when Trill is on the TV's screen.

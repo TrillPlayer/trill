@@ -1,0 +1,28 @@
+---
+// A screenshot from src/assets/screens/<name>-light.png and -dark.png,
+// shown in the reader's colour scheme. Retake them with `npm run screenshots`.
+import { getImage } from "astro:assets";
+import type { ImageMetadata } from "astro";
+
+interface Props { name: string; alt: string; widths?: number[]; sizes?: string; class?: string; eager?: boolean }
+const { name, alt, widths = [720, 1200, 1800], sizes = "(min-width: 64rem) 50vw, 100vw", class: cls, eager = false } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>("../assets/screens/*.png", { eager: true });
+const pick = (theme: string) => {
+  // One file for both schemes when the app has only one (the TV).
+  const file = files[`../assets/screens/${name}-${theme}.png`] ?? files[`../assets/screens/${name}.png`];
+  if (!file) throw new Error(`Missing screenshot ${name}-${theme}.png: run npm run screenshots`);
+  return file.default;
+};
+const build = async (src: ImageMetadata) => {
+  const usable = widths.filter((w) => w <= src.width);
+  const images = await Promise.all(usable.map((width) => getImage({ src, width, format: "webp", quality: 80 })));
+  return { srcset: images.map((im, i) => `${im.src} ${usable[i]}w`).join(", "), src: images[images.length - 1].src };
+};
+const light = pick("light");
+const [day, night] = await Promise.all([build(light), build(pick("dark"))]);
+---
+<picture class:list={["shot", cls]}>
+  <source media="(prefers-color-scheme: dark)" srcset={night.srcset} sizes={sizes} />
+  <img src={day.src} srcset={day.srcset} sizes={sizes} alt={alt} width={light.width} height={light.height}
+    loading={eager ? "eager" : "lazy"} decoding="async" />
+</picture>

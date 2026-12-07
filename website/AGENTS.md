@@ -1,6 +1,8 @@
 # Trill project website
 
-Use the Trill name, palette, wren artwork, and Nunito. The source is static
-HTML and CSS. Keep all assets local and retain the font licence. Check the
-site in both colour schemes and keep any demo content clearly identified.
-Use product capabilities documented by the corresponding project README.
+An Astro site (see README.md). Use the Trill name, palette, wren artwork and
+Nunito, keep all assets local and keep the font licence. No small uppercase
+labels above headings. Check the site in both colour schemes and on a phone.
+Claims must match what the server and apps do (README.md, docs/STATUS.md at
+the repository root). Screenshots come from `npm run screenshots` and are
+named for what they show; never show people's names or addresses in them.
