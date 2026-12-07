@@ -4,9 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/trill --config /etc/squeeze-rs.toml
+ExecStart=/usr/local/bin/trill --config /etc/trill.toml
 DynamicUser=yes
-StateDirectory=squeeze-rs
+StateDirectory=trill
 ReadOnlyPaths=/srv/music
 Restart=on-failure
 Nice=-5

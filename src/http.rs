@@ -2131,7 +2131,7 @@ async fn api_scan(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, 
     }
     use std::sync::atomic::Ordering::Relaxed;
     let c = server.lib.counts(crate::library::Kind::Music);
-    let db_kib = std::fs::metadata(server.cfg.data_dir.join("squeeze-rs.db")).map(|m| m.len() / 1024).unwrap_or(0);
+    let db_kib = std::fs::metadata(server.cfg.data_dir.join("trill.db")).map(|m| m.len() / 1024).unwrap_or(0);
     axum::Json(json!({
         "running": server.scan.running.load(Relaxed),
         "phase": server.scan.phase.lock().clone(),

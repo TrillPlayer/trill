@@ -15,9 +15,9 @@ with a test library if you need content for playback.
 
 ```sh
 dev_dir=$(mktemp -d)
-printf '[cast]\nenabled = false\n' > "$dev_dir/squeeze-rs.toml"
+printf '[cast]\nenabled = false\n' > "$dev_dir/trill.toml"
 cargo run --locked -- --web-dir web --bind 127.0.0.1 \
-  --config "$dev_dir/squeeze-rs.toml" --data-dir "$dev_dir" \
+  --config "$dev_dir/trill.toml" --data-dir "$dev_dir" \
   --http-port 19000 --cli-port 19090 --slimproto-port 13483
 ```
 

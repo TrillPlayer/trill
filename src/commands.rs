@@ -868,7 +868,6 @@ async fn serverstatus(server: &Arc<Server>, lib: &Library, a: &Args, visible: Op
         "other player count": 0,
         "sn player count": 0,
         "trill": env!("CARGO_PKG_VERSION"),
-        "squeeze-rs": env!("CARGO_PKG_VERSION"),
     });
     if let (Some(ip), Some(native_ips)) = (caller_ip, native_ips) {
         // Clients and players on the server itself can use separate local addresses.

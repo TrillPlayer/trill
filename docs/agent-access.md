@@ -7,7 +7,7 @@ coding assistant deploying and checking changes.
 ## How it works
 
 - **Where tokens live:** `agent-tokens` next to the config file
-  (`~/.config/squeeze-rs/agent-tokens` here). Put one token per line as
+  (`~/.config/trill/agent-tokens` here). Put one token per line as
   `name token`. Lines starting with `#` are comments. A token is 32
   characters or more.
 - **File permissions:** the file must be readable only by its owner
@@ -24,18 +24,18 @@ coding assistant deploying and checking changes.
 
 ## For an agent
 
-Look for a line with your name in `~/.config/squeeze-rs/agent-tokens`. If
+Look for a line with your name in `~/.config/trill/agent-tokens`. If
 there isn't one, add one with a fresh random token:
 
 ```sh
-F=~/.config/squeeze-rs/agent-tokens
+F=~/.config/trill/agent-tokens
 (umask 077; touch "$F"; printf '%s %s\n' "myname" "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> "$F")
 ```
 
 Then call the API:
 
 ```sh
-T=$(awk '$1=="myname"{print $2}' ~/.config/squeeze-rs/agent-tokens)
+T=$(awk '$1=="myname"{print $2}' ~/.config/trill/agent-tokens)
 curl -s -H "Authorization: Bearer $T" http://127.0.0.1:9000/api/genres/lookup
 ```
 

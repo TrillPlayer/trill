@@ -25,8 +25,8 @@
 #uuid = "0b9e4f2c-1d3a-4c5e-8f70-123456789abc"
 
 # Where Trill keeps its database (library, players, parental rules) and
-# caches. Default: $XDG_DATA_HOME/squeeze-rs, usually ~/.local/share/squeeze-rs.
-#data_dir = "/var/lib/squeeze-rs"
+# caches. Default: $XDG_DATA_HOME/trill, usually ~/.local/share/trill.
+#data_dir = "/var/lib/trill"
 
 # ffmpeg plays internet radio (including BBC), WavPack and APE files, and
 # feeds Chromecasts. Default: found on the PATH.
@@ -49,7 +49,7 @@
 
 # Resized cover art. Safe to delete; it is rebuilt as needed.
 # Default: <data_dir>/artwork
-#artwork_cache_dir = "/var/cache/squeeze-rs/artwork"
+#artwork_cache_dir = "/var/cache/trill/artwork"
 
 # Music albums removed by an administrator go here with a restoration map.
 # Defaults to removed-albums in Trill's data directory. Keep it outside the library.
@@ -116,7 +116,7 @@
 # Where earlier versions kept lyrics for songs outside your library (such as
 # songs on the radio). They are still read; new ones go in lyrics.db in the
 # data folder. Default: <data_dir>/lyrics
-#cache_dir = "/var/lib/squeeze-rs/lyrics"
+#cache_dir = "/var/lib/trill/lyrics"
 
 # Songs whose lyrics use any of these words or phrases count as explicit
 # (unless the file is tagged clean, or someone marks the song clean), so

@@ -29,13 +29,13 @@ SqueezePlay/Touch/Radio) connect to port 9000 as they would to LMS.
 | 9090 TCP | Telnet CLI |
 
 Options: `trill --help`. Settings live in a config file
-(`--config /etc/squeeze-rs.toml`). If the file doesn't exist it is created
+(`--config /etc/trill.toml`). If the file doesn't exist it is created
 with every setting documented and commented out at its default; uncomment only
 what you want to change, and you'll keep getting improved defaults in later
 versions. `trill --config <file> --check-config` shows every setting in
 effect, where it came from, and any typos or renamed settings;
 `trill --print-config` prints the documented file for the version you're
-running. See [`contrib/squeeze-rs.toml`](contrib/squeeze-rs.toml) and the systemd unit in
+running. See [`contrib/trill.toml`](contrib/trill.toml) and the systemd unit in
 [`contrib/trill.service`](contrib/trill.service).
 
 `ffmpeg` is optional: it's needed for BBC live radio (HLS), WavPack/APE, and
@@ -243,9 +243,9 @@ editing the HTML, CSS or JavaScript:
 
 ```sh
 dev_dir=$(mktemp -d)
-printf '[cast]\nenabled = false\n' > "$dev_dir/squeeze-rs.toml"
+printf '[cast]\nenabled = false\n' > "$dev_dir/trill.toml"
 cargo run --locked -- --web-dir web --bind 127.0.0.1 \
-  --config "$dev_dir/squeeze-rs.toml" --data-dir "$dev_dir" \
+  --config "$dev_dir/trill.toml" --data-dir "$dev_dir" \
   --http-port 19000 --cli-port 19090 --slimproto-port 13483
 ```
 

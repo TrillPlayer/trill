@@ -183,8 +183,6 @@ cause was never found.
 * `web/app.js` (4,300 lines), `src/core.rs` (3,000), `src/commands.rs` and
   `src/http.rs` (2,000 each) have grown large and would benefit from being
   split.
-* New installs still default to `squeeze-rs` paths (data directory, database
-  and config file names).
 
 ## Next
 

@@ -34,7 +34,7 @@ fn digest(token: &str) -> [u8; 32] {
 /// Where the tokens are read from: next to the config file.
 pub fn path(config: Option<&Path>) -> Option<PathBuf> {
     let dir = config.and_then(Path::parent).map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/squeeze-rs")))?;
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/trill")))?;
     Some(dir.join(FILE))
 }
 

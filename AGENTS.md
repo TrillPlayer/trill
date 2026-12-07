@@ -6,7 +6,7 @@ The server is **Trill**. Use this name in the web UI, player discovery, product 
 
 Use [branding/README.md](branding/README.md) for UI colours, typography, and light and dark artwork.
 
-The Rust package and executable are named `trill`, and the systemd unit is `trill.service`. The household uses its existing `squeeze-rs` configuration and data paths. Preserve configured server UUIDs so hardware and control apps keep their existing server identity.
+The Rust package and executable are named `trill`, and the systemd unit is `trill.service`. The configuration is `~/.config/trill/trill.toml` and the data lives in `~/.local/share/trill`. Preserve configured server UUIDs so hardware and control apps keep their existing server identity.
 
 ## Local deployment
 
@@ -14,4 +14,4 @@ See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Build
 
 ## Admin API access for agents
 
-Admin-only API calls work from this machine with a token from `~/.config/squeeze-rs/agent-tokens` (one `name token` per line, mode 600), sent as `Authorization: Bearer <token>` to `http://127.0.0.1:9000`. Add your own line if there isn't one for you. See [docs/agent-access.md](docs/agent-access.md).
+Admin-only API calls work from this machine with a token from `~/.config/trill/agent-tokens` (one `name token` per line, mode 600), sent as `Authorization: Bearer <token>` to `http://127.0.0.1:9000`. Add your own line if there isn't one for you. See [docs/agent-access.md](docs/agent-access.md).

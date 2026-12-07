@@ -4,14 +4,14 @@
 //! its built-in default, so a file written years ago keeps working and picks
 //! up better defaults automatically. We never rewrite a user's file.
 //!
-//! `contrib/squeeze-rs.toml` is the documentation: every setting, commented
+//! `contrib/trill.toml` is the documentation: every setting, commented
 //! out at its default. It's written out for new installs and printed by
 //! `--print-config`, and tests fail if it and the code disagree.
 //!
 //! Adding a setting:
 //!   1. Add the field to the right section struct with `#[serde(default)]`
 //!      semantics (set its value in that struct's `Default`).
-//!   2. Document it in `contrib/squeeze-rs.toml` as `#key = default`, with a
+//!   2. Document it in `contrib/trill.toml` as `#key = default`, with a
 //!      plain-English comment above saying what it does and when to change it.
 //!   The tests check both steps happened and that the defaults match.
 //!
@@ -79,7 +79,7 @@ pub struct Args {
 
 /// The documented config file: every setting, commented out at its default.
 /// Tests keep it in step with `Config::default()`.
-pub const TEMPLATE: &str = include_str!("../contrib/squeeze-rs.toml");
+pub const TEMPLATE: &str = include_str!("../contrib/trill.toml");
 
 /// Settings that were renamed or moved: (old path, new path). Old names keep
 /// working, with a warning that says what to change.
@@ -300,12 +300,12 @@ impl Default for Config {
 
 fn default_data_dir() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_DATA_HOME") {
-        return PathBuf::from(x).join("squeeze-rs");
+        return PathBuf::from(x).join("trill");
     }
     if let Ok(h) = std::env::var("HOME") {
-        return PathBuf::from(h).join(".local/share/squeeze-rs");
+        return PathBuf::from(h).join(".local/share/trill");
     }
-    PathBuf::from("./squeeze-rs-data")
+    PathBuf::from("./trill-data")
 }
 
 /// The template with every setting uncommented: what a file that sets
@@ -620,10 +620,10 @@ mod tests {
         let all = leaf_paths(toml::Value::try_from(&d).unwrap().as_table().unwrap(), "");
         let known = known_settings();
         for p in &all {
-            assert!(known.contains(p), "setting \"{p}\" is missing from contrib/squeeze-rs.toml");
+            assert!(known.contains(p), "setting \"{p}\" is missing from contrib/trill.toml");
         }
         for p in &known {
-            assert!(all.contains(p), "contrib/squeeze-rs.toml documents \"{p}\", which isn't a setting");
+            assert!(all.contains(p), "contrib/trill.toml documents \"{p}\", which isn't a setting");
         }
     }
 
@@ -647,7 +647,7 @@ mod tests {
         t.log.file = None;
         t.backup.dir = None;
         t.remote = d.remote.clone();
-        assert_eq!(t, d, "a default in contrib/squeeze-rs.toml differs from the code");
+        assert_eq!(t, d, "a default in contrib/trill.toml differs from the code");
         for c in COMPUTED {
             assert!(known_settings().iter().any(|k| k == c));
         }

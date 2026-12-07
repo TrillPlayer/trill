@@ -46,7 +46,7 @@ pub struct Server {
 impl Server {
     pub fn new(cfg: Config) -> (Arc<Server>, mpsc::UnboundedReceiver<CoreMsg>) {
         let _ = std::fs::create_dir_all(&cfg.data_dir);
-        let db_path = cfg.data_dir.join("squeeze-rs.db");
+        let db_path = cfg.data_dir.join("trill.db");
         let lib = match Library::open(&db_path) {
             Ok(l) => l,
             Err(e) => {
