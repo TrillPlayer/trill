@@ -821,18 +821,6 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
     tx.commit()
 }
 
-/// Work out every "Various Artists" album's artist again (after the rules change).
-pub(crate) fn recompute_various_albums(tx: &Transaction) -> rusqlite::Result<()> {
-    let Some(various) = tx.query_row("SELECT id FROM artists WHERE fold = 'various artists'", [], |r| r.get::<_, i64>(0)).optional()? else {
-        return Ok(());
-    };
-    let ids: Vec<i64> = tx.prepare("SELECT id FROM albums WHERE artist_id = ?1")?.query_map([various], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    for id in ids {
-        recompute_album(tx, id, various)?;
-    }
-    Ok(())
-}
-
 fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<()> {
     struct Row {
         id: i64,
@@ -874,13 +862,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
                 x
             }
         };
-        // "Various Artists" on an album whose every song is by one artist
-        // (a single-artist best-of from a sloppy tagger) is that artist's.
-        let first = rows[0].first;
-        match first {
-            Some(a) if aid == various && !tagged_comp && rows.len() > 1 && rows.iter().all(|r| r.first == first) => (a, false, false),
-            _ => (aid, true, tagged_comp || aid == various),
-        }
+        (aid, true, tagged_comp || aid == various)
     } else {
         let first = rows[0].first;
         let same = rows.iter().all(|r| r.first == first);

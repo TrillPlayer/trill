@@ -362,13 +362,6 @@ impl Db {
                 flags::TAG_EXPLICIT, flags::EXPLICIT,
             ))?;
         }
-        // A one-artist album tagged "Various Artists" became that artist's.
-        if !w.prepare("SELECT 1 FROM settings WHERE key = 'various_one_artist'")?.exists([])? {
-            let tx = w.transaction()?;
-            scan::recompute_various_albums(&tx)?;
-            tx.execute("INSERT INTO settings(key, value) VALUES('various_one_artist', '1')", [])?;
-            tx.commit()?;
-        }
         // albums.explicit became a count of explicit songs (was 0 or 1).
         if !w.prepare("SELECT 1 FROM settings WHERE key = 'explicit_counts'")?.exists([])? {
             w.execute_batch(
