@@ -60,3 +60,7 @@ data folder's `.to-be-deleted/tours`.
 
 Give every photo its credit and licence, and use only photos you're allowed
 to share.
+
+## Where tours come from
+
+The tours bundled here are built in the [trill-tours](https://github.com/TrillPlayer/trill-tours) repository, with the scripts that make them and the licence of every photo. Change them there and copy `dist/*.tour.json` here.
