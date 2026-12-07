@@ -2048,6 +2048,25 @@ function savePlaylistDialog(player, stamp) {
   document.body.append(dialog);
   dialog.showModal();
 }
+// Play, Play next and Add to queue as one control, wherever something can
+// be played: Play stands out (with its label when there's room), the other
+// two are always icons.
+function playGroup(cmd, label = "Play") {
+  return h("span", { class: "play-group", role: "group", "aria-label": label },
+    h("button", { class: "btn pg-play", type: "button", title: label, "aria-label": label, onclick: () => play(cmd) }, svgIcon("play"), h("span", {}, label)),
+    h("button", { class: "btn pg-more", type: "button", title: "Play next", "aria-label": "Play next", onclick: () => play(cmd, "insert") }, svgIcon("next")),
+    h("button", { class: "btn pg-more", type: "button", title: "Add to queue", "aria-label": "Add to queue", onclick: () => play(cmd, "add") }, svgIcon("add")));
+}
+// "⋯": the less-used actions, in a menu. `items(close)` may be async.
+function moreButton(title, items) {
+  return h("button", { class: "btn quiet icon-only more-btn", type: "button", title: "More", "aria-label": `More for ${title}`, "aria-haspopup": "menu", "aria-expanded": "false",
+    onclick: async (event) => {
+      const anchor = event.currentTarget;
+      const close = () => $("#moremenu")?.hidePopover();
+      const content = (await items(close)).flat(Infinity).filter(Boolean);
+      openMoreMenu(anchor, () => content);
+    } }, "⋯");
+}
 // A main button with a ▾ menu of related actions (a popover, so it closes
 // on outside clicks and Escape).
 function splitButton(label, main, items) {
@@ -2536,20 +2555,18 @@ async function albumView(id, onlyArtist, showAll) {
         h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
         h("div", { class: "bar-row hero-acts" },
-          h("button", { class: "btn", onclick: () => play([`album_id:${id}`]), title: "Play album" }, svgIcon("play"), h("span", {}, "Play album")),
-          h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "insert"), title: "Play next" }, svgIcon("next"), h("span", {}, "Play next")),
-          h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "add"), title: "Add to queue" }, svgIcon("add"), h("span", {}, "Add to queue")),
-          favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet favourite-toggle", text: true }),
+          playGroup([`album_id:${id}`], "Play album"),
+          favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet icon-only favourite-toggle" }),
           mobile?.downloadButton("album", id, a.album),
-          pluginActions("album", { artist: a.artist, album: a.album, album_id: id, year: a.year || "" }),
-          h("button", { class: "btn quiet", onclick: () => editAlbum(id), title: "Edit album details" }, svgIcon("edit"), h("span", {}, "Edit")),
-          S.admin ? h("button", { class: "btn danger", type: "button", onclick: act(async (e) => {
-            if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
-            const button = e.currentTarget;
-            const entry = entryKey();
-            button.disabled = true;
-            button.textContent = "Moving album…";
-            try {
+          moreButton(a.album, async (close) => [
+            h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
+            ...(await placeActions("album")).map((pa) => h("button", { title: `${pa.label} (${pa.plugin_name})`,
+              onclick: () => { close(); runPluginAction(pa, { artist: a.artist, album: a.album, album_id: id, year: a.year || "" }); } },
+              pa.label, h("small", {}, `${pa.plugin_name} plugin`))),
+            S.admin ? [h("hr"), h("button", { onclick: act(async () => {
+              close();
+              if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
+              const entry = entryKey();
               const result = await api("POST", `/api/albums/${id}/remove`, {});
               if (!result.ok) throw new Error(result.error || "Could not remove the album");
               if (history.state?.k === entry) {
@@ -2557,11 +2574,8 @@ async function albumView(id, onlyArtist, showAll) {
                 else location.replace("#/music/albums");
               }
               toast(`Moved ${a.album} out of the library`);
-            } finally {
-              button.disabled = false;
-              button.textContent = "Remove album…";
-            }
-          }) }, "Remove album…") : null))),
+            }) }, "Remove album…", h("small", {}, "Moves its files to the removed-albums folder"))] : null,
+          ])))),
     about,
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),

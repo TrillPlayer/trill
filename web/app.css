@@ -1307,3 +1307,17 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .tour-next small { text-transform: uppercase; letter-spacing: .08em; font-size: 11px; color: var(--glass-muted); }
 .tour-next i { color: var(--glass-muted); font-style: normal; }
 .lyrics.tour-stop .tour-sources { color: var(--glass-muted); }
+
+/* Play | next | queue: one joined control. Play is the highlighted part and
+   keeps its label while there's room; the other two are icons. */
+.hero-acts { container-type: inline-size; }
+.play-group { display: inline-flex; align-items: stretch; }
+.play-group .btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 0; }
+.play-group .btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex: none; }
+.play-group .btn svg.i-play { fill: currentColor; stroke: none; }
+.play-group .pg-play { border-radius: var(--r-s) 0 0 var(--r-s); }
+.play-group .pg-more { padding: 0 12px; background: color-mix(in srgb, var(--signal) 82%, black); border-left: 1px solid color-mix(in srgb, var(--signal-ink) 25%, transparent); }
+.play-group .pg-more:last-child { border-radius: 0 var(--r-s) var(--r-s) 0; }
+.play-group .btn:hover { filter: brightness(1.08); }
+@container (max-width: 420px) { .play-group .pg-play span { display: none; } }
+.more-btn { font-size: 20px; line-height: 1; font-weight: 700; }
