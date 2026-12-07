@@ -336,7 +336,7 @@ fn find(lib: &Library, song: &Song) -> Option<Found> {
 
 fn image_view(tour: &Tour, image: &Image) -> Value {
     json!({
-        "url": format!("/api/tours/{}/images/{}", tour.doc.id, image.src),
+        "url": format!("/imageproxy/tours/{}/{}", tour.doc.id, image.src),
         "caption": image.caption, "credit": image.credit, "licence": image.licence, "link": image.link,
     })
 }
@@ -413,6 +413,8 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/api/tours/{id}/play", post(api_play))
         .route("/api/tours/{id}/download", get(api_download))
         .route("/api/tours/{id}/images/{n}", get(api_image))
+        // Where the phone app lets pages load images from.
+        .route("/imageproxy/tours/{id}/{n}", get(api_image))
 }
 
 type S = State<Arc<Server>>;
