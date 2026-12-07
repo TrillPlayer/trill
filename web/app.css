@@ -843,7 +843,19 @@ a.chip { text-decoration: none; }
 /* The fill is scaled, and its edge line moved, with transforms (drawn by
    the GPU, no layout). While playing, .prog-run animates both from --prog to
    the end over --remain; without it they sit still (paused, dragging). */
-.bar { overflow: hidden; }
+/* Clip sideways only, so the position handle can rise above the bar. */
+.bar { overflow-x: clip; }
+/* A thin track along the top edge, filled with the same --prog and timing,
+   and a handle to grab when the track can be scrubbed. */
+.bar-track { position: absolute; left: 0; right: 0; top: 0; height: 3px; z-index: 1; pointer-events: none; container-type: inline-size; background: color-mix(in srgb, var(--phosphor) 16%, transparent); display: none; }
+.bar.timed .bar-track { display: block; }
+.bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
+.bar-knob { position: absolute; left: -6px; top: -4.5px; width: 12px; height: 12px; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .35); transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; transition: scale .12s; }
+.bar.seekable .bar-knob { display: block; }
+.bar.prog-run .bar-track::before { animation: prog-fill var(--remain) linear forwards; }
+.bar.prog-run .bar-knob { animation: prog-knob var(--remain) linear forwards; }
+.bar.seekable:hover .bar-knob, .bar.scrubbing .bar-knob { scale: 1.25; }
+@keyframes prog-knob { from { transform: translateX(calc(var(--prog, 0) * 100cqw)); } to { transform: translateX(100cqw); } }
 .bar::before, .bar::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; will-change: transform; }
 .bar::before { transform-origin: left; transform: scaleX(var(--prog, 0)); background: linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 5%, transparent), color-mix(in srgb, var(--phosphor) 14%, transparent)); }
 .bar::after { border-left: 2px solid color-mix(in srgb, var(--phosphor) 55%, transparent); transform: translateX(calc(var(--prog, 0) * 100%)); }

@@ -820,6 +820,7 @@ function runFill(preview) {
   for (const el of [$("#bar"), $("#now-ctl")]) {
     if (!el) continue;
     el.classList.toggle("seekable", !!p?.seekable);
+    el.classList.toggle("timed", !!p?.dur);
     // Already heading for the same finish: leave the animation alone.
     if (end && el._end && Math.abs(el._end - end) < 500 && el.classList.contains("prog-run")) continue;
     el.style.setProperty("--prog", frac.toFixed(5));
