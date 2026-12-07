@@ -66,6 +66,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/albums/{id}/cover/options", get(api_cover_options))
         .route("/api/plugins", get(api_plugins))
         .route("/api/plugins/navigation", get(api_plugin_navigation))
+        .route("/api/plugin-actions", get(api_plugin_actions))
+        .route("/api/plugins/{id}/actions/{action}", post(api_plugin_act))
         .route("/api/data-providers", put(api_data_providers))
         .route("/api/plugins/{id}", put(api_plugin_change))
         .route("/api/plugins/bbc/session", put(api_bbc_session))
@@ -167,7 +169,8 @@ fn cors_headers(h: &mut HeaderMap, origin: &str) {
 
 async fn api_plugins(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
-    axum::Json(json!({"plugins": server.plugins.overview(), "data": data_overview(&server)})).into_response()
+    let places: Vec<Value> = crate::plugins::ACTION_PLACES.iter().map(|(id, about)| json!({"id": id, "about": about})).collect();
+    axum::Json(json!({"plugins": server.plugins.overview(), "data": data_overview(&server), "action_places": places})).into_response()
 }
 
 fn data_overview(server: &Server) -> Value {
@@ -374,6 +377,46 @@ async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
             axum::Json(json!({"ok": true, "message": done})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaceQuery {
+    place: String,
+}
+
+/// The actions plugins add to a place in the interface.
+async fn api_plugin_actions(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<PlaceQuery>) -> Response {
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    axum::Json(json!({"actions": server.plugins.actions(&q.place, me.admin)})).into_response()
+}
+
+#[derive(Deserialize)]
+struct ActRequest {
+    #[serde(default)]
+    context: Value,
+    #[serde(default)]
+    values: Value,
+}
+
+async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path((id, action)): Path<(String, String)>, axum::Json(r): axum::Json<ActRequest>) -> Response {
+    let me = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let Some(plugin) = server.plugins.get(&id).cloned() else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "No such plugin"}))).into_response();
+    };
+    let Some(def) = plugin.manifest.actions.iter().find(|a| a.id == action) else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "No such action"}))).into_response();
+    };
+    if def.admin_only && !me.admin {
+        return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Only an admin can do that"}))).into_response();
+    }
+    let label = def.label.clone();
+    match plugin.act(&action, r.context, r.values.clone()).await {
+        Ok(message) => {
+            server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
+            axum::Json(json!({"ok": true, "message": message})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e}))).into_response(),
     }
 }
 

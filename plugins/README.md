@@ -9,8 +9,8 @@ kept for a later reinstall.
 The catalogue ships with the server. Each provider's manifest declares its
 supported API version, navigation, permissions, and allowed HTTPS hosts.
 WebAssembly guests have bounded memory and execution fuel. Trill provides no
-WASI imports. The guest can make limited HTTP GET requests through the Trill
-broker, which checks the active grant, hosts, DNS addresses, and redirects.
+WASI imports. The guest can make limited HTTP GET and POST requests through
+the Trill broker, which checks the active grant, hosts, DNS addresses, and redirects.
 The separate media permission lets Trill use approved stream and artwork
 addresses. The host owns player commands, parental checks and configuration.
 
@@ -27,6 +27,44 @@ IDs, titles and artwork. The `episodes` operation returns a show's episodes
 with approved stream URLs. The optional `programme_art` operation supplies
 artwork when a feed or episode lacks it. Providers can mark shows and episodes
 explicit so the host can filter them and enforce rules on playback.
+
+## Private plugins
+
+A plugin that isn't bundled goes in the data folder, one folder each:
+`~/.local/share/trill/plugins/<id>/` holding `manifest.json`, `<id>.wasm` and
+optionally `icon.png`. Trill loads them at startup. They're marked "Private"
+in Settings → Plugins and start off until an admin enables them. Keep their
+source wherever you like; nothing about them goes into this repository.
+
+Hosts in `http_hosts` must resolve to public addresses. A plugin that talks
+to a service on the home network lists that host in `lan_hosts` as well; it
+may then resolve to a private address (never loopback). The enable dialog
+says so.
+
+## Actions: buttons in Trill's interface
+
+A plugin adds buttons to named places with `actions`. Each action lists its
+`places`, a `label`, an `icon` (`download`, `add`, `search`, `send`, `star`)
+and an optional `form` of the same fields as plugin settings. Text defaults
+can use the item's details, as in `"{artist} {album}"`; the person sees the
+form filled in and can change it before sending. Actions are admin-only
+unless `"admin_only": false`.
+
+| Place | Where | Context |
+|---|---|---|
+| `top_track.missing` | An artist's top track that isn't in the library | `artist`, `title`, `album` |
+| `related_artist.missing` | A similar artist not in the library | `artist` |
+| `artist` | An artist's page header | `artist`, `artist_id` |
+| `album` | An album's page header | `artist`, `album`, `album_id`, `year` |
+| `book` | An audiobook's page header | `author`, `title`, `album_id`, `year` |
+| `search.empty` | A search that found nothing | `query` |
+
+Trill calls the plugin with `{"operation": "action", "action", "context",
+"values", "settings"}`. It answers `{"message": "..."}`, which is shown to the
+person, or an error. Every action is written to the audit log. Places are
+listed by `GET /api/plugins` (`action_places`); new ones are added to
+`ACTION_PLACES` in `src/plugins/mod.rs` and a `pluginActions(place, context)`
+call in the web UI.
 
 ## Data providers
 

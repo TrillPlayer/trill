@@ -138,6 +138,10 @@ pub struct Manifest {
     permissions: Vec<Permission>,
     pub navigation: Option<Navigation>,
     pub(super) http_hosts: Vec<String>,
+    /// Of `http_hosts`, those allowed to be on the home network (private
+    /// addresses). Everything else must resolve to a public address.
+    #[serde(default)]
+    pub lan_hosts: Vec<String>,
     #[serde(default)]
     media_hosts: Vec<String>,
     #[serde(default)]
@@ -155,6 +159,50 @@ pub struct Manifest {
     /// The service's rate limit: Trill waits this long between requests.
     #[serde(default)]
     request_gap_ms: u64,
+    /// Buttons this plugin adds to places in Trill's interface.
+    #[serde(default)]
+    pub actions: Vec<ActionDef>,
+    /// Loaded from the data folder's `plugins` (not bundled with Trill).
+    #[serde(skip)]
+    pub local: bool,
+}
+
+/// Places in the interface plugins can add actions to, and what each
+/// action is told about the item (its `context`).
+pub const ACTION_PLACES: &[(&str, &str)] = &[
+    ("top_track.missing", "An artist's top track that isn't in the library: artist, title, album"),
+    ("related_artist.missing", "A similar artist who isn't in the library: artist"),
+    ("artist", "An artist's page: artist, artist_id"),
+    ("album", "An album's page: artist, album, album_id, year"),
+    ("book", "An audiobook's page: author, title, album_id, year"),
+    ("search.empty", "A search that found nothing: query"),
+];
+
+/// A button a plugin adds to one or more places. Its form's defaults can
+/// use the item's context, as in `"{artist} {album}"`; the person can change
+/// the values before the plugin is asked to act.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct ActionDef {
+    pub id: String,
+    pub places: Vec<String>,
+    pub label: String,
+    /// A plain icon name: "download", "add", "search", "send" or "star".
+    #[serde(default)]
+    pub icon: String,
+    /// The form's heading and its button's label.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub submit: String,
+    #[serde(default)]
+    pub form: Vec<Field>,
+    /// Only admins see and use it (the default).
+    #[serde(default = "yes")]
+    pub admin_only: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -266,7 +314,7 @@ impl Plugin {
             }
         };
         let runtime = if manifest.api == API {
-            runtime::Runtime::new(wasm, manifest.request_gap_ms)
+            runtime::Runtime::new(wasm, manifest.request_gap_ms, manifest.lan_hosts.iter().filter(|h| manifest.http_hosts.contains(h)).cloned().collect())
         } else {
             Err("Plugin requires a different API version".into())
         };
@@ -337,6 +385,7 @@ impl Plugin {
             "source_prefix": self.manifest.source_prefix,
             "bbc_authenticated": self.bbc_session.as_ref().is_some_and(bbc::Account::connected),
             "provides": self.manifest.provides, "sends": self.manifest.sends,
+            "local": self.manifest.local, "actions": self.manifest.actions, "lan_hosts": self.manifest.lan_hosts,
             "last_error": self.last_error.lock().as_ref().map(|(e, at)| json!({"error": e, "at": at})),
             "fields": self.manifest.fields.iter().map(|f| {
                 let mut field = json!(f);
@@ -676,6 +725,25 @@ impl Plugin {
         Ok((title, episodes))
     }
 
+    /// Carry out one of this plugin's actions on an item. The plugin replies
+    /// with `{"message": "..."}` for the person who asked.
+    pub async fn act(self: &Arc<Self>, action: &str, context: Value, values: Value) -> Result<String, String> {
+        if !self.manifest.actions.iter().any(|a| a.id == action) {
+            return Err(format!("{} has no action called {action}", self.manifest.name));
+        }
+        let reply = self.call(json!({"operation": "action", "action": action, "context": context, "values": values, "settings": self.values()})).await;
+        match reply {
+            Ok(v) => {
+                *self.last_error.lock() = None;
+                Ok(v["message"].as_str().unwrap_or("Done").to_string())
+            }
+            Err(e) => {
+                *self.last_error.lock() = Some((e.clone(), chrono::Utc::now().timestamp()));
+                Err(e)
+            }
+        }
+    }
+
     async fn call(self: &Arc<Self>, input: Value) -> Result<Value, String> {
         self.call_with_grant("network", input).await
     }
@@ -768,6 +836,32 @@ impl Catalogue {
             let initial = on(&manifest);
             plugins.push(Arc::new(Plugin::load(db, manifest, binary, icon, initial, None)));
         }
+        // Private plugins: data/plugins/<id>/ with manifest.json, <id>.wasm
+        // and icon.png. They start installed but off.
+        if let Ok(dirs) = std::fs::read_dir(data.join("plugins")) {
+            for dir in dirs.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+                let Ok(text) = std::fs::read_to_string(dir.join("manifest.json")) else { continue };
+                let mut manifest: Manifest = match serde_json::from_str(&text) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::warn!("plugin in {}: bad manifest.json: {e}", dir.display());
+                        continue;
+                    }
+                };
+                if plugins.iter().any(|p| p.manifest.id == manifest.id) {
+                    tracing::warn!("plugin in {}: the id {} is already taken", dir.display(), manifest.id);
+                    continue;
+                }
+                let Ok(wasm) = std::fs::read(dir.join(format!("{}.wasm", manifest.id))) else {
+                    tracing::warn!("plugin in {}: no {}.wasm", dir.display(), manifest.id);
+                    continue;
+                };
+                let icon: &'static [u8] = std::fs::read(dir.join("icon.png")).map(|b| &*Box::leak(b.into_boxed_slice())).unwrap_or(LRCLIB_ICON);
+                manifest.local = true;
+                tracing::info!("loaded private plugin {} from {}", manifest.id, dir.display());
+                plugins.push(Arc::new(Plugin::load(db, manifest, &wasm, icon, Installation { installed: true, ..Installation::default() }, None)));
+            }
+        }
         let saved: Option<DataSettings> = db.read(|c| {
             c.query_row("SELECT value FROM settings WHERE key = ?1", [DATA_KEY], |r| r.get::<_, String>(0)).optional()
         }).ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
@@ -792,6 +886,15 @@ impl Catalogue {
             let _ = db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]));
         }
         Self { plugins, data: Mutex::new(data) }
+    }
+
+    /// The actions active plugins add to `place`.
+    pub fn actions(&self, place: &str, admin: bool) -> Vec<Value> {
+        self.plugins.iter().filter(|p| p.active()).flat_map(|p| {
+            p.manifest.actions.iter().filter(move |a| a.places.iter().any(|x| x == place) && (admin || !a.admin_only))
+                .map(move |a| json!({"plugin": p.manifest.id, "plugin_name": p.manifest.name, "id": a.id, "label": a.label,
+                    "icon": a.icon, "title": a.title, "submit": a.submit, "form": a.form}))
+        }).collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&Arc<Plugin>> {

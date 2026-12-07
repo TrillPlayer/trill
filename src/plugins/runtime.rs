@@ -21,14 +21,20 @@ const MAX_FETCH: usize = 12 << 20;
 const MAX_REPLY: usize = 4 << 20;
 const MAX_CACHE: usize = 16 << 20;
 
-struct PublicDns;
+/// Resolves only to public addresses, except for the plugin's declared
+/// `lan_hosts`, which may also be on the home network.
+#[derive(Default)]
+struct PublicDns {
+    lan: Vec<String>,
+}
 
 impl Resolve for PublicDns {
     fn resolve(&self, name: Name) -> Resolving {
+        let lan = self.lan.iter().any(|h| h == name.as_str());
         Box::pin(async move {
             let addrs: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
                 .await?
-                .filter(|address| public_ip(address.ip()))
+                .filter(|address| public_ip(address.ip()) || lan && lan_ip(address.ip()))
                 .collect();
             if addrs.is_empty() {
                 return Err(
@@ -37,6 +43,14 @@ impl Resolve for PublicDns {
             }
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
+    }
+}
+
+/// A home-network address (never loopback: that's this machine).
+fn lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.segments()[0] & 0xfe00 == 0xfc00,
     }
 }
 
@@ -77,10 +91,14 @@ pub(super) fn allowed_url(input: &str, hosts: &[String]) -> Option<reqwest::Url>
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
+    lan_client_builder(Vec::new())
+}
+
+fn lan_client_builder(lan: Vec<String>) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(crate::USER_AGENT)
         .no_proxy()
-        .dns_resolver(Arc::new(PublicDns))
+        .dns_resolver(Arc::new(PublicDns { lan }))
         .timeout(Duration::from_secs(10))
 }
 
@@ -121,12 +139,12 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn new(bytes: &[u8], gap_ms: u64) -> Result<Self, String> {
+    pub(super) fn new(bytes: &[u8], gap_ms: u64, lan_hosts: Vec<String>) -> Result<Self, String> {
         let mut config = wasmi::Config::default();
         config.consume_fuel(true).set_max_recursion_depth(128);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
-        let client = client_builder()
+        let client = lan_client_builder(lan_hosts)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
@@ -167,8 +185,9 @@ impl Runtime {
                 host,
                 limits,
                 reply: None,
+                status: 0,
                 requests: 0,
-                deadline: Instant::now() + Duration::from_secs(15),
+                deadline: Instant::now() + Duration::from_secs(if input["operation"] == "action" { 60 } else { 15 }),
             },
         );
         store.limiter(|call| &mut call.limits);
@@ -181,6 +200,12 @@ impl Runtime {
             .map_err(|e| e.to_string())?;
         linker
             .func_wrap("trill", "http_copy", http_copy)
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("trill", "http_post", http_post)
+            .map_err(|e| e.to_string())?;
+        linker
+            .func_wrap("trill", "http_status", |caller: Caller<'_, Call>| i32::from(caller.data().status))
             .map_err(|e| e.to_string())?;
         linker
             .func_wrap("trill", "http_fetched_ms", |caller: Caller<'_, Call>| {
@@ -229,6 +254,33 @@ impl Runtime {
             .as_object_mut()
             .and_then(|o| o.remove("result"))
             .ok_or_else(|| "Missing plugin result".into())
+    }
+
+    /// POST JSON (never cached, never redirected).
+    async fn post(&self, url: reqwest::Url, body: Vec<u8>) -> Result<(u16, Reply), u16> {
+        if !self.gap.is_zero() {
+            let start = {
+                let mut next = self.next_request.lock();
+                let start = (*next).max(Instant::now());
+                *next = start + self.gap;
+                start
+            };
+            tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
+        }
+        let mut response = self.client.post(url)
+            .timeout(Duration::from_secs(55))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .send().await.map_err(|_| 502u16)?;
+        let status = response.status().as_u16();
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| 502u16)? {
+            if data.len() + chunk.len() > MAX_FETCH {
+                return Err(413);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok((status, Reply { data: data.into(), fetched_ms: chrono::Utc::now().timestamp_millis() }))
     }
 
     async fn fetch(
@@ -329,6 +381,8 @@ struct Call {
     host: tokio::runtime::Handle,
     limits: StoreLimits,
     reply: Option<Reply>,
+    /// The HTTP status of the last POST.
+    status: u16,
     requests: u8,
     deadline: Instant,
 }
@@ -393,6 +447,52 @@ fn http_get(
     }
 }
 
+/// POST a JSON body. Returns the reply's length whatever its status (read
+/// the status with `http_status`, the body with `http_copy`), or a negative
+/// code when no reply came.
+fn http_post(
+    mut caller: Caller<'_, Call>,
+    url_offset: i32,
+    url_length: i32,
+    body_offset: i32,
+    body_length: i32,
+) -> Result<i32, Error> {
+    if !(1..=4096).contains(&url_length) || !(0..=65536).contains(&body_length) {
+        return Ok(-400);
+    }
+    let mut url = vec![0; url_length as usize];
+    let mut body = vec![0; body_length as usize];
+    let mem = memory(&caller)?;
+    mem.read(&caller, url_offset as u32 as usize, &mut url).map_err(|e| Error::new(e.to_string()))?;
+    mem.read(&caller, body_offset as u32 as usize, &mut body).map_err(|e| Error::new(e.to_string()))?;
+    let url = String::from_utf8(url).map_err(|_| Error::new("Invalid plugin URL"))?;
+    let ctx = caller.data_mut();
+    ctx.reply = None;
+    ctx.status = 0;
+    ctx.requests += 1;
+    if ctx.requests > 4 || !ctx.plugin.authorized(ctx.generation, "network") {
+        return Err(Error::new("Plugin network permission or request limit"));
+    }
+    let hosts = &ctx.plugin.manifest.http_hosts;
+    let Some(url) = allowed_url(&url, hosts) else {
+        return Err(Error::new("Plugin destination is outside its permission"));
+    };
+    let runtime = ctx.plugin.runtime.as_ref().map_err(|e| Error::new(e.clone()))?;
+    let wait = ctx.deadline.saturating_duration_since(Instant::now());
+    let result = ctx.host.block_on(async {
+        tokio::time::timeout(wait, runtime.post(url, body)).await.unwrap_or(Err(504u16))
+    });
+    match result {
+        Ok((status, reply)) => {
+            let length = reply.data.len() as i32;
+            ctx.status = status;
+            ctx.reply = Some(reply);
+            Ok(length)
+        }
+        Err(code) => Ok(-i32::from(code)),
+    }
+}
+
 fn http_copy(mut caller: Caller<'_, Call>, offset: i32, length: i32) -> Result<(), Error> {
     let reply = caller
         .data()
@@ -416,7 +516,7 @@ mod tests {
     fn a_guest_loop_exhausts_fuel_without_growing_the_host_stack() {
         // (module (func (export "run") (loop (br 0))))
         let module = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x07\x01\x03run\0\0\x0a\x09\x01\x07\0\x03\x40\x0c\0\x0b\x0b";
-        let runtime = Runtime::new(module, 0).unwrap();
+        let runtime = Runtime::new(module, 0, Vec::new()).unwrap();
         let linker = Linker::<()>::new(&runtime.engine);
         let mut store = Store::new(&runtime.engine, ());
         store.set_fuel(1_000_000).unwrap();

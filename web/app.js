@@ -1329,6 +1329,57 @@ function names(items, label, href) {
   }));
 }
 // Small row button: icon and label; phones show just the icon.
+// ------------------------------------------------------------------ plugin actions
+// Plugins add buttons to named places (see ACTION_PLACES on the server). A
+// place's actions are fetched once a minute at most; each button opens the
+// action's form, prefilled from the item, so the request can be adjusted
+// before the plugin is asked.
+const actionLists = new Map();
+const placeActions = (place) => {
+  const hit = actionLists.get(place);
+  if (hit && hit.at > Date.now() - 60000) return hit.list;
+  const list = api("GET", `/api/plugin-actions?place=${enc(place)}`).then((r) => r.actions || []).catch(() => []);
+  actionLists.set(place, { at: Date.now(), list });
+  return list;
+};
+const ACTION_ICON = { download: "download", add: "add", search: "search", send: "next", star: "favourite" };
+const fillIn = (template, ctx) => String(template ?? "").replace(/\{(\w+)\}/g, (_, k) => ctx[k] ?? "").replace(/\s+/g, " ").trim();
+function runPluginAction(a, ctx) {
+  const fields = (a.form || []).map((f) => ({ ...f, value: typeof f.default === "string" ? fillIn(f.default, ctx) : f.default }));
+  const send = async (values) => {
+    const r = await api("POST", `/api/plugins/${enc(a.plugin)}/actions/${enc(a.id)}`, { context: ctx, values });
+    if (!r.ok) throw new Error(r.error || `${a.plugin_name} couldn't do that`);
+    toast(r.message || "Done");
+  };
+  if (!fields.length) return act(() => send({}))();
+  const dialog = h("dialog", { class: "dlg", "aria-label": a.title || a.label },
+    h("div", { class: "dlg-head" }, h("h2", {}, a.title || a.label), h("small", { class: "muted" }, a.plugin_name)),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      const button = event.target.querySelector("[type=submit]");
+      button.disabled = true;
+      try { await send(pluginFieldValues(event.target, fields)); dialog.close(); } finally { button.disabled = false; }
+    }) },
+      h("div", { class: "dlg-body" }, fields.map(pluginField)),
+      h("div", { class: "dlg-foot" },
+        h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
+        h("button", { class: "btn", type: "submit" }, a.submit || a.label))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+// A slot that fills with a place's plugin actions when they arrive.
+// `mini`: small icon buttons for list rows.
+function pluginActions(place, ctx, mini) {
+  const slot = h("span", { class: mini ? "plugin-acts mini-acts" : "plugin-acts" });
+  placeActions(place).then((list) => fill(slot, list.map((a) => {
+    const icon = ACTION_ICON[a.icon] || "add";
+    return mini ? miniBtn(icon, a.label, () => runPluginAction(a, ctx), `${a.label} (${a.plugin_name})`)
+      : h("button", { class: "btn quiet", type: "button", title: `${a.label} (${a.plugin_name})`, onclick: () => runPluginAction(a, ctx) }, svgIcon(icon), h("span", {}, a.label));
+  })));
+  return slot;
+}
+
 const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", title: title || label, "aria-label": title || label, onclick }, svgIcon(icon), h("span", {}, label));
 const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
 function trackList(tracks, onplay, opts = {}) {
@@ -2129,6 +2180,7 @@ async function albumView(id, onlyArtist, showAll) {
           h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "add"), title: "Add to queue" }, svgIcon("add"), h("span", {}, "Add to queue")),
           favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet favourite-toggle", text: true }),
           mobile?.downloadButton("album", id, a.album),
+          pluginActions("album", { artist: a.artist, album: a.album, album_id: id, year: a.year || "" }),
           h("button", { class: "btn quiet", onclick: () => editAlbum(id), title: "Edit album details" }, svgIcon("edit"), h("span", {}, "Edit")),
           S.admin ? h("button", { class: "btn danger", type: "button", onclick: act(async (e) => {
             if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
@@ -2183,7 +2235,7 @@ async function artistView(id, label) {
       if (local.length || elsewhere.length) fill(relBox, h("h3", {}, "Similar artists"),
         local.length ? h("div", { class: "chips" }, local.map((x) => h("a", { class: "chip", href: `#/artist/${x.artist_id}`, title: x.why.join(". ") }, x.name))) : null,
         elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
-          h("div", { class: "chips" }, elsewhere.map((x) => h("span", { class: "chip missing" }, x.name)))] : null);
+          h("div", { class: "chips" }, elsewhere.map((x) => h("span", { class: "chip missing" }, x.name, pluginActions("related_artist.missing", { artist: x.name }, true))))] : null);
     }).catch(() => {});
     rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => {
       const items = t.items || [];
@@ -2200,7 +2252,9 @@ async function artistView(id, label) {
             h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
             h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
         : h("li", { class: "missing" }, lead(i),
-            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.title), h("small", {}, i.album || "Not in your library")))));
+            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.title), h("small", {}, i.album || "Not in your library")),
+            h("span", {}),
+            pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));
       draw();
       topBox.replaceChildren(
         h("div", { class: "head" }, h("h2", {}, "Top tracks"),
@@ -2217,7 +2271,8 @@ async function artistView(id, label) {
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, title),
       h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
-        filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null)),
+        filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
+        isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null)),
     // About (bio, related artists) beside the top tracks; stacked on phones.
     isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, bioBox, relBox), topBox) : null,
     isArtist && own.length ? h("h2", {}, "Albums") : null,
@@ -2241,7 +2296,8 @@ async function searchView(term) {
     ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
   const nav = h("nav", { class: "chips search-summary", "aria-label": "Search results" });
-  const emptyLocal = sections.length ? null : empty(`Nothing in your library matches "${term}"`, "Try fewer words, or part of a name.");
+  const emptyLocal = sections.length ? null : h("div", {}, empty(`Nothing in your library matches "${term}"`, "Try fewer words, or part of a name."),
+    pluginActions("search.empty", { query: term }));
   const container = h("div", {}, nav, emptyLocal);
   const addSection = ([key, count, singular, plural], results) => {
     nav.append(h("a", { class: "chip", href: `#/search/${enc(term)}/${key}`, onclick: (e) => {
@@ -2451,6 +2507,7 @@ async function bookView(id) {
             canEditPlayer(P) ? { label: "Bedtime minutes…", run: () => (location.hash = playerSettingsUrl(P)) } : null,
           ]),
           mobile?.downloadButton("album", id, b.title),
+          pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
           !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))))),
     b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Earlier listening"),
       h("p", { class: "muted" }, "Pick up from where an earlier session ended."),
@@ -4053,7 +4110,8 @@ async function pluginChange(plugin, change) {
 
 function pluginPermissions(plugin, onEnabled) {
   const checks = plugin.permissions.map((permission) => h("label", { class: "field plugin-permission" },
-    h("span", {}, permission.name, h("small", {}, permission.description)),
+    h("span", {}, permission.name, h("small", {}, permission.description,
+      permission.id === "network" && plugin.lan_hosts?.length ? ` It may reach ${plugin.lan_hosts.join(", ")} on your home network.` : "")),
     h("input", { type: "checkbox", value: permission.id, checked: permission.granted })));
   const dialog = h("dialog", { class: "dlg", "aria-label": `Permissions for ${plugin.name}` },
     h("div", { class: "dlg-head" }, h("h2", {}, `Enable ${plugin.name}`)),
@@ -4292,13 +4350,15 @@ async function pluginsView() {
         h("img", { class: "plugin-icon", src: `/icons/${enc(plugin.id)}.png`, alt: "", width: 52, height: 52 }),
         h("div", { class: "plugin-summary" },
           h("h3", {}, plugin.name),
-          h("small", { class: "muted" }, [plugin.publisher, plugin.version, status, accountStatus].filter(Boolean).join(" · ")),
+          h("small", { class: "muted" }, [plugin.publisher, plugin.version, plugin.local ? "Private" : null, status, accountStatus].filter(Boolean).join(" · ")),
           h("p", {}, plugin.description),
           plugin.sends ? h("p", { class: "muted plugin-sends" }, h("b", {}, "Shares: "), plugin.sends) : null,
           plugin.active && plugin.last_error ? h("p", { class: "warn" }, `Last lookup failed: ${plugin.last_error.error}`) : null,
           plugin.error ? h("p", { class: "warn" }, plugin.error) : null,
           h("details", {}, h("summary", {}, "Permissions"), h("ul", {}, plugin.permissions.map((permission) =>
-            h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`))))),
+            h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`)),
+            plugin.lan_hosts?.length ? h("li", {}, `Home network: ${plugin.lan_hosts.join(", ")}`) : null,
+            plugin.actions?.length ? h("li", {}, `Adds buttons: ${plugin.actions.map((a) => a.label).join(", ")}`) : null))),
         h("div", { class: "plugin-actions" }, plugin.installed ? [
           toggle,
           (plugin.settings.stations || plugin.settings.timing || plugin.fields?.length) ? h("button", { class: "btn quiet", type: "button", onclick: () => configurePlugin(plugin, update) }, "Configure") : null,
