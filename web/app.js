@@ -842,8 +842,9 @@ function runFill(preview) {
 function paintProgress(preview) { paintClock(preview); runFill(preview); }
 // Mouse: drag horizontally anywhere on `el` to seek. Touch: tap as normal,
 // press and hold to pick the bar up, then slide to seek. A plain click
-// still works either way.
-function attachScrub(el) {
+// still works either way, except on the bar itself (all of a slim `el`,
+// or the strip along the top of the player bar), where it seeks there.
+function attachScrub(el, { tapSeeks = false } = {}) {
   let start = null, dragging = false, frac = 0, hold = null;
   let startY = 0;
   const fracAt = (x) => { const r = el.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
@@ -873,6 +874,14 @@ function attachScrub(el) {
       const p = progressInfo();
       cmd(["time", (frac * (p?.dur || 0)).toFixed(1)]);
       // Swallow the click that ends a drag (e.g. over the track's link).
+      el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
+      setTimeout(() => (S.seeking = false), 600);
+    }
+    else if (e.type === "pointerup" && (tapSeeks || e.clientY - el.getBoundingClientRect().top <= 14) && progressInfo()?.seekable) {
+      const p = progressInfo();
+      S.seeking = true;
+      paintProgress(fracAt(e.clientX));
+      cmd(["time", (fracAt(e.clientX) * p.dur).toFixed(1)]);
       el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
       setTimeout(() => (S.seeking = false), 600);
     }
@@ -3400,7 +3409,7 @@ function renderNow() {
       h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
       controls),
     h("aside", { class: "queue", id: "queue", "aria-label": "Queue" }));
-  attachScrub($("#now-ctl").querySelector(".scrub")); paintProgress();
+  attachScrub($("#now-ctl").querySelector(".scrub"), { tapSeeks: true }); paintProgress();
   loadLyrics(cur);
   loadQueue();
   loadDjNote();

@@ -1113,6 +1113,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("radio", include_bytes!("../web/icons/live.png")),
     ("random", include_bytes!("../web/icons/random.png")),
     ("search", include_bytes!("../web/icons/search.png")),
+    ("tours", include_bytes!("../web/icons/tours.png")),
     ("years", include_bytes!("../web/icons/years.png")),
 ];
 

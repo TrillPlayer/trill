@@ -992,7 +992,7 @@ class TvActivity : ComponentActivity() {
         if (!data.optBoolean("enabled")) return null
         val tours = data.optJSONArray("tours").rows()
         if (tours.isEmpty()) return null
-        return BrowseItem("Tours", "${tours.size} tours, told song by song", open = BrowseLevel("Tours") {
+        return BrowseItem("Tours", "${tours.size} tours, told song by song", icon = "/icons/tours.png", open = BrowseLevel("Tours") {
             tours.map { t ->
                 val cover = t.optJSONObject("cover")?.optString("url")?.takeIf(String::isNotBlank)
                     ?: t.optLong("cover_track", -1).takeIf { it >= 0 }?.let { "/music/$it/cover_144x144_m.jpg" }.orEmpty()
