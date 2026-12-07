@@ -1244,3 +1244,66 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 }
 .plugin-acts > .btn { display: inline-flex; align-items: center; gap: 8px; }
 .plugin-acts > .btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Tours */
+.tours-lede { max-width: 62ch; margin: -6px 0 22px; }
+.tour-add { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.tour-add svg, .tour-hero .btn svg { width: 18px; height: 18px; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tour-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 20px; }
+.tour-card { display: flex; flex-direction: column; border-radius: var(--r-s); overflow: hidden; background: var(--card); border: 1px solid var(--line); color: inherit; text-decoration: none; transition: transform .15s, border-color .15s; }
+.tour-card:hover { transform: translateY(-2px); border-color: var(--phosphor); }
+.tour-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; background: var(--line); }
+.tour-card-text { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 4px; }
+.tour-card-text b { font-size: 20px; }
+.tour-card-text p { margin: 4px 0; color: var(--ink-2); line-height: 1.45; }
+.tour-card-text small { color: var(--ink-2); }
+.tour-sub { color: var(--ink-2); font-weight: 600; }
+.tour-missing { color: var(--rules); }
+.tour-page { max-width: 980px; }
+.tour-hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 28px; align-items: center; margin-bottom: 28px; }
+.tour-hero-art { margin: 0; }
+.tour-hero-art img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r-s); display: block; background: var(--line); }
+.tour-hero-art figcaption { font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+.tour-hero-art figcaption span { margin-right: 6px; }
+.tour-hero-text h1 { margin: 4px 0 2px; font-size: clamp(30px, 4vw, 44px); }
+.tour-hero-text .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; font-weight: 700; color: var(--phosphor); text-decoration: none; }
+.tour-summary { font-size: 17px; line-height: 1.5; }
+.tour-hero .btn { display: inline-flex; align-items: center; gap: 8px; }
+.tour-intro { max-width: 68ch; font-size: 17px; line-height: 1.6; }
+.tour-stops { list-style: none; padding: 0; margin: 0 0 28px; display: flex; flex-direction: column; }
+.tour-stops li { display: grid; grid-template-columns: 28px 48px 1fr auto; gap: 12px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.tour-stops li.gone { opacity: .6; }
+.tour-stops .n { color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+.tour-stops img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--line); }
+.tour-stop-text { display: flex; flex-direction: column; min-width: 0; }
+.tour-stop-text small { color: var(--ink-2); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tour-stops .tag { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--phosphor) 22%, transparent); }
+.tour-stops .tag.warn { background: color-mix(in srgb, var(--rules) 18%, transparent); }
+.tour-sources { margin-top: 24px; font-size: 14px; }
+.tour-sources ul { padding-left: 18px; }
+.tour-missing-list { margin: 0; padding-left: 18px; line-height: 1.6; }
+@media (max-width: 760px) { .tour-hero { grid-template-columns: 1fr; } }
+
+/* A tour's stop, in the lyrics' place on Now Playing */
+.lyrics.tour-stop { max-width: 62ch; }
+.lyrics.tour-stop p { font-size: 17px; line-height: 1.6; margin-bottom: 14px; color: var(--glass-ink-2); font-weight: 400; }
+.lyrics.tour-stop h2 { margin: 6px 0 12px; font-size: 26px; color: var(--glass-ink); }
+.lyrics.tour-stop h3 { margin: 22px 0 8px; color: var(--glass-ink); }
+.lyrics.tour-stop a { color: var(--phosphor); }
+.tour-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 14px; margin-bottom: 14px; }
+.tour-bar a { font-weight: 700; text-decoration: none; }
+.tour-bar .tour-end { margin-left: auto; padding: 4px 12px; border-radius: 999px; font-size: 13px; background: transparent; color: inherit; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
+.tour-bar .tour-end:hover { background: var(--phosphor); border-color: var(--phosphor); color: var(--brand-night); }
+.lyrics.tour-stop .tour-intro { padding: 12px 14px 2px; margin-bottom: 18px; border-radius: var(--r-s); background: color-mix(in srgb, var(--phosphor) 12%, transparent); }
+.lyrics.tour-stop .tour-detour { font-size: 14px; color: var(--phosphor); font-weight: 700; margin-top: -6px; }
+.tour-fig { margin: 4px 0 18px; }
+.tour-fig img { width: 100%; max-height: 46vh; object-fit: cover; border-radius: var(--r-s); display: block; }
+.tour-fig figcaption { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; font-size: 13px; color: var(--glass-muted); }
+.tour-fig figcaption a { color: inherit; }
+.lyrics.tour-stop blockquote { margin: 18px 0; padding: 2px 0 2px 16px; border-left: 3px solid var(--phosphor); }
+.lyrics.tour-stop blockquote p { font-size: 19px; font-style: italic; color: var(--glass-ink); margin-bottom: 6px; }
+.lyrics.tour-stop blockquote cite { font-size: 13px; color: var(--glass-muted); font-style: normal; }
+.tour-next { display: flex; flex-direction: column; gap: 2px; margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--glass-line); }
+.tour-next small { text-transform: uppercase; letter-spacing: .08em; font-size: 11px; color: var(--glass-muted); }
+.tour-next i { color: var(--glass-muted); font-style: normal; }
+.lyrics.tour-stop .tour-sources { color: var(--glass-muted); }

@@ -97,6 +97,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
         .merge(crate::assistant::routes())
+        .merge(crate::tours::routes())
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
         .with_state(server)
 }
@@ -1565,6 +1566,11 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                         if tx.send(send("assistant", json!({"session": if note { Value::Null } else { json!(event.cmd.get(1)) }, "note": note}))).await.is_err() { return; }
                         continue;
                     }
+                    // A tour started or ended on this player.
+                    Ok(event) if event.cmd.first().is_some_and(|c| c == "tours") => {
+                        if event.player == q.player && tx.send(send("tours", json!({}))).await.is_err() { return; }
+                        continue;
+                    }
                     Ok(event) => plugins_changed = event.cmd.first().is_some_and(|c| c == "plugins"),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => plugins_changed = true,
                     Err(_) => return,
@@ -1597,6 +1603,10 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                     let note = event.cmd.get(1).is_some_and(|c| c == "note");
                     if (!note || event.player == q.player)
                         && tx.send(send("assistant", json!({"session": if note { Value::Null } else { json!(event.cmd.get(1)) }, "note": note}))).await.is_err() { return; }
+                    continue;
+                }
+                if event.cmd.first().is_some_and(|c| c == "tours") {
+                    if event.player == q.player && tx.send(send("tours", json!({}))).await.is_err() { return; }
                     continue;
                 }
                 plugins_changed |= event.cmd.first().is_some_and(|c| c == "plugins");

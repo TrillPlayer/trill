@@ -613,11 +613,17 @@ function connectEvents() {
     if (!waitingForPlayer || status.player_connected !== 0) applyStatus(status);
   });
   es.addEventListener("plugins", () => {
+    if (events === es) refreshTourNavigation();
     if (events === es) refreshPluginNavigation().then(() => {
       if (location.hash.startsWith("#/radio")) route();
     });
   });
   es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
+  es.addEventListener("tours", () => {
+    if (events !== es) return;
+    S.tourGen = (S.tourGen || 0) + 1;
+    if (view.classList.contains("now")) { S.lyrics.id = null; loadLyrics(S.status?.playlist_loop?.[0]); }
+  });
   es.addEventListener("assistant", (e) => {
     if (events !== es) return;
     const d = JSON.parse(e.data);
@@ -1061,6 +1067,7 @@ function providerForUrl(url) {
 const providerPath = (id) => `#/radio/provider/${enc(id)}`;
 const APPLE_PODCASTS = "apple-podcasts";
 async function refreshPluginNavigation() {
+  refreshTourNavigation();
   const response = await api("GET", "/api/plugins/navigation").catch(() => null);
   if (!response) return;
   S.providers = response.plugins || [];
@@ -1076,7 +1083,7 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "" }[top] ?? top;
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "tours" }[top] ?? top;
   setSection(sec);
   try {
     let content;
@@ -1101,6 +1108,8 @@ async function routeNow() {
       case "podcasts": location.replace(`${providerPath(APPLE_PODCASTS)}${a ? `/${a}` : ""}${b ? `/${b}` : ""}`); return;
       case "favourites": content = await favouritesView(); break;
       case "christmas": content = await christmasView(); break;
+      case "tours": content = await toursView(); break;
+      case "tour": content = await tourView(decodeURIComponent(arg || "")); break;
       case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
       case "players": location.replace("#/settings/players"); return;
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/players"); return;
@@ -1279,6 +1288,139 @@ async function christmasView() {
     h("div", { class: "grid" }, x.albums_loop.map((a) => albumTile(a))),
     songs.length ? [h("h2", {}, "Christmas songs on other albums"),
       trackList(songs, (t, i) => play([`track_id:${songs.slice(i).map((s) => s.id).join(",")}`]), { meta: true, numbers: false })] : null);
+}
+// ---------------------------------------------------------------- tours
+// Prewritten tours of an album or an artist (the Tours plugin): the songs
+// from the library in order, with the story of each one on Now Playing.
+const paras = (text) => String(text || "").split(/\n{2,}/).map((t) => t.trim()).filter(Boolean).map((t) => h("p", {}, t));
+const tourCover = (t, size = 600) => t.cover ? t.cover.url : t.cover_track != null ? cover(t.cover_track, size) : "/imageproxy/none";
+function tourFigure(im, cls = "tour-fig") {
+  return h("figure", { class: cls },
+    h("img", { src: im.url, alt: im.caption || "", loading: "lazy" }),
+    h("figcaption", {}, im.caption ? h("span", {}, im.caption) : null,
+      im.credit || im.licence ? h("small", {}, im.link ? h("a", { href: im.link, target: "_blank", rel: "noopener" }, ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""])
+        : ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""]) : null));
+}
+const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
+async function refreshTourNavigation() {
+  const r = await api("GET", "/api/tours").catch(() => null);
+  S.toursOn = !!r?.enabled;
+  document.querySelectorAll('[data-sec="tours"]').forEach((a) => (a.hidden = !S.toursOn));
+  return r;
+}
+async function toursView() {
+  const r = await refreshTourNavigation();
+  if (!r?.enabled) return empty("Tours are switched off", "Turn on the Tours plugin in Settings → Plugins.");
+  const add = S.admin ? h("label", { class: "btn quiet tour-add" }, svgIcon("add"), h("span", {}, "Add a tour"),
+    h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: act(async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const res = await webFetch("/api/tours", { method: "POST", headers: { "content-type": "application/json" }, body: file });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "That isn't a tour");
+      toast("Tour added"); location.hash = `#/tour/${j.id}`;
+    }) })) : null;
+  return h("div", { class: "tours" },
+    h("header", { class: "head" }, h("h1", {}, "Tours"), add),
+    h("p", { class: "muted tours-lede" }, "An album or an artist from your library, played in order with the story of each song and photos in place of the lyrics."),
+    r.tours.length ? h("div", { class: "tour-grid" }, r.tours.map((t) => h("a", { class: "tour-card", href: `#/tour/${enc(t.id)}` },
+      h("img", { src: tourCover(t), alt: "", loading: "lazy" }),
+      h("div", { class: "tour-card-text" },
+        h("b", {}, t.title), h("span", { class: "tour-sub" }, t.subtitle),
+        h("p", {}, t.summary),
+        h("small", {}, `${t.total} songs`, t.minutes ? `, about ${t.minutes} minutes` : "",
+          t.have < t.total ? h("span", { class: "tour-missing" }, ` · you have ${t.have} of them`) : null)))))
+      : empty("No tours yet", "Tours you add show up here."));
+}
+async function tourView(id) {
+  const t = await api("GET", `/api/tours/${enc(id)}`);
+  if (t.error) return empty("No such tour", t.error);
+  const missing = t.stops.filter((st) => !st.track);
+  const start = (from) => act(() => startTour(t, from));
+  const download = h("a", { class: "btn quiet", href: `/api/tours/${enc(t.id)}/download`, download: `${t.id}.tour.json`, title: "Download this tour as one file, to share" }, svgIcon("download"), h("span", {}, "Share"));
+  const remove = S.admin && !t.bundled ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+    if (!confirm(`Remove the ${t.title} tour? Its file goes to the data folder's .to-be-deleted.`)) return;
+    const r = await api("DELETE", `/api/tours/${enc(t.id)}`);
+    if (!r.ok) throw new Error(r.error || "Couldn't remove it");
+    toast("Tour removed"); location.hash = "#/tours";
+  }) }, "Remove") : null;
+  return h("article", { class: "tour-page" },
+    h("header", { class: "tour-hero" },
+      t.cover ? tourFigure(t.cover, "tour-hero-art") : h("figure", { class: "tour-hero-art" }, h("img", { src: tourCover(t), alt: "" })),
+      h("div", { class: "tour-hero-text" },
+        h("a", { class: "eyebrow", href: "#/tours" }, "Tours"),
+        h("h1", {}, t.title), h("p", { class: "tour-sub" }, t.subtitle),
+        h("p", { class: "tour-summary" }, t.summary),
+        h("p", { class: "muted" }, `${t.total} songs`, t.minutes ? `, about ${t.minutes} minutes` : "", t.author ? `. Written by ${t.author}.` : "."),
+        missing.length ? h("p", { class: "tour-missing" }, `You don't have ${missing.length} of the ${t.total} songs; the tour skips them.`) : null,
+        h("div", { class: "bar-row" },
+          h("button", { class: "btn", type: "button", onclick: start(0), disabled: t.have ? null : true }, svgIcon("play"), h("span", {}, "Start the tour")),
+          download, remove))),
+    t.intro ? h("section", { class: "tour-intro" }, paras(t.intro)) : null,
+    h("h2", {}, "The stops"),
+    h("ol", { class: "tour-stops" }, t.stops.map((st, i) => h("li", { class: st.track ? null : "gone" },
+      h("span", { class: "n" }, i + 1),
+      h("img", { src: st.track ? cover(st.track.id, 100) : "/imageproxy/none", alt: "", loading: "lazy" }),
+      h("div", { class: "tour-stop-text" }, h("b", {}, st.title || st.song.title),
+        h("small", {}, songLine(st), st.detour ? h("span", { class: "tag" }, "Detour") : null, st.track ? null : h("span", { class: "tag warn" }, "Not in your library"))),
+      st.track ? h("button", { class: "ico", type: "button", title: "Start the tour here", "aria-label": `Start the tour at ${st.song.title}`, onclick: start(i) }, svgIcon("play")) : null))),
+    t.outro ? h("section", { class: "tour-intro" }, paras(t.outro)) : null,
+    tourSources(t));
+}
+function tourSources(t) {
+  if (!t.sources?.length && !t.licence) return null;
+  return h("footer", { class: "tour-sources" },
+    t.sources?.length ? [h("h3", {}, "Sources"), h("ul", {}, t.sources.map((src) => h("li", {}, h("a", { href: src.url, target: "_blank", rel: "noopener" }, src.title))))] : null,
+    t.licence ? h("p", { class: "muted" }, t.licence) : null);
+}
+// Missing songs are skipped, after saying which.
+async function startTour(t, from = 0) {
+  if (!S.pid) { toast("Choose a player first"); return; }
+  const missing = t.stops.filter((st) => !st.track);
+  if (missing.length && !await new Promise((resolve) => {
+    const dialog = h("dialog", { class: "dlg", "aria-label": "Songs you don't have" },
+      h("div", { class: "dlg-head" }, h("h2", {}, `You don't have ${missing.length} of the ${t.total} songs`),
+        h("small", { class: "muted" }, "The tour carries on without them.")),
+      h("div", { class: "dlg-body" }, h("ul", { class: "tour-missing-list" }, missing.map((st) => h("li", {}, songLine(st))))),
+      h("div", { class: "dlg-foot" },
+        h("button", { class: "btn quiet", type: "button", onclick: () => { dialog.close(); resolve(false); } }, "Cancel"),
+        h("button", { class: "btn", type: "button", onclick: () => { dialog.close(); resolve(true); } }, "Carry on")));
+    dialog.addEventListener("close", () => { dialog.remove(); resolve(false); });
+    document.body.append(dialog); dialog.showModal();
+  })) return;
+  await mobile?.streamTo(S.pid);
+  const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player: S.pid, from });
+  if (!r.ok) throw new Error(r.error || "Couldn't start the tour");
+  toast(`Starting the ${t.title} tour`);
+  await refreshStatus();
+  location.hash = "#/now";
+}
+// The tour's page for the song that's playing, in the lyrics' place.
+async function tourNow(cur) {
+  if (!S.toursOn || !S.pid || !cur || Number(cur.id) < 0) return null;
+  const key = `${S.pid}|${cur.id}|${S.tourGen || 0}`;
+  if (S.tourNow?.key !== key) S.tourNow = { key, data: api("GET", `/api/tours/now?player=${enc(S.pid)}&track=${enc(cur.id)}`).catch(() => null) };
+  return S.tourNow.data;
+}
+function renderTourStop(box, r) {
+  const st = r.stop, t = r.tour;
+  box.className = "lyrics plain tour-stop";
+  box.scrollTop = 0;
+  box.replaceChildren(...[
+    h("div", { class: "tour-bar" },
+      h("a", { href: `#/tour/${enc(t.id)}` }, `${t.title} tour`), h("span", { class: "muted" }, `${r.position} of ${t.queued}`),
+      h("button", { class: "btn quiet tour-end", type: "button", onclick: act(async () => {
+        await api("POST", "/api/tours/stop", { player: S.pid });
+      }) }, "End the tour")),
+    st.intro ? h("div", { class: "tour-intro" }, paras(st.intro)) : null,
+    h("h2", {}, st.title || st.song.title),
+    st.detour ? h("p", { class: "tour-detour" }, `A detour: ${st.song.title}, by ${st.song.artist}`) : null,
+    st.images[0] ? tourFigure(st.images[0]) : null,
+    paras(st.text),
+    st.quote ? h("blockquote", {}, h("p", {}, st.quote.text), st.quote.by ? h("cite", {}, st.quote.by) : null) : null,
+    st.images.slice(1).map((im) => tourFigure(im)),
+    st.outro ? [h("h3", {}, "After the tour"), paras(st.outro)] : null,
+    r.next ? h("p", { class: "tour-next" }, h("small", {}, "Next"), h("span", {}, r.next.title || r.next.song.title, h("i", {}, ` (${r.next.song.title})`))) : null,
+    st.outro ? tourSources({ sources: st.sources, licence: st.licence }) : null].flat(Infinity).filter((k) => k != null && k !== false));
 }
 function bookAgeLabel(book) {
   const age = book.minimum_age;
@@ -3649,6 +3791,9 @@ async function loadQueue() {
 }
 async function loadLyrics(cur) {
   const box = $("#lyrics"); if (!box || !cur) return;
+  const tour = await tourNow(cur);
+  if (!$("#lyrics") || S.status?.playlist_loop?.[0]?.id !== cur.id) return;
+  if (tour?.stop) { S.lyrics.id = `tour\n${S.tourNow.key}`; renderTourStop(box, tour); return; }
   const remote = Number(cur.id) < 0;
   if (remote && !cur.song_start_ms) return loadNotes(box, cur);
   const key = remote ? `${cur.artist}\n${cur.title}` : cur.id;

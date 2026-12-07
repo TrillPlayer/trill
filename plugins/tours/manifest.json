@@ -1,0 +1,11 @@
+{
+  "id": "tours",
+  "name": "Tours",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Guided tours of albums and artists: the songs from your library in order, with the story of each one and photos in place of the lyrics. Tours are single files you can share.",
+  "sends": "Nothing: tours are read from Trill and its data folder.",
+  "permissions": [],
+  "http_hosts": []
+}

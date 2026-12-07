@@ -842,6 +842,11 @@ impl Catalogue {
             Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, apple_default, None)),
             Arc::new(Plugin::load(db, lrclib, LRCLIB_BINARY, LRCLIB_ICON, lrclib_default, None)),
         ];
+        // Tours are Trill's own; the plugin is only their switch (its module is empty).
+        let (manifest, binary, icon) = bundled!("tours", "tours.wasm");
+        let tours: Manifest = serde_json::from_str(manifest).expect("checked Tours manifest");
+        let tours_default = on(&tours);
+        plugins.push(Arc::new(Plugin::load(db, tours, binary, icon, tours_default, None)));
         for (manifest, binary, icon) in bundled_providers() {
             let manifest: Manifest = serde_json::from_str(manifest).expect("checked bundled manifest");
             let initial = on(&manifest);

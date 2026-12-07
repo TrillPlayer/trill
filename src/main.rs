@@ -36,6 +36,7 @@ mod similar;
 mod slimproto;
 mod state;
 mod toplists;
+mod tours;
 mod users;
 mod stream;
 mod watch;
@@ -204,6 +205,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     genres::resume(server.lib.clone());
     medic::start(server.clone());
     assistant::start(server.clone());
+    tours::start(server.clone());
     if server.cfg.cast.enabled {
         cast::start(server.clone());
     }
