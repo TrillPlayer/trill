@@ -576,6 +576,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
         mac: mac.clone(),
         uuid: None,
         bytes_received: 0,
+        reconnect: false,
         caps: ["flc", "mp3", "ogg", "ops", "pcm"].iter().map(|s| s.to_string()).collect(),
         caps_kv: vec![
             ("Model".into(), "chromecast".into()),

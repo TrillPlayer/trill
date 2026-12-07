@@ -19,6 +19,9 @@ pub struct Helo {
     pub mac: String,
     pub uuid: Option<String>,
     pub bytes_received: u64,
+    /// The player was already connected to a server (it lost the connection
+    /// rather than booting): its outputs are still as they were.
+    pub reconnect: bool,
     pub caps: Vec<String>,
     pub caps_kv: Vec<(String, String)>,
 }
@@ -92,9 +95,11 @@ pub fn parse_helo(p: &[u8]) -> Helo {
         if uuid.iter().any(|b| *b != 0) {
             h.uuid = Some(uuid.iter().map(|b| format!("{b:02x}")).collect());
         }
+        h.reconnect = u16::from_be_bytes([p[24], p[25]]) & 0x4000 != 0;
         h.bytes_received = ((be32(p, 26) as u64) << 32) | be32(p, 30) as u64;
         36
     } else if p.len() >= 20 {
+        h.reconnect = u16::from_be_bytes([p[8], p[9]]) & 0x4000 != 0;
         h.bytes_received = ((be32(p, 10) as u64) << 32) | be32(p, 14) as u64;
         20
     } else {
@@ -387,7 +392,7 @@ async fn handle_conn(server: Arc<Server>, sock: tokio::net::TcpStream, peer: Soc
                         return Err(std::io::Error::other("player not approved"));
                     }
                     mac = Some(h.mac.clone());
-                    tracing::info!("player {} connected from {peer} (device {}, rev {}, caps {})", h.mac, h.device_id, h.revision, h.caps.join(","));
+                    tracing::info!("player {} connected from {peer} (device {}, rev {}, {}, caps {})", h.mac, h.device_id, h.revision, if h.reconnect { "reconnecting" } else { "fresh start" }, h.caps.join(","));
                     server.core(CoreMsg::Connect { helo: h.clone(), conn_id, tx: tx.clone(), ip: peer.ip() });
                 }
                 (ClientMsg::Bye, _) => break,

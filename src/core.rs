@@ -156,6 +156,9 @@ pub struct PlayerRt {
     pub cur: Option<Playing>,
     pub next: Option<Playing>,
     pub sync_wait: Option<Instant>,
+    /// The next start loads the stream without playing it (coming back
+    /// paused after a restart); play then just unpauses.
+    pub start_paused: bool,
     // per-player transport
     pub tr: Transport,
     pub plans: VecDeque<(u32, Plan)>,
@@ -509,6 +512,7 @@ impl Core {
                 cur: None,
                 next: None,
                 sync_wait: None,
+                start_paused: false,
                 tr: Transport::new(),
                 plans: VecDeque::new(),
                 sleep_at,
@@ -569,7 +573,11 @@ impl Core {
             }
         }
         self.send(&mac, slimproto::setd_query(0));
-        self.send(&mac, slimproto::aude(power));
+        // Switching the outputs on again makes some players' amplifiers pop:
+        // a player that only lost its connection still has them on.
+        if !(power && self.players[&mac].helo.reconnect) {
+            self.send(&mac, slimproto::aude(power));
+        }
         self.send(&mac, slimproto::audg(vol, true));
         if let Some(name) = name {
             self.send(&mac, slimproto::setd_name(&name));
@@ -627,11 +635,14 @@ impl Core {
             return;
         }
         tracing::info!("{mac}: carrying on after a restart from item {} at {} ms", place.index, place.ms);
+        if let Some(p) = self.players.get_mut(mac) {
+            p.start_paused = place.paused;
+        }
         if let Err(e) = self.start_item(mac, place.index, place.ms) {
             tracing::warn!("{mac}: couldn't carry on after a restart: {e}");
-        } else if place.paused {
-            // Paused before it has buffered enough to start, so nothing is heard.
-            self.cmd_pause(mac, Some(true));
+        }
+        if let Some(p) = self.players.get_mut(mac) {
+            p.start_paused = false;
         }
     }
 
@@ -1193,9 +1204,10 @@ impl Core {
                 }
             }
         }
+        let paused = std::mem::take(&mut self.players.get_mut(m).unwrap().start_paused);
         let mut ok = false;
         for id in &members {
-            ok |= self.send_stream(id, playing, if sync { b'0' } else { b'1' });
+            ok |= self.send_stream(id, playing, if sync || paused { b'0' } else { b'1' });
         }
         if !ok {
             // Unplayable on everyone: skip ahead.
@@ -1205,6 +1217,17 @@ impl Core {
                 let _ = self.start_item(m, pos + 1, 0);
             } else {
                 self.stop_group(m);
+            }
+            return;
+        }
+        if paused {
+            // Buffered but held: nothing is heard until play unpauses it.
+            for id in &members {
+                self.players.get_mut(id).unwrap().tr.paused = true;
+            }
+            self.players.get_mut(m).unwrap().mode = Mode::Pause;
+            for id in self.group(m) {
+                self.notify(&id, &["playlist", "pause", "1"]);
             }
             return;
         }

@@ -478,6 +478,7 @@ async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedRec
         mac: h.mac.clone(),
         uuid: None,
         bytes_received: 0,
+        reconnect: false,
         // ffmpeg decodes anything; take files as they are where possible.
         caps: ["flc", "mp3", "ogg", "ops", "pcm"].iter().map(|s| s.to_string()).collect(),
         caps_kv: vec![("Model".into(), MODEL.into()), ("ModelName".into(), "Web browser".into()), ("MaxSampleRate".into(), "192000".into())],
