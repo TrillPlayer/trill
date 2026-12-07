@@ -375,6 +375,7 @@ window.TrillAndroid = (() => {
 
   return { get online() { return context.online; }, get local() { return local; }, get phoneId() { return context.phoneId; },
     request, init, setup, render, isPhone, streamTo, selectMediaPlayer,
+    shareFile: (path, name, title) => call("shareFile", { path, name, title }),
     reconnect: () => { if (load) checkContext().catch(() => {}); },
     offlineSearch, offlinePicker, downloadButton, paintBar, control, back };
 })();

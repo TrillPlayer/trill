@@ -28,7 +28,14 @@ use std::time::{Duration, Instant};
 
 /// The plugin that switches tours on.
 pub const PLUGIN: &str = "tours";
-const BUNDLED: &[&[u8]] = &[include_bytes!("../plugins/tours/tours/ok-computer.tour.json")];
+const BUNDLED: &[&[u8]] = &[
+    include_bytes!("../plugins/tours/tours/ok-computer.tour.json"),
+    include_bytes!("../plugins/tours/tours/britpop.tour.json"),
+    include_bytes!("../plugins/tours/tours/beatles-1965-1967.tour.json"),
+    include_bytes!("../plugins/tours/tours/bob-dylan-1963-1966.tour.json"),
+    include_bytes!("../plugins/tours/tours/springsteen-1975-1984.tour.json"),
+    include_bytes!("../plugins/tours/tours/josh-ritter-2001-2007.tour.json"),
+];
 const SESSIONS_KEY: &str = "tours:sessions";
 const MAX_FILE: usize = 40 << 20;
 const MAX_IMAGE: usize = 6 << 20;

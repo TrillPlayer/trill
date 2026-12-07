@@ -49,7 +49,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
+import androidx.core.content.FileProvider
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -298,6 +300,7 @@ class MainActivity : ComponentActivity() {
             contextState(connected = true)
         }
         "request" -> request(data)
+        "shareFile" -> shareFile(data)
         "startPhone" -> send(PlaybackService.START_HOME)
         "selectMediaPlayer" -> send(PlaybackService.SELECT_REMOTE, Bundle().apply {
             if (!data.isNull("player")) putString("player", data.getString("player"))
@@ -371,6 +374,30 @@ class MainActivity : ComponentActivity() {
         return JSONObject().put("online", online).put("address", server ?: JSONObject.NULL)
             .put("phoneId", api.playerId).put("signedIn", account != null).put("debug", BuildConfig.DEBUG)
             .put("phoneName", phonePlayerName(this))
+    }
+
+    // A tour is one file: fetch it into the cache and offer Android's share sheet.
+    private suspend fun shareFile(data: JSONObject): Boolean {
+        val server = api.address ?: throw AwayFromHome()
+        if (!online) throw AwayFromHome()
+        val path = route(data.getString("path"))
+        require(path.startsWith("/api/tours/") && path.endsWith("/download")) { "Only tours can be shared" }
+        val name = data.getString("name").replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val file = withContext(Dispatchers.IO) {
+            val dir = File(cacheDir, "shared").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+            api.webRequest(server, path).use { response ->
+                if (!response.isSuccessful) throw IOException("Couldn't fetch the tour")
+                val body = response.body ?: throw IOException("Couldn't fetch the tour")
+                File(dir, name).also { out -> body.byteStream().use { input -> out.outputStream().use { input.copyTo(it) } } }
+            }
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val title = data.optString("title").ifEmpty { "Trill tour" }
+        val send = Intent(Intent.ACTION_SEND).setType("application/json")
+            .putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_SUBJECT, title)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, "Share $title"))
+        return true
     }
 
     private suspend fun request(data: JSONObject): JSONObject {

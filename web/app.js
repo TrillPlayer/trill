@@ -1083,7 +1083,7 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "tours" }[top] ?? top;
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music" }[top] ?? top;
   setSection(sec);
   try {
     let content;
@@ -1301,7 +1301,27 @@ function tourFigure(im, cls = "tour-fig") {
       im.credit || im.licence ? h("small", {}, im.link ? h("a", { href: im.link, target: "_blank", rel: "noopener" }, ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""])
         : ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""]) : null));
 }
+const tourTile = (t) => h("div", { class: "tile tour-tile" },
+  h("a", { class: "tile-link", href: `#/tour/${enc(t.id)}` },
+    h("span", { class: "art" }, h("img", { src: tourCover(t, 400), alt: "", loading: "lazy" })),
+    h("b", {}, t.title), h("small", {}, t.subtitle)));
 const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
+// A tour is one file: the phone hands it to Android's share sheet, a browser
+// that can share files offers its own, and anything else saves it.
+async function shareTour(t) {
+  const path = `/api/tours/${enc(t.id)}/download`, name = `${t.id}.tour.json`;
+  if (mobile?.shareFile) return mobile.shareFile(path, name, t.title);
+  const res = await fetch(path);
+  if (!res.ok) throw new Error("Couldn't fetch the tour");
+  const file = new File([await res.blob()], name, { type: "application/json" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { return await navigator.share({ files: [file], title: t.title }); } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = h("a", { href: URL.createObjectURL(file), download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  toast("Saved the tour file");
+}
 async function refreshTourNavigation() {
   const r = await api("GET", "/api/tours").catch(() => null);
   S.toursOn = !!r?.enabled;
@@ -1336,7 +1356,7 @@ async function tourView(id) {
   if (t.error) return empty("No such tour", t.error);
   const missing = t.stops.filter((st) => !st.track);
   const start = (from) => act(() => startTour(t, from));
-  const download = h("a", { class: "btn quiet", href: `/api/tours/${enc(t.id)}/download`, download: `${t.id}.tour.json`, title: "Download this tour as one file, to share" }, svgIcon("download"), h("span", {}, "Share"));
+  const download = h("button", { class: "btn quiet", type: "button", title: "Send this tour as one file, photos and all", onclick: act(() => shareTour(t)) }, svgIcon("download"), h("span", {}, "Share"));
   const remove = S.admin && !t.bundled ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
     if (!confirm(`Remove the ${t.title} tour? Its file goes to the data folder's .to-be-deleted.`)) return;
     const r = await api("DELETE", `/api/tours/${enc(t.id)}`);
@@ -1872,12 +1892,13 @@ async function featuredBody() {
   };
   const similarTags = [`shuffle_seed:${shuffleSeed()}`];
   let randomTags = [`shuffle_seed:${shuffleSeed()}`];
-  const [books, fresh, favs, similar, random] = await Promise.all([
+  const [books, fresh, favs, similar, random, tours] = await Promise.all([
     inProgress().catch(() => ({})),
     albums("new"),
     rpc(P, ["favorites", "items", 0, 12]).catch(() => ({ loop_loop: [] })),
     albums("similar", 0, similarTags).catch(() => ({})),
     albums("random", 0, randomTags).catch(() => ({})),
+    refreshTourNavigation().catch(() => null),
   ]);
   const albumRail = (title, initial, sort, tags) => musicRail(title, asPage(initial, "albums_loop"), (a) => albumTile(a),
     async (start) => asPage(await albums(sort, start, tags()), "albums_loop", start));
@@ -1903,6 +1924,8 @@ async function featuredBody() {
     h("h2", {}, "Recently added"), fresh.albums_loop?.length ? albumRail("Recently added", fresh, "new", () => []).rail
       : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
     randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), shuffleButton), randomRail.rail] : null,
+    tours?.enabled && tours.tours.length ? [h("div", { class: "head" }, h("h2", {}, "Tours"), h("a", { class: "btn quiet", href: "#/tours" }, "All tours")),
+      musicRail("Tours", { items: tours.tours, more: false }, tourTile, async () => ({ items: [], more: false })).rail] : null,
     P || S.me ? [h("div", { class: "head" }, h("h2", {}, "Favourites"), h("a", { class: "btn quiet", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
       favs.loop_loop?.length ? h("div", { class: "bar-row" }, favs.loop_loop.map((f) => favouriteItem(f, P, "btn quiet", f.name))) : null] : null);
 }
