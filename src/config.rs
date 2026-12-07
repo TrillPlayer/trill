@@ -104,6 +104,7 @@ pub struct Config {
     pub log: LogConfig,
     pub backup: BackupConfig,
     pub remote: crate::remote::RemoteConfig,
+    pub assistant: AssistantConfig,
     /// Optional web asset directory for a development run.
     #[serde(skip)]
     pub web_dir: Option<PathBuf>,
@@ -116,6 +117,25 @@ pub struct Config {
     /// Settings given on the command line (dotted paths).
     #[serde(skip)]
     pub overridden: Vec<&'static str>,
+}
+
+/// The built-in assistant (the Ask panel).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct AssistantConfig {
+    /// "claude" (the Claude Code CLI on this machine), "api" or "off".
+    pub backend: String,
+    pub command: PathBuf,
+    /// Empty: the backend's default.
+    pub model: String,
+    pub api_key_file: Option<PathBuf>,
+    pub effort: String,
+}
+
+impl Default for AssistantConfig {
+    fn default() -> Self {
+        AssistantConfig { backend: "claude".into(), command: "claude".into(), model: String::new(), api_key_file: None, effort: "medium".into() }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -290,6 +310,7 @@ impl Default for Config {
             log: LogConfig::default(),
             backup: BackupConfig::default(),
             remote: Default::default(),
+            assistant: AssistantConfig::default(),
             web_dir: None,
             source: None,
             warnings: vec![],
@@ -601,7 +622,7 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token", "assistant.api_key_file"];
 
     #[test]
     fn template_documents_every_setting() {
@@ -617,6 +638,7 @@ mod tests {
         d.log.file = Some("/x".into());
         d.backup.dir = Some("/x".into());
         d.remote.relay = Some("x".into());
+        d.assistant.api_key_file = Some("/x".into());
         let all = leaf_paths(toml::Value::try_from(&d).unwrap().as_table().unwrap(), "");
         let known = known_settings();
         for p in &all {
@@ -647,6 +669,7 @@ mod tests {
         t.log.file = None;
         t.backup.dir = None;
         t.remote = d.remote.clone();
+        t.assistant.api_key_file = None;
         assert_eq!(t, d, "a default in contrib/trill.toml differs from the code");
         for c in COMPUTED {
             assert!(known_settings().iter().any(|k| k == c));

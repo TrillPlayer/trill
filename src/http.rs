@@ -94,6 +94,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
+        .merge(crate::assistant::routes())
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
         .with_state(server)
 }
@@ -1150,6 +1151,7 @@ async fn api_people(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>
         })
         .collect();
     ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({
+        "agent": me.user.as_ref().is_some_and(|u| u.id == -1),
         "people": people, "me": me.user.map(|u| u.id), "admin": me.admin, "player_settings": me.admin || me.restriction.is_none(),
         "server_name": server.cfg.name
     }))).into_response()
@@ -1471,6 +1473,13 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
             let mut plugins_changed;
             tokio::select! {
                 ev = bus.recv() => match ev {
+                    Ok(event) if event.cmd.first().is_some_and(|c| c == "assistant") => {
+                        // The assistant's conversations, and notes for a player's Now Playing.
+                        let note = event.cmd.get(1).is_some_and(|c| c == "note");
+                        if note && event.player != q.player { continue; }
+                        if tx.send(send("assistant", json!({"session": if note { Value::Null } else { json!(event.cmd.get(1)) }, "note": note}))).await.is_err() { return; }
+                        continue;
+                    }
                     Ok(event) => plugins_changed = event.cmd.first().is_some_and(|c| c == "plugins"),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => plugins_changed = true,
                     Err(_) => return,
@@ -1499,6 +1508,12 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
             while let Ok(event) = bus.try_recv() {
+                if event.cmd.first().is_some_and(|c| c == "assistant") {
+                    let note = event.cmd.get(1).is_some_and(|c| c == "note");
+                    if (!note || event.player == q.player)
+                        && tx.send(send("assistant", json!({"session": if note { Value::Null } else { json!(event.cmd.get(1)) }, "note": note}))).await.is_err() { return; }
+                    continue;
+                }
                 plugins_changed |= event.cmd.first().is_some_and(|c| c == "plugins");
             }
             if plugins_changed && tx.send(send("plugins", json!({}))).await.is_err() {
@@ -1788,7 +1803,7 @@ fn placeholder() -> Response {
 // ------------------------------------------------------------------ admin API
 
 /// Require a signed-in admin after the household has been set up.
-async fn check_admin(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap) -> Result<access::Caller, Response> {
+pub(crate) async fn check_admin(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap) -> Result<access::Caller, Response> {
     let caller = identify_http(server, addr, headers, access::Via::Web).await;
     if caller.admin {
         return Ok(caller);

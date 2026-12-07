@@ -618,6 +618,11 @@ function connectEvents() {
     });
   });
   es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
+  es.addEventListener("assistant", (e) => {
+    if (events !== es) return;
+    const d = JSON.parse(e.data);
+    if (d.note) loadDjNote(); else askChanged(d.session);
+  });
   es.addEventListener("hello", (e) => {
     const { build } = JSON.parse(e.data);
     if (S.build && build !== S.build) whenIdle("reload", () => { saveScroll(); location.reload(); });
@@ -1206,6 +1211,7 @@ const ICONS = {
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
   clear: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
@@ -1329,6 +1335,138 @@ function names(items, label, href) {
   }));
 }
 // Small row button: icon and label; phones show just the icon.
+// ------------------------------------------------------------------ Ask
+// The assistant panel: conversations with the agent Trill runs (DJ sets,
+// tours of discovery, library care). Admins only; the server says whether
+// an agent is set up.
+const ASK = { id: null, info: null, timer: 0, draft: "" };
+async function askInit() {
+  const btn = $("#ask-btn");
+  if (!S.admin) { btn.hidden = true; askClose(); return; }
+  try {
+    ASK.info = await api("GET", "/api/assistant");
+    btn.hidden = ASK.info.backend?.backend === "off";
+  } catch { btn.hidden = true; }
+}
+$("#ask-btn").addEventListener("click", () => ($("#ask").hidden ? askOpen() : askClose()));
+function askOpen(id) {
+  const panel = $("#ask");
+  panel.hidden = false;
+  document.body.classList.add("asking");
+  $("#ask-btn").setAttribute("aria-expanded", "true");
+  if (id !== undefined) ASK.id = id;
+  askRender();
+}
+function askClose() {
+  $("#ask").hidden = true;
+  document.body.classList.remove("asking");
+  $("#ask-btn").setAttribute("aria-expanded", "false");
+}
+function askChanged(session) {
+  if ($("#ask").hidden) return;
+  clearTimeout(ASK.timer);
+  ASK.timer = setTimeout(() => (String(session) === String(ASK.id) ? askRender(true) : askRender(false, true)), 120);
+}
+// Plain text with **bold**, *italics*, `code` and "- " lists.
+function mdLite(text) {
+  const inline = (s) => s.split(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`)/).filter(Boolean).map((part) =>
+    part.startsWith("**") ? h("b", {}, part.slice(2, -2)) : part.startsWith("`") ? h("code", {}, part.slice(1, -1))
+      : part.length > 2 && part.startsWith("*") ? h("i", {}, part.slice(1, -1)) : part);
+  const out = [];
+  let list = null;
+  for (const line of String(text).split("\n")) {
+    const item = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)/);
+    if (item) { if (!list) out.push(list = h("ul", {})); list.append(h("li", {}, inline(item[1]))); continue; }
+    list = null;
+    if (line.trim()) out.push(h("p", {}, inline(line.replace(/^#+\s*/, ""))));
+  }
+  return out;
+}
+const ASK_STARTERS = [
+  ["DJ a mood", () => `Be my DJ on ${$("#chip-name").textContent || "this player"}. The mood: `],
+  ["Take me on a tour", () => `Take me on a guided tour of discovery through my library on ${$("#chip-name").textContent || "this player"}. Start from `],
+  ["Check the library", () => "Go through the Medic report and tell me what needs attention."],
+];
+async function askRender(keepScroll, listOnly) {
+  const panel = $("#ask");
+  const [overview, convo] = await Promise.all([
+    api("GET", "/api/assistant").catch(() => ({ sessions: [] })),
+    ASK.id && !listOnly ? api("GET", `/api/assistant/${ASK.id}`).catch(() => null) : null,
+  ]);
+  ASK.info = overview;
+  const old = panel.querySelector(".ask-log");
+  const nearBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+  if (listOnly && ASK.id) { fill(panel.querySelector(".ask-pick") || h("i"), askPicker(overview)); return; }
+  const problem = overview.backend && !overview.backend.ready ? h("p", { class: "warn" }, overview.backend.problem) : null;
+  const log = h("div", { class: "ask-log", "aria-live": "polite" });
+  if (convo) {
+    let tools = null;
+    for (const m of convo.messages) {
+      if (m.role === "tool") {
+        if (!tools) { tools = h("details", { class: "ask-tools" }, h("summary", {}, ""), h("ul", {})); log.append(tools); }
+        tools.querySelector("ul").append(h("li", {}, m.text));
+        const n = tools.querySelector("ul").children.length;
+        tools.querySelector("summary").textContent = n === 1 ? m.text : `${n} steps`;
+        continue;
+      }
+      tools = null;
+      const cls = { user: "me", assistant: "bot", note: "note", event: "event", error: "err" }[m.role] || "bot";
+      log.append(h("div", { class: `ask-msg ${cls}` }, m.role === "assistant" ? mdLite(m.text) : m.role === "note" ? [svgIcon("radio"), h("span", {}, m.text)] : m.text));
+    }
+    if (convo.running) log.append(h("div", { class: "ask-msg working" }, h("span", {}, "Working"), h("i", {}, ".", h("i", {}, "."), h("i", {}, "."))));
+  } else {
+    log.append(h("div", { class: "ask-intro" },
+      h("p", {}, "Ask Trill to play something, be your DJ for a mood, take you on a tour of your own library, or look after it: tags, genres, covers and the Medic's findings."),
+      h("div", { class: "chips" }, ASK_STARTERS.map(([label, text]) => h("button", { class: "chip", type: "button", onclick: () => {
+        const box = panel.querySelector("textarea");
+        box.value = text(); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+      } }, label)))));
+  }
+  const box = h("textarea", { rows: 2, placeholder: convo ? "Reply…" : "What would you like?", "aria-label": "Message" });
+  box.value = ASK.draft;
+  box.addEventListener("input", () => (ASK.draft = box.value));
+  const send = act(async () => {
+    const text = box.value.trim();
+    if (!text) return;
+    box.value = ASK.draft = "";
+    if (ASK.id) await api("POST", `/api/assistant/${ASK.id}`, { text, player: S.pid || null });
+    else ASK.id = (await api("POST", "/api/assistant", { text, player: S.pid || null })).id;
+    askRender();
+  });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  const banner = convo?.active ? h("div", { class: "ask-session" },
+    h("span", {}, `${convo.kind === "tour" ? "Tour" : "DJ"} on ${convo.player_name}`),
+    h("button", { class: "btn quiet", type: "button", onclick: act(async () => { await api("DELETE", `/api/assistant/${ASK.id}`); askRender(); }) }, "Stop")) : null;
+  fill(panel,
+    h("div", { class: "ask-head" },
+      h("h2", {}, "Ask Trill"),
+      h("span", { class: "ask-pick" }, askPicker(overview)),
+      h("button", { class: "ico", type: "button", "aria-label": "Close", title: "Close", onclick: askClose }, svgIcon("close"))),
+    problem, banner, log,
+    h("form", { class: "ask-compose", onsubmit: (e) => { e.preventDefault(); send(); } }, box,
+      h("button", { class: "btn", type: "submit" }, "Send")));
+  if (!keepScroll || nearBottom) log.scrollTop = log.scrollHeight;
+  else if (old) log.scrollTop = old.scrollTop;
+  if (!keepScroll) box.focus();
+}
+function askPicker(overview) {
+  const sessions = overview.sessions || [];
+  const select = h("select", { class: "inp", "aria-label": "Conversation", onchange: (e) => { ASK.id = e.target.value ? Number(e.target.value) : null; askRender(); } },
+    h("option", { value: "" }, "New conversation"),
+    sessions.map((s) => h("option", { value: s.id, selected: s.id === ASK.id ? true : null },
+      `${s.active ? (s.kind === "tour" ? "● Tour: " : "● DJ: ") : ""}${s.title}`)));
+  return select;
+}
+// The assistant's latest note for what's playing (DJ and tour sessions).
+async function loadDjNote() {
+  const el = $("#dj-note");
+  if (!el || !S.pid) return;
+  const r = await api("GET", `/api/assistant/notes?player=${enc(S.pid)}`).catch(() => ({}));
+  if (!$("#dj-note")) return;
+  el.hidden = !r.note;
+  fill(el, r.note ? [svgIcon("radio"), h("span", {}, r.note.text)] : null);
+}
+
 // ------------------------------------------------------------------ plugin actions
 // Plugins add buttons to named places (see ACTION_PLACES on the server). A
 // place's actions are fetched once a minute at most; each button opens the
@@ -1741,6 +1879,7 @@ function pickMany(title, names, chosen) {
 // favourites follow them from player to player.
 function setAdmin(admin) {
   S.admin = !!admin;
+  askInit();
 }
 
 async function whoIsListening(force) {
@@ -1750,7 +1889,8 @@ async function whoIsListening(force) {
   setAdmin(r.admin);
   S.people = (r.people || []).filter((p) => !mobile || ["admin", "adult"].includes(p.role));
   S.me = S.people.find((p) => p.id === r.me) || null;
-  if (!S.people.length || (S.me && !force)) return;
+  // An agent driving the page (with its token) isn't one of the household.
+  if (!S.people.length || (S.me && !force) || r.agent) return;
   await new Promise((done) => {
     const pinBox = h("form", { class: "who-pin", hidden: true });
     const dlg = h("dialog", { class: "dlg who-dlg", "aria-label": "Who's listening?" },
@@ -3035,6 +3175,7 @@ function renderNow() {
               `title:${st.programme?.station || cur.artist || cur.title}`, `provider:${stationProvider.id}`], "Radio station")
             : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title) : null),
         h("p", { class: "now-by" }, nowBy(st, cur)),
+        h("p", { class: "dj-note", id: "dj-note", hidden: true }),
         (st.programme || cur?.programme) ? (() => { const pg = st.programme || cur.programme; return h("div", { class: "prog-info" },
           h("span", { class: "prog-when" }, `${pg.station}, ${clock(pg.start_ms)} to ${clock(pg.end_ms)}`),
           pg.title !== cur.title ? h("b", {}, pg.title) : null,
@@ -3045,6 +3186,7 @@ function renderNow() {
   attachScrub($("#now-ctl").querySelector(".scrub")); paintProgress();
   loadLyrics(cur);
   loadQueue();
+  loadDjNote();
 }
 function updateNow() {
   tickLyrics(lyricTime());

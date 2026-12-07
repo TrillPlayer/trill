@@ -172,6 +172,27 @@
 #dir = "/var/backups/trill"
 
 
+[assistant]
+# The Ask panel: an assistant that plays music, DJs with a mood, takes you on
+# tours of your library and looks after it, with admin rights. Outside agents
+# reach the same tools over MCP at /mcp with a token from agent-tokens.
+# "claude" runs the Claude Code CLI on this machine with its own sign-in;
+# "api" calls the Claude API with a key; "off" turns the panel off.
+#backend = "claude"
+
+# The Claude Code command (backend "claude").
+#command = "claude"
+
+# The model. Default: Claude Code's own choice, or claude-opus-5-5 for "api".
+#model = ""
+
+# A file holding a Claude API key (backend "api"). Default: ANTHROPIC_API_KEY.
+#api_key_file = "/home/me/.config/trill/anthropic-key"
+
+# How hard the model thinks (backend "api"): low, medium, high, xhigh or max.
+#effort = "medium"
+
+
 [remote]
 # Reaching Trill away from home without opening ports or a public address:
 # Trill keeps a connection open to a relay (trill-relay, on a machine with a

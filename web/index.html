@@ -47,6 +47,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input type="search" id="search" placeholder="Search music, books and radio" aria-label="Search">
       </label>
+      <button class="ask-btn" id="ask-btn" type="button" hidden aria-controls="ask" title="Ask Trill to play, DJ, explore or tidy the library">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/></svg>
+        <span>Ask</span>
+      </button>
       <button class="player-chip" id="player-chip" type="button" aria-controls="picker" aria-haspopup="dialog">
         <span class="dot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/></svg></span>
         <span class="label"><small>Playing on</small><b id="chip-name">No players</b></span>
@@ -68,6 +72,7 @@
   </header>
 
   <main class="view" id="view" tabindex="-1"></main>
+  <aside class="ask" id="ask" hidden aria-label="Ask Trill"></aside>
 
   <footer class="bar" id="bar">
     <a class="np" href="#/now" id="bar-np">

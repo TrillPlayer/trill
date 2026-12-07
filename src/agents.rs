@@ -78,8 +78,30 @@ pub fn agent(config: Option<&Path>, ip: IpAddr, headers: &HeaderMap) -> Option<U
         *guard = Some(Loaded { tokens: if modified.is_some() { load(&path) } else { Vec::new() }, path, modified });
     }
     let want = digest(token);
+    if INTERNAL.get().is_some_and(|(_, d)| *d == want) {
+        return Some(user("Trill assistant"));
+    }
     let (name, _) = guard.as_ref()?.tokens.iter().find(|(_, d)| *d == want)?;
-    Some(User {
+    Some(user(name))
+}
+
+static INTERNAL: std::sync::OnceLock<(String, [u8; 32])> = std::sync::OnceLock::new();
+
+/// The built-in assistant's token: made afresh at each start, held only in
+/// memory, and handed to the agents Trill runs itself.
+pub fn internal_token() -> &'static str {
+    &INTERNAL.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).expect("system randomness");
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let d = digest(&token);
+        (token, d)
+    }).0
+}
+
+/// An agent acting as an admin.
+pub fn user(name: &str) -> User {
+    User {
         id: -1,
         name: format!("{name} (agent)"),
         role: Role::Admin,
@@ -87,5 +109,5 @@ pub fn agent(config: Option<&Path>, ip: IpAddr, headers: &HeaderMap) -> Option<U
         book_age: None,
         pin_hash: None,
         google: None,
-    })
+    }
 }
