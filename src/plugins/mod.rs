@@ -2,6 +2,7 @@
 
 mod commands;
 mod runtime;
+pub mod tracks;
 pub(crate) mod radio;
 mod bbc;
 pub(crate) mod rss;
@@ -162,6 +163,10 @@ pub struct Manifest {
     /// Buttons this plugin adds to places in Trill's interface.
     #[serde(default)]
     pub actions: Vec<ActionDef>,
+    /// Plays songs on demand (`plugin:<id>:track:<key>` sources), fetched
+    /// with its `fetch` operation from `stream_hosts` (see `tracks`).
+    #[serde(default)]
+    pub tracks: bool,
     /// Loaded from the data folder's `plugins` (not bundled with Trill).
     #[serde(skip)]
     pub local: bool,
@@ -199,6 +204,10 @@ pub struct ActionDef {
     /// Only admins see and use it (the default).
     #[serde(default = "yes")]
     pub admin_only: bool,
+    /// Plays what it finds: the action answers with `tracks` (songs from
+    /// this plugin's `tracks` sources), and the first plays now.
+    #[serde(default)]
+    pub plays: bool,
 }
 
 fn yes() -> bool {
@@ -548,7 +557,8 @@ impl Plugin {
     }
 
     pub fn owns(&self, source: &str) -> bool {
-        self.manifest.navigation.is_some()
+        self.manifest.tracks && source.starts_with(&tracks::prefix(&self.manifest.id))
+            || self.manifest.navigation.is_some()
             && (self.live_id(source).is_some() || source.starts_with(&self.episode_prefix())
                 || self.manifest.id == APPLE_PODCASTS && crate::podcasts::episode_id(source).is_some()
                 || self.manifest.id == "bbc" && source.strip_prefix(bbc::CATCHUP).is_some_and(bbc::valid_pid))
@@ -727,7 +737,8 @@ impl Plugin {
 
     /// Carry out one of this plugin's actions on an item. The plugin replies
     /// with `{"message": "..."}` for the person who asked.
-    pub async fn act(self: &Arc<Self>, action: &str, context: Value, values: Value) -> Result<String, String> {
+    /// Run an action; its whole answer (`message`, and `tracks` for one that plays).
+    pub async fn act(self: &Arc<Self>, action: &str, context: Value, values: Value) -> Result<Value, String> {
         if !self.manifest.actions.iter().any(|a| a.id == action) {
             return Err(format!("{} has no action called {action}", self.manifest.name));
         }
@@ -735,7 +746,7 @@ impl Plugin {
         match reply {
             Ok(v) => {
                 *self.last_error.lock() = None;
-                Ok(v["message"].as_str().unwrap_or("Done").to_string())
+                Ok(v)
             }
             Err(e) => {
                 *self.last_error.lock() = Some((e.clone(), chrono::Utc::now().timestamp()));
@@ -893,7 +904,7 @@ impl Catalogue {
         self.plugins.iter().filter(|p| p.active()).flat_map(|p| {
             p.manifest.actions.iter().filter(move |a| a.places.iter().any(|x| x == place) && (admin || !a.admin_only))
                 .map(move |a| json!({"plugin": p.manifest.id, "plugin_name": p.manifest.name, "id": a.id, "label": a.label,
-                    "icon": a.icon, "title": a.title, "submit": a.submit, "form": a.form}))
+                    "icon": a.icon, "title": a.title, "submit": a.submit, "form": a.form, "plays": a.plays}))
         }).collect()
     }
 

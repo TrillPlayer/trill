@@ -66,6 +66,23 @@ listed by `GET /api/plugins` (`action_places`); new ones are added to
 `ACTION_PLACES` in `src/plugins/mod.rs` and a `pluginActions(place, context)`
 call in the web UI.
 
+## Songs played on demand
+
+A plugin with `"tracks": true` can play songs Trill doesn't have. An action
+with `"plays": true` (icon `play`, no form) finds the song and answers
+`{"tracks": [{"key", "title", "artist", "album", "duration_ms", "art"}]}`;
+Trill queues the first as `plugin:<id>:track:<key>` on the person's player
+and plays it now, keeping the rest of the queue.
+
+Nothing is fetched until the song is about to play. Then Trill calls
+`{"operation": "fetch", "id": key, "settings"}`, and the plugin answers
+`{"url", "ext", "size"}`: an address on one of its `stream_hosts` and the
+format (`m4a`, `webm`, `mp3`, `ogg`, `opus` or `flac`). Trill downloads the
+audio whole, in ranged pieces, into `cache/plugin-tracks` in the data folder
+and plays it from there like a file, so seeking and synced rooms work.
+`[plugins] track_cache_mb` caps the cache; the songs played longest ago go
+first. Players whose rules turn off internet radio don't play these either.
+
 ## Data providers
 
 Content providers (BBC Sounds, Apple Podcasts) add things to play. Data

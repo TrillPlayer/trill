@@ -105,6 +105,7 @@ pub struct Config {
     pub backup: BackupConfig,
     pub remote: crate::remote::RemoteConfig,
     pub assistant: AssistantConfig,
+    pub plugins: PluginsConfig,
     /// Optional web asset directory for a development run.
     #[serde(skip)]
     pub web_dir: Option<PathBuf>,
@@ -117,6 +118,20 @@ pub struct Config {
     /// Settings given on the command line (dotted paths).
     #[serde(skip)]
     pub overridden: Vec<&'static str>,
+}
+
+/// Plugins.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Space for songs plugins fetch to play (MB); the oldest go first.
+    pub track_cache_mb: u64,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        PluginsConfig { track_cache_mb: 2048 }
+    }
 }
 
 /// The built-in assistant (the Ask panel).
@@ -311,6 +326,7 @@ impl Default for Config {
             backup: BackupConfig::default(),
             remote: Default::default(),
             assistant: AssistantConfig::default(),
+            plugins: PluginsConfig::default(),
             web_dir: None,
             source: None,
             warnings: vec![],

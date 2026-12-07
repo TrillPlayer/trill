@@ -398,6 +398,9 @@ struct ActRequest {
     context: Value,
     #[serde(default)]
     values: Value,
+    /// For an action that plays: the player to play on.
+    #[serde(default)]
+    player: Option<String>,
 }
 
 async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path((id, action)): Path<(String, String)>, axum::Json(r): axum::Json<ActRequest>) -> Response {
@@ -412,13 +415,49 @@ async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
         return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Only an admin can do that"}))).into_response();
     }
     let label = def.label.clone();
-    match plugin.act(&action, r.context, r.values.clone()).await {
-        Ok(message) => {
-            server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
-            axum::Json(json!({"ok": true, "message": message})).into_response()
-        }
-        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e}))).into_response(),
+    let plays = def.plays && plugin.manifest.tracks;
+    let player = r.player.clone().filter(|p| !p.is_empty());
+    if plays && player.is_none() {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Choose a player first"}))).into_response();
     }
+    let reply = match plugin.act(&action, r.context, r.values.clone()).await {
+        Ok(reply) => reply,
+        Err(e) => return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e}))).into_response(),
+    };
+    let mut message = reply["message"].as_str().unwrap_or("Done").to_string();
+    if plays && let Some(player) = player {
+        let found = reply["tracks"].as_array().and_then(|t| t.first()).and_then(|t| {
+            let key = t["key"].as_str()?.trim();
+            (!key.is_empty() && key.len() <= 200 && !key.chars().any(char::is_control)).then_some(())?;
+            Some((format!("{}{key}", crate::plugins::tracks::prefix(&id)), crate::plugins::tracks::Meta::from_value(t)?))
+        });
+        let Some((source, meta)) = found else {
+            let why = reply["message"].as_str().unwrap_or("Nothing found to play");
+            return (StatusCode::NOT_FOUND, axum::Json(json!({"error": why}))).into_response();
+        };
+        crate::plugins::tracks::remember(&server.lib.db, &source, &meta);
+        // Play it now, leaving the rest of the queue as it was.
+        let run = |cmd: Vec<String>| { let (server, me, player) = (server.clone(), me.clone(), player.clone()); async move { crate::commands::execute(&server, &me, Some(&player), &cmd).await } };
+        let s = |x: &str| x.to_string();
+        let index = run(vec![s("playlist"), s("index"), s("?")]).await.ok().and_then(|v| v["_index"].as_u64());
+        let queued = run(vec![s("status"), s("-"), s("1")]).await.ok().and_then(|v| v["playlist_tracks"].as_u64()).unwrap_or(0);
+        let done = if queued == 0 || index.is_none() {
+            run(vec![s("playlist"), s("play"), source.clone(), meta.title.clone()]).await
+        } else {
+            match run(vec![s("playlist"), s("insert"), source.clone(), meta.title.clone()]).await {
+                Ok(_) => run(vec![s("playlist"), s("index"), (index.unwrap_or(0) + 1).to_string()]).await,
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(e) = done {
+            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response();
+        }
+        if reply["message"].as_str().is_none() {
+            message = format!("Playing {} from {}", meta.title, plugin.manifest.name);
+        }
+    }
+    server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
+    axum::Json(json!({"ok": true, "message": message})).into_response()
 }
 
 async fn api_artwork_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {

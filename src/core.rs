@@ -988,6 +988,16 @@ impl Core {
                 };
                 (plan, fmt, self.replay_gain_param(id, *t))
             }
+            Item::Url { url: source, .. } if crate::plugins::tracks::is_track(source) => {
+                let Some((file, _)) = &playing.remote else { return false };
+                let path = std::path::PathBuf::from(file);
+                let info = crate::plugins::tracks::source_info(&path);
+                let Some((plan, fmt)) = crate::stream::plan(&path, info, &p.caps, playing.offset_ms, self.server.cfg.ffmpeg.is_some()) else {
+                    tracing::warn!("{id}: no way to play {}", path.display());
+                    return false;
+                };
+                (plan, fmt, 0)
+            }
             Item::Url { url: source, .. } => {
                 let Some((url, fmt)) = &playing.remote else { return false };
                 // A lone Trill player decodes compressed audio itself.
@@ -1248,7 +1258,11 @@ impl Core {
         let server = self.server.clone();
         let m = m.to_string();
         tokio::spawn(async move {
-            let res = if let Some(plugin) = server.plugins.source(&url) {
+            let res = if let Some(plugin) = server.plugins.source(&url).filter(|_| crate::plugins::tracks::is_track(&url)) {
+                // A plugin's song: fetched whole into the cache, then played as a file.
+                crate::plugins::tracks::fetch(plugin, &url, &server.cfg.data_dir, server.cfg.plugins.track_cache_mb).await
+                    .map(|path| (path.to_string_lossy().into_owned(), StrmFormat::auto(b'a')))
+            } else if let Some(plugin) = server.plugins.source(&url) {
                 if plugin.needs_bbc_episode_artwork(&url) {
                     let (server, plugin, source, player) = (server.clone(), plugin.clone(), url.clone(), m.clone());
                     tokio::spawn(async move {
@@ -2204,6 +2218,18 @@ impl Core {
                     }
                     r.insert("remote".into(), json!(0));
                 }
+                Some(Item::Url { url, .. }) if let Some(meta) = crate::plugins::tracks::meta(&lib.db, url) => {
+                    // A plugin's song plays like a file: known length, seekable.
+                    r.insert("remote".into(), json!(1));
+                    r.insert("duration".into(), json!(meta.duration_ms as f64 / 1000.0));
+                    r.insert("can_seek".into(), json!(1));
+                    r.insert("current_title".into(), json!(meta.title));
+                    let mut m = meta.json();
+                    m["id"] = json!(url);
+                    m["url"] = json!(url);
+                    m["remote"] = json!(1);
+                    r.insert("remoteMeta".into(), m);
+                }
                 Some(Item::Url { title, url }) => {
                     r.insert("remote".into(), json!(1));
                     let pod_ms = mp.cur.as_ref().filter(|c| c.recorded_listener.is_some()).map(|c| c.duration_ms).unwrap_or(0);
@@ -2252,6 +2278,11 @@ impl Core {
                                 m.insert("title".into(), json!(if title.is_empty() { url } else { title }));
                                 m.insert("url".into(), json!(url));
                                 m.insert("remote".into(), json!(1));
+                                if let Some(meta) = crate::plugins::tracks::meta(&lib.db, url)
+                                    && let Value::Object(fields) = meta.json()
+                                {
+                                    m.extend(fields);
+                                }
                                 if let Some(episode) = crate::podcasts::episode_id(url)
                                     && let Some((_, _, ep, show, img)) = crate::podcasts::episode_source(&lib, episode)
                                 {
@@ -2619,6 +2650,9 @@ impl Core {
                 Some(tr) => json!({"title": tr.title, "artist": tr.artist_names(), "album": tr.album, "art": format!("/music/{t}/cover_600x600_m.jpg"), "live": false}),
                 None => json!({}),
             },
+            Some(Item::Url { url, .. }) if let Some(meta) = crate::plugins::tracks::meta(&self.lib().db, &url) => {
+                json!({"title": meta.title, "artist": meta.artist, "album": meta.album, "art": meta.art, "live": false})
+            }
             Some(Item::Url { title, url }) => {
                 // Podcast episodes: the show's artwork and name.
                 if let Some((_, _, ep, show, img)) = crate::podcasts::episode_id(&url).and_then(|e| crate::podcasts::episode_source(&self.lib(), e)) {

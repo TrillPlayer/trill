@@ -1482,12 +1482,15 @@ const placeActions = (place) => {
   actionLists.set(place, { at: Date.now(), list });
   return list;
 };
-const ACTION_ICON = { download: "download", add: "add", search: "search", send: "next", star: "favourite" };
+const ACTION_ICON = { download: "download", add: "add", search: "search", send: "next", star: "favourite", play: "play" };
 const fillIn = (template, ctx) => String(template ?? "").replace(/\{(\w+)\}/g, (_, k) => ctx[k] ?? "").replace(/\s+/g, " ").trim();
 function runPluginAction(a, ctx) {
   const fields = (a.form || []).map((f) => ({ ...f, value: typeof f.default === "string" ? fillIn(f.default, ctx) : f.default }));
   const send = async (values) => {
-    const r = await api("POST", `/api/plugins/${enc(a.plugin)}/actions/${enc(a.id)}`, { context: ctx, values });
+    // One that plays finds the song and plays it now on this player.
+    if (a.plays && !S.pid) throw new Error("Choose a player first");
+    if (a.plays) toast(`Finding ${ctx.title || "it"}…`);
+    const r = await api("POST", `/api/plugins/${enc(a.plugin)}/actions/${enc(a.id)}`, { context: ctx, values, player: a.plays ? S.pid : undefined });
     if (!r.ok) throw new Error(r.error || `${a.plugin_name} couldn't do that`);
     toast(r.message || "Done");
   };
@@ -1513,7 +1516,7 @@ function runPluginAction(a, ctx) {
 function pluginActions(place, ctx, mini) {
   const slot = h("span", { class: mini ? "plugin-acts mini-acts" : "plugin-acts" });
   placeActions(place).then((list) => fill(slot, list.map((a) => {
-    const icon = ACTION_ICON[a.icon] || "add";
+    const icon = ACTION_ICON[a.icon] || (a.plays ? "play" : "add");
     return mini ? miniBtn(icon, a.label, () => runPluginAction(a, ctx), `${a.label} (${a.plugin_name})`)
       : h("button", { class: "btn quiet", type: "button", title: `${a.label} (${a.plugin_name})`, onclick: () => runPluginAction(a, ctx) }, svgIcon(icon), h("span", {}, a.label));
   })));

@@ -193,6 +193,12 @@
 #effort = "medium"
 
 
+[plugins]
+# Space for songs a plugin fetches to play (such as one from YouTube), in MB,
+# in the data folder's cache. The songs played longest ago go first.
+#track_cache_mb = 2048
+
+
 [remote]
 # Reaching Trill away from home without opening ports or a public address:
 # Trill keeps a connection open to a relay (trill-relay, on a machine with a
