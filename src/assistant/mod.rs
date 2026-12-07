@@ -8,6 +8,7 @@
 //! listener skips songs, in a tour at every new song.
 
 mod backend;
+mod files;
 pub mod mcp;
 pub mod tools;
 
@@ -188,7 +189,7 @@ pub(crate) fn end_session(server: &Server, sid: i64, why: &str) {
 
 /// The audit log gets every tool call that changes something.
 pub(crate) fn audit_tool(ctx: &tools::Ctx, name: &str, args: &Value, result: &Result<Value, String>) {
-    let reads = ["players", "search_library", "browse", "artist_info", "listening_history", "queue", "medic"];
+    let reads = ["players", "search_library", "browse", "artist_info", "listening_history", "queue", "medic", "list_folder"];
     if reads.contains(&name) || name == "trill_api" && args["method"].as_str().is_none_or(|m| m == "GET") { return; }
     let outcome = match result { Ok(_) => "ok".to_string(), Err(e) => format!("failed: {}", clip(e, 200)) };
     ctx.server.audit("agent.tool", ctx.caller.user.as_ref(), None, format!("{name} {} → {outcome}", clip(&args.to_string(), 400)));

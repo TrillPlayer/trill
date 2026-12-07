@@ -251,7 +251,7 @@ fn remove_empty(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
-fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
+pub(crate) fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
     if destination.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,

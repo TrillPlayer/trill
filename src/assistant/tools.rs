@@ -49,6 +49,15 @@ pub fn list() -> Vec<Value> {
             json!({"player": {"type": "string", "description": PLAYER}, "kind": {"type": "string", "enum": ["dj", "tour"]}, "brief": {"type": "string"}}), &["player", "kind", "brief"]),
         tool("end_session", "Stop the DJ or tour session in this conversation (the music keeps playing).", json!({}), &[]),
         tool("medic", "The library health report from Trill's Medic: damaged tags, missing covers and genres, muddled track numbers, books without years, leftovers, disk space. Each finding lists items and the fix actions available (run them with trill_api POST /api/medic/fix/{action}).", json!({}), &[]),
+        tool("list_folder", "Look inside a folder in the music or audiobook library: every file with its size and date, and for songs their length, bitrate and tags. hashes: true adds a SHA-256 per file and lists the files that are byte-for-byte identical. No path lists the library folders. Use it to sort out duplicates and stray files before remove_files or rename_file.",
+            json!({"path": {"type": "string", "description": "Absolute, or relative to the first library folder."}, "hashes": {"type": "boolean"}}), &[]),
+        tool("remove_files", "Move files out of the library (never deleted): they go to a dated batch in the removed-albums folder, which the owner empties, and restore_files puts a batch back. Up to 200 files. A song can only be removed as a duplicate: give keep, mapping each song being removed to the copy that stays (it must exist, stay, and be the same length). Other files (images, playlists, junk) need no keep. Check with list_folder first, and say what you removed.",
+            json!({"paths": {"type": "array", "items": {"type": "string"}}, "keep": {"type": "object", "description": "For each song in paths: {\"<path removed>\": \"<path of the copy kept>\"}.", "additionalProperties": {"type": "string"}},
+                   "reason": {"type": "string", "description": "Why, in a few words (names the batch)."}}), &["paths", "reason"]),
+        tool("restore_files", "Put back a batch that remove_files moved out, by its batch name. Files whose place has been taken since are skipped.",
+            json!({"batch": {"type": "string"}}), &["batch"]),
+        tool("rename_file", "Rename or move one file within the library folders (the new folder must exist). It never overwrites and can't change the extension; a song's .lrc lyrics follow it. Fix tags with trill_api, not file names.",
+            json!({"from": {"type": "string"}, "to": {"type": "string"}}), &["from", "to"]),
         tool("lms_command", "Run any Lyrion/LMS-compatible CLI command, as the apps do (e.g. [\"albums\",\"0\",\"20\",\"tags:lyja\",\"sort:new\"], [\"songinfo\",\"0\",\"100\",\"track_id:5\"], [\"playlist\",\"move\",\"5\",\"1\"]). player is needed for player commands.",
             json!({"player": {"type": "string", "description": PLAYER}, "command": {"type": "array", "items": {"type": "string"}}}), &["command"]),
         tool("trill_api", "Call Trill's admin web API with full admin rights. Useful: GET /api/medic; POST /api/medic (re-check); POST /api/medic/fix/{repair_tags|remove_empty|move_orphans|move_bins}; GET /api/albums/{id}/details; PUT /api/albums/{id}/details with {\"album\": {title, artist, album, album_artist, year, genre, compilation, series, series_part}, \"tracks\": [{\"id\", title, artist, track, disc, year, genre}]} (only the fields to change; writes the files' tags); GET /api/albums/{id}/genres (suggestions); POST /api/genres/apply {\"picks\": [[album_id, \"Genre\", \"source\"]]}; GET /api/artwork/missing; GET /api/intake; POST /api/scan; GET /api/plugin-actions?place=top_track.missing; POST /api/plugins/{plugin}/actions/{action} {\"context\":{...},\"values\":{...}} (e.g. the downloads plugin's \"get\" with values {query, format, preview}); GET /api/activity. Changes are written to the audit log.",
@@ -219,6 +228,18 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             let sid = ctx.session.ok_or("Not in a Trill conversation")?;
             super::end_session(&ctx.server, sid, "ended by the assistant");
             Ok(json!({"ok": true}))
+        }
+        "list_folder" => {
+            let (server, args) = (ctx.server.clone(), args.clone());
+            tokio::task::spawn_blocking(move || super::files::list_folder(&server, &args)).await.map_err(|e| e.to_string())?
+        }
+        "remove_files" | "restore_files" | "rename_file" => {
+            let (server, args, name) = (ctx.server.clone(), args.clone(), name.to_string());
+            tokio::task::spawn_blocking(move || match name.as_str() {
+                "remove_files" => super::files::remove_files(&server, &args),
+                "restore_files" => super::files::restore_files(&server, &args),
+                _ => super::files::rename_file(&server, &args),
+            }).await.map_err(|e| e.to_string())?
         }
         "medic" => {
             let (report, running) = crate::medic::report();
