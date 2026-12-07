@@ -2180,7 +2180,7 @@ async function artistView(id, label) {
       // online that aren't in the library.
       const local = info.similar || [];
       const elsewhere = (info.related || []).filter((x) => !x.artist_id).slice(0, 8);
-      if (local.length || elsewhere.length) relBox.replaceChildren(h("h3", {}, "Similar artists"),
+      if (local.length || elsewhere.length) fill(relBox, h("h3", {}, "Similar artists"),
         local.length ? h("div", { class: "chips" }, local.map((x) => h("a", { class: "chip", href: `#/artist/${x.artist_id}`, title: x.why.join(". ") }, x.name))) : null,
         elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
           h("div", { class: "chips" }, elsewhere.map((x) => h("span", { class: "chip missing" }, x.name)))] : null);
@@ -2338,7 +2338,7 @@ async function booksView(authorId) {
     const about = h("div", { class: "author-about" });
     rpc(P, ["artistinfo", `artist_id:${authorId}`, "kind:author"]).then((info) => {
       if (!info.bio && !info.image) return;
-      about.replaceChildren(info.image ? h("img", { src: info.image, alt: "" }) : null,
+      fill(about, info.image ? h("img", { src: info.image, alt: "" }) : null,
         h("div", {}, info.bio ? clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null) : null));
     }).catch(() => {});
     if (!all.length) return empty("No books by this author", "None of their books can play on this player.");
@@ -4237,7 +4237,7 @@ function dataProvidersCard(data, plugins, onChange) {
         ? h("p", { class: "warn" }, "Nothing is looking up lyrics. Songs only count as explicit from their tags and lyrics you already have, so parental controls and baby mode miss songs with explicit words.") : null);
   }
   function draw() {
-    card.replaceChildren(h("h2", {}, "Data providers"),
+    card.replaceChildren(
       h("p", { class: "muted" }, "Plugins that look up information about your music. For each kind, Trill asks the ticked providers in order and uses the first answer. Files in your music folders always win."),
       h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }),
         "Look things up online", h("small", {}, "Off: no data provider is asked anything. What Trill already has still shows.")),
@@ -4252,29 +4252,30 @@ async function pluginsView() {
   const catalogue = await api("GET", "/api/plugins");
   let plugins = catalogue.plugins || [];
   let dataCard = null;
-  let tab = plugins.some((plugin) => plugin.installed) ? "installed" : "marketplace";
-  const entries = h("div", { class: "plugin-list" });
+  // One list, like Lyrion's: everything, or only what's installed or not.
+  const SHOW = [["all", "All"], ["installed", "Installed"], ["available", "Not installed"]];
+  let tab = "all";
+  const entries = h("div", {});
   const search = h("input", { class: "inp", type: "search", placeholder: "Find a plugin", "aria-label": "Find a plugin", oninput: draw });
-  const tabs = ["installed", "marketplace"].map((name) => h("button", {
+  const tabs = SHOW.map(([name, label]) => h("button", {
     type: "button", "aria-pressed": String(tab === name), onclick: () => {
       tab = name;
-      tabs.forEach((button, i) => button.setAttribute("aria-pressed", String(i === (tab === "marketplace" ? 1 : 0))));
+      tabs.forEach((button, i) => button.setAttribute("aria-pressed", String(SHOW[i][0] === tab)));
       draw();
     },
-  }, name === "marketplace" ? "Marketplace" : "Installed"));
+  }, label));
   async function update(saved) {
     plugins = plugins.map((item) => item.id === saved.id ? saved : item);
     await refreshPluginNavigation();
     draw();
-    const fresh = dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; });
-    dataCard?.replaceWith(fresh);
-    dataCard = fresh;
+    dataCard = dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; });
+    draw();
   }
   function draw() {
     const term = search.value.trim().toLowerCase();
-    const matching = plugins.filter((p) => (tab === "marketplace" || p.installed) &&
+    const matching = plugins.filter((p) => (tab === "all" || (tab === "installed") === !!p.installed) &&
       `${p.name} ${p.description}`.toLowerCase().includes(term));
-    entries.replaceChildren(...matching.map((plugin) => {
+    const card = (plugin) => {
       const status = plugin.error ? "Unavailable" : plugin.active ? "Enabled" : plugin.installed ? "Disabled" : "Available";
       const bbc = plugin.id === "bbc";
       const accountStatus = bbc && plugin.installed ? (plugin.bbc_authenticated ? "Signed in to BBC" : "Signed out of BBC") : null;
@@ -4315,14 +4316,25 @@ async function pluginsView() {
             if (confirm(`Remove ${plugin.name}?`)) await update(await pluginChange(plugin, { action: "remove" }));
           }) }, "Remove"),
         ] : install));
-    }));
-    if (!matching.length) entries.append(empty(term ? "No plugins match this search" : "No plugins installed",
-      term ? "Try a different name." : "Choose a plugin from the Marketplace."));
+    };
+    // Plugins that bring things to listen to, then ones that look up
+    // information about the library (with who is asked for what).
+    const listening = matching.filter((p) => !p.provides?.length);
+    const info = matching.filter((p) => p.provides?.length);
+    fill(entries,
+      listening.length ? [h("h3", { class: "plugin-group" }, "Things to listen to"), h("div", { class: "plugin-list" }, listening.map(card))] : null,
+      info.length ? [h("h3", { class: "plugin-group" }, "Information about your music"),
+        h("p", { class: "muted" }, "Lyrics, covers, genres, introductions and suggestions. Tags and files in your music folders always come first."),
+        h("div", { class: "plugin-list" }, info.map(card))] : null,
+      !matching.length ? empty(term ? "No plugins match this search" : tab === "installed" ? "No plugins installed" : "Every plugin is installed",
+        term ? "Try a different name." : tab === "installed" ? "Choose Not installed to see what's available." : "") : null,
+      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Who to ask for each kind of information"),
+        h("small", { class: "muted" }, " The order the plugins above are asked in, and whether Trill looks anything up online.")), dataCard) : null);
   }
-  draw();
   dataCard = catalogue.data ? dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; }) : null;
-  return h("section", {}, dataCard, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
-    h("div", { class: "seg", role: "group", "aria-label": "Plugin list" }, tabs), search), entries);
+  draw();
+  return h("section", {}, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
+    h("div", { class: "seg", role: "group", "aria-label": "Show plugins" }, tabs), search), entries);
 }
 
 async function libraryTab(house) {
@@ -4524,52 +4536,70 @@ function artworkTab() {
 // nothing is written to the files until they're accepted here.
 function genresTab() {
   const box = h("div", {});
-  let timer, edits = new Map(), skip = new Set();
-  const draw = async () => {
+  const progress = h("section", { class: "card" });
+  const results = h("div", {});
+  const listCard = h("section", { class: "card" });
+  let timer, list = [], shown = new Set(), edits = new Map(), skip = new Set(), writing = false, failed = [];
+  const picks = () => list.filter((s) => !skip.has(s.album_id)).map((s) => ({ album_id: s.album_id, genre: edits.get(s.album_id) ?? s.genres.join("; "), source: edits.has(s.album_id) ? "" : s.source }));
+  // The list only changes when asked, so typing in it isn't interrupted.
+  const drawList = (running) => {
+    const ticked = list.length - list.filter((s) => skip.has(s.album_id)).length;
+    fill(listCard, h("div", { class: "head" }, h("h2", {}, `Suggestions (${list.length})`), h("span", { class: "grow" }),
+      list.length ? h("button", { class: "btn", disabled: writing || !ticked ? true : null, onclick: write }, writing ? "Writing tags…" : `Write ${ticked} to files…`) : null),
+      list.length ? [h("p", { class: "muted" }, "Change a suggestion before writing it (separate genres with ;), or untick albums to leave them as they are. You can write these while the lookup carries on."),
+        h("ul", { class: "list genre-list" }, list.map((s) => h("li", {},
+          h("input", { type: "checkbox", checked: skip.has(s.album_id) ? null : true, "aria-label": `Write genres for ${s.title}`, onchange: (e) => { e.target.checked ? skip.delete(s.album_id) : skip.add(s.album_id); drawList(running); } }),
+          h("a", { class: "main-col", href: `#/album/${s.album_id}` }, h("b", {}, s.title), h("small", {}, `${s.artist}, from ${s.source}`)),
+          h("input", { class: "inp", value: edits.get(s.album_id) ?? s.genres.join("; "), "aria-label": `Genres for ${s.title}`, oninput: (e) => edits.set(s.album_id, e.target.value) }),
+          h("span"))))]
+        : h("p", { class: "muted" }, running ? "Suggestions appear here as they're found." : "No suggestions waiting."));
+  };
+  const drawFailed = () => fill(results, failed.length ? h("section", { class: "card" }, h("h2", {}, "Couldn't write"),
+    h("p", { class: "muted" }, "These albums keep their suggestions, so you can try again once the files are fixed."),
+    h("ul", { class: "list" }, failed.map((f) => h("li", {}, h("span", { class: "n" }),
+      h("span", { class: "main-col" }, h("a", { href: `#/album/${f.album_id}` }, h("b", {}, f.title)), h("small", {}, f.reason)))))) : null);
+  const write = act(async () => {
+    const chosen = picks().filter((p) => p.genre.trim());
+    if (!chosen.length) return;
+    if (!confirm(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
+    writing = true; drawList(true);
+    try {
+      const w = await api("POST", "/api/genres/apply", chosen);
+      if (!w.ok) throw new Error(w.error || "Couldn't write the genres");
+      failed = w.failed || [];
+      toast(failed.length ? `Genres written to ${w.files} files; ${failed.length} album${failed.length === 1 ? "" : "s"} couldn't be written` : `Genres written to ${w.files} files`);
+      const kept = new Set(failed.map((f) => f.album_id));
+      for (const p of chosen) if (!kept.has(p.album_id)) edits.delete(p.album_id);
+    } finally { writing = false; drawFailed(); refresh(true); }
+  });
+  const refresh = async (relist) => {
     clearTimeout(timer);
-    if (!box.isConnected && box.dataset.drawn) return;
+    if (box.dataset.drawn && !box.isConnected) return;
     box.dataset.drawn = "1";
     const r = await api("GET", "/api/genres/lookup").catch(() => null);
     if (!r) return;
-    const st = r.status, list = r.suggestions || [];
+    const st = r.status, fresh = r.suggestions || [];
     const pct = st.total ? Math.round((100 * st.checked) / st.total) : 0;
-    const picks = () => list.filter((s) => !skip.has(s.album_id)).map((s) => ({ album_id: s.album_id, genre: edits.get(s.album_id) ?? s.genres.join("; "), source: edits.has(s.album_id) ? "" : s.source }));
-    const write = act(async (e) => {
-      const chosen = picks().filter((p) => p.genre.trim());
-      if (!chosen.length) return;
-      if (!confirm(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
-      const button = e.currentTarget; button.disabled = true; button.textContent = "Writing tags…";
-      try {
-        const w = await api("POST", "/api/genres/apply", chosen);
-        if (!w.ok) throw new Error(w.error || "Couldn't write the genres");
-        toast(`Genres written to ${w.files} files`);
-        edits = new Map(); skip = new Set();
-      } finally { draw(); }
-    });
-    fill(box,
-      h("section", { class: "card" }, h("h2", {}, "Find genres"),
-        h("p", {}, "Looks up a genre for every album that has none, asking the genre providers in the order set in Plugins (MusicBrainz first, to begin with). Nothing changes until you accept the suggestions below: then the genres are written into the songs' tags."),
-        st.running ? h("div", {},
-          h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })), h("span", {}, `${st.checked} of ${st.total} albums checked, ${st.found} found`)),
-          h("p", { class: "muted" }, `Checking ${st.current || "…"}`),
-          h("button", { class: "btn quiet", onclick: act(async () => { await api("DELETE", "/api/genres/lookup"); toast("Stopping"); setTimeout(draw, 800); }) }, "Stop"))
-          : h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: act(async () => {
-            const s = await api("POST", "/api/genres/lookup");
-            if (!s.ok) throw new Error(s.error || "Couldn't start");
-            toast("Looking up genres"); draw();
-          }) }, "Look up missing genres"))),
-      h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Suggestions (${list.length})`), h("span", { class: "grow" }),
-        list.length ? h("button", { class: "btn", onclick: write }, `Write ${list.length - [...skip].filter((id) => list.some((s) => s.album_id === id)).length} to files…`) : null),
-        list.length ? [h("p", { class: "muted" }, "Change a suggestion before writing it (separate genres with ;), or untick albums to leave them as they are."),
-          h("ul", { class: "list genre-list" }, list.map((s) => h("li", {},
-            h("input", { type: "checkbox", checked: skip.has(s.album_id) ? null : true, "aria-label": `Write genres for ${s.title}`, onchange: (e) => { e.target.checked ? skip.delete(s.album_id) : skip.add(s.album_id); draw(); } }),
-            h("a", { class: "main-col", href: `#/album/${s.album_id}` }, h("b", {}, s.title), h("small", {}, `${s.artist}, from ${s.source}`)),
-            h("input", { class: "inp", value: edits.get(s.album_id) ?? s.genres.join("; "), "aria-label": `Genres for ${s.title}`, oninput: (e) => edits.set(s.album_id, e.target.value) }),
-            h("span"))))]
-          : h("p", { class: "muted" }, st.running ? "Suggestions appear here as they're found." : "No suggestions waiting.")));
-    if (st.running) timer = setTimeout(draw, 3000);
+    const added = fresh.filter((s) => !shown.has(s.album_id)).length;
+    if (relist || !list.length) { list = fresh; shown = new Set(fresh.map((s) => s.album_id)); drawList(st.running); }
+    fill(progress, h("h2", {}, "Find genres"),
+      h("p", {}, "Looks up a genre for every album that has none, asking the genre providers in the order set in Plugins. Each answer is kept as it arrives, so leaving this page, reloading or restarting Trill loses nothing: the lookup carries on in the background. Nothing changes in your files until you write the suggestions below."),
+      st.running ? h("div", {},
+        h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })), h("span", {}, `${st.checked} of ${st.total} albums checked, ${st.found} found`)),
+        h("p", { class: "muted" }, `Checking ${st.current || "…"}`),
+        h("div", { class: "bar-row" },
+          added && !relist ? h("button", { class: "btn", onclick: () => refresh(true) }, `Show ${added} new suggestion${added === 1 ? "" : "s"}`) : null,
+          h("button", { class: "btn quiet", onclick: act(async () => { await api("DELETE", "/api/genres/lookup"); toast("Stopped. What was found is kept."); setTimeout(() => refresh(true), 800); }) }, "Stop")))
+        : h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: act(async () => {
+          const s = await api("POST", "/api/genres/lookup");
+          if (!s.ok) throw new Error(s.error || "Couldn't start");
+          toast("Looking up genres"); refresh(false);
+        }) }, "Look up missing genres")));
+    if (!st.running && list.length !== fresh.length && !relist && !writing) { list = fresh; shown = new Set(fresh.map((s) => s.album_id)); drawList(false); }
+    if (st.running) timer = setTimeout(() => refresh(false), 3000);
   };
-  draw();
+  box.append(progress, results, listCard);
+  refresh(true);
   return box;
 }
 

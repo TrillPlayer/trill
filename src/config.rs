@@ -98,7 +98,6 @@ pub struct Config {
     pub network: NetworkConfig,
     pub lyrics: LyricsConfig,
     pub podcasts: PodcastsConfig,
-    pub toplists: ToplistsConfig,
     pub radio: RadioConfig,
     pub sync: SyncConfig,
     pub cast: CastConfig,
@@ -128,11 +127,15 @@ pub struct LibraryConfig {
     pub intake: bool,
     pub artwork_cache_dir: Option<PathBuf>,
     pub deleted_albums_dir: Option<PathBuf>,
+    /// Where new music and audiobooks are dropped to be imported. Default:
+    /// `incoming` inside each library folder.
+    pub music_inbox: Option<PathBuf>,
+    pub audiobook_inbox: Option<PathBuf>,
 }
 
 impl Default for LibraryConfig {
     fn default() -> Self {
-        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None, deleted_albums_dir: None }
+        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None, deleted_albums_dir: None, music_inbox: None, audiobook_inbox: None }
     }
 }
 
@@ -202,13 +205,6 @@ impl Default for PodcastsConfig {
         let cc = lang.split(['.', '@']).next().and_then(|l| l.split_once('_')).map(|(_, c)| c.to_lowercase()).filter(|c| c.len() == 2);
         PodcastsConfig { country: cc.unwrap_or_else(|| "us".into()) }
     }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[serde(default)]
-pub struct ToplistsConfig {
-    /// Last.fm API key: copied into the Last.fm plugin's settings on first run.
-    pub lastfm_api_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -288,7 +284,6 @@ impl Default for Config {
             network: NetworkConfig::default(),
             lyrics: LyricsConfig::default(),
             podcasts: PodcastsConfig::default(),
-            toplists: ToplistsConfig::default(),
             radio: RadioConfig::default(),
             sync: SyncConfig::default(),
             cast: CastConfig::default(),
@@ -606,7 +601,7 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "lyrics.cache_dir", "podcasts.country", "toplists.lastfm_api_key", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token"];
 
     #[test]
     fn template_documents_every_setting() {
@@ -614,8 +609,9 @@ mod tests {
         d.ffmpeg = Some("/x".into());
         d.library.artwork_cache_dir = Some("/x".into());
         d.library.deleted_albums_dir = Some("/x".into());
+        d.library.music_inbox = Some("/x".into());
+        d.library.audiobook_inbox = Some("/x".into());
         d.lyrics.cache_dir = Some("/x".into());
-        d.toplists.lastfm_api_key = Some("x".into());
         d.uuid = Some("x".into());
         d.network.advertise = Some(IpAddr::from([10, 0, 0, 1]));
         d.log.file = Some("/x".into());
@@ -642,9 +638,10 @@ mod tests {
         t.ffmpeg = None;
         t.library.artwork_cache_dir = None;
         t.library.deleted_albums_dir = None;
+        t.library.music_inbox = None;
+        t.library.audiobook_inbox = None;
         t.lyrics.cache_dir = None;
         t.podcasts.country = d.podcasts.country.clone();
-        t.toplists.lastfm_api_key = None;
         t.uuid = None;
         t.network.advertise = None;
         t.log.file = None;

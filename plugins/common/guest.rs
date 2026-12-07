@@ -23,6 +23,21 @@ fn get_json(url: &str, cache_secs: u32) -> Result<Option<Value>, String> {
     serde_json::from_slice(&data).map(Some).map_err(|_| format!("Invalid {SERVICE} response"))
 }
 
+/// A page of plain text (`None` when it isn't there).
+#[allow(dead_code)]
+fn get_text(url: &str, cache_secs: u32) -> Result<Option<String>, String> {
+    let size = unsafe { http_get(url.as_ptr(), url.len(), cache_secs) };
+    if size == -404 {
+        return Ok(None);
+    }
+    if size < 0 {
+        return Err(format!("{SERVICE} returned {}", -size));
+    }
+    let mut data = vec![0; size as usize];
+    unsafe { http_copy(data.as_mut_ptr(), data.len()) };
+    Ok(Some(String::from_utf8_lossy(&data).into_owned()))
+}
+
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
 /// Percent-encode a query value or path segment.

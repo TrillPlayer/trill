@@ -67,7 +67,7 @@ Beyond the LMS compatibility layer described in the README:
 * Keep queue (party mode): playing something adds it to the end instead of
   replacing the queue.
 * "More like this" from a queued song (same artist, similar artists from
-  Last.fm, same genre, same era).
+  the library and Deezer, same genre, same era).
 * Players switch on when something is played on them, and switch themselves
   off after 10 minutes on but not playing.
 
@@ -79,7 +79,7 @@ Beyond the LMS compatibility layer described in the README:
   audio goes to the player as it is or is converted by the server (and why).
 * A sidebar showing what the server is working on (scans, artwork, lookups).
 * A Christmas page from 1 December to 6 January, with a mix and a "best of".
-* Top tracks for artists (Last.fm), with albums for tracks the library lacks.
+* Top tracks for artists (Deezer), with albums for tracks the library lacks.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).
 

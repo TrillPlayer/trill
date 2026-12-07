@@ -10,7 +10,7 @@ pub fn start(server: Arc<Server>) {
     let reserved: Vec<_> = if server.cfg.library.intake {
         crate::intake::folder_paths(&server).flat_map(|(root, _)| {
             let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-            [root.join(crate::intake::INBOX), root.join(crate::intake::WORK)]
+            [crate::intake::inbox_of(&root), root.join(crate::intake::WORK)]
         }).collect()
     } else { vec![] };
     let mut watcher = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {

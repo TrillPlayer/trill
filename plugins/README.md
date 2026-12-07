@@ -64,9 +64,7 @@ requests to suit the service's rate limit.
 
 The bundled providers share `common/guest.rs`. Each builds with its own
 `build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
-catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Last.fm](lastfm/)
-(needs an API key, and Last.fm now limits its API to Pro accounts) and
-[Deezer](deezer/).
+catalogue](apple-catalogue/), [Wikipedia](wikipedia/) and [Deezer](deezer/).
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is

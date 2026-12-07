@@ -98,7 +98,7 @@ fn directory(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn inbox(root: &Path, kind: Kind) -> io::Result<Vec<Drop>> {
-    let inbox = root.join(INBOX);
+    let inbox = super::inbox_of(root);
     directory(&inbox)?;
     let mut items = Vec::new();
     for entry in fs::read_dir(inbox)? {
@@ -216,7 +216,7 @@ fn snapshot(root: &Path, path: PathBuf, kind: Kind) -> Drop {
     }
     let id = digest(path.as_os_str().as_encoded_bytes());
     let revision = digest(signature.as_bytes());
-    let inbox = root.join(INBOX);
+    let inbox = super::inbox_of(root);
     let relative = path.strip_prefix(&inbox).unwrap_or(&path);
     let top = relative
         .components()
@@ -725,12 +725,12 @@ pub(super) fn publish(
     }
     let artist_dir = drop.root.join(&artist);
     let destination = artist_dir.join(&title);
-    let archive = drop.root.join(INBOX).join(ARCHIVE);
+    let archive = super::inbox_of(&drop.root).join(ARCHIVE);
     directory(&archive)?;
     let backup = archive.join(format!("{}-{}", drop.id, drop.revision));
     directory(&backup)?;
     // Keep a release from inside a larger drop at the same place in the archive.
-    let inbox = drop.root.join(INBOX);
+    let inbox = super::inbox_of(&drop.root);
     let original = backup.join(
         drop.path
             .strip_prefix(&inbox)

@@ -292,7 +292,7 @@ async fn api_genres_cancel(State(server): S, ConnectInfo(addr): ConnectInfo<Sock
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
     }
-    crate::genres::cancel();
+    crate::genres::cancel(&server.lib);
     axum::Json(json!({"ok": true})).into_response()
 }
 
@@ -312,16 +312,14 @@ async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     };
     let lib = server.lib.clone();
     let list: Vec<(u32, String, String)> = picks.into_iter().map(|p| (p.album_id, p.genre, p.source)).collect();
-    let albums = list.len();
-    let res = tokio::task::spawn_blocking(move || crate::genres::apply(&lib, &list)).await.unwrap_or_else(|e| Err(e.to_string()));
-    match res {
-        Ok(files) => {
-            server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {files} files in {albums} albums"));
-            rescan_and_wait(&server).await;
-            axum::Json(json!({"ok": true, "files": files})).into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    let Ok(done) = tokio::task::spawn_blocking(move || crate::genres::apply(&lib, &list)).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": "Writing stopped unexpectedly"}))).into_response();
+    };
+    if done.files > 0 {
+        server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {} files in {} albums", done.files, done.albums));
+        rescan_and_wait(&server).await;
     }
+    axum::Json(json!({"ok": true, "files": done.files, "albums": done.albums, "failed": done.failed})).into_response()
 }
 
 async fn api_artwork_missing(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
@@ -1720,7 +1718,6 @@ fn shown_config(cfg: &crate::config::Config) -> Value {
             *field = if set { json!("(set)") } else { Value::Null };
         }
     };
-    hide(&mut v, "toplists", "lastfm_api_key");
     hide(&mut v, "remote", "token");
     v
 }

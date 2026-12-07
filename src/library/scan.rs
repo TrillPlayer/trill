@@ -465,7 +465,7 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
     progress.read.store(0, Ordering::Relaxed);
     progress.set_phase("discovering files");
     let roots: Vec<(PathBuf, Kind)> = roots.iter().map(|(r, k)| (r.canonicalize().unwrap_or_else(|_| r.clone()), *k)).collect();
-    let inboxes: Vec<_> = if intake { roots.iter().map(|(r, _)| r.join(crate::intake::INBOX)).collect() } else { vec![] };
+    let inboxes: Vec<_> = if intake { roots.iter().map(|(r, _)| crate::intake::inbox_of(r)).collect() } else { vec![] };
     let mut files: Vec<(FileEntry, Kind)> = Vec::new();
     for kind in [Kind::Music, Kind::Audiobook] {
         let rs: Vec<PathBuf> = roots.iter().filter(|r| r.1 == kind).map(|r| r.0.clone()).collect();

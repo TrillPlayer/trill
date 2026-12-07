@@ -184,7 +184,7 @@ src/
   users.rs      people, sessions, and whose data is whose ("listener keys")
   security.rs   allowed networks/hosts, trusted proxies, player approval
   podcasts.rs   podcast directory, feeds, episodes and progress
-  toplists.rs   artist top tracks, bios, series and book info (Last.fm, Wikipedia, Apple)
+  toplists.rs   artist top tracks, bios, series and book info (from data provider plugins)
   artfetch.rs   finding missing cover art (Apple, Cover Art Archive)
   webplayer.rs  "play in this browser": a tab presented to the core as a player
   board.rs      the /board feed for little displays

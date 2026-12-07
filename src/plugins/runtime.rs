@@ -276,6 +276,11 @@ impl Runtime {
                 url = allowed_url(next.as_str(), hosts).ok_or(403u16)?;
                 continue;
             }
+            // A busy service (503) gets one more try after a pause.
+            if response.status().as_u16() == 503 && hop == 0 {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                response = self.client.get(url.clone()).send().await.map_err(|_| 502u16)?;
+            }
             if !response.status().is_success() {
                 return Err(response.status().as_u16());
             }
@@ -307,7 +312,7 @@ impl Runtime {
                 cache.insert(
                     key,
                     Cached {
-                        expires: now + Duration::from_secs(cache_secs.min(300)),
+                        expires: now + Duration::from_secs(cache_secs.min(86400)),
                         reply: reply.clone(),
                     },
                 );

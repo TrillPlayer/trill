@@ -157,7 +157,8 @@ impl Nfo {
         if path.exists() && !Self::read(path).is_some_and(|n| n.ours) {
             return Ok(false);
         }
-        let tmp = path.with_extension("nfo.tmp");
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = path.with_extension(format!("nfo.{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&tmp, self.to_xml())?;
         std::fs::rename(&tmp, path)?;
         Ok(true)

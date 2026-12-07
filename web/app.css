@@ -1151,3 +1151,10 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .act-table td:nth-child(5):empty, .act-table td:nth-child(6):empty { display: none; }
   .act-day.same { display: none; }
 }
+
+/* Plugins: one list in two groups, then who is asked for what. */
+.plugin-group { margin: 22px 0 8px; font-size: 17px; }
+.plugin-group + .muted { margin: -4px 0 10px; }
+.data-providers-wrap { margin-top: 22px; }
+.data-providers-wrap > summary { cursor: pointer; display: grid; gap: 2px; }
+.data-providers-wrap > .data-providers { border: 0; padding: 0; margin: 12px 0 0; box-shadow: none; background: none; }

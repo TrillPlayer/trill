@@ -3,8 +3,10 @@
 //! into the files' GENRE tags (and noted, with their source, in the album's
 //! Trill `album.nfo`).
 //!
-//! The batch job looks up every album with no genre and keeps what it finds
-//! in `metadata.db` for review; nothing is written until it is accepted.
+//! The batch job looks up every album with no genre and keeps each answer in
+//! `metadata.db` as it comes, for review; nothing is written until it is
+//! accepted. A job that a restart interrupts carries on afterwards, skipping
+//! albums already looked up.
 
 use crate::library::{AlbumId, Kind, Library, fold, nfo};
 use parking_lot::Mutex;
@@ -38,8 +40,20 @@ pub fn status() -> Status {
     STATUS.lock().clone()
 }
 
-pub fn cancel() {
+/// Stop the lookup (what it has found so far is kept).
+pub fn cancel(lib: &Library) {
+    lib.db.set_setting(RUNNING, None);
     CANCEL.store(true, Ordering::SeqCst);
+}
+
+const RUNNING: &str = "genre_lookup_running";
+
+/// Carry on with a lookup a restart interrupted.
+pub fn resume(lib: Arc<Library>) {
+    if lib.db.get_setting(RUNNING).is_some() {
+        tracing::info!("carrying on looking up genres");
+        start(lib);
+    }
 }
 
 /// "synth-pop" -> "Synth-Pop"; "r&b" -> "R&B"; "hip hop" -> "Hip-Hop" when
@@ -73,28 +87,55 @@ pub async fn suggest(lib: &Arc<Library>, album: AlbumId) -> Option<Suggestion> {
         return None;
     }
     let (source, answer) = crate::plugins::ask("genres", json!({"artist": al.artist, "album": al.title})).await?;
+    named(lib, album, al.title, al.artist, source, answer).await
+}
+
+/// For the batch job: the providers in order, but a provider that fails
+/// (busy, offline) stops the lookup with an error, so the album is tried
+/// again later rather than settling for a lesser answer or none.
+async fn suggest_patiently(lib: &Arc<Library>, album: AlbumId) -> Result<Option<Suggestion>, String> {
+    let Some(al) = lib.album(album) else { return Ok(None) };
+    if al.kind != Kind::Music {
+        return Ok(None);
+    }
+    for provider in crate::plugins::providers("genres") {
+        if let Some(answer) = provider.provide("genres", json!({"artist": al.artist, "album": al.title})).await? {
+            let found = named(lib, album, al.title.clone(), al.artist.clone(), provider.manifest.name.clone(), answer).await;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn named(lib: &Arc<Library>, album: AlbumId, title: String, artist: String, source: String, answer: serde_json::Value) -> Option<Suggestion> {
     let names: Vec<String> = answer["genres"].as_array()?.iter().filter_map(|g| g.as_str()).map(str::to_string).collect();
     let l2 = lib.clone();
     let mut genres: Vec<String> = tokio::task::spawn_blocking(move || names.iter().map(|n| tidy(&l2, n)).collect()).await.ok()?;
     let mut seen = std::collections::HashSet::new();
     genres.retain(|g| seen.insert(fold(g)));
     genres.truncate(3);
-    (!genres.is_empty()).then(|| Suggestion { album_id: album, title: al.title, artist: al.artist, genres, source })
+    (!genres.is_empty()).then(|| Suggestion { album_id: album, title, artist, genres, source })
 }
 
 fn albums_without_genres(lib: &Library) -> Vec<(AlbumId, String)> {
     lib.db.read(|c| {
         let mut st = c.prepare(
-            "SELECT al.id, al.key FROM albums al WHERE al.kind = 0 AND al.tracks > 0
+            "SELECT al.id, al.key FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id WHERE al.kind = 0 AND al.tracks > 0
                AND NOT EXISTS(SELECT 1 FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE t.album_id = al.id)
-             ORDER BY al.sort",
+             ORDER BY ar.sort, al.sort",
         )?;
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
-    }).unwrap_or_default()
+    }).unwrap_or_else(|e| {
+        tracing::warn!("couldn't list albums without genres: {e}");
+        Vec::new()
+    })
 }
 
 /// Look up genres for every album that has none. False if already running.
 pub fn start(lib: Arc<Library>) -> bool {
+    lib.db.set_setting(RUNNING, Some("1"));
     {
         let mut st = STATUS.lock();
         if st.running {
@@ -107,24 +148,43 @@ pub fn start(lib: Arc<Library>) -> bool {
         let l2 = lib.clone();
         let albums = tokio::task::spawn_blocking(move || albums_without_genres(&l2)).await.unwrap_or_default();
         STATUS.lock().total = albums.len();
-        for (id, key) in albums {
-            if CANCEL.load(Ordering::SeqCst) {
-                break;
+        // Albums a provider failed on get two more tries, after a rest.
+        let mut todo = albums;
+        for round in 0..3 {
+            if round > 0 && !todo.is_empty() && !CANCEL.load(Ordering::SeqCst) {
+                STATUS.lock().current = format!("waiting to retry {} albums the services were too busy for", todo.len());
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
-            // Looked up in the last month (found or not): don't ask again.
-            if crate::toplists::suggestion(&key).is_some() {
-                let mut st = STATUS.lock();
-                st.checked += 1;
-                continue;
+            let mut again = Vec::new();
+            for (id, key) in todo {
+                if CANCEL.load(Ordering::SeqCst) {
+                    break;
+                }
+                // Looked up in the last month (found or not): don't ask again.
+                if crate::toplists::suggestion(&key).is_some() {
+                    STATUS.lock().checked += 1;
+                    continue;
+                }
+                if let Some(al) = lib.album(id) {
+                    STATUS.lock().current = format!("{}, {}", al.title, al.artist);
+                }
+                match suggest_patiently(&lib, id).await {
+                    Ok(found) => {
+                        crate::toplists::keep_suggestion(&key, found.as_ref().map(|s| json!({"genres": s.genres, "source": s.source})).as_ref());
+                        let mut st = STATUS.lock();
+                        st.checked += 1;
+                        st.found += found.is_some() as usize;
+                    }
+                    Err(error) => {
+                        tracing::debug!("genres for album {id} later: {error}");
+                        again.push((id, key));
+                    }
+                }
             }
-            if let Some(al) = lib.album(id) {
-                STATUS.lock().current = format!("{}, {}", al.title, al.artist);
-            }
-            let found = suggest(&lib, id).await;
-            crate::toplists::keep_suggestion(&key, found.as_ref().map(|s| json!({"genres": s.genres, "source": s.source})).as_ref());
-            let mut st = STATUS.lock();
-            st.checked += 1;
-            st.found += found.is_some() as usize;
+            todo = again;
+        }
+        if !CANCEL.load(Ordering::SeqCst) {
+            lib.db.set_setting(RUNNING, None);
         }
         let mut st = STATUS.lock();
         st.running = false;
@@ -146,21 +206,55 @@ pub fn pending(lib: &Library) -> Vec<Suggestion> {
     }).filter(|s| !s.genres.is_empty()).collect()
 }
 
-/// Write accepted genres into each album's files (and its Trill NFO).
-/// Returns how many files were written.
-pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Result<usize, String> {
-    let mut written = 0;
+#[derive(Debug, Default, Serialize)]
+pub struct Written {
+    pub files: usize,
+    pub albums: usize,
+    /// Albums with files that couldn't be changed, and why.
+    pub failed: Vec<Failure>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Failure {
+    pub album_id: AlbumId,
+    pub title: String,
+    pub reason: String,
+}
+
+/// One write at a time (two clicks mustn't race over the same files).
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Write accepted genres into each album's files (and its Trill NFO). An
+/// album whose files can't all be written is reported, and the rest carry on.
+pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
+    let _one = WRITING.lock();
+    let mut out = Written::default();
     for (album, genre, source) in picks {
         let genre = genre.split(';').map(str::trim).filter(|g| !g.is_empty()).collect::<Vec<_>>().join("; ");
         if genre.is_empty() {
             continue;
         }
         let changes = crate::library::tagedit::TagChanges { genre: Some(genre.clone()), ..Default::default() };
+        let mut problems = Vec::new();
+        let mut done = 0;
         for t in lib.album_track_ids(*album) {
-            let path = lib.track_path(t).ok_or("track missing")?;
-            crate::library::tagedit::write_tags(&path, &changes)?;
-            written += 1;
+            let Some(path) = lib.track_path(t) else { continue };
+            match crate::library::tagedit::write_tags(&path, &changes) {
+                Ok(()) => done += 1,
+                Err(e) => problems.push(e),
+            }
         }
+        out.files += done;
+        if !problems.is_empty() {
+            let title = lib.album(*album).map(|a| a.title).unwrap_or_default();
+            let more = if problems.len() > 1 { format!(" (and {} more files)", problems.len() - 1) } else { String::new() };
+            let written = if done > 0 { format!(" The other {done} files were written.") } else { String::new() };
+            out.failed.push(Failure { album_id: *album, title, reason: format!("{}{more}.{written}", problems[0]) });
+        }
+        if done == 0 {
+            continue;
+        }
+        out.albums += 1;
         if let (Some(dir), Some(al)) = (crate::toplists::album_dir(lib, *album), lib.album(*album)) {
             let values: Vec<String> = genre.split("; ").map(str::to_string).collect();
             let from = if source.is_empty() { "edited by hand".to_string() } else { source.clone() };
@@ -168,5 +262,5 @@ pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Result<usize
                 nfo::Source { field: "genre".into(), from, url: String::new(), fetched: nfo::now() }, false);
         }
     }
-    Ok(written)
+    out
 }

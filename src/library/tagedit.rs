@@ -33,9 +33,108 @@ fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
     }
 }
 
+/// Read a file's tags to change them. An APEv2 tag (MP3Gain leaves them on
+/// MP3s) that claims more items than it holds stops the tag reader, so its
+/// count is corrected (nothing else in the file changes) and it is read again.
+fn open(path: &Path) -> Result<lofty::file::TaggedFile, String> {
+    match lofty::read_from_path(path) {
+        Ok(tf) => Ok(tf),
+        Err(e) => {
+            if let Ok(true) = repair_ape_count(path) {
+                tracing::info!("corrected the APE tag item count in {}", path.display());
+                if let Ok(tf) = lofty::read_from_path(path) {
+                    return Ok(tf);
+                }
+            }
+            Err(explain(&e.to_string()))
+        }
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Tag-reader errors in words someone can act on.
+fn explain(error: &str) -> String {
+    if error.contains("invalid item size") || error.contains("too big or too small") {
+        "its tags are damaged (an item's recorded size is wrong), so they can't be read safely. Re-tagging the file in a tag editor such as Picard or Mp3tag rewrites them cleanly".into()
+    } else if error.contains("No format could be determined") || error.contains("unsupported") {
+        "it isn't a format Trill can write tags to".into()
+    } else if error.contains("Permission denied") {
+        "Trill isn't allowed to change it (check the file's permissions)".into()
+    } else {
+        format!("its tags couldn't be read ({error})")
+    }
+}
+
+/// Fix an APEv2 tag whose header and footer claim more items than it holds.
+/// True if the file was changed.
+fn repair_ape_count(path: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let len = f.metadata()?.len();
+    // The footer is last, or just before a 128-byte ID3v1 tag.
+    let mut footer_at = None;
+    for back in [32u64, 160] {
+        if len < back {
+            continue;
+        }
+        let mut b = [0u8; 8];
+        f.seek(SeekFrom::Start(len - back))?;
+        f.read_exact(&mut b)?;
+        if &b == b"APETAGEX" {
+            footer_at = Some(len - back);
+            break;
+        }
+    }
+    let Some(at) = footer_at else { return Ok(false) };
+    let mut foot = [0u8; 32];
+    f.seek(SeekFrom::Start(at))?;
+    f.read_exact(&mut foot)?;
+    let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (size, count, flags) = (word(&foot, 12) as u64, word(&foot, 16), word(&foot, 20));
+    if size < 32 || size > at + 32 || size > 16 << 20 {
+        return Ok(false);
+    }
+    let mut body = vec![0u8; size as usize - 32];
+    f.seek(SeekFrom::Start(at + 32 - size))?;
+    f.read_exact(&mut body)?;
+    let mut items = 0u32;
+    let mut i = 0usize;
+    while items < count && i + 8 <= body.len() {
+        let vlen = word(&body, i) as usize;
+        let Some(end) = body[i + 8..].iter().position(|&c| c == 0).map(|p| i + 8 + p) else { break };
+        let key = &body[i + 8..end];
+        if key.len() < 2 || key.len() > 255 || !key.iter().all(|c| (0x20..0x7f).contains(c)) || end + 1 + vlen > body.len() {
+            break;
+        }
+        i = end + 1 + vlen;
+        items += 1;
+    }
+    if items == count || items == 0 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(at + 16))?;
+    f.write_all(&items.to_le_bytes())?;
+    // The matching header, when there is one, sits just before the items.
+    if flags & 0x8000_0000 != 0 && at + 32 >= size + 32 {
+        let head = at + 32 - size - 32;
+        let mut b = [0u8; 8];
+        f.seek(SeekFrom::Start(head))?;
+        f.read_exact(&mut b)?;
+        if &b == b"APETAGEX" {
+            f.seek(SeekFrom::Start(head + 16))?;
+            f.write_all(&items.to_le_bytes())?;
+        }
+    }
+    f.sync_all()?;
+    Ok(true)
+}
+
 /// Write `c` into the file at `path`.
 pub fn write_tags(path: &Path, c: &TagChanges) -> Result<(), String> {
-    let mut tf = lofty::read_from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
         tf.insert_tag(Tag::new(tt));
@@ -91,13 +190,13 @@ pub fn write_tags(path: &Path, c: &TagChanges) -> Result<(), String> {
             tag.remove_key(&ItemKey::FlagCompilation);
         }
     }
-    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("couldn't save {}: {e}", path.display()))
+    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("{}: it couldn't be saved ({e})", name(path)))
 }
 
 /// Put cover art inside a file (for folders shared by several albums,
 /// where a cover.jpg would belong to all of them).
 pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<(), String> {
-    let mut tf = lofty::read_from_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
         tf.insert_tag(Tag::new(tt));
@@ -105,7 +204,7 @@ pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<(), String> {
     let tag = tf.primary_tag_mut().ok_or("this file can't hold artwork")?;
     tag.remove_picture_type(PictureType::CoverFront);
     tag.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, jpeg.to_vec()));
-    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("couldn't save {}: {e}", path.display()))
+    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("{}: it couldn't be saved ({e})", name(path)))
 }
 
 /// An image as JPEG (covers are saved as JPEG whatever was uploaded).
@@ -136,3 +235,4 @@ impl Library {
             .unwrap_or(true)
     }
 }
+

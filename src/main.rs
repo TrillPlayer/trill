@@ -132,6 +132,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         tracing::info!("ffmpeg not found: WavPack/APE (and Opus for players without Opus) won't play");
     }
     library::explicit::configure(&cfg.lyrics.explicit_words);
+    intake::configure(&cfg.library);
     let (server, core_rx) = server::Server::new(cfg);
     // Downloaded lyrics live in their own database; data providers supply them.
     if let Err(error) = library::lyrics::open_store(&server.cfg.data_dir.join("lyrics.db"), &server.lib.db) {
@@ -197,6 +198,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if server.cfg.library.intake {
         intake::start(server.clone());
     }
+    genres::resume(server.lib.clone());
     if server.cfg.cast.enabled {
         cast::start(server.clone());
     }

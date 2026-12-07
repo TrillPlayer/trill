@@ -55,6 +55,12 @@
 # Defaults to removed-albums in Trill's data directory. Keep it outside the library.
 #deleted_albums_dir = "/data/removed-albums"
 
+# Folders new music and audiobooks are dropped into to be imported. Imported
+# originals are kept in .trill-imported inside them. Defaults to incoming
+# inside each library folder; they must be on the same disk as the library.
+#music_inbox = "/data/incoming/music"
+#audiobook_inbox = "/data/incoming/audiobooks"
+
 
 [network]
 # Address to listen on. "0.0.0.0" means every network this computer is on.
@@ -125,14 +131,6 @@
 # Two-letter country code for the podcast charts and search, e.g. "gb", "us",
 # "ie". Default: the country in this computer's locale (en_GB gives "gb").
 #country = "gb"
-
-
-[toplists]
-# Top tracks, similar artists, introductions, genres and covers now come from
-# data provider plugins: set them up in Settings → Plugins. A Last.fm key set
-# here is copied into the Last.fm plugin the first time Trill runs, and isn't
-# used after that.
-#lastfm_api_key = "your key"
 
 
 [radio]

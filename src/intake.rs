@@ -17,6 +17,32 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 pub const INBOX: &str = "incoming";
+
+static INBOXES: parking_lot::RwLock<Vec<(PathBuf, PathBuf)>> = parking_lot::RwLock::new(Vec::new());
+
+/// Use the inbox folders set in the config (`music_inbox`, `audiobook_inbox`)
+/// for every library folder of that kind.
+pub fn configure(cfg: &crate::config::LibraryConfig) {
+    let mut list = Vec::new();
+    for (roots, inbox) in [(&cfg.music_dirs, &cfg.music_inbox), (&cfg.audiobook_dirs, &cfg.audiobook_inbox)] {
+        let Some(inbox) = inbox else { continue };
+        let _ = std::fs::create_dir_all(inbox);
+        let inbox = inbox.canonicalize().unwrap_or_else(|_| inbox.clone());
+        for root in roots {
+            list.push((root.clone(), inbox.clone()));
+            if let Ok(real) = root.canonicalize() {
+                list.push((real, inbox.clone()));
+            }
+        }
+    }
+    *INBOXES.write() = list;
+}
+
+/// Where new albums or books for the library folder `root` are dropped:
+/// the configured inbox, or `incoming` inside the library folder.
+pub fn inbox_of(root: &Path) -> PathBuf {
+    INBOXES.read().iter().find(|(r, _)| r == root).map_or_else(|| root.join(INBOX), |(_, inbox)| inbox.clone())
+}
 pub const WORK: &str = ".trill-import-work";
 pub const INFO: &str = "trill-metadata.nfo";
 const QUIET: Duration = Duration::from_secs(5);
@@ -239,7 +265,7 @@ fn discover(roots: &[(PathBuf, Kind)]) -> (Vec<Inbox>, Vec<media::Drop>) {
     let mut seen = HashSet::new();
     for (root, kind) in roots {
         let root = root.canonicalize().unwrap_or_else(|_| root.clone());
-        let path = root.join(INBOX);
+        let path = inbox_of(&root);
         if !seen.insert(path.clone()) {
             continue;
         }

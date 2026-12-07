@@ -50,11 +50,11 @@ pub const DATA_KINDS: &[(&str, &str)] = &[
 fn default_order(kind: &str) -> &'static [&'static str] {
     match kind {
         "lyrics" => &["lrclib"],
-        "genres" => &["musicbrainz", "lastfm", "deezer"],
+        "genres" => &["musicbrainz", "deezer"],
         "artwork" => &["apple-catalogue", "musicbrainz"],
-        "top_tracks" => &["lastfm", "deezer"],
-        "related_artists" => &["lastfm", "deezer"],
-        "artist_bio" => &["wikipedia", "lastfm"],
+        "top_tracks" => &["deezer"],
+        "related_artists" => &["deezer"],
+        "artist_bio" => &["wikipedia"],
         "artist_photo" | "album_info" | "series_info" => &["wikipedia"],
         "catalogue" => &["apple-catalogue"],
         _ => &[],
@@ -71,12 +71,11 @@ macro_rules! bundled {
 
 /// Data providers that come with Trill, on from the start (they replace
 /// lookups Trill made itself).
-fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 5] {
+fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 4] {
     [
         bundled!("musicbrainz", "musicbrainz.wasm"),
         bundled!("apple-catalogue", "apple-catalogue.wasm"),
         bundled!("wikipedia", "wikipedia.wasm"),
-        bundled!("lastfm", "lastfm.wasm"),
         bundled!("deezer", "deezer.wasm"),
     ]
 }
@@ -741,7 +740,7 @@ impl Catalogue {
         }
     }
 
-    pub fn load(db: &Db, data: &std::path::Path, lyrics_fetch: bool, lastfm_key: Option<&str>) -> Self {
+    pub fn load(db: &Db, data: &std::path::Path, lyrics_fetch: bool) -> Self {
         let manifest: Manifest =
             serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
         let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
@@ -766,19 +765,20 @@ impl Catalogue {
         ];
         for (manifest, binary, icon) in bundled_providers() {
             let manifest: Manifest = serde_json::from_str(manifest).expect("checked bundled manifest");
-            let mut initial = on(&manifest);
-            // The Last.fm key used to live in the config file.
-            if manifest.id == "lastfm"
-                && let Some(key) = lastfm_key.map(str::trim).filter(|k| !k.is_empty())
-            {
-                initial.values.insert("api_key".into(), json!(key));
-            }
+            let initial = on(&manifest);
             plugins.push(Arc::new(Plugin::load(db, manifest, binary, icon, initial, None)));
         }
         let saved: Option<DataSettings> = db.read(|c| {
             c.query_row("SELECT value FROM settings WHERE key = ?1", [DATA_KEY], |r| r.get::<_, String>(0)).optional()
         }).ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
         let mut data = saved.clone().unwrap_or_default();
+        // Providers that are no longer bundled drop out of the orders.
+        let mut dropped = false;
+        for ids in data.order.values_mut() {
+            let before = ids.len();
+            ids.retain(|id| plugins.iter().any(|p| &p.manifest.id == id));
+            dropped |= ids.len() != before;
+        }
         // A kind Trill didn't know before gets its bundled providers. A kind
         // already set up is left alone: a new provider never joins by itself.
         for (kind, _) in DATA_KINDS {
@@ -786,7 +786,7 @@ impl Catalogue {
                 default_order(kind).iter().filter(|id| plugins.iter().any(|p| p.manifest.id == **id)).map(|id| id.to_string()).collect()
             });
         }
-        if saved.as_ref().is_none_or(|s| s.order.len() != data.order.len())
+        if (dropped || saved.as_ref().is_none_or(|s| s.order.len() != data.order.len()))
             && let Ok(encoded) = serde_json::to_string(&data)
         {
             let _ = db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]));

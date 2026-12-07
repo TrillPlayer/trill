@@ -191,7 +191,7 @@ pub(crate) fn nfo_fill(path: &Path, root: &str, identity: &[(&str, &str)], name:
 pub struct TopTrack {
     pub rank: usize,
     pub title: String,
-    /// Play count (Last.fm) or popularity score (Deezer), for display.
+    /// Popularity score (Deezer), for display.
     pub plays: Option<u64>,
     pub album: Option<String>,
 }
