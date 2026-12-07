@@ -13,5 +13,8 @@
   },
   "devDependencies": {
     "playwright-core": "^1.64.0"
+  },
+  "engines": {
+    "node": ">=22.23.4"
   }
 }

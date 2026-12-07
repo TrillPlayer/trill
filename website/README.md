@@ -35,3 +35,18 @@ npm run screenshots -- web-medic # just the ones whose names contain this
 browser shots open the app as an agent (a token from `agent-tokens`, see
 `docs/agent-access.md`), so they need no sign-in and change nothing. The TV
 shot is taken over adb, and only when Trill is on the TV's screen.
+
+## Cloudflare Pages
+
+| Setting | Value |
+|---|---|
+| Framework preset | Astro |
+| Root directory | `website` |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| Environment variable | `NODE_VERSION` = `24` |
+
+Astro needs Node 22.23.4 or newer. `.node-version` asks for 24, and the
+`NODE_VERSION` variable makes sure, whichever build image is in use. npm
+comes with Node (npm 11 with Node 24) and needs no setting of its own.
+Cloudflare installs the packages from `package-lock.json` before building.

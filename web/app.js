@@ -1436,7 +1436,8 @@ async function askRender(keepScroll, listOnly) {
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
   const banner = convo?.active ? h("div", { class: "ask-session" },
     h("span", {}, `${convo.kind === "tour" ? "Tour" : "DJ"} on ${convo.player_name}`),
-    h("button", { class: "btn quiet", type: "button", onclick: act(async () => { await api("DELETE", `/api/assistant/${ASK.id}`); askRender(); }) }, "Stop")) : null;
+    h("button", { class: "btn", type: "button", title: `Stop the ${convo.kind === "tour" ? "tour" : "DJ"} (the music keeps playing)`,
+      onclick: act(async () => { await api("DELETE", `/api/assistant/${ASK.id}`); askRender(); }) }, svgIcon("stop"), "Stop")) : null;
   fill(panel,
     h("div", { class: "ask-head" },
       h("h2", {}, "Ask Trill"),
