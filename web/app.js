@@ -147,7 +147,7 @@ function play(params, mode = "load", msg) {
     if (mode === "load") await mobile?.streamTo(player);
     const r = await rpc(player, ["playlistcontrol", `cmd:${mode}`, ...params]);
     const kept = mode === "load" && S.status?.keep_queue && S.status?.playlist_tracks > 0;
-    toast(r.message || (kept ? "Added to the end of the kept queue" : msg || (mode === "load" ? (r.resumed_at ? `Resuming from ${r.resumed_at}` : "Playing") : mode === "add" ? "Added to the queue" : "Playing next")));
+    toast(r.message || (kept ? "Queue protected: added to the end" : msg || (mode === "load" ? (r.resumed_at ? `Resuming from ${r.resumed_at}` : "Playing") : mode === "add" ? "Added to the queue" : "Playing next")));
     refreshStatus();
   })();
 }
@@ -1205,6 +1205,8 @@ const ICONS = {
   next: '<path d="M4 6h10M4 11h10M4 16h6M16 13v8M12 17h8"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+  clear: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
@@ -1231,8 +1233,8 @@ function albumTile(a, href) {
     h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}` },
       h("span", { class: "art" }, h("img", { src: cover(a.artwork_track_id), alt: "", loading: "lazy" })),
       h("b", {}, a.album)),
-    h("small", {}, a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
-    a.explicit ? h("span", { class: "flag" }, albumExplicitMark(a)) : null,
+    h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
+      a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
     tileActions([`album_id:${a.id}`], a.album));
 }
 // A series on the shelf: the book you're on (or the first), how far along.
@@ -1256,7 +1258,7 @@ async function christmasView() {
   const go = (mode, msg) => act(async () => {
     await mobile?.streamTo(P);
     await rpc(P, ["christmas", "play", `mode:${mode}`]);
-    toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Added the mix to the kept queue" : msg);
+    toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : msg);
     await refreshStatus();
   });
   const songs = x.titles_loop || [];
@@ -1583,7 +1585,7 @@ function eraMixButton(period, year) {
     try {
       await mobile?.streamTo(player);
       await rpc(player, ["era", "play", `${period}:${year}`]);
-      toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Added the mix to the kept queue" : `Playing ${label}`);
+      toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : `Playing ${label}`);
       await refreshStatus();
     } finally { button.disabled = false; }
   }) }, label);
@@ -3259,20 +3261,20 @@ async function loadQueue() {
       const el = row(i, it); nodes.set(i, el); list.append(el);
     }
   };
-  // "Keep queue": playing something adds it to the end instead of replacing all this.
+  // "Protect": playing something adds it to the end instead of replacing all this.
   const keepButton = h("button", { type: "button", class: "keepq", role: "switch", "aria-checked": String(!!(st.keep_queue ?? S.status?.keep_queue)),
-    title: "Add what you play to the end of the queue", onclick: act(async () => {
+    title: "Protect this queue: what you play is added to the end instead of replacing it", "aria-label": "Protect queue", onclick: act(async () => {
       const keep = keepButton.getAttribute("aria-checked") !== "true";
       keepButton.disabled = true;
       try {
         const result = await api("PUT", `/api/players/${enc(player)}/prefs`, { keep_queue: keep });
-        if (!result.ok) throw new Error(result.error || "Couldn't update Keep Queue");
+        if (!result.ok) throw new Error(result.error || "Couldn't protect the queue");
         keepButton.setAttribute("aria-checked", String(keep));
         if (S.pid === player && S.status) S.status.keep_queue = keep;
         await refreshStatus();
       } finally { keepButton.disabled = false; }
-    }) }, "Keep Queue");
-  const clear = h("button", { type: "button", class: "pill", disabled: !n, onclick: act(async () => {
+    }) }, svgIcon("shield"), h("span", {}, "Protect"));
+  const clear = nowButton("clear", "Clear queue", act(async () => {
     if (!confirm("Clear the queue and stop playback?")) return;
     clear.disabled = true;
     try {
@@ -3280,9 +3282,9 @@ async function loadQueue() {
       await refreshStatus();
       if (q.isConnected) await loadQueue();
     } finally { clear.disabled = false; }
-  }) }, "Clear Queue");
+  }), { disabled: !n });
   // Queues saved when something replaced them, to put one back.
-  const earlier = h("button", { type: "button", class: "pill", "aria-expanded": "false", onclick: act(async (event) => {
+  const earlier = nowButton("history", "Earlier queues", act(async (event) => {
     const anchor = event.currentTarget;
     const r = await rpc(player, ["queuehistory", "items"]);
     const queues = r.queues || [];
@@ -3290,7 +3292,7 @@ async function loadQueue() {
       h("span", {}, [saved.title, saved.artist].filter(Boolean).join(" · ") || "Queue"),
       h("small", {}, `${saved.count} ${saved.count === 1 ? "item" : "items"} · ${saved.reason === "moved" ? "set aside for a moved queue" : saved.reason === "restored" ? "replaced by an earlier queue" : saved.reason} ${ago(saved.saved)}`)))
       : [h("p", { class: "muted" }, "No earlier queues yet.")]);
-  }) }, "Earlier Queues");
+  }), { "aria-expanded": "false" });
   let repeat = Number(st["playlist repeat"] ?? 0);
   const repeatButtons = [[1,"repeatOne","Repeat Current"], [2,"repeat","Repeat All"]].map(([mode, icon, name]) => {
     return nowButton(icon, name, act(async () => {
@@ -3338,7 +3340,7 @@ async function loadQueue() {
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
     h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, earlier, clear));
+    items, h("footer", { class: "queue-footer" }, keepButton, h("span", { class: "bar-row" }, earlier, clear)));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;
