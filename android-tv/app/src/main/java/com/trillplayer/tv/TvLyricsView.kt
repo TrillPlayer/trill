@@ -1,7 +1,9 @@
 package com.trillplayer.tv
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Typeface
+import android.widget.ImageView
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -25,6 +27,8 @@ internal class TvLyricsView(
     private val lines = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var timestamps = emptyList<Long>()
     private var active = -1
+    /** A tour stop is showing: it scrolls through with the song until someone scrolls it themselves. */
+    private var touring = false
 
     init {
         addView(lines)
@@ -83,7 +87,70 @@ internal class TvLyricsView(
         paragraphs.forEach { lines.addView(label(it, 24f, ink).apply { setLineSpacing(dp(5).toFloat(), 1f); setPadding(0, dp(4), 0, dp(16)) }) }
     }
 
-    fun follow(positionMs: Long) {
+    /** A stop on a tour (from /api/tours/now), shown in place of the lyrics:
+     *  the tour and where we are, the story, its quote and photos, and what's next. */
+    fun tour(data: JSONObject, image: (String, (Bitmap) -> Unit) -> Unit) {
+        val stop = data.optJSONObject("stop") ?: return message(null)
+        clear()
+        visibility = View.VISIBLE
+        isFocusable = true
+        isVerticalScrollBarEnabled = true
+        touring = true
+        val info = data.optJSONObject("tour")
+        lines.addView(label("${info?.optString("title")} tour  ·  ${data.optInt("position")} of ${info?.optInt("queued")}", 17f, accent))
+        paragraphs(stop.optString("intro"), 21f, muted)
+        lines.addView(label(stop.optString("title"), 34f, ink).apply { setPadding(0, dp(8), 0, dp(6)) })
+        val song = stop.optJSONObject("song")
+        if (stop.optBoolean("detour") && song != null) {
+            lines.addView(label("A detour: ${song.optString("title")}, by ${song.optString("artist")}", 18f, muted))
+        }
+        val images = (0 until (stop.optJSONArray("images")?.length() ?: 0)).mapNotNull { stop.optJSONArray("images")?.optJSONObject(it) }
+        images.firstOrNull()?.let { figure(it, image) }
+        paragraphs(stop.optString("text"), 24f, ink)
+        stop.optJSONObject("quote")?.let { quote ->
+            lines.addView(label("“${quote.optString("text")}”", 24f, accent).apply { setTypeface(face, Typeface.ITALIC) })
+            quote.optString("by").takeIf(String::isNotBlank)?.let { lines.addView(label("— $it", 18f, muted)) }
+        }
+        images.drop(1).forEach { figure(it, image) }
+        stop.optString("outro").takeIf(String::isNotBlank)?.let {
+            lines.addView(label("To finish", 26f, ink).apply { setPadding(0, dp(18), 0, dp(6)) })
+            paragraphs(it, 22f, ink)
+        }
+        data.optJSONObject("next")?.let { next ->
+            lines.addView(label("Next: ${next.optString("title")}", 19f, muted).apply { setPadding(0, dp(18), 0, dp(10)) })
+        }
+    }
+
+    private fun paragraphs(text: String, size: Float, color: Int) {
+        text.split(Regex("\n{2,}")).map(String::trim).filter(String::isNotEmpty).forEach {
+            lines.addView(label(it, size, color).apply { setLineSpacing(dp(5).toFloat(), 1f); setPadding(0, dp(4), 0, dp(14)) })
+        }
+    }
+
+    private fun figure(im: JSONObject, image: (String, (Bitmap) -> Unit) -> Unit) {
+        val picture = ImageView(context).apply {
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_START
+            maxHeight = dp(330)
+            maxWidth = dp(900)
+        }
+        lines.addView(picture, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        image(im.optString("url")) { bitmap -> if (picture.parent === lines) picture.setImageBitmap(bitmap) }
+        im.optString("caption").takeIf(String::isNotBlank)?.let { lines.addView(label(it, 17f, muted).apply { setPadding(0, dp(6), 0, 0) }) }
+        val credit = listOf(im.optString("credit"), im.optString("licence")).filter(String::isNotBlank).joinToString(", ")
+        if (credit.isNotBlank()) lines.addView(label("Photo: $credit", 14f, muted).apply { setPadding(0, dp(2), 0, dp(14)) })
+    }
+
+    fun follow(positionMs: Long, durationMs: Long = 0) {
+        if (touring) {
+            // Like a slow autocue: the top for the first moments, the end near the song's end.
+            if (hasFocus() || durationMs <= 0) return
+            val story = lines.height - height
+            if (story <= 0) return
+            val through = ((positionMs.toDouble() / durationMs - .1) / .8).coerceIn(0.0, 1.0)
+            smoothScrollTo(0, (story * through).roundToInt())
+            return
+        }
         if (timestamps.isEmpty()) return
         val next = timestamps.indexOfLast { it <= positionMs }
         if (next == active) return
@@ -121,6 +188,7 @@ internal class TvLyricsView(
     }
 
     private fun clear() {
+        touring = false
         timestamps = emptyList()
         active = -1
         lines.removeAllViews()

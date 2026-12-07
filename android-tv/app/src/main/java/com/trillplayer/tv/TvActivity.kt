@@ -1,6 +1,8 @@
 package com.trillplayer.tv
 
 import android.app.Dialog
+import android.net.Uri
+import java.io.IOException
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -185,6 +187,8 @@ class TvActivity : ComponentActivity() {
         val icon: String = "",
         /** What the server sorts it by, when it says. */
         val key: String = "",
+        /** Something to do that isn't a player command, like starting a tour. */
+        val action: (() -> Unit)? = null,
     )
 
     /** A list in the player menus, loaded a page at a time. */
@@ -804,15 +808,22 @@ class TvActivity : ComponentActivity() {
         view.message(if (request == null) null else if (notes) "Loading notes…" else "Loading lyrics…")
         if (request == null) return
         lyricsJob = lifecycleScope.launch {
-            val data = withContext(Dispatchers.IO) {
-                val account = connection.account ?: return@withContext null
-                runCatching {
+            // On a tour, the stop's story takes the lyrics' place.
+            val (tour, data) = withContext(Dispatchers.IO) {
+                val account = connection.account ?: return@withContext null to null
+                val track = request.first().takeIf { !notes && it.startsWith("track_id:") }?.removePrefix("track_id:")
+                track?.let { tourNow(account, it) }?.let { return@withContext it to null }
+                null to runCatching {
                     if (notes) connection.rpc(account, "", NOTES, *request.drop(1).toTypedArray())
                     else connection.rpc(account, "", "lyrics", *request.toTypedArray())
                 }.getOrNull()
             }
             if (lyrics === view && lyricsRequest == request) {
-                if (notes) view.notes(data?.optString("description").orEmpty()) else view.show(data)
+                when {
+                    tour != null -> view.tour(tour, ::tourImage)
+                    notes -> view.notes(data?.optString("description").orEmpty())
+                    else -> view.show(data)
+                }
                 paintPosition()
             }
         }
@@ -832,7 +843,7 @@ class TvActivity : ComponentActivity() {
         }
         val songStart = current?.optJSONArray("playlist_loop")?.optJSONObject(0)?.optLong("song_start_ms", 0) ?: 0
         if (pane == Pane.LYRICS) {
-            lyrics?.follow(if (songStart > 0) System.currentTimeMillis() - songStart else (position * 1000).toLong())
+            lyrics?.follow(if (songStart > 0) System.currentTimeMillis() - songStart else (position * 1000).toLong(), (duration * 1000).toLong())
         }
     }
 
@@ -959,7 +970,123 @@ class TvActivity : ComponentActivity() {
                 .map { menuItem(it, node) }
                 .filterNot { it.search }
         }
-        node("sqMusic").let { it to it.size }
+        val music = node("sqMusic")
+        // Tours sit with the music, just after Random.
+        val items = toursItem()?.let { tours ->
+            val at = music.indexOfFirst { it.label.contains("Random", ignoreCase = true) } + 1
+            music.toMutableList().apply { add(if (at == 0) size else at, tours) }
+        } ?: music
+        items to items.size
+    }
+
+    // ------------------------------------------------------------ tours
+    private suspend fun getJson(path: String): JSONObject? = withContext(Dispatchers.IO) {
+        val account = connection.account ?: return@withContext null
+        runCatching {
+            connection.webRequest(account.server, path).use { if (it.isSuccessful) JSONObject(it.body?.string().orEmpty()) else null }
+        }.getOrNull()
+    }
+
+    private suspend fun toursItem(): BrowseItem? {
+        val data = getJson("/api/tours") ?: return null
+        if (!data.optBoolean("enabled")) return null
+        val tours = data.optJSONArray("tours").rows()
+        if (tours.isEmpty()) return null
+        return BrowseItem("Tours", "${tours.size} tours, told song by song", open = BrowseLevel("Tours") {
+            tours.map { t ->
+                val cover = t.optJSONObject("cover")?.optString("url")?.takeIf(String::isNotBlank)
+                    ?: t.optLong("cover_track", -1).takeIf { it >= 0 }?.let { "/music/$it/cover_144x144_m.jpg" }.orEmpty()
+                val have = t.optInt("have"); val total = t.optInt("total")
+                val detail = listOf(t.optString("subtitle"), if (have < total) "you have $have of $total songs" else "$total songs")
+                    .filter(String::isNotBlank).joinToString(" · ")
+                BrowseItem(t.optString("title"), detail, open = tourLevel(t.optString("id"), t.optString("title")), icon = cover)
+            }.let { it to it.size }
+        })
+    }
+
+    /** A tour: start it, or start from any stop whose song is in the library. */
+    private fun tourLevel(id: String, title: String) = BrowseLevel(title) {
+        val tour = getJson("/api/tours/${Uri.encode(id)}") ?: throw IOException("Couldn't load the tour")
+        val stops = tour.optJSONArray("stops").rows()
+        val have = stops.count { it.optJSONObject("track") != null }
+        val items = ArrayList<BrowseItem>()
+        items += BrowseItem("Start the tour", if (have < stops.size) "You have $have of the ${stops.size} songs" else "${stops.size} songs",
+            action = { startTour(tour, 0) })
+        tour.optString("summary").takeIf(String::isNotBlank)?.let { items += BrowseItem(it) }
+        stops.forEachIndexed { index, stop ->
+            val song = stop.optJSONObject("song")
+            val line = "${song?.optString("title")} · ${song?.optString("artist")}"
+            val n = stop.optInt("n", index)
+            items += if (stop.optJSONObject("track") != null) {
+                BrowseItem("${index + 1}. ${stop.optString("title")}", line, action = { startTour(tour, n) })
+            } else BrowseItem("${index + 1}. ${stop.optString("title")}", "$line · not in your library")
+        }
+        items to items.size
+    }
+
+    private fun startTour(tour: JSONObject, from: Int) {
+        val stops = tour.optJSONArray("stops").rows()
+        val missing = stops.count { it.optJSONObject("track") == null }
+        val go: () -> Unit = {
+            act {
+                ensurePlayer()
+                val account = requireNotNull(connection.account)
+                val body = JSONObject().put("player", connection.playerId).put("from", from).toString()
+                    .toRequestBody("application/json".toMediaType())
+                withContext(Dispatchers.IO) {
+                    connection.webRequest(account.server, "/api/tours/${Uri.encode(tour.optString("id"))}/play", "POST", body).use { response ->
+                        val reply = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+                        check(response.isSuccessful) { reply.optString("error", "Couldn't start the tour") }
+                    }
+                }
+                // The first song may be the one already playing: fetch its stop afresh.
+                lyricsRequest = null
+                updateStatus()
+                backToLyrics()
+            }
+        }
+        if (missing == 0) go()
+        else choose("You don't have $missing of the ${stops.size} songs on this tour. The tour can carry on without them.",
+            listOf("Carry on" to go, "Cancel" to {}))
+    }
+
+    /** A question with a few answers, styled like the row options. */
+    private fun choose(question: String, answers: List<Pair<String, () -> Unit>>) {
+        val dialog = Dialog(this)
+        val box = column().apply {
+            setPadding(dp(26), dp(22), dp(26), dp(20))
+            background = surface(navy, 18, panel)
+        }
+        box.addView(text(question, 21, ink).apply { setPadding(dp(4), 0, dp(4), dp(14)) })
+        val options = answers.map { (label, run) ->
+            button(label) { dialog.dismiss(); run() }.apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                id = View.generateViewId()
+            }.also { box.addView(it, itemParams()) }
+        }
+        options.first().nextFocusUpId = options.last().id
+        options.last().nextFocusDownId = options.first().id
+        dialog.setContentView(box, ViewGroup.LayoutParams(dp(560), -2))
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        options.first().requestFocus()
+    }
+
+    /** The tour stop for a track, when this player is on a tour and the track is one of its stops. */
+    private fun tourNow(account: Account, track: String): JSONObject? = runCatching {
+        connection.webRequest(account.server, "/api/tours/now?player=${Uri.encode(connection.playerId)}&track=$track").use { response ->
+            if (response.isSuccessful) JSONObject(response.body?.string().orEmpty()).takeIf { it.has("stop") } else null
+        }
+    }.getOrNull()
+
+    private fun tourImage(url: String, show: (Bitmap) -> Unit) {
+        val account = connection.account ?: return
+        lifecycleScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { connection.playbackArtwork(account, url)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }.getOrNull()
+            }
+            if (bitmap != null) show(bitmap)
+        }
     }
 
     private fun menuItem(item: JSONObject, node: ((String) -> List<BrowseItem>)? = null): BrowseItem {
@@ -1035,13 +1162,14 @@ class TvActivity : ComponentActivity() {
             if (level.items.isEmpty()) results.addView(text("Nothing here", 22, muted))
             for (index in from until level.items.size) {
                 val item = level.items[index]
-                val entry = if (item.open == null && item.run == null && !item.search) {
+                val entry = if (item.open == null && item.run == null && item.action == null && !item.search) {
                     text(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString("  ·  "), 21, muted, true)
                         .apply { setPadding(dp(4), dp(14), 0, dp(2)) }
                 } else {
                     val open: () -> Unit = {
                         level.focus = index
                         when {
+                            item.action != null -> item.action.invoke()
                             item.search -> { tabs[Pane.SEARCH]?.requestFocus(); enterPane(Pane.SEARCH) }
                             item.open != null -> { browseStack += item.open; openBrowse(focusList = true) }
                             item.nowPlaying -> play(*checkNotNull(item.run).toTypedArray())
