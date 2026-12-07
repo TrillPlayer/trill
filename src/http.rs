@@ -68,6 +68,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/plugins/navigation", get(api_plugin_navigation))
         .route("/api/plugin-actions", get(api_plugin_actions))
         .route("/api/plugins/{id}/actions/{action}", post(api_plugin_act))
+        .route("/api/plugin-tracks/details", get(api_track_details))
+        .route("/api/plugin-tracks/keep", post(api_track_keep))
         .route("/api/data-providers", put(api_data_providers))
         .route("/api/plugins/{id}", put(api_plugin_change))
         .route("/api/plugins/bbc/session", put(api_bbc_session))
@@ -458,6 +460,50 @@ async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
     }
     server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
     axum::Json(json!({"ok": true, "message": message})).into_response()
+}
+
+#[derive(Deserialize)]
+struct TrackSource {
+    source: String,
+}
+
+/// Suggested tags for keeping a plugin's song in the library.
+async fn api_track_details(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(q): Query<TrackSource>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let Some(plugin) = server.plugins.source(&q.source).filter(|_| crate::plugins::tracks::is_track(&q.source)).cloned() else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Not a plugin's song"}))).into_response();
+    };
+    match crate::plugins::tracks::details(&plugin, &server.lib.db, &q.source).await {
+        Ok(found) => axum::Json(json!({"ok": true, "tags": found})).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct KeepRequest {
+    source: String,
+    #[serde(flatten)]
+    tags: crate::plugins::tracks::Keep,
+}
+
+/// Keep a plugin's song in the music library, with the tags given.
+async fn api_track_keep(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(r): axum::Json<KeepRequest>) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(r) => return r,
+    };
+    let Some(plugin) = server.plugins.source(&r.source).filter(|_| crate::plugins::tracks::is_track(&r.source)).cloned() else {
+        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Not a plugin's song"}))).into_response();
+    };
+    match crate::plugins::tracks::keep(&plugin, &r.source, &r.tags, &server.cfg).await {
+        Ok(path) => {
+            server.audit("plugin.keep", me.user.as_ref(), None, format!("{}: kept {} as {}", plugin.manifest.name, r.source, path.display()));
+            axum::Json(json!({"ok": true, "path": path, "message": format!("Kept {} in the library", r.tags.title)})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
 }
 
 async fn api_artwork_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {

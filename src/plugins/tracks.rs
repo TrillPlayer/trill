@@ -191,3 +191,126 @@ fn prune(root: &Path, limit: u64) {
         }
     }
 }
+
+/// Suggested tags for keeping a song in the library: the plugin's
+/// `details` (the song's album), else what Trill knows about it.
+pub async fn details(plugin: &Arc<Plugin>, db: &Db, source: &str) -> Result<Value, String> {
+    let key = source.strip_prefix(&prefix(&plugin.manifest.id)).ok_or("Not one of this plugin's songs")?;
+    let meta = meta(db, source).ok_or("Trill doesn't know this song")?;
+    let known = json!({"title": meta.title, "artist": meta.artist, "album": meta.album, "art": meta.art});
+    let mut found = plugin.call(json!({"operation": "details", "id": key, "known": known})).await
+        .unwrap_or_else(|e| { tracing::info!("{}: no details for {source}: {e}", plugin.manifest.id); known.clone() });
+    for k in ["title", "artist", "album"] {
+        if found[k].as_str().is_none_or(str::is_empty) {
+            found[k] = known[k].clone();
+        }
+    }
+    if found["album_artist"].as_str().is_none_or(str::is_empty) {
+        found["album_artist"] = known["artist"].clone();
+    }
+    if found["art"].as_str().is_none() {
+        found["art"] = known["art"].clone();
+    }
+    Ok(found)
+}
+
+/// The tags a kept song is written with.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Keep {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
+    #[serde(default)]
+    pub year: Option<u16>,
+    #[serde(default)]
+    pub track: Option<u32>,
+    #[serde(default)]
+    pub art: Option<String>,
+}
+
+/// A folder or file name from a tag.
+fn component(s: &str) -> String {
+    let clean: String = s.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { ' ' } else { c }).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    clean.chars().take(120).collect()
+}
+
+/// Keep a song in the music library: the cached audio, without
+/// re-encoding, with the given tags and its cover written into the file, as
+/// `<music folder>/<album artist>/<album>/<NN> <title>.m4a`. The library
+/// picks it up like any new file.
+pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::config::Config) -> Result<PathBuf, String> {
+    let ffmpeg = cfg.ffmpeg.clone().ok_or("Keeping songs needs ffmpeg")?;
+    let root = cfg.library.music_dirs.first().ok_or("There's no music folder to keep it in")?.clone();
+    let (title, album) = (component(&tags.title), component(&tags.album));
+    let artist = component(if tags.album_artist.trim().is_empty() { &tags.artist } else { &tags.album_artist });
+    if title.is_empty() || album.is_empty() || artist.is_empty() || tags.artist.trim().is_empty() {
+        return Err("A kept song needs a title, artist and album".into());
+    }
+    let cached = fetch(plugin, source, &cfg.data_dir, cfg.plugins.track_cache_mb).await?;
+    let opus = matches!(cached.extension().and_then(|e| e.to_str()), Some("webm" | "opus"));
+    let ext = if opus { "opus" } else { "m4a" };
+    let dir = root.join(&artist).join(&album);
+    let name = match tags.track.filter(|&n| n > 0) {
+        Some(n) => format!("{n:02} {title}.{ext}"),
+        None => format!("{title}.{ext}"),
+    };
+    let dest = dir.join(&name);
+    if dest.exists() {
+        return Err(format!("{} is already in the library", dest.display()));
+    }
+    let new_folder = !dir.exists();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    // The cover, from the plugin's image hosts only.
+    let cover = match tags.art.as_deref().filter(|a| a.starts_with("https://")) {
+        Some(url) => crate::artfetch::fetch_image(url).await,
+        None => None,
+    };
+    let work = cfg.data_dir.join("cache").join("plugin-tracks");
+    let cover_file = cover.as_ref().map(|bytes| {
+        let path = work.join(format!("keep-{}.jpg", std::process::id()));
+        std::fs::write(&path, bytes).ok().map(|_| path)
+    }).flatten();
+    let part = dir.join(format!(".{name}.keeping"));
+    let mut cmd = tokio::process::Command::new(ffmpeg);
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&cached);
+    let embed = cover_file.as_ref().filter(|_| !opus);
+    if let Some(art) = embed {
+        cmd.arg("-i").arg(art).args(["-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"]);
+    } else {
+        cmd.args(["-map", "0:a:0"]);
+    }
+    cmd.args(["-c:a", "copy", "-map_metadata", "-1"]);
+    let mut meta = |k: &str, v: String| { if !v.trim().is_empty() { cmd.arg("-metadata").arg(format!("{k}={}", v.trim())); } };
+    meta("title", tags.title.clone());
+    meta("artist", tags.artist.clone());
+    meta("album", tags.album.clone());
+    meta("album_artist", if tags.album_artist.trim().is_empty() { tags.artist.clone() } else { tags.album_artist.clone() });
+    meta("date", tags.year.map(|y| y.to_string()).unwrap_or_default());
+    meta("track", tags.track.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default());
+    if opus { cmd.args(["-f", "opus"]); } else { cmd.args(["-movflags", "+faststart", "-f", "mp4"]); }
+    cmd.arg(&part);
+    let out = cmd.output().await.map_err(|e| e.to_string());
+    if let Some(art) = &cover_file {
+        // A new album folder gets the cover as a file too.
+        if new_folder {
+            let _ = std::fs::copy(art, dir.join("cover.jpg"));
+        }
+        let _ = std::fs::remove_file(art);
+    }
+    match out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let _ = std::fs::remove_file(&part);
+            if new_folder { let _ = std::fs::remove_dir(&dir); }
+            return Err(format!("ffmpeg couldn't write it: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("")));
+        }
+        Err(e) => { let _ = std::fs::remove_file(&part); return Err(e); }
+    }
+    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+    tracing::info!("kept {source} as {}", dest.display());
+    Ok(dest)
+}

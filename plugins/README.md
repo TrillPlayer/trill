@@ -83,6 +83,15 @@ and plays it from there like a file, so seeking and synced rooms work.
 `[plugins] track_cache_mb` caps the cache; the songs played longest ago go
 first. Players whose rules turn off internet radio don't play these either.
 
+An admin can keep a song that's playing (**Keep** on Now Playing). Trill asks
+the plugin for `{"operation": "details", "id", "known"}`, which answers the
+song's album tags: `title`, `artist`, `album`, `album_artist`, `year`,
+`track`, `tracks` and a full-size `art` on one of its `media_hosts`. The
+person checks and changes them, and Trill writes the cached audio, without
+re-encoding, with those tags and the cover into
+`<music folder>/<album artist>/<album>/<NN> <title>.m4a` (Opus as `.opus`, with
+the cover beside it as `cover.jpg`). The library picks it up like any new file.
+
 ## Data providers
 
 Content providers (BBC Sounds, Apple Podcasts) add things to play. Data

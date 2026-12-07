@@ -1484,6 +1484,46 @@ const placeActions = (place) => {
 };
 const ACTION_ICON = { download: "download", add: "add", search: "search", send: "next", star: "favourite", play: "play" };
 const fillIn = (template, ctx) => String(template ?? "").replace(/\{(\w+)\}/g, (_, k) => ctx[k] ?? "").replace(/\s+/g, " ").trim();
+// A song a plugin plays on demand (`plugin:<id>:track:<key>`).
+const isPluginTrack = (url) => /^plugin:[^:]+:track:/.test(url || "");
+// Keep a plugin's song in the library: its album's tags, to check and change first.
+async function keepTrack(cur) {
+  toast("Looking up its album…");
+  const r = await api("GET", `/api/plugin-tracks/details?source=${enc(cur.url)}`);
+  if (!r.ok) { toast(r.error || "Couldn't look it up"); return; }
+  const t = r.tags || {};
+  const fields = [
+    { id: "title", label: "Title", kind: "text", value: t.title || cur.title || "" },
+    { id: "artist", label: "Artist", kind: "text", value: t.artist || cur.artist || "" },
+    { id: "album", label: "Album", kind: "text", value: t.album || cur.album || "" },
+    { id: "album_artist", label: "Album artist", kind: "text", value: t.album_artist || t.artist || "", description: "The folder it's filed under." },
+    { id: "year", label: "Year", kind: "number", value: t.year || "" },
+    { id: "track", label: "Track number", kind: "number", value: t.track || "", description: t.tracks ? `Of ${t.tracks} on the album.` : null },
+  ];
+  const dialog = h("dialog", { class: "dlg", "aria-label": "Keep in the library" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Keep in the library"), h("small", { class: "muted" }, "Written into the file as its tags, with the cover")),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      const button = event.target.querySelector("[type=submit]");
+      button.disabled = true;
+      try {
+        const v = pluginFieldValues(event.target, fields);
+        const body = { source: cur.url, title: v.title, artist: v.artist, album: v.album, album_artist: v.album_artist,
+          year: v.year > 0 ? v.year : null, track: v.track > 0 ? v.track : null, art: t.art || cur.artwork_url || null };
+        const k = await api("POST", "/api/plugin-tracks/keep", body);
+        if (!k.ok) throw new Error(k.error || "Couldn't keep it");
+        toast(k.message || "Kept");
+        dialog.close();
+      } finally { button.disabled = false; }
+    }) },
+      h("div", { class: "dlg-body" }, fields.map(pluginField)),
+      h("div", { class: "dlg-foot" },
+        h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
+        h("button", { class: "btn", type: "submit" }, "Keep"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
 function runPluginAction(a, ctx) {
   const fields = (a.form || []).map((f) => ({ ...f, value: typeof f.default === "string" ? fillIn(f.default, ctx) : f.default }));
   const send = async (values) => {
@@ -3183,7 +3223,9 @@ function renderNow() {
           stationProvider
             ? favouriteToggle("station", [`id:${cur.url.slice(stationProvider.prefix.length)}`,
               `title:${st.programme?.station || cur.artist || cur.title}`, `provider:${stationProvider.id}`], "Radio station")
-            : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title) : null),
+            : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title)
+            : S.admin && isPluginTrack(cur?.url) ? h("button", { class: "btn quiet keep-btn", type: "button", title: "Keep this song in the library",
+                onclick: () => keepTrack(cur) }, svgIcon("download"), h("span", {}, "Keep")) : null),
         h("p", { class: "now-by" }, nowBy(st, cur)),
         h("p", { class: "dj-note", id: "dj-note", hidden: true }),
         (st.programme || cur?.programme) ? (() => { const pg = st.programme || cur.programme; return h("div", { class: "prog-info" },
