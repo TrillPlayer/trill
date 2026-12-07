@@ -549,7 +549,7 @@ class TvActivity : ComponentActivity() {
         val layout = row().apply { gravity = Gravity.TOP }
         body.addView(layout, LinearLayout.LayoutParams(-1, 0, 1f))
         val details = column()
-        layout.addView(details, LinearLayout.LayoutParams(0, -1, .4f))
+        layout.addView(details, LinearLayout.LayoutParams(0, -1))
         val cover = FrameLayout(this).apply {
             background = surface(panel, 18)
             clipToOutline = true
@@ -588,19 +588,20 @@ class TvActivity : ComponentActivity() {
         subtitle = trackSubtitle
         details.addView(trackTitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         details.addView(trackSubtitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        details.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            val textWidth = View.MeasureSpec.makeMeasureSpec(minOf(view.width, dp(560)), View.MeasureSpec.EXACTLY)
-            val textHeight = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            // Measuring the title here would restart its marquee; it's one line.
-            trackSubtitle.measure(textWidth, textHeight)
+        // One artwork size, whatever the credits underneath: room is always
+        // kept for the title and two lines of credits. The column is only as
+        // wide as the artwork; the pane on the right has the rest.
+        layout.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
             val titleHeight = trackTitle.lineHeight + trackTitle.paddingTop + trackTitle.paddingBottom
-            val available = (view.height - titleHeight - trackSubtitle.measuredHeight - dp(16)).coerceAtLeast(0)
-            val side = minOf(view.width, available, dp(560))
+            val creditsHeight = trackSubtitle.getChildAt(0).let { (it as TextView).lineHeight * 2 }
+            val available = (view.height - titleHeight - creditsHeight - dp(16)).coerceAtLeast(0)
+            val side = minOf(((view.width - dp(32)) * .4f).toInt(), available, dp(560)).coerceAtLeast(0)
             val params = cover.layoutParams
             if (params.width != side) {
                 params.width = side
                 params.height = side
                 cover.layoutParams = params
+                details.layoutParams = (details.layoutParams as LinearLayout.LayoutParams).apply { width = side }
                 // The words line up with the artwork, no wider.
                 for (words in listOf(trackTitle, trackSubtitle)) {
                     words.layoutParams = (words.layoutParams as LinearLayout.LayoutParams).apply { width = side }
@@ -610,7 +611,7 @@ class TvActivity : ComponentActivity() {
 
         val panel = FrameLayout(this)
         playerPanel = panel
-        layout.addView(panel, LinearLayout.LayoutParams(0, -1, .6f).apply { leftMargin = dp(32) })
+        layout.addView(panel, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(32) })
         lyrics = TvLyricsView(this, regular, ink, muted, gold).apply { visibility = View.GONE }
 
         paintPlayer()
@@ -1207,7 +1208,11 @@ class TvActivity : ComponentActivity() {
             queueRows = entries.mapIndexed { index, item ->
                 val position = item.optInt("playlist index", start + index)
                 val entry = queueRow(item) {
-                    act { ensurePlayer(); send("playlist", "index", position); updateStatus() }
+                    // Select on the song that's playing pauses it (and resumes it).
+                    val now = status
+                    if (now != null && now.optInt("playlist_cur_index", -1) == position && now.optString("mode") in setOf("play", "pause")) {
+                        act { send("pause", if (now.optString("mode") == "play") 1 else 0); updateStatus() }
+                    } else act { ensurePlayer(); send("playlist", "index", position); updateStatus() }
                 }
                 results.addView(entry.row, LinearLayout.LayoutParams(-1, dp(68)).apply { topMargin = dp(7) })
                 position to entry
@@ -1326,9 +1331,24 @@ class TvActivity : ComponentActivity() {
         val current = status ?: return
         val index = current.optInt("playlist_cur_index", -1)
         if (index != queueCurrent) {
+            // Someone looking at the queue follows the song that's now playing.
+            val following = queueCurrent >= 0 && queueRows.values.any { it.row.hasFocus() }
             queueRows[queueCurrent]?.mark(false)
             queueRows[index]?.mark(true)
             queueCurrent = index
+            if (following) {
+                val row = queueRows[index]?.row
+                if (row != null) {
+                    row.requestFocus()
+                    (row.parent?.parent as? ScrollView)?.let { scroller ->
+                        scroller.smoothScrollTo(0, (row.top - scroller.height / 3).coerceAtLeast(0))
+                    }
+                } else {
+                    // Outside the rows shown: load the queue around it.
+                    queueStamp = null
+                    loadQueuePane()
+                }
+            }
         }
         val duration = current.optDouble("duration", 0.0)
         queueRows[index]?.fill?.level =

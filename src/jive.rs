@@ -172,6 +172,27 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
             (total, items, window("", if kind == Kind::Audiobook { "Authors" } else { "Artists" }))
         }
         "booksmenu" => return books_menu(),
+        // Artists like this one, from the library itself (and any similar
+        // artists already fetched online).
+        "similar" => {
+            let id = artist.unwrap_or(0);
+            let online = crate::toplists::cached_related(lib, id);
+            let found: Vec<_> = crate::similar::similar(lib, id, &online, 30)
+                .into_iter()
+                .filter(|s| v.is_none() || lib.tracks(v, &TrackQuery { artist: Some(s.artist_id), kind: Some(Kind::Music), ..Default::default() }, 0, 0).0 > 0)
+                .collect();
+            let total = found.len();
+            let items = found.iter().skip(start).take(count).map(|s| {
+                let sel = json!({"artist_id": s.artist_id.to_string()});
+                let mut p = sel.clone();
+                p["menu"] = json!(1);
+                p["mode"] = json!("albums");
+                let mut acts = playable(sel);
+                acts.insert("go".into(), go(p));
+                json!({"text": format!("{}\n{}", s.name, s.why.first().cloned().unwrap_or_default()), "actions": acts})
+            }).collect();
+            (total, items, window("", "Similar artists"))
+        }
         "christmas" => {
             // The two mixes, then the albums.
             let mix = |mode: &str| json!({"cmd": ["christmas", "play"], "params": {"mode": mode}, "nextWindow": "nowPlaying"});
@@ -208,14 +229,34 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                 }
             };
             let count = if a.tag("sort") == Some("new") { count.min(100) } else { count };
-            let (total, rows) = lib.albums(v, &AlbumQuery { kind: Some(kind), search, artist, genre, year, compilation: None, sort }, start, count);
-            let items = rows
+            // An artist's albums start with their top tracks and similar
+            // artists (as items in the list, not a submenu).
+            let extras: Vec<Value> = match artist.filter(|_| kind == Kind::Music && search.is_none() && genre.is_none() && year.is_none()) {
+                Some(id) => vec![
+                    json!({"text": "Top tracks", "icon": icon("best"), "actions": {"go": go(json!({"menu": 1, "mode": "toptracks", "artist_id": id.to_string()}))}}),
+                    json!({"text": "Similar artists", "icon": icon("artists"), "actions": {"go": go(json!({"menu": 1, "mode": "similar", "artist_id": id.to_string()}))}}),
+                ],
+                None => Vec::new(),
+            };
+            let extra_total = extras.len();
+            let shown: Vec<Value> = extras.into_iter().skip(start).take(count).collect();
+            let (total, rows) = lib.albums(v, &AlbumQuery { kind: Some(kind), search, artist, genre, year, compilation: None, sort }, start.saturating_sub(extra_total), count - shown.len());
+            let total = total + extra_total;
+            let items = shown.into_iter().chain(rows
                 .iter()
                 .map(|al| {
                     let sel = json!({"album_id": al.id.to_string()});
                     let mut p = sel.clone();
                     p["menu"] = json!(1);
                     p["mode"] = json!(if al.kind == Kind::Audiobook { "book" } else { "tracks" });
+                    // From an artist to a compilation (or someone else's
+                    // album) they're on: just their songs, with a way to all.
+                    if let Some(id) = artist
+                        && al.artist_id != Some(id)
+                        && al.kind == Kind::Music
+                    {
+                        p["artist_id"] = json!(id.to_string());
+                    }
                     let mut acts = playable(sel);
                     acts.insert("go".into(), go(p));
                     let mut it = json!({"text": format!("{}\n{}", al.title, al.artist), "actions": acts, "textkey": textkey(&al.sort)});
@@ -223,7 +264,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                         it["icon-id"] = json!(t.to_string());
                     }
                     it
-                })
+                }))
                 .collect();
             (total, items, window("album", if kind == Kind::Audiobook { "Books" } else { "Albums" }))
         }
@@ -264,22 +305,47 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
         }
         "tracks" => {
             let album = a.tag_u32("album_id");
+            // One artist's songs on an album (a compilation they're on):
+            // "All songs" comes first, to see the rest.
+            let filtered = album.and(artist);
+            let all_songs: Option<Value> = filtered.and_then(|_| {
+                let al = album?;
+                let whole = lib.tracks(v, &TrackQuery { album: Some(al), ..Default::default() }, 0, 0).0;
+                let mine = lib.tracks(v, &TrackQuery { album: Some(al), artist, ..Default::default() }, 0, 0).0;
+                (mine < whole).then(|| json!({"text": format!("All {whole} songs on this album"), "icon": icon("albums"),
+                    "actions": {"go": go(json!({"menu": 1, "mode": "tracks", "album_id": al.to_string()}))}}))
+            });
+            let shift = all_songs.is_some() as usize;
+            let head: Vec<Value> = all_songs.into_iter().skip(start).take(count).collect();
             let (total, rows) = lib.tracks(
                 v,
                 &TrackQuery { kind: if album.is_some() { None } else { Some(kind) }, album, artist, genre, year, search, ..Default::default() },
-                start,
-                count,
+                start.saturating_sub(shift),
+                count - head.len(),
             );
-            let items = rows
+            let total = total + shift;
+            // Where each song is in the whole album, to play the album from it.
+            let order: Vec<TrackId> = album.map(|al| lib.album_track_ids(al)).unwrap_or_default();
+            let album_artist = album.and_then(|al| lib.album(al)).and_then(|al| al.artist_id);
+            let items = head.into_iter().chain(rows
                 .iter()
                 .enumerate()
                 .map(|(i, t)| {
                     let sel = json!({"track_id": t.id.to_string()});
+                    let index = order.iter().position(|x| *x == t.id).unwrap_or(start + i);
                     let play_sel = match album {
-                        Some(al) => json!({"album_id": al.to_string(), "play_index": start + i, "restart": 1}),
+                        Some(al) => json!({"album_id": al.to_string(), "play_index": index, "restart": 1}),
                         None => sel.clone(),
                     };
-                    let text = if t.track_no > 0 { format!("{}. {}", t.track_no, t.title) } else { t.title.clone() };
+                    let mut text = if t.track_no > 0 { format!("{}. {}", t.track_no, t.title) } else { t.title.clone() };
+                    // Songs by someone other than the album's artist say who, on a second line.
+                    if let Some((id, name)) = t.artists.first()
+                        && (album_artist != Some(*id) || filtered.is_some())
+                        && album.is_some()
+                        && t.kind == Kind::Music
+                    {
+                        text = format!("{text}\n{name}");
+                    }
                     let mut acts = Map::new();
                     acts.insert("go".into(), pc("load", play_sel.clone()));
                     acts.insert("play".into(), pc("load", play_sel));
@@ -287,7 +353,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                     acts.insert("add-hold".into(), pc("insert", sel));
                     acts.insert("more".into(), json!({"cmd": ["trackinfo", "items"], "params": {"track_id": t.id.to_string(), "menu": 1}}));
                     json!({"text": text, "icon-id": t.id.to_string(), "style": "itemplay", "actions": acts})
-                })
+                }))
                 .collect();
             let is_book = album.and_then(|a| lib.album(a)).map(|a| a.kind == Kind::Audiobook).unwrap_or(false);
             (total, items, window("", if is_book { "Chapters" } else { "Songs" }))

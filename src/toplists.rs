@@ -367,6 +367,15 @@ async fn fetch_info(artist: &str, author: bool, need_bio: bool) -> Info {
     info
 }
 
+/// Similar-artist names already fetched for an artist (no lookup).
+pub fn cached_related(lib: &Library, artist_id: u32) -> Vec<String> {
+    let Ok(name) = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get::<_, String>(0))) else { return Vec::new() };
+    cached("artist_info", "artist_fold", &fold(&name))
+        .and_then(|(v, _)| serde_json::from_value::<Info>(v).ok())
+        .map(|i| i.related)
+        .unwrap_or_default()
+}
+
 /// Read an introduction from the artist's NFO.
 fn nfo_bio(dir: Option<&Path>) -> Option<(String, String, Option<String>)> {
     let doc = nfo::Nfo::read(&dir?.join(nfo::ARTIST))?;

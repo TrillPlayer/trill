@@ -599,6 +599,30 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 None => json!({"track_id": id, "synced": [], "plain": ""}),
             })
         }
+        // An artist's top tracks as a menu (players and the TV): the songs we have.
+        "browselibrary" if a.tag("mode") == Some("toptracks") => {
+            let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
+            let (start, count) = (a.num(2, 0), a.num(3, 100));
+            let items: Vec<_> = crate::toplists::top_tracks(lib.clone(), id).await.map(|(_, i)| i).unwrap_or_default()
+                .into_iter().filter(|i| i.track_id.is_some_and(|t| v.as_ref().is_none_or(|v| v.tracks.get(t)))).collect();
+            let ids: Vec<String> = items.iter().filter_map(|i| i.track_id.map(|t| t.to_string())).collect();
+            let mut rows = Vec::new();
+            if !ids.is_empty() {
+                let all = json!({"cmd": ["playlistcontrol"], "params": {"cmd": "load", "track_id": ids.join(","), "menu": 1}, "nextWindow": "nowPlaying"});
+                rows.push(json!({"text": format!("Play all {}", ids.len()), "style": "itemplay", "icon": "icons/best.png", "actions": {"go": all, "play": all}}));
+            }
+            for (n, i) in items.iter().enumerate() {
+                let Some(t) = i.track_id else { continue };
+                // Play from this song through the rest of the list.
+                let from = json!({"cmd": ["playlistcontrol"], "params": {"cmd": "load", "track_id": ids[n..].join(","), "menu": 1}, "nextWindow": "nowPlaying"});
+                let one = |cmd: &str| json!({"cmd": ["playlistcontrol"], "params": {"cmd": cmd, "track_id": t.to_string(), "menu": 1}});
+                rows.push(json!({"text": format!("{}\n{}", i.top.title, i.local_album.clone().unwrap_or_default()), "icon-id": t.to_string(), "style": "itemplay",
+                    "actions": {"go": from, "play": from, "add": one("add"), "add-hold": one("insert")}}));
+            }
+            let total = rows.len();
+            let rows: Vec<_> = rows.into_iter().skip(start).take(count).collect();
+            Ok(json!({"count": total, "offset": start, "item_loop": rows, "window": {"text": "Top tracks"}}))
+        }
         "browselibrary" => {
             let mut menu = crate::jive::browselibrary(&lib, v, who.as_deref(), &a);
             if a.tag("mode") == Some("search") && let Some(term) = a.tag("search")
