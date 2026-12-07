@@ -155,6 +155,15 @@ function play(params, mode = "load", msg) {
 const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 // The "explicit" mark: a small E badge, with the word for screen readers.
 const explicitMark = () => h("abbr", { class: "e-badge", title: "Explicit", "aria-label": "Explicit" }, "E");
+// An album's mark. A compilation with only a few explicit songs gets an
+// outlined mark that says how many, rather than branding the whole album.
+const someExplicit = (a) => a.explicit && a.compilation == 1 && a.tracks && a.explicit_songs * 2 <= a.tracks;
+function albumExplicitMark(a) {
+  if (!a.explicit) return null;
+  if (!someExplicit(a)) return explicitMark();
+  const label = `${a.explicit_songs} of ${a.tracks} songs explicit`;
+  return h("abbr", { class: "e-badge some", title: label, "aria-label": label }, "E");
+}
 // Long text (show descriptions): a few lines, with "More" to expand.
 const clampText = (text, extra) => {
   const p = h("p", { class: "desc clamped" }, text);
@@ -1222,7 +1231,7 @@ function albumTile(a, href) {
       h("span", { class: "art" }, h("img", { src: cover(a.artwork_track_id), alt: "", loading: "lazy" })),
       h("b", {}, a.album)),
     h("small", {}, a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
-    a.explicit ? h("span", { class: "flag" }, explicitMark()) : null,
+    a.explicit ? h("span", { class: "flag" }, albumExplicitMark(a)) : null,
     tileActions([`album_id:${a.id}`], a.album));
 }
 // A series on the shelf: the book you're on (or the first), how far along.
@@ -1324,9 +1333,9 @@ function trackList(tracks, onplay, opts = {}) {
   const numbered = opts.numbers !== false;
   return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null },
     numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
-    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.title)),
+    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
       h("small", {}, ...[t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist, t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
-      : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.title)),
+      : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
     h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
     h("span", { class: "bar-row" }, miniBtn("next", "Next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add", () => play([`track_id:${t.id}`], "add")),
       mobile?.downloadButton("track", t.id, t.title, true)))));
@@ -1476,7 +1485,7 @@ function musicRail(title, initial, tile, fetchPage) {
 async function featuredBody() {
   const P = S.pid;
   const shuffleSeed = () => Math.floor(Math.random() * 2 ** 32);
-  const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSE", `sort:${sort}`, ...tags]);
+  const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSEk", `sort:${sort}`, ...tags]);
   const inProgress = (start = 0) => P ? rpc(P, ["books", "inprogress", start, RAIL_BATCH]) : Promise.resolve({});
   const asPage = (data, key, start = 0) => {
     const items = data[key] || [];
@@ -1531,7 +1540,7 @@ async function musicView(tab) {
   } else if (tab === "playlists") {
     body = await savedPlaylistsView();
   } else if (tab === "albums") {
-    const r = await rpc(P, ["albums", 0, 5000, "tags:lyjaSE", `sort:${sort}`]);
+    const r = await rpc(P, ["albums", 0, 5000, "tags:lyjaSEk", `sort:${sort}`]);
     body = grid(r.albums_loop, albumTile, ["No albums yet", "Add music to your music folder and it will be picked up automatically."]);
   } else if (tab === "artists") {
     // Album artists only (the default) leaves out everyone who only guests.
@@ -2058,7 +2067,7 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
 // their songs first (with a way to see the whole album).
 async function albumView(id, onlyArtist, showAll) {
   const P = S.pid;
-  const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaW", "sort:tracknum"]),
+  const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaWE", "sort:tracknum"]),
     onlyArtist ? rpc(P, ["titles", 0, 500, `album_id:${id}`, `artist_id:${onlyArtist}`, "tags:a"]) : null]);
   const a = al.albums_loop?.[0];
   if (!a) return empty("That album isn't available", "It may have been removed, or it's blocked for this player.");
@@ -2070,7 +2079,8 @@ async function albumView(id, onlyArtist, showAll) {
   return h("div", {},
     h("div", { class: "hero" }, h("img", { src: cover(a.artwork_track_id, 440), alt: "" }),
       h("div", {}, h("h1", {}, a.album),
-        h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join("")),
+        h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
+          a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
         h("div", { class: "bar-row hero-acts" },
           h("button", { class: "btn", onclick: () => play([`album_id:${id}`]), title: "Play album" }, svgIcon("play"), h("span", {}, "Play album")),
           h("button", { class: "btn quiet", onclick: () => play([`album_id:${id}`], "insert"), title: "Play next" }, svgIcon("next"), h("span", {}, "Play next")),
@@ -2111,7 +2121,7 @@ async function artistView(id, label) {
     filter = `artist_id:${id}`;
     title = null;
   }
-  const r = await rpc(P, ["albums", 0, 1000, filter, "tags:lyjaSE", filter.startsWith("artist") ? "sort:yearalbum" : "sort:album"]);
+  const r = await rpc(P, ["albums", 0, 1000, filter, "tags:lyjaSEk", filter.startsWith("artist") ? "sort:yearalbum" : "sort:album"]);
   if (!title) title = r.albums_loop.find((a) => String(a.artist_id) === id)?.artist || (await rpc(P, ["titles", 0, 1, filter, "tags:a"])).titles_loop?.[0]?.artist || "Artist";
   const isArtist = filter.startsWith("artist");
   // Bio, top tracks and related artists come from outside services: the
@@ -2169,7 +2179,7 @@ async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;
   const P = S.pid;
   const [ar, al, tr, bk, sr] = await Promise.all([
-    rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSE"]),
+    rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSEk"]),
     rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
     rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
   const words = term.toLowerCase().split(/\s+/).filter(Boolean);

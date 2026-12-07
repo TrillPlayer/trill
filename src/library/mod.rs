@@ -179,7 +179,10 @@ pub struct AlbumInfo {
     pub year: u16,
     pub discs: u16,
     pub compilation: bool,
+    /// Any song is explicit.
     pub explicit: bool,
+    /// How many songs are explicit.
+    pub explicit_songs: u32,
     pub added: u32,
     pub duration_ms: u32,
     pub art_track: Option<TrackId>,
@@ -359,6 +362,13 @@ impl Db {
                 flags::TAG_EXPLICIT, flags::EXPLICIT,
             ))?;
         }
+        // albums.explicit became a count of explicit songs (was 0 or 1).
+        if !w.prepare("SELECT 1 FROM settings WHERE key = 'explicit_counts'")?.exists([])? {
+            w.execute_batch(
+                "UPDATE albums SET explicit = (SELECT COUNT(*) FROM tracks t WHERE t.album_id = albums.id AND (t.flags & 1) != 0);
+                 INSERT INTO settings(key, value) VALUES('explicit_counts', '1');",
+            )?;
+        }
         let v: Option<i64> = w
             .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get::<_, String>(0))
             .optional()?
@@ -483,6 +493,7 @@ pub(crate) fn album_from_row(r: &rusqlite::Row) -> DbResult<AlbumInfo> {
         discs: r.get(7)?,
         compilation: r.get::<_, i64>(8)? != 0,
         explicit: r.get::<_, i64>(9)? != 0,
+        explicit_songs: r.get::<_, i64>(9)?.max(0) as u32,
         added: r.get(10)?,
         duration_ms: r.get(11)?,
         art_track: r.get(12)?,

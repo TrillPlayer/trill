@@ -151,7 +151,7 @@ impl Library {
             }
             for album in albums {
                 tx.execute(
-                    "UPDATE albums SET explicit = EXISTS(SELECT 1 FROM tracks WHERE album_id = ?1 AND (flags & 1) != 0) WHERE id = ?1",
+                    "UPDATE albums SET explicit = (SELECT COUNT(*) FROM tracks WHERE album_id = ?1 AND (flags & 1) != 0) WHERE id = ?1",
                     [album],
                 )?;
             }

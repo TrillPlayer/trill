@@ -221,6 +221,8 @@ pub fn album(a: &AlbumInfo, tags: &str) -> Map<String, Value> {
             }
             'E' => {
                 m.insert("explicit".into(), json!(a.explicit as u8));
+                m.insert("explicit_songs".into(), json!(a.explicit_songs));
+                m.insert("compilation".into(), json!(a.compilation as u8));
             }
             'd' => {
                 m.insert("duration".into(), json!(a.duration_ms as f64 / 1000.0));

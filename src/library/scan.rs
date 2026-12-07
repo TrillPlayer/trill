@@ -874,7 +874,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
     let year = rows.iter().map(|r| r.year).filter(|y| *y > 0).min().unwrap_or(0);
     let discs = rows.iter().map(|r| r.disc).max().unwrap_or(0).max(1);
     let dur: i64 = rows.iter().map(|r| r.dur).sum();
-    let explicit = rows.iter().any(|r| r.flags as u8 & flags::EXPLICIT != 0);
+    let explicit = rows.iter().filter(|r| r.flags as u8 & flags::EXPLICIT != 0).count();
     let added = rows.iter().map(|r| r.added).max().unwrap_or(0);
     tx.execute(
         "UPDATE albums SET artist_id = ?2, aa_from_tag = ?3, compilation = ?4, year = ?5, discs = ?6, duration_ms = ?7, explicit = ?8, \
