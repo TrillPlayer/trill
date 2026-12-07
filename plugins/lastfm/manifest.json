@@ -1,0 +1,18 @@
+{
+  "id": "lastfm",
+  "name": "Last.fm",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Artists' most-played songs, similar artists, short biographies and genre tags, from Last.fm's listening data.",
+  "sends": "The names of artists and albums you look at, with your Last.fm API key.",
+  "permissions": [
+    { "id": "network", "name": "Last.fm lookups", "description": "Look up artists and albums on last.fm." }
+  ],
+  "provides": ["top_tracks", "related_artists", "artist_bio", "genres"],
+  "fields": [
+    { "id": "api_key", "label": "API key", "kind": "secret", "description": "Free from last.fm/api/account/create. Last.fm isn't asked anything without one." }
+  ],
+  "http_hosts": ["ws.audioscrobbler.com"],
+  "request_gap_ms": 250
+}

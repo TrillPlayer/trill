@@ -253,16 +253,7 @@ pub fn has_lyrics(audio: &Path) -> bool {
 
 // ------------------------------------------------------------------ asking data providers
 
-type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, serde_json::Value)>> + Send>>;
-type Provider = Box<dyn Fn(serde_json::Value) -> Answer + Send + Sync>;
-
-static PROVIDER: OnceLock<Provider> = OnceLock::new();
 static TO_DATABASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// How lyrics are asked for: the server's data providers (set once at startup).
-pub fn set_provider(provider: Provider) {
-    let _ = PROVIDER.set(provider);
-}
 
 /// Keep downloaded lyrics for library songs in the lyrics database rather
 /// than as sidecars. Only affects new downloads.
@@ -271,7 +262,7 @@ pub fn set_storage_database(on: bool) {
 }
 
 async fn ask(input: serde_json::Value) -> Option<Download> {
-    let (source, answer) = (PROVIDER.get()?)(input).await?;
+    let (source, answer) = crate::plugins::ask("lyrics", input).await?;
     Download::from_answer(source, &answer)
 }
 

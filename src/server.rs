@@ -55,7 +55,7 @@ impl Server {
             }
         };
         let state = Persisted::load(&lib.db);
-        let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir, cfg.lyrics.fetch);
+        let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir, cfg.lyrics.fetch, cfg.toplists.lastfm_api_key.as_deref());
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
         let (tx, rx) = mpsc::unbounded_channel();

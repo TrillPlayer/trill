@@ -4,73 +4,28 @@
 use super::{Kind, Metadata, media::Inspected};
 use crate::library::fold;
 use serde_json::Value;
-use std::time::Duration;
-use tokio::sync::Mutex;
-use tokio::time::{Instant, sleep_until};
 
-pub(super) struct Catalogue {
-    client: reqwest::Client,
-    next_request: Mutex<Instant>,
-}
+/// Editions from the `catalogue` data providers (Settings → Plugins).
+pub(super) struct Catalogue;
 
 impl Catalogue {
     pub(super) fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent(crate::USER_AGENT)
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("intake catalogue client");
-        Self {
-            client,
-            next_request: Mutex::new(Instant::now()),
-        }
+        Self
     }
 
     async fn search(&self, kind: Kind, term: &str) -> Result<Vec<Metadata>, String> {
-        let mut next = self.next_request.lock().await;
-        sleep_until(*next).await;
-        *next = Instant::now() + Duration::from_secs(4);
-        drop(next);
-        let (media, entity) = if kind == Kind::Audiobook {
-            ("audiobook", "audiobook")
-        } else {
-            ("music", "album")
-        };
-        let mut response = self
-            .client
-            .get("https://itunes.apple.com/search")
-            .query(&[
-                ("term", term),
-                ("media", media),
-                ("entity", entity),
-                ("country", "GB"),
-                ("limit", "12"),
-            ])
-            .send()
-            .await
-            .map_err(|_| "The Apple catalogue could not be reached")?
-            .error_for_status()
-            .map_err(|_| "The Apple catalogue did not accept the lookup")?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "The catalogue lookup did not finish")?
-        {
-            if bytes.len() + chunk.len() > 512 * 1024 {
-                return Err("The catalogue response was too large".into());
-            }
-            bytes.extend_from_slice(&chunk);
+        let media = if kind == Kind::Audiobook { "audiobook" } else { "music" };
+        if crate::plugins::providers("catalogue").is_empty() {
+            return Err("No catalogue provider is switched on (Settings → Plugins → Data providers)".into());
         }
-        let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "The catalogue returned an unreadable response")?;
-        let results = body["results"]
+        let Some((source, found)) = crate::plugins::ask("catalogue", serde_json::json!({"media": media, "term": term})).await else {
+            return Ok(Vec::new());
+        };
+        Ok(found["editions"]
             .as_array()
-            .ok_or("The catalogue returned no results list")?;
-        Ok(results
-            .iter()
-            .filter_map(|item| from_catalogue(kind, item))
+            .into_iter()
+            .flatten()
+            .filter_map(|item| from_catalogue(kind, &source, item))
             .collect())
     }
 
@@ -158,16 +113,15 @@ impl Catalogue {
     }
 }
 
-fn from_catalogue(kind: Kind, item: &Value) -> Option<Metadata> {
-    let title = text(item, "collectionName");
-    let artist = text(item, "artistName");
+fn from_catalogue(kind: Kind, source: &str, item: &Value) -> Option<Metadata> {
+    let title = text(item, "title");
+    let artist = text(item, "artist");
     if title.is_empty() || artist.is_empty() {
         return None;
     }
-    let year = item["releaseDate"]
-        .as_str()
-        .and_then(|s| s.get(..4))
-        .and_then(|s| s.parse().ok())
+    let year = item["year"]
+        .as_u64()
+        .and_then(|y| u16::try_from(y).ok())
         .filter(|y| (1000..=2199).contains(y));
     let book = kind == Kind::Audiobook;
     let description = if book {
@@ -175,12 +129,7 @@ fn from_catalogue(kind: Kind, item: &Value) -> Option<Metadata> {
     } else {
         String::new()
     };
-    let source_url = https_url(
-        item["collectionViewUrl"]
-            .as_str()
-            .or_else(|| item["trackViewUrl"].as_str())
-            .unwrap_or_default(),
-    );
+    let source_url = https_url(item["url"].as_str().unwrap_or_default());
     // Only a source link and an explicit publisher recommendation can supply
     // an age. Neither popularity nor a clean/explicit flag is an age grade.
     let minimum_age = source_url
@@ -190,15 +139,15 @@ fn from_catalogue(kind: Kind, item: &Value) -> Option<Metadata> {
         title,
         artist,
         year,
-        narrator: text(item, "narratorName"),
+        narrator: text(item, "narrator"),
         series: String::new(),
         series_part: None,
         synopsis: description,
         minimum_age,
         source: if book {
-            "Apple audiobook catalogue".into()
+            format!("{source} (audiobooks)")
         } else {
-            "Apple music catalogue".into()
+            format!("{source} (music)")
         },
         source_url,
     })

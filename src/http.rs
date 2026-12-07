@@ -55,6 +55,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
         .route("/api/books/child-safe", get(api_child_safe_list))
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
+        .route("/api/albums/{id}/genres", get(api_album_genres))
+        .route("/api/genres/lookup", get(api_genres_status).post(api_genres_start).delete(api_genres_cancel))
+        .route("/api/genres/apply", post(api_genres_apply))
         .route("/api/albums/{id}/remove", post(api_album_remove))
         .route("/api/activity", get(api_activity))
         .route("/api/albums/{id}/cover", post(api_album_cover).layer(axum::extract::DefaultBodyLimit::max(30 << 20)))
@@ -253,6 +256,71 @@ async fn api_plugin_hidden(
     match plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: Some(ids), timing_ms: None, values: None }) {
         Ok(()) => axum::Json(json!({"ok": true, "hidden": count})).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
+}
+
+/// Genres the providers suggest for one album (nothing is written).
+async fn api_album_genres(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    match crate::genres::suggest(&server.lib, id).await {
+        Some(s) => axum::Json(json!({"genres": s.genres, "source": s.source})).into_response(),
+        None => axum::Json(json!({"genres": [], "error": if server.plugins.can_provide("genres") { "No genres found for this album" } else { "No genre provider is switched on (Settings → Plugins)" }})).into_response(),
+    }
+}
+
+/// The genre lookup job's progress and the suggestions waiting for review.
+async fn api_genres_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let pending = tokio::task::spawn_blocking(move || crate::genres::pending(&lib)).await.unwrap_or_default();
+    axum::Json(json!({"status": crate::genres::status(), "suggestions": pending})).into_response()
+}
+
+async fn api_genres_start(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let started = crate::genres::start(server.lib.clone());
+    axum::Json(json!({"ok": started, "error": if started { None } else { Some("A genre lookup is already running.") }})).into_response()
+}
+
+async fn api_genres_cancel(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    crate::genres::cancel();
+    axum::Json(json!({"ok": true})).into_response()
+}
+
+#[derive(Deserialize)]
+struct GenrePick {
+    album_id: u32,
+    genre: String,
+    #[serde(default)]
+    source: String,
+}
+
+/// Write accepted genres into the albums' files, then rescan.
+async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(picks): axum::Json<Vec<GenrePick>>) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(r) => return r,
+    };
+    let lib = server.lib.clone();
+    let list: Vec<(u32, String, String)> = picks.into_iter().map(|p| (p.album_id, p.genre, p.source)).collect();
+    let albums = list.len();
+    let res = tokio::task::spawn_blocking(move || crate::genres::apply(&lib, &list)).await.unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(files) => {
+            server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {files} files in {albums} albums"));
+            rescan_and_wait(&server).await;
+            axum::Json(json!({"ok": true, "files": files})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
 

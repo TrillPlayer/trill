@@ -1892,14 +1892,37 @@ async function peopleTab(house) {
 }
 
 // ---------------------------------------------------------------- album editor
-const explicitChoice = (mark) => (mark === true ? "explicit" : mark === false ? "clean" : "auto");
 // Explicit by tags and lyrics ("Auto"), or decided by hand.
-function explicitSelect(t) {
-  const auto = t.explicit_mark == null ? (t.explicit ? `Auto: explicit (${t.explicit_reason})` : t.explicit_reason ? `Auto: clean (${t.explicit_reason})` : "Auto: clean")
-    : "Auto (tags and lyrics)";
-  const opt = (value, label) => h("option", { value, selected: explicitChoice(t.explicit_mark) === value ? true : null }, label);
-  return h("select", { class: "inp", name: "explicit", "aria-label": "Explicit" }, opt("auto", auto), opt("explicit", "Explicit"), opt("clean", "Clean"));
+// The genre box, with a button that asks the genre providers for suggestions.
+function genreField(id, value) {
+  const input = h("input", { class: "inp", name: "genre", value: value ?? "", placeholder: "Separate genres with ;" });
+  const chips = h("span", { class: "genre-chips" });
+  const look = h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+    look.disabled = true; chips.replaceChildren(h("small", { class: "muted" }, "Looking up…"));
+    try {
+      const r = await api("GET", `/api/albums/${id}/genres`);
+      if (!r.genres?.length) { chips.replaceChildren(h("small", { class: "muted" }, r.error || "No genres found")); return; }
+      chips.replaceChildren(h("small", { class: "muted" }, `${r.source}:`), ...r.genres.map((g) => h("button", { type: "button", class: "mini", onclick: () => {
+        const now = input.value.split(";").map((x) => x.trim()).filter(Boolean);
+        if (!now.some((x) => x.toLowerCase() === g.toLowerCase())) input.value = [...now, g].join("; ");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      } }, `+ ${g}`)), h("button", { type: "button", class: "mini", onclick: () => { input.value = r.genres.join("; "); input.dispatchEvent(new Event("input", { bubbles: true })); } }, "Use all"));
+    } finally { look.disabled = false; }
+  }) }, "Look up");
+  return h("label", { class: "ed-field" }, h("span", {}, "Genre"), h("span", { class: "genre-row" }, input, look), chips);
 }
+
+// Explicit: a tick box. Left alone it follows the tags and lyrics; ticking
+// or unticking it marks the song by hand.
+function explicitBox(t) {
+  const auto = t.explicit_mark == null;
+  const on = auto ? !!t.explicit : t.explicit_mark;
+  const why = auto ? (t.explicit_reason ? `From ${t.explicit_reason}` : "From the tags and lyrics") : "Marked by hand";
+  return h("label", { class: "explicit-box", title: why },
+    h("input", { type: "checkbox", name: "explicit", checked: on ? true : null, "data-was": on ? "1" : "0", "aria-label": `Explicit (${why.toLowerCase()})` }),
+    auto ? null : h("button", { type: "button", class: "linkish", name: "explicit-auto", title: "Go back to the tags and lyrics", onclick: (e) => { e.preventDefault(); e.currentTarget.dataset.reset = "1"; e.currentTarget.textContent = "Auto on save"; } }, "Auto"));
+}
+
 // Edits the tags in the files themselves (then the library rescans them),
 // and uploads cover art.
 async function editAlbum(id) {
@@ -1917,7 +1940,7 @@ async function editAlbum(id) {
     h("td", {}, h("input", { class: "inp", name: "title", value: t.title, "aria-label": "Title" })),
     h("td", {}, h("input", { class: "inp", name: "artist", value: t.artist, "aria-label": book ? "Author or narrator" : "Artist" })),
     h("td", {}, h("input", { class: "inp num", name: "disc", value: t.disc || "", inputmode: "numeric", "aria-label": "Disc" })),
-    book ? null : h("td", {}, explicitSelect(t))));
+    book ? null : h("td", {}, explicitBox(t))));
   const form = h("form", { class: "dlg-body ed" },
     h("div", { class: "ed-top" },
       coverBtn,
@@ -1925,7 +1948,7 @@ async function editAlbum(id) {
         field("album", book ? "Title" : "Album", a.title),
         field("album_artist", book ? "Author" : "Album artist", a.album_artist),
         field("year", "Year", a.year, { inputmode: "numeric", style: "max-width:120px" }),
-        field("genre", "Genre", a.genre),
+        genreField(id, a.genre),
         book ? field("minimum_age", "Minimum listening age", a.age_rating?.minimum_age, { type: "number", min: 0, max: 18, step: 1, placeholder: "Unrated", title: "Sets the age band and the exact minimum age for playback" }) : null,
         a.age_rating?.source ? h("small", { class: "muted" }, a.age_rating.source_url
           ? h("a", { href: a.age_rating.source_url, target: "_blank", rel: "noopener noreferrer" }, a.age_rating.source) : a.age_rating.source) : null,
@@ -1959,9 +1982,11 @@ async function editAlbum(id) {
             if (Object.keys(e2).length > 1) tracks.push(e2);
           }
           for (const [i, tr] of rows.entries()) {
-            const sel = tr.querySelector("[name=explicit]"), t = d.tracks[i];
-            if (!sel || sel.value === explicitChoice(t.explicit_mark)) continue;
-            const r = await api("PUT", `/api/tracks/${t.id}/explicit`, { explicit: sel.value === "auto" ? null : sel.value === "explicit" });
+            const box = tr.querySelector("[name=explicit]"), reset = tr.querySelector("[name=explicit-auto]")?.dataset.reset, t = d.tracks[i];
+            if (!box) continue;
+            const changed = box.checked !== (box.dataset.was === "1");
+            if (!changed && !reset) continue;
+            const r = await api("PUT", `/api/tracks/${t.id}/explicit`, { explicit: changed ? box.checked : null });
             if (!r.ok) throw new Error(r.error || "Couldn't mark the song");
           }
           if (Object.values(album).some((v) => v !== undefined) || tracks.length) {
@@ -1997,7 +2022,7 @@ async function editAlbum(id) {
 // chosen, for working through a list of albums.
 function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
   let chosen = null, saved = false; // chosen: { file } or { url } or { restore: true }
-  const big = h("img", { class: "cv-preview", src: document.querySelector(".ed-cover-btn img")?.src || "/imageproxy/none", alt: "" });
+  const big = h("img", { class: "cv-preview", src: (document.querySelector(".ed-cover-btn img") || document.querySelector(".hero img"))?.src || "/imageproxy/none", alt: "" });
   const use = h("button", { class: "btn", disabled: true }, "Use this cover");
   const select = (c, src, card) => {
     chosen = c; big.src = src; use.disabled = false;
@@ -2079,8 +2104,22 @@ async function albumView(id, onlyArtist, showAll) {
   const filtered = mineIds.size && mineIds.size < all.length && !showAll;
   const tracks = all;
   const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  // Admins change the cover by clicking it.
+  const heroImg = h("img", { src: cover(a.artwork_track_id, 440), alt: "" });
+  const heroCover = S.admin ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
+    const d = await api("GET", `/api/albums/${id}/details`);
+    if (d.error) throw new Error(d.error);
+    coverDialog(id, d.album, () => { S.coverBust = Date.now(); heroImg.src = cover(a.artwork_track_id, 440); });
+  }) }, heroImg, h("span", {}, "Change cover")) : heroImg;
+  // An introduction (album.nfo, else a data provider), filled in when it arrives.
+  const about = h("div", { class: "album-about" });
+  rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
+    if (!r?.text) return;
+    about.replaceChildren(h("details", {}, h("summary", {}, "About this album"),
+      h("p", {}, r.text), h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source)));
+  }).catch(() => {});
   return h("div", {},
-    h("div", { class: "hero" }, h("img", { src: cover(a.artwork_track_id, 440), alt: "" }),
+    h("div", { class: "hero" }, heroCover,
       h("div", {}, h("h1", {}, a.album),
         h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
@@ -2110,6 +2149,7 @@ async function albumView(id, onlyArtist, showAll) {
               button.textContent = "Remove album…";
             }
           }) }, "Remove album…") : null))),
+    about,
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
@@ -2136,10 +2176,14 @@ async function artistView(id, label) {
     rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
       if (info.bio) bioBox.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
         clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null));
-      if (info.related?.length) relBox.replaceChildren(h("h3", {}, "Related artists"),
-        h("div", { class: "chips" }, info.related.slice(0, 16).map((x) => x.artist_id
-          ? h("a", { class: "chip", href: `#/artist/${x.artist_id}` }, x.name)
-          : h("span", { class: "chip missing", title: "Not in your library" }, x.name))));
+      // Similar artists from the library itself, then a few more suggested
+      // online that aren't in the library.
+      const local = info.similar || [];
+      const elsewhere = (info.related || []).filter((x) => !x.artist_id).slice(0, 8);
+      if (local.length || elsewhere.length) relBox.replaceChildren(h("h3", {}, "Similar artists"),
+        local.length ? h("div", { class: "chips" }, local.map((x) => h("a", { class: "chip", href: `#/artist/${x.artist_id}`, title: x.why.join(". ") }, x.name))) : null,
+        elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
+          h("div", { class: "chips" }, elsewhere.map((x) => h("span", { class: "chip missing" }, x.name)))] : null);
     }).catch(() => {});
     rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => {
       const items = t.items || [];
@@ -3697,9 +3741,9 @@ function configCard(house, title, intro, rows, section) {
 }
 const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
-const LIBRARY_TABS = [["library", "Overview"], ["intake", "Imports"], ["artwork", "Artwork"]];
+const LIBRARY_TABS = [["library", "Overview"], ["intake", "Imports"], ["artwork", "Artwork"], ["genres", "Genres"]];
 async function settingsView(tab, player) {
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "artwork"].includes(tab)) tab = "players";
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "artwork", "genres"].includes(tab)) tab = "players";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
   const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
@@ -3712,6 +3756,7 @@ async function settingsView(tab, player) {
   }
   else if (tab === "intake") body = intakeTab();
   else if (tab === "artwork") body = artworkTab();
+  else if (tab === "genres") body = genresTab();
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
   else body = await libraryTab(house);
@@ -4248,6 +4293,7 @@ async function pluginsView() {
           h("small", { class: "muted" }, [plugin.publisher, plugin.version, status, accountStatus].filter(Boolean).join(" · ")),
           h("p", {}, plugin.description),
           plugin.sends ? h("p", { class: "muted plugin-sends" }, h("b", {}, "Shares: "), plugin.sends) : null,
+          plugin.active && plugin.last_error ? h("p", { class: "warn" }, `Last lookup failed: ${plugin.last_error.error}`) : null,
           plugin.error ? h("p", { class: "warn" }, plugin.error) : null,
           h("details", {}, h("summary", {}, "Permissions"), h("ul", {}, plugin.permissions.map((permission) =>
             h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`))))),
@@ -4436,7 +4482,7 @@ function artworkTab() {
     const label = { added: "Added", upgraded: "Upgraded", "not found": "Not found", "no bigger art found": "No bigger art found", "couldn't save": "Couldn't save" };
     fill(box,
       h("section", { class: "card" }, h("h2", {}, "Find album artwork"),
-        h("p", {}, "Looks up albums and audiobooks that have no cover art, first in Apple's catalogue, then MusicBrainz's Cover Art Archive. Covers are saved as cover.jpg in the album's folder, so other apps see them too."),
+        h("p", {}, "Looks up albums and audiobooks that have no cover art, asking the cover providers in the order set in Plugins (Apple's catalogue, then MusicBrainz's Cover Art Archive, to begin with). Covers are saved as cover.jpg in the album's folder, so other apps see them too."),
         h("p", { class: "muted" }, `Upgrading also replaces art smaller than 600 pixels when a cover at least half as big again is found. The old file is kept as cover.previous.jpg. The search is spaced out to be polite to these services, so a big library takes a while; it carries on in the background.`),
         st.running ? h("div", {},
           h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })), h("span", {}, `${st.checked} of ${st.total} albums checked`)),
@@ -4472,6 +4518,59 @@ function artworkTab() {
   };
   list();
   return h("div", {}, box, missing);
+}
+
+// Genres for albums that have none: a background lookup finds suggestions;
+// nothing is written to the files until they're accepted here.
+function genresTab() {
+  const box = h("div", {});
+  let timer, edits = new Map(), skip = new Set();
+  const draw = async () => {
+    clearTimeout(timer);
+    if (!box.isConnected && box.dataset.drawn) return;
+    box.dataset.drawn = "1";
+    const r = await api("GET", "/api/genres/lookup").catch(() => null);
+    if (!r) return;
+    const st = r.status, list = r.suggestions || [];
+    const pct = st.total ? Math.round((100 * st.checked) / st.total) : 0;
+    const picks = () => list.filter((s) => !skip.has(s.album_id)).map((s) => ({ album_id: s.album_id, genre: edits.get(s.album_id) ?? s.genres.join("; "), source: edits.has(s.album_id) ? "" : s.source }));
+    const write = act(async (e) => {
+      const chosen = picks().filter((p) => p.genre.trim());
+      if (!chosen.length) return;
+      if (!confirm(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
+      const button = e.currentTarget; button.disabled = true; button.textContent = "Writing tags…";
+      try {
+        const w = await api("POST", "/api/genres/apply", chosen);
+        if (!w.ok) throw new Error(w.error || "Couldn't write the genres");
+        toast(`Genres written to ${w.files} files`);
+        edits = new Map(); skip = new Set();
+      } finally { draw(); }
+    });
+    fill(box,
+      h("section", { class: "card" }, h("h2", {}, "Find genres"),
+        h("p", {}, "Looks up a genre for every album that has none, asking the genre providers in the order set in Plugins (MusicBrainz first, to begin with). Nothing changes until you accept the suggestions below: then the genres are written into the songs' tags."),
+        st.running ? h("div", {},
+          h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })), h("span", {}, `${st.checked} of ${st.total} albums checked, ${st.found} found`)),
+          h("p", { class: "muted" }, `Checking ${st.current || "…"}`),
+          h("button", { class: "btn quiet", onclick: act(async () => { await api("DELETE", "/api/genres/lookup"); toast("Stopping"); setTimeout(draw, 800); }) }, "Stop"))
+          : h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: act(async () => {
+            const s = await api("POST", "/api/genres/lookup");
+            if (!s.ok) throw new Error(s.error || "Couldn't start");
+            toast("Looking up genres"); draw();
+          }) }, "Look up missing genres"))),
+      h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, `Suggestions (${list.length})`), h("span", { class: "grow" }),
+        list.length ? h("button", { class: "btn", onclick: write }, `Write ${list.length - [...skip].filter((id) => list.some((s) => s.album_id === id)).length} to files…`) : null),
+        list.length ? [h("p", { class: "muted" }, "Change a suggestion before writing it (separate genres with ;), or untick albums to leave them as they are."),
+          h("ul", { class: "list genre-list" }, list.map((s) => h("li", {},
+            h("input", { type: "checkbox", checked: skip.has(s.album_id) ? null : true, "aria-label": `Write genres for ${s.title}`, onchange: (e) => { e.target.checked ? skip.delete(s.album_id) : skip.add(s.album_id); draw(); } }),
+            h("a", { class: "main-col", href: `#/album/${s.album_id}` }, h("b", {}, s.title), h("small", {}, `${s.artist}, from ${s.source}`)),
+            h("input", { class: "inp", value: edits.get(s.album_id) ?? s.genres.join("; "), "aria-label": `Genres for ${s.title}`, oninput: (e) => edits.set(s.album_id, e.target.value) }),
+            h("span"))))]
+          : h("p", { class: "muted" }, st.running ? "Suggestions appear here as they're found." : "No suggestions waiting.")));
+    if (st.running) timer = setTimeout(draw, 3000);
+  };
+  draw();
+  return box;
 }
 
 function parentalTab(house) {

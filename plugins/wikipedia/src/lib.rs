@@ -1,0 +1,89 @@
+//! Wikipedia for Trill: introductions to artists, authors, albums and book
+//! series, and artists' photos, from the English Wikipedia.
+
+use serde_json::{Value, json};
+
+const SERVICE: &str = "Wikipedia";
+
+const MUSICIANS: &[&str] = &["band", "singer", "musician", "rapper", "group", "dj", "composer", "songwriter", "duo", "artist",
+    "producer", "orchestra", "guitarist", "pianist", "musical", "trio", "quartet", "ensemble", "choir", "conductor", "vocalist"];
+const WRITERS: &[&str] = &["author", "novelist", "writer", "poet", "journalist", "playwright", "screenwriter", "historian",
+    "comedian", "broadcaster", "illustrator", "biographer", "essayist", "columnist", "actor", "actress", "presenter"];
+const SERIES: &[&str] = &["series", "novels", "books", "franchise", "sitcom", "comedy", "trilogy", "saga"];
+const ALBUMS: &[&str] = &["album", "ep", "soundtrack", "compilation", "mixtape", "recording"];
+
+fn has_word(text: &str, words: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    lower.split(|c: char| !c.is_alphanumeric()).any(|w| words.contains(&w))
+}
+
+/// The article titled `name` (or "name (…)") whose short description has one
+/// of `words` (and `also`, if given): its summary text, link and image.
+fn summary(name: &str, words: &[&str], also: Option<&str>) -> Result<Option<(String, String, Option<String>)>, String> {
+    let Some(r) = get_json(&format!("https://en.wikipedia.org/w/rest.php/v1/search/title?q={}&limit=8", enc(name)), 300)? else { return Ok(None) };
+    let want = fold(name);
+    let page = r["pages"].as_array().into_iter().flatten().find(|p| {
+        let title = p["title"].as_str().unwrap_or("");
+        let desc = p["description"].as_str().unwrap_or("");
+        let base = title.split(" (").next().unwrap_or(title);
+        let kind = title.split_once(" (").map(|(_, k)| k).unwrap_or("");
+        // "Muse (band)", or "Muse" described as a band, not the Greek Muses.
+        fold(base) == want && (has_word(desc, words) || has_word(kind, words))
+            && also.is_none_or(|a| fold(desc).contains(&fold(a)) || fold(kind).contains(&fold(a)))
+    });
+    let Some(key) = page.and_then(|p| p["key"].as_str()) else { return Ok(None) };
+    let Some(sum) = get_json(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{}", enc(key)), 300)? else { return Ok(None) };
+    let text = sum["extract"].as_str().unwrap_or_default().to_string();
+    if text.len() < 20 {
+        return Ok(None);
+    }
+    let url = sum["content_urls"]["desktop"]["page"].as_str().map(str::to_string).unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{key}"));
+    Ok(Some((text, url, sum["thumbnail"]["source"].as_str().map(str::to_string))))
+}
+
+fn person(input: &Value) -> Result<Option<(String, String, Option<String>)>, String> {
+    summary(&input_text(input, "artist"), if input["author"] == true { WRITERS } else { MUSICIANS }, None)
+}
+
+fn run(input: Value) -> Result<Value, String> {
+    Ok(match input["operation"].as_str().unwrap_or_default() {
+        "artist_bio" => match person(&input)? {
+            Some((text, url, image)) => json!({"text": text, "url": url, "image": image}),
+            None => Value::Null,
+        },
+        "artist_photo" => match person(&input)? {
+            Some((_, url, Some(image))) => json!({"image": image, "url": url}),
+            _ => Value::Null,
+        },
+        "album_info" => {
+            let (artist, album) = (input_text(&input, "artist"), input_text(&input, "album"));
+            let by = (!artist.is_empty() && fold(&artist) != "various artists").then_some(artist.as_str());
+            match summary(&album, ALBUMS, by)? {
+                Some((text, url, _)) => json!({"text": text, "url": url}),
+                None => Value::Null,
+            }
+        }
+        "series_info" => {
+            // "Harry Potter (Full-Cast Edition)" is about "Harry Potter";
+            // "Classic Goosebumps" about "Goosebumps".
+            let name = input_text(&input, "name");
+            let base = name.split(" (").next().unwrap_or(&name).trim().to_string();
+            let mut tries = vec![name.clone(), base.clone()];
+            if let Some(rest) = base.strip_prefix("Classic ") {
+                tries.push(rest.to_string());
+            }
+            tries.dedup();
+            let mut found = Value::Null;
+            for t in tries.iter().take(3) {
+                if let Some((text, url, _)) = summary(t, SERIES, None)? {
+                    found = json!({"text": text, "url": url});
+                    break;
+                }
+            }
+            found
+        }
+        _ => return Err("Unknown Wikipedia operation".into()),
+    })
+}
+
+include!("../../common/guest.rs");

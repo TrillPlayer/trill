@@ -785,6 +785,8 @@ pub(super) fn publish(
             copy(&file.source, &to)?;
         }
         let multi_disc = tracks.iter().any(|t| t.disc > 1);
+        // What each file was called, so a wonky rename can be undone by hand.
+        let mut renamed: Vec<(String, String)> = Vec::new();
         for track in tracks {
             let number = if multi_disc {
                 format!("{:02}-{:02}", track.disc, track.number)
@@ -797,8 +799,9 @@ pub(super) fn publish(
             } else {
                 format!("{number} - {label}.{}", ext(&track.source))
             };
-            let path = stage.0.join(name);
+            let path = stage.0.join(&name);
             copy(&track.source, &path)?;
+            renamed.push((track.source.to_string_lossy().into_owned(), destination.join(&name).to_string_lossy().into_owned()));
             let tags = TagChanges {
                 title: (!track.title.is_empty()).then_some(track.title),
                 album: Some(metadata.title.clone()),
@@ -831,6 +834,13 @@ pub(super) fn publish(
             file.sync_all()?;
         }
         write_metadata(&stage.0, drop, metadata)?;
+        crate::library::nfo::record_import(&stage.0, crate::library::nfo::Import {
+            at: crate::library::nfo::now(),
+            from: drop.path.to_string_lossy().into_owned(),
+            how: "imported".into(),
+            note: format!("Tags were rewritten from the reviewed details. The untouched originals are kept in {}", original.display()),
+            files: renamed,
+        })?;
         if !unchanged(drop) {
             return Err(PublishError::Changed);
         }

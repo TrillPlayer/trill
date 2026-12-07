@@ -42,6 +42,39 @@ mixed. Installing a provider doesn't add it to an order, so it can't quietly
 change where your data comes from. Files in your music folders always win over
 every provider: existing `.lrc` and `.txt` lyrics are used first.
 
+Kinds of data, and what each answer looks like:
+
+| Kind | Input | Answer |
+|---|---|---|
+| `lyrics` | `artist`, `title`, `album`, `duration_ms`, `loose` | `{"lrc", "plain", "instrumental"}` |
+| `genres` | `artist`, `album` | `{"genres": [names, most fitting first]}` |
+| `artwork` | `title`, `artist`, `book`, `query` | `{"options": [{"title", "artist", "year", "thumb", "url", "score"?}]}` |
+| `top_tracks` | `artist` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
+| `related_artists` | `artist` | `{"artists": [names]}` |
+| `artist_bio` | `artist`, `author` | `{"text", "url", "image"?}` |
+| `artist_photo` | `artist`, `author` | `{"image", "url"}` |
+| `album_info` | `artist`, `album` | `{"text", "url"}` |
+| `series_info` | `name` | `{"text", "url"}` |
+| `catalogue` | `media` (`music` or `audiobook`), `term` | `{"editions": [{"title", "artist", "year", "narrator", "description", "url"}]}` |
+
+Return null when there is nothing. Trill decides which covers and editions
+match; a provider only reports what its service found. Image URLs must be on
+the manifest's `media_hosts`. `request_gap_ms` in the manifest spaces out
+requests to suit the service's rate limit.
+
+The bundled providers share `common/guest.rs`. Each builds with its own
+`build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
+catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Last.fm](lastfm/)
+(needs an API key, and Last.fm now limits its API to Pro accounts) and
+[Deezer](deezer/).
+
+Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
+Trill can tell which folder is the artist's or album's. An NFO already there is
+read first, and an NFO Trill didn't write is never changed. Trill's own are
+marked with a `<trill>` element, which also records where each piece came from
+and how the album was imported (each file's original name). Other lookups are
+cached in `metadata.db` in the data folder.
+
 A `lyrics` operation receives `artist`, `title`, `album`, `duration_ms` and
 `loose` (a song outside the library, such as on the radio). It returns
 `{"lrc", "plain", "instrumental"}` or null. Trill saves what it gets as sidecars

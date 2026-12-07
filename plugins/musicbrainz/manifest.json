@@ -1,0 +1,16 @@
+{
+  "id": "musicbrainz",
+  "name": "MusicBrainz",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Album covers from the Cover Art Archive and genres from MusicBrainz's open music database.",
+  "sends": "The titles and artists of albums missing covers or genres.",
+  "permissions": [
+    { "id": "network", "name": "MusicBrainz lookups", "description": "Search musicbrainz.org." }
+  ],
+  "provides": ["artwork", "genres"],
+  "http_hosts": ["musicbrainz.org"],
+  "media_hosts": ["coverartarchive.org", "archive.org"],
+  "request_gap_ms": 1100
+}

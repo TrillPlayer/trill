@@ -18,7 +18,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Art smaller than this (shortest side, px) can be upgraded.
 pub const SMALL: u32 = 600;
@@ -131,85 +131,35 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
-struct Pacer {
-    last: Option<Instant>,
-    gap: Duration,
-}
-
-impl Pacer {
-    async fn wait(&mut self) {
-        if let Some(l) = self.last {
-            let e = l.elapsed();
-            if e < self.gap {
-                tokio::time::sleep(self.gap - e).await;
-            }
-        }
-        self.last = Some(Instant::now());
-    }
-}
-
-async fn from_apple(c: &reqwest::Client, pace: &mut Pacer, title: &str, artist: &str, book: bool) -> Option<String> {
-    pace.wait().await;
-    let various = artist.eq_ignore_ascii_case("various artists");
-    let term = if various { title.to_string() } else { format!("{artist} {title}") };
-    let (media, entity) = if book { ("audiobook", "audiobook") } else { ("music", "album") };
-    let v: serde_json::Value = c
-        .get("https://itunes.apple.com/search")
-        .query(&[("term", term.as_str()), ("media", media), ("entity", entity), ("limit", "15")])
-        .send()
-        .await
-        .ok()?
-        .bytes()
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())?;
+/// A provider's candidate that is surely this album: the same title, and
+/// the same artist (books are often tagged with the narrator where the
+/// catalogue lists the author, so a distinctive 3+ word title is enough).
+fn sure_match(o: &serde_json::Value, title: &str, artist: &str, book: bool) -> bool {
     let want = norm(title);
-    for r in v["results"].as_array()? {
-        let name = r["collectionName"].as_str().unwrap_or("");
-        let by = r["artistName"].as_str().unwrap_or("");
-        // Audiobooks are often tagged with the narrator, Apple lists the
-        // author: an exact, distinctive title (3+ words) is enough for books.
-        let title_ok = norm(name) == want;
-        let artist_ok = same_artist(artist, by) || (book && want.split_whitespace().count() >= 3);
-        if !title_ok || !artist_ok {
-            continue;
-        }
-        let small = r["artworkUrl100"].as_str()?;
-        return Some(small.replace("100x100bb", "1400x1400bb"));
-    }
-    None
+    let various = artist.is_empty() || artist.eq_ignore_ascii_case("various artists");
+    norm(o["title"].as_str().unwrap_or("")) == want
+        && o["score"].as_i64().is_none_or(|s| s >= 90)
+        && (various || same_artist(artist, o["artist"].as_str().unwrap_or("")) || (book && want.split_whitespace().count() >= 3))
 }
 
-async fn from_musicbrainz(c: &reqwest::Client, pace: &mut Pacer, title: &str, artist: &str) -> Option<String> {
-    pace.wait().await;
-    let esc = |s: &str| s.replace('"', "");
-    let q = if artist.is_empty() || artist.eq_ignore_ascii_case("various artists") {
-        format!("releasegroup:\"{}\"", esc(title))
-    } else {
-        format!("releasegroup:\"{}\" AND artist:\"{}\"", esc(title), esc(artist))
-    };
-    let v: serde_json::Value = c
-        .get("https://musicbrainz.org/ws/2/release-group/")
-        .query(&[("query", q.as_str()), ("fmt", "json"), ("limit", "5")])
-        .send()
-        .await
-        .ok()?
-        .bytes()
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())?;
-    let want = norm(title);
-    for g in v["release-groups"].as_array()? {
-        if g["score"].as_i64().unwrap_or(0) < 90 || norm(g["title"].as_str().unwrap_or("")) != want {
-            continue;
+/// The first provider (in the chosen order) with a sure cover: (provider, image URL).
+async fn find_cover(title: &str, artist: &str, book: bool) -> Option<(String, String)> {
+    let input = serde_json::json!({"title": title, "artist": artist, "book": book});
+    for plugin in crate::plugins::providers("artwork") {
+        let Ok(Some(answer)) = plugin.provide("artwork", input.clone()).await else { continue };
+        let source = plugin.manifest.name.clone();
+        if let Some(url) = answer["options"].as_array().into_iter().flatten().find(|o| sure_match(o, title, artist, book)).and_then(|o| o["url"].as_str()) {
+            return Some((source, url.to_string()));
         }
-        let id = g["id"].as_str()?;
-        return Some(format!("https://coverartarchive.org/release-group/{id}/front-1200"));
     }
     None
 }
 
 async fn download(c: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+    if !crate::plugins::media_allowed(url) {
+        tracing::warn!("artwork: {url} isn't from a data provider's image host");
+        return None;
+    }
     let r = c.get(url).send().await.ok()?;
     if !r.status().is_success() {
         return None;
@@ -293,8 +243,6 @@ async fn run(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) {
         .unwrap_or_default();
     STATUS.lock().total = ids.len();
     let c = client();
-    let mut apple = Pacer { last: None, gap: Duration::from_millis(3200) };
-    let mut mb = Pacer { last: None, gap: Duration::from_millis(1100) };
     for id in ids {
         if CANCEL.load(Ordering::SeqCst) {
             break;
@@ -328,17 +276,10 @@ async fn run(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) {
         let book = al.kind == Kind::Audiobook;
         let artist = al.artist.clone();
         let mut found: Option<(String, Vec<u8>)> = None;
-        if let Some(u) = from_apple(&c, &mut apple, &al.title, &artist, book).await
+        if let Some((source, u)) = find_cover(&al.title, &artist, book).await
             && let Some(b) = download(&c, &u).await
         {
-            found = Some(("Apple".into(), b));
-        }
-        if found.is_none()
-            && !book
-            && let Some(u) = from_musicbrainz(&c, &mut mb, &al.title, &artist).await
-            && let Some(b) = download(&c, &u).await
-        {
-            found = Some(("Cover Art Archive".into(), b));
+            found = Some((source, b));
         }
         let mut out = Outcome { album_id: id, album: al.title.clone(), artist: al.artist.clone(), previous: have, ..Default::default() };
         match found {
@@ -412,68 +353,26 @@ pub struct CoverOption {
 /// Covers to choose from for an album. `free`: search for these words
 /// instead of the album's own title and artist (the tags stay as they are).
 pub async fn options(title: &str, artist: &str, book: bool, free: Option<&str>) -> Vec<CoverOption> {
-    let c = client();
-    let mut out = vec![];
     let free = free.map(str::trim).filter(|q| !q.is_empty());
-    let term = match free {
-        Some(q) => q.to_string(),
-        None if artist.is_empty() || artist.eq_ignore_ascii_case("various artists") => title.to_string(),
-        None => format!("{artist} {title}"),
-    };
-    let (media, entity) = if book { ("audiobook", "audiobook") } else { ("music", "album") };
+    let input = serde_json::json!({"title": title, "artist": artist, "book": book, "query": free.unwrap_or("")});
     let want = norm(title);
-    if let Ok(r) = c.get("https://itunes.apple.com/search").query(&[("term", term.as_str()), ("media", media), ("entity", entity), ("limit", "25")]).send().await
-        && let Ok(b) = r.bytes().await
-        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
-    {
-        let mut found: Vec<(u8, CoverOption)> = v["results"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| {
-                let small = r["artworkUrl100"].as_str()?;
-                let name = r["collectionName"].as_str().unwrap_or("").to_string();
-                let by = r["artistName"].as_str().unwrap_or("").to_string();
-                let score = (norm(&name) == want) as u8 * 2 + same_artist(artist, &by) as u8;
-                Some((score, CoverOption {
-                    source: "Apple".into(),
-                    year: r["releaseDate"].as_str().map(|d| d.chars().take(4).collect()),
-                    title: name,
-                    artist: by,
-                    thumb: small.replace("100x100bb", "300x300bb"),
-                    url: small.replace("100x100bb", "1400x1400bb"),
-                }))
-            })
-            .collect();
+    let mut out = vec![];
+    for (source, answer) in crate::plugins::ask_all("artwork", input).await {
+        let mut found: Vec<(u8, CoverOption)> = answer["options"].as_array().into_iter().flatten().filter_map(|o| {
+            let name = o["title"].as_str().unwrap_or("").to_string();
+            let by = o["artist"].as_str().unwrap_or("").to_string();
+            let score = (norm(&name) == want) as u8 * 2 + same_artist(artist, &by) as u8;
+            Some((score, CoverOption {
+                source: source.clone(),
+                year: o["year"].as_str().map(str::to_string),
+                title: name,
+                artist: by,
+                thumb: o["thumb"].as_str()?.to_string(),
+                url: o["url"].as_str()?.to_string(),
+            }))
+        }).collect();
         found.sort_by(|a, b| b.0.cmp(&a.0));
         out.extend(found.into_iter().take(8).map(|x| x.1));
-    }
-    if !book {
-        let esc = |s: &str| s.replace('"', "");
-        let q = if let Some(q) = free {
-            esc(q)
-        } else if artist.is_empty() {
-            format!("releasegroup:\"{}\"", esc(title))
-        } else {
-            format!("releasegroup:\"{}\" AND artist:\"{}\"", esc(title), esc(artist))
-        };
-        if let Ok(r) = c.get("https://musicbrainz.org/ws/2/release-group/").query(&[("query", q.as_str()), ("fmt", "json"), ("limit", "6")]).send().await
-            && let Ok(b) = r.bytes().await
-            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b)
-        {
-            for g in v["release-groups"].as_array().into_iter().flatten().take(5) {
-                let Some(id) = g["id"].as_str() else { continue };
-                let by = g["artist-credit"].as_array().and_then(|a| a.first()).and_then(|a| a["name"].as_str()).unwrap_or("").to_string();
-                out.push(CoverOption {
-                    source: "Cover Art Archive".into(),
-                    title: g["title"].as_str().unwrap_or("").to_string(),
-                    artist: by,
-                    thumb: format!("https://coverartarchive.org/release-group/{id}/front-250"),
-                    url: format!("https://coverartarchive.org/release-group/{id}/front-1200"),
-                    year: g["first-release-date"].as_str().map(|d| d.chars().take(4).collect()),
-                });
-            }
-        }
     }
     out
 }

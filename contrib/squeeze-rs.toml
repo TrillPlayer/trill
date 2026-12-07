@@ -128,9 +128,10 @@
 
 
 [toplists]
-# Artists' "top tracks" (their most-played songs worldwide). With a Last.fm
-# API key these use Last.fm's play counts; without one, Deezer's public
-# charts. A key is free: https://www.last.fm/api/account/create
+# Top tracks, similar artists, introductions, genres and covers now come from
+# data provider plugins: set them up in Settings → Plugins. A Last.fm key set
+# here is copied into the Last.fm plugin the first time Trill runs, and isn't
+# used after that.
 #lastfm_api_key = "your key"
 
 

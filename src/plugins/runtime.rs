@@ -115,10 +115,13 @@ pub(super) struct Runtime {
     module: Module,
     client: reqwest::Client,
     cache: Mutex<HashMap<String, Cached>>,
+    /// The service's rate limit: the least time between two requests.
+    gap: Duration,
+    next_request: Mutex<Instant>,
 }
 
 impl Runtime {
-    pub(super) fn new(bytes: &[u8]) -> Result<Self, String> {
+    pub(super) fn new(bytes: &[u8], gap_ms: u64) -> Result<Self, String> {
         let mut config = wasmi::Config::default();
         config.consume_fuel(true).set_max_recursion_depth(128);
         let engine = Engine::new(&config);
@@ -132,6 +135,8 @@ impl Runtime {
             module,
             client,
             cache: Mutex::new(HashMap::new()),
+            gap: Duration::from_millis(gap_ms),
+            next_request: Mutex::new(Instant::now()),
         })
     }
 
@@ -243,6 +248,15 @@ impl Runtime {
                 .filter(|c| c.expires > Instant::now())
         {
             return Ok(entry.reply.clone());
+        }
+        if !self.gap.is_zero() {
+            let start = {
+                let mut next = self.next_request.lock();
+                let start = (*next).max(Instant::now());
+                *next = start + self.gap;
+                start
+            };
+            tokio::time::sleep_until(tokio::time::Instant::from_std(start)).await;
         }
         for hop in 0..4 {
             let mut request = self.client.get(url.clone());
@@ -397,7 +411,7 @@ mod tests {
     fn a_guest_loop_exhausts_fuel_without_growing_the_host_stack() {
         // (module (func (export "run") (loop (br 0))))
         let module = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x07\x01\x03run\0\0\x0a\x09\x01\x07\0\x03\x40\x0c\0\x0b\x0b";
-        let runtime = Runtime::new(module).unwrap();
+        let runtime = Runtime::new(module, 0).unwrap();
         let linker = Linker::<()>::new(&runtime.engine);
         let mut store = Store::new(&runtime.engine, ());
         store.set_fuel(1_000_000).unwrap();

@@ -466,21 +466,35 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             let id = a.tag_u32("album_id").ok_or("missing album_id")?;
             Ok(json!({"synopsis": crate::toplists::book_synopsis(lib.clone(), id).await}))
         }
+        // An album's introduction (album.nfo, else a data provider): `albuminfo album_id:`.
+        "albuminfo" => {
+            let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+            Ok(match crate::toplists::album_info(lib.clone(), id).await {
+                Some((text, source, url)) => json!({"text": text, "source": source, "url": url}),
+                None => json!({}),
+            })
+        }
         "artistinfo" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
-            let key = server.cfg.toplists.lastfm_api_key.clone();
-            match crate::toplists::artist_info(lib.clone(), key, id, a.tag("kind") == Some("author")).await {
+            let author = a.tag("kind") == Some("author");
+            let found = crate::toplists::artist_info(lib.clone(), id, author).await;
+            // Similar artists worked out from the library (online lists help, but aren't needed).
+            let online: Vec<String> = found.as_ref().map(|(i, _)| i.related.clone()).unwrap_or_default();
+            let l2 = lib.clone();
+            let similar = if author { Vec::new() } else {
+                tokio::task::spawn_blocking(move || crate::similar::similar(&l2, id, &online, 16)).await.unwrap_or_default()
+            };
+            match found {
                 Some((info, related)) => Ok(json!({"bio": info.bio, "bio_source": info.bio_source, "bio_url": info.bio_url, "image": info.image,
-                    "related": related, "related_source": info.related_source})),
-                None => Ok(json!({})),
+                    "related": related, "related_source": info.related_source, "similar": similar})),
+                None => Ok(json!({"similar": similar})),
             }
         }
         // An artist's most-played songs worldwide, matched to the library:
         // `toptracks artist_id:<id>`.
         "toptracks" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
-            let key = server.cfg.toplists.lastfm_api_key.clone();
-            let Some((source, mut items)) = crate::toplists::top_tracks(lib.clone(), key, id).await else {
+            let Some((source, mut items)) = crate::toplists::top_tracks(lib.clone(), id).await else {
                 return Ok(json!({"count": 0, "items": [], "source": null}));
             };
             // Songs this player's rules don't allow count as "not in the library".
@@ -1233,12 +1247,12 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             let how = a.tag("how").unwrap_or("artist").to_string();
             let mut artists = vec![];
             if how == "similar" {
-                let key = server.cfg.toplists.lastfm_api_key.clone();
                 let artist = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row("SELECT artist_id FROM track_artists WHERE track_id = ?1 AND role = 0 LIMIT 1", [track], |r| r.get::<_, u32>(0)))).ok().flatten();
-                if let Some(id) = artist
-                    && let Some((_, related)) = crate::toplists::artist_info(lib.clone(), key, id, false).await
-                {
-                    artists = related.iter().filter_map(|r| r.artist_id).collect();
+                if let Some(id) = artist {
+                    let online = crate::toplists::artist_info(lib.clone(), id, false).await.map(|(i, _)| i.related).unwrap_or_default();
+                    let l2 = lib.clone();
+                    artists = tokio::task::spawn_blocking(move || crate::similar::similar(&l2, id, &online, 12)).await.unwrap_or_default()
+                        .into_iter().map(|s| s.artist_id).collect();
                 }
                 if artists.is_empty() {
                     return Err("No similar artists in your library".into());
@@ -1585,8 +1599,8 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         }
         "books" if c1 == "seriesinfo" => {
             let name = a.tag("name").ok_or("missing name")?;
-            Ok(match crate::toplists::series_info(lib.clone(), name).await {
-                Some((text, url)) => json!({"text": text, "url": url, "source": "Wikipedia"}),
+            Ok(match crate::toplists::series_info(name).await {
+                Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
                 None => json!({}),
             })
         }

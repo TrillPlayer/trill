@@ -207,7 +207,7 @@ impl Default for PodcastsConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(default)]
 pub struct ToplistsConfig {
-    /// Last.fm API key for artists' top tracks; without one, Deezer is used.
+    /// Last.fm API key: copied into the Last.fm plugin's settings on first run.
     pub lastfm_api_key: Option<String>,
 }
 

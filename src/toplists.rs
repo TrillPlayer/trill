@@ -1,34 +1,197 @@
-//! An artist's most-played songs, worldwide, matched to the library.
+//! What Trill knows about artists, albums and book series beyond their
+//! tags: most-played songs, similar artists, introductions, photos and book
+//! descriptions, all from the data providers (Settings → Plugins).
 //!
-//! Sources: Last.fm (`artist.getTopTracks`, real play counts) when an API key
-//! is configured (`[toplists] lastfm_api_key`), else Deezer's public
-//! `artist/<id>/top` list (no key needed).
+//! Introductions go in Kodi-style `artist.nfo` / `album.nfo` files next to
+//! the music when Trill can tell which folder is the artist's (and any NFO
+//! already there is read first). Everything else — popularity lists that
+//! change weekly, and lookups that found nothing — is cached in
+//! `metadata.db`, apart from the music database. A stale entry is shown at
+//! once and refreshed in the background.
 //!
-//! Lists are cached in the database. Artists with a recent release (in the
-//! library) refresh weekly, others monthly. A stale list is shown at once
-//! and refreshed in the background.
-//!
-//! Each song is matched to the library by its title, ignoring edition notes
+//! Top tracks are matched to the library by title, ignoring edition notes
 //! ("Remastered", "Live", "feat. …"). Songs not in the library are kept, so
 //! they can be shown as missing.
 
-use crate::library::{fold, Library, TrackId};
-use rusqlite::OptionalExtension;
+use crate::library::{AlbumId, Kind, Library, TrackId, fold, nfo};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-pub const SCHEMA: &str = r#"
+const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artist_top(artist_fold TEXT PRIMARY KEY, source TEXT NOT NULL, fetched INTEGER NOT NULL,
   refresh_after INTEGER NOT NULL, tracks TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS artist_info(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT, source TEXT, fetched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS genre_suggestions(album_key TEXT PRIMARY KEY, checked INTEGER NOT NULL, info TEXT);
+CREATE TABLE IF NOT EXISTS album_info(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 "#;
+
+// ------------------------------------------------------------------ metadata.db
+
+static STORE: OnceLock<parking_lot::Mutex<Connection>> = OnceLock::new();
+
+/// Open `metadata.db` (once, at startup), moving over what the music
+/// database used to cache.
+pub fn open(path: &Path, music: &crate::library::Db) -> Result<(), String> {
+    let mut c = Connection::open(path).map_err(|e| e.to_string())?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=10000;").map_err(|e| e.to_string())?;
+    c.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    for (table, columns) in [
+        ("artist_top", "artist_fold, source, fetched, refresh_after, tracks"),
+        ("artist_info", "artist_fold, fetched, refresh_after, info"),
+        ("book_extra", "album_key, synopsis, source, fetched"),
+    ] {
+        let rows: Vec<Vec<rusqlite::types::Value>> = music.read(|m| {
+            if !m.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?.exists([table])? {
+                return Ok(Vec::new());
+            }
+            let n = columns.split(',').count();
+            let mut st = m.prepare(&format!("SELECT {columns} FROM {table}"))?;
+            st.query_map([], |r| (0..n).map(|i| r.get(i)).collect())?.collect()
+        }).map_err(|e: rusqlite::Error| e.to_string())?;
+        if !rows.is_empty() {
+            let tx = c.transaction().map_err(|e| e.to_string())?;
+            let marks = vec!["?"; columns.split(',').count()].join(", ");
+            for row in &rows {
+                tx.execute(&format!("INSERT OR IGNORE INTO {table}({columns}) VALUES({marks})"), rusqlite::params_from_iter(row)).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            tracing::info!("moved {} {table} rows into {}", rows.len(), path.display());
+        }
+        music.write(|m| m.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))).map_err(|e| e.to_string())?;
+    }
+    let _ = STORE.set(parking_lot::Mutex::new(c));
+    Ok(())
+}
+
+fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+    let store = STORE.get()?;
+    match f(&store.lock()) {
+        Ok(v) => Some(v),
+        Err(error) => {
+            tracing::warn!("metadata.db: {error}");
+            None
+        }
+    }
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// A cached JSON entry and whether it is due a refresh.
+fn cached(table: &str, key_col: &str, key: &str) -> Option<(Value, bool)> {
+    with(|c| {
+        c.query_row(&format!("SELECT info, refresh_after FROM {table} WHERE {key_col} = ?1"), [key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).optional()
+    })
+    .flatten()
+    .and_then(|(j, after)| Some((serde_json::from_str(&j).ok()?, now() >= after)))
+}
+
+fn keep(table: &str, key_col: &str, key: &str, value: &Value, days: i64) {
+    let t = now();
+    with(|c| c.execute(
+        &format!("INSERT OR REPLACE INTO {table}({key_col}, fetched, refresh_after, info) VALUES(?1, ?2, ?3, ?4)"),
+        rusqlite::params![key, t, t + days * 86400, value.to_string()],
+    ));
+}
+
+/// A genre lookup's result for an album: `Some(None)` when it found nothing
+/// (in the last month), `None` when it hasn't been looked up.
+pub fn suggestion(album_key: &str) -> Option<Option<Value>> {
+    let (checked, info): (i64, Option<String>) = with(|c| c.query_row(
+        "SELECT checked, info FROM genre_suggestions WHERE album_key = ?1", [album_key], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()).flatten()?;
+    match info {
+        Some(j) => Some(serde_json::from_str(&j).ok()),
+        None if now() - checked < 30 * 86400 => Some(None),
+        None => None,
+    }
+}
+
+pub fn keep_suggestion(album_key: &str, value: Option<&Value>) {
+    with(|c| c.execute("INSERT OR REPLACE INTO genre_suggestions(album_key, checked, info) VALUES(?1, ?2, ?3)",
+        rusqlite::params![album_key, now(), value.map(|v| v.to_string())]));
+}
+
+// ------------------------------------------------------------------ NFO folders
+
+/// The artist's own folder ("Music/ABBA" above "Music/ABBA/Arrival"), if
+/// their albums all sit under one folder named after them.
+pub fn artist_dir(lib: &Library, artist_id: u32) -> Option<PathBuf> {
+    let (name, dirs): (String, Vec<String>) = lib.db.read(|c| {
+        let name: String = c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0))?;
+        let mut st = c.prepare("SELECT DISTINCT d.path FROM tracks t JOIN albums al ON al.id = t.album_id JOIN dirs d ON d.id = t.dir_id WHERE al.artist_id = ?1")?;
+        let dirs = st.query_map([artist_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok((name, dirs))
+    }).ok()?;
+    let want = fold(&name);
+    if want.is_empty() || want == "various artists" {
+        return None;
+    }
+    let mut found: Option<PathBuf> = None;
+    for d in dirs {
+        // Start above the album folder: "Blur/Blur" is the album, "Blur" the artist.
+        let Some(dir) = Path::new(&d).ancestors().skip(1).take(3).find(|a| a.file_name().is_some_and(|n| fold(&n.to_string_lossy()) == want)) else { continue };
+        match &found {
+            None => found = Some(dir.to_path_buf()),
+            Some(f) if f == dir => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// The album's own folder, unless it shares it with other albums.
+pub fn album_dir(lib: &Library, album: AlbumId) -> Option<PathBuf> {
+    let shared = lib.db.read(|c| c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tracks t WHERE t.album_id <> ?1 AND t.dir_id IN (SELECT dir_id FROM tracks WHERE album_id = ?1))",
+        [album], |r| r.get::<_, bool>(0),
+    )).unwrap_or(true);
+    if shared {
+        return None;
+    }
+    let al = lib.album(album)?;
+    if let Some(d) = al.dir_id.and_then(|d| lib.dir(d)) {
+        return Some(d.path);
+    }
+    lib.track(al.art_track?)?.path.parent().map(Path::to_path_buf)
+}
+
+/// Save one field (with where it came from) into a Trill NFO. Someone
+/// else's NFO is never changed; nor is a field already there.
+/// `identity`: fields a new NFO starts with ("title", "artist").
+pub(crate) fn nfo_fill(path: &Path, root: &str, identity: &[(&str, &str)], name: &str, values: &[String], source: nfo::Source, fill_only: bool) -> bool {
+    let Some(mut doc) = nfo::editable(path, root) else { return false };
+    if fill_only && !doc.get_all(name).is_empty() {
+        return false;
+    }
+    for (k, v) in identity {
+        if doc.get(k).is_none() && !v.is_empty() {
+            doc.set(k, v);
+        }
+    }
+    doc.set_all(name, values);
+    doc.set_source(source);
+    match doc.write(path) {
+        Ok(written) => written,
+        Err(error) => {
+            tracing::warn!("couldn't write {}: {error}", path.display());
+            false
+        }
+    }
+}
+
+// ------------------------------------------------------------------ top tracks
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TopTrack {
     pub rank: usize,
     pub title: String,
-    /// Play count (Last.fm) or popularity rank score (Deezer), for display.
+    /// Play count (Last.fm) or popularity score (Deezer), for display.
     pub plays: Option<u64>,
     pub album: Option<String>,
 }
@@ -42,76 +205,6 @@ pub struct Item {
     pub album_id: Option<u32>,
     pub local_album: Option<String>,
     pub duration: Option<f64>,
-}
-
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(crate::USER_AGENT)
-        .timeout(Duration::from_secs(15))
-        .build()
-        .expect("http client")
-}
-
-async fn json(url: reqwest::RequestBuilder) -> Option<serde_json::Value> {
-    let r = url.send().await.ok()?;
-    if !r.status().is_success() {
-        return None;
-    }
-    serde_json::from_slice(&r.bytes().await.ok()?).ok()
-}
-
-async fn from_lastfm(key: &str, artist: &str) -> Option<Vec<TopTrack>> {
-    let v = json(client().get("https://ws.audioscrobbler.com/2.0/").query(&[
-        ("method", "artist.gettoptracks"),
-        ("artist", artist),
-        ("api_key", key),
-        ("format", "json"),
-        ("autocorrect", "1"),
-        ("limit", "40"),
-    ]))
-    .await?;
-    let list = v["toptracks"]["track"].as_array()?;
-    Some(
-        list.iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                Some(TopTrack {
-                    rank: i + 1,
-                    title: t["name"].as_str()?.to_string(),
-                    plays: t["playcount"].as_str().and_then(|p| p.parse().ok()),
-                    album: None,
-                })
-            })
-            .collect(),
-    )
-}
-
-/// Deezer's id for an artist: an exact name match, else the most popular result.
-async fn deezer_artist(artist: &str) -> Option<i64> {
-    let found = json(client().get("https://api.deezer.com/search/artist").query(&[("q", artist), ("limit", "5")])).await?;
-    let want = fold(artist);
-    let hits = found["data"].as_array()?;
-    hits.iter().find(|a| a["name"].as_str().map(fold).as_deref() == Some(want.as_str())).or(hits.first())?["id"].as_i64()
-}
-
-async fn from_deezer(artist: &str) -> Option<Vec<TopTrack>> {
-    let id = deezer_artist(artist).await?;
-    let top = json(client().get(format!("https://api.deezer.com/artist/{id}/top")).query(&[("limit", "40")])).await?;
-    Some(
-        top["data"]
-            .as_array()?
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                Some(TopTrack {
-                    rank: i + 1,
-                    title: t["title"].as_str()?.to_string(),
-                    plays: t["rank"].as_u64(),
-                    album: t["album"]["title"].as_str().map(|s| s.to_string()),
-                })
-            })
-            .collect(),
-    )
 }
 
 /// "Song (feat. X) - 2011 Remaster [Live]" -> "song"
@@ -132,69 +225,45 @@ pub fn norm_title(t: &str) -> String {
     deunicode::deunicode(&s).chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Cached list, and whether it's due a refresh.
-fn cached(lib: &Library, artist: &str) -> Option<(String, Vec<TopTrack>, bool)> {
-    let now = chrono::Utc::now().timestamp();
-    lib.db
-        .read(|c| {
-            c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [fold(artist)], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })
-            .optional()
-        })
-        .ok()
-        .flatten()
-        .and_then(|(src, json, after)| Some((src, serde_json::from_str(&json).ok()?, now >= after)))
-}
-
-/// Fetch from the configured source and cache. `recent`: the artist has a
-/// release in the last two years (refresh weekly rather than monthly).
-async fn refresh(lib: &Library, lastfm_key: Option<&str>, artist: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
+/// Ask the providers and cache. `recent`: the artist has a release in the
+/// last two years (refresh weekly rather than monthly).
+async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
     let _busy = crate::activity::begin("lookup", "Fetching top tracks", artist);
-    let mut got = None;
-    if let Some(k) = lastfm_key.filter(|k| !k.trim().is_empty())
-        && let Some(t) = from_lastfm(k.trim(), artist).await.filter(|t| !t.is_empty())
-    {
-        got = Some(("Last.fm".to_string(), t));
-    }
-    if got.is_none()
-        && let Some(t) = from_deezer(artist).await
-    {
-        got = Some(("Deezer".to_string(), t));
-    }
-    let (source, tracks) = got?;
-    let now = chrono::Utc::now().timestamp();
-    let days = if tracks.is_empty() { 30 } else if recent { 7 } else { 30 };
-    let _ = lib.db.write(|c| {
-        c.execute(
-            "INSERT OR REPLACE INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![fold(artist), source, now, now + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
-        )
-    });
+    let (source, answer) = crate::plugins::ask("top_tracks", json!({"artist": artist})).await?;
+    let tracks: Vec<TopTrack> = answer["tracks"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some(TopTrack {
+        rank: i + 1,
+        title: t["title"].as_str()?.to_string(),
+        plays: t["plays"].as_u64(),
+        album: t["album"].as_str().map(str::to_string),
+    })).collect();
+    let t = now();
+    let days = if recent && !tracks.is_empty() { 7 } else { 30 };
+    with(|c| c.execute(
+        "INSERT OR REPLACE INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![fold(artist), source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
+    ));
     Some((source, tracks))
 }
 
 /// The artist's top tracks: cached if fresh; stale ones are returned and
 /// refreshed in the background; fetched now if never seen.
-pub async fn top_tracks(lib: std::sync::Arc<Library>, lastfm_key: Option<String>, artist_id: u32) -> Option<(String, Vec<Item>)> {
+pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<(String, Vec<Item>)> {
     let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
     let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
-    let newest: i64 = lib
-        .db
-        .read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0)))
-        .unwrap_or(0);
+    let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
     let recent = newest >= this_year - 2;
-    let (source, list) = match cached(&lib, &name) {
+    let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [fold(&name)], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+    }).optional()).flatten().and_then(|(src, j, after)| Some((src, serde_json::from_str::<Vec<TopTrack>>(&j).ok()?, now() >= after)));
+    let (source, list) = match row {
         Some((src, list, stale)) => {
             if stale {
-                let (l2, k2, n2) = (lib.clone(), lastfm_key.clone(), name.clone());
-                tokio::spawn(async move {
-                    refresh(&l2, k2.as_deref(), &n2, recent).await;
-                });
+                let n2 = name.clone();
+                tokio::spawn(async move { refresh_top(&n2, recent).await; });
             }
             (src, list)
         }
-        None => refresh(&lib, lastfm_key.as_deref(), &name, recent).await?,
+        None => refresh_top(&name, recent).await?,
     };
     let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
     Some((source, matched))
@@ -236,11 +305,11 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
         .collect()
 }
 
-// ------------------------------------------------------------------ bios & related artists
+// ------------------------------------------------------------------ introductions & similar artists
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Info {
-    /// A short biography (plain text).
+    /// A short introduction (plain text).
     pub bio: Option<String>,
     pub bio_source: Option<String>,
     /// Where to read more.
@@ -248,15 +317,14 @@ pub struct Info {
     /// Similar artists, most similar first.
     pub related: Vec<String>,
     pub related_source: Option<String>,
-    /// A photo (from the bio's Wikipedia article).
     #[serde(default)]
     pub image: Option<String>,
-    /// Cache format: older entries are refetched (e.g. to add photos).
+    /// Cache format: older entries are fetched again.
     #[serde(default)]
     pub v: u8,
 }
 
-const INFO_VERSION: u8 = 2;
+const INFO_VERSION: u8 = 3;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Related {
@@ -279,232 +347,185 @@ pub(crate) fn strip_tags(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-async fn lastfm_info(key: &str, artist: &str) -> Option<Info> {
-    let v = json(client().get("https://ws.audioscrobbler.com/2.0/").query(&[
-        ("method", "artist.getinfo"),
-        ("artist", artist),
-        ("api_key", key),
-        ("format", "json"),
-        ("autocorrect", "1"),
-    ]))
-    .await?;
-    let a = &v["artist"];
-    // Last.fm appends "<a href=...>Read more on Last.fm</a>" to summaries.
-    let bio = a["bio"]["summary"].as_str().map(|s| s.split("<a href").next().unwrap_or(s)).map(strip_tags).filter(|s| s.len() > 20);
-    Some(Info {
-        bio_source: bio.as_ref().map(|_| "Last.fm".to_string()),
-        bio_url: a["url"].as_str().map(|s| s.to_string()),
-        bio,
-        related: a["similar"]["artist"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str().map(|s| s.to_string())).collect(),
-        related_source: Some("Last.fm".into()),
-        image: None,
-        v: INFO_VERSION,
-    })
-}
-
-/// Wikipedia's summary for a musician or band of this name.
-/// Wikipedia's summary (text, link, photo) for a musician or band, or for
-/// a writer (`author`).
-async fn wikipedia_bio(artist: &str, author: bool) -> Option<(String, String, Option<String>)> {
-    let music: &[&str] = if author {
-        &["author", "novelist", "writer", "poet", "journalist", "playwright", "screenwriter", "historian", "comedian", "broadcaster", "illustrator", "biographer", "essayist", "columnist", "actor", "actress", "presenter"]
-    } else {
-        &["band", "singer", "musician", "rapper", "group", "dj", "composer", "songwriter", "duo", "artist", "producer", "orchestra", "guitarist", "pianist", "musical"]
-    };
-    wikipedia_summary(artist, music).await
-}
-
-/// Wikipedia's summary (text, link, image) for the article titled `name`
-/// (or "name (…)") whose description has one of `words`.
-async fn wikipedia_summary(name: &str, music: &[&str]) -> Option<(String, String, Option<String>)> {
-    let artist = name;
-    let r = json(client().get("https://en.wikipedia.org/w/rest.php/v1/search/title").query(&[("q", artist), ("limit", "8")])).await?;
-    let want = fold(artist);
-    let page = r["pages"].as_array()?.iter().find(|p| {
-        let title = p["title"].as_str().unwrap_or("");
-        let desc = p["description"].as_str().unwrap_or("").to_lowercase();
-        // "Muse (band)" or "Muse" described as a band, not the Greek Muses.
-        let base = title.split(" (").next().unwrap_or(title);
-        fold(base) == want && music.iter().any(|w| desc.split(|c: char| !c.is_alphanumeric()).any(|x| x == *w) || title.to_lowercase().contains(&format!("({w}")))
-    })?;
-    let key = page["key"].as_str()?;
-    let sum = json(client().get(format!("https://en.wikipedia.org/api/rest_v1/page/summary/{key}"))).await?;
-    let text = sum["extract"].as_str()?.to_string();
-    let url = sum["content_urls"]["desktop"]["page"].as_str().map(|s| s.to_string()).unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{key}"));
-    let image = sum["thumbnail"]["source"].as_str().map(|s| s.to_string());
-    (text.len() > 20).then_some((text, url, image))
-}
-
-async fn deezer_related(artist: &str) -> Option<Vec<String>> {
-    let id = deezer_artist(artist).await?;
-    let v = json(client().get(format!("https://api.deezer.com/artist/{id}/related")).query(&[("limit", "20")])).await?;
-    Some(v["data"].as_array()?.iter().filter_map(|a| a["name"].as_str().map(|s| s.to_string())).collect())
-}
-
-async fn fetch_info(lastfm_key: Option<&str>, artist: &str, author: bool) -> Info {
+async fn fetch_info(artist: &str, author: bool, need_bio: bool) -> Info {
     let _busy = crate::activity::begin("lookup", if author { "Looking up an author" } else { "Looking up an artist" }, artist);
     let mut info = Info { v: INFO_VERSION, ..Default::default() };
-    if !author
-        && let Some(k) = lastfm_key.filter(|k| !k.trim().is_empty())
-        && let Some(i) = lastfm_info(k.trim(), artist).await
-    {
-        info = i;
+    let input = json!({"artist": artist, "author": author});
+    if need_bio && let Some((source, a)) = crate::plugins::ask("artist_bio", input.clone()).await {
+        info.bio = a["text"].as_str().map(str::to_string);
+        info.bio_url = a["url"].as_str().map(str::to_string);
+        info.bio_source = Some(source);
+        info.image = a["image"].as_str().map(str::to_string);
     }
-    if info.bio.is_none() || info.image.is_none() {
-        if let Some((text, url, image)) = wikipedia_bio(artist, author).await {
-            if info.bio.is_none() {
-                info.bio = Some(text);
-                info.bio_url = Some(url);
-                info.bio_source = Some("Wikipedia".into());
-            }
-            info.image = image;
-        }
+    if info.image.is_none() && let Some((_, a)) = crate::plugins::ask("artist_photo", input.clone()).await {
+        info.image = a["image"].as_str().map(str::to_string);
     }
-    info.v = INFO_VERSION;
-    if !author && info.related.is_empty()
-        && let Some(r) = deezer_related(artist).await
-    {
-        info.related = r;
-        info.related_source = Some("Deezer".into());
+    if !author && let Some((source, a)) = crate::plugins::ask("related_artists", input).await {
+        info.related = a["artists"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        info.related_source = Some(source);
     }
     info
 }
 
-/// An artist's bio and related artists (cached for a month; refreshed in the
-/// background when stale). Related artists we have are linked.
-pub async fn artist_info(lib: std::sync::Arc<Library>, lastfm_key: Option<String>, artist_id: u32, author: bool) -> Option<(Info, Vec<Related>)> {
-    let real: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
+/// Read an introduction from the artist's NFO.
+fn nfo_bio(dir: Option<&Path>) -> Option<(String, String, Option<String>)> {
+    let doc = nfo::Nfo::read(&dir?.join(nfo::ARTIST))?;
+    let text = doc.get("biography")?.to_string();
+    let source = doc.source("biography");
+    let from = source.map(|s| s.from.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "artist.nfo".into());
+    Some((text, from, source.map(|s| s.url.clone()).filter(|u| !u.is_empty())))
+}
+
+/// Keep a fetched introduction in the artist's folder.
+fn save_bio(dir: Option<&Path>, name: &str, info: &Info) {
+    let (Some(dir), Some(bio)) = (dir, &info.bio) else { return };
+    let path = dir.join(nfo::ARTIST);
+    let Some(mut doc) = nfo::editable(&path, "artist") else { return };
+    if doc.get("biography").is_some() {
+        return;
+    }
+    if doc.get("name").is_none() {
+        doc.set("name", name);
+    }
+    doc.set("biography", bio);
+    doc.set_source(nfo::Source { field: "biography".into(), from: info.bio_source.clone().unwrap_or_default(), url: info.bio_url.clone().unwrap_or_default(), fetched: nfo::now() });
+    match doc.write(&path) {
+        Ok(true) => tracing::info!("wrote {}", path.display()),
+        Ok(false) => {}
+        Err(error) => tracing::warn!("couldn't write {}: {error}", path.display()),
+    }
+}
+
+/// An artist's introduction and similar artists (similar artists we have
+/// are linked). The artist's NFO wins; other details are cached for a month.
+pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: bool) -> Option<(Info, Vec<Related>)> {
+    let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
     // Authors are cached separately ("Stephen Fry" the writer vs the narrator's credits).
-    let cache_name = if author { format!("author:{real}") } else { real.clone() };
-    let name = real.clone();
-    let now = chrono::Utc::now().timestamp();
-    let row: Option<(String, i64)> = lib
-        .db
-        .read(|c| c.query_row("SELECT info, refresh_after FROM artist_info WHERE artist_fold = ?1", [fold(&cache_name)], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-        .ok()
-        .flatten();
-    let store = |lib: &Library, name: &str, info: &Info| {
-        let now = chrono::Utc::now().timestamp();
-        let _ = lib.db.write(|c| {
-            c.execute(
-                "INSERT OR REPLACE INTO artist_info(artist_fold, fetched, refresh_after, info) VALUES(?1, ?2, ?3, ?4)",
-                rusqlite::params![fold(name), now, now + 30 * 86400, serde_json::to_string(info).unwrap_or_default()],
-            )
-        });
-    };
-    // Entries from an older format (e.g. before photos) are fetched again now.
-    let cached = row.and_then(|(j, after)| Some((serde_json::from_str::<Info>(&j).ok()?, after))).filter(|(i, _)| i.v >= INFO_VERSION);
-    let info: Info = match cached {
-        Some((info, after)) => {
-            if now >= after {
-                let (l2, k2, n2, c2) = (lib.clone(), lastfm_key.clone(), name.clone(), cache_name.clone());
+    let cache_name = fold(&if author { format!("author:{name}") } else { name.clone() });
+    let l2 = lib.clone();
+    let dir = tokio::task::spawn_blocking(move || artist_dir(&l2, artist_id)).await.ok().flatten();
+    let from_nfo = nfo_bio(dir.as_deref());
+    let cached = cached("artist_info", "artist_fold", &cache_name)
+        .and_then(|(v, stale)| Some((serde_json::from_value::<Info>(v).ok()?, stale)))
+        .filter(|(i, _)| i.v >= 2);
+    let mut info = match cached {
+        Some((info, stale)) => {
+            if stale || info.v < INFO_VERSION {
+                let (n2, c2, need) = (name.clone(), cache_name.clone(), from_nfo.is_none());
                 tokio::spawn(async move {
-                    let fresh = fetch_info(k2.as_deref(), &n2, author).await;
-                    store(&l2, &c2, &fresh);
+                    let mut fresh = fetch_info(&n2, author, need).await;
+                    fresh.v = INFO_VERSION;
+                    keep("artist_info", "artist_fold", &c2, &json!(fresh), 30);
                 });
             }
             info
         }
         None => {
-            let fresh = fetch_info(lastfm_key.as_deref(), &name, author).await;
-            store(&lib, &cache_name, &fresh);
+            let fresh = fetch_info(&name, author, from_nfo.is_none()).await;
+            keep("artist_info", "artist_fold", &cache_name, &json!(fresh), 30);
             fresh
         }
     };
+    match from_nfo {
+        Some((text, from, url)) => {
+            info.bio = Some(text);
+            info.bio_source = Some(from);
+            info.bio_url = url;
+        }
+        None => {
+            let (d2, n2, i2) = (dir.clone(), name.clone(), info.clone());
+            let _ = tokio::task::spawn_blocking(move || save_bio(d2.as_deref(), &n2, &i2)).await;
+        }
+    }
     let names = info.related.clone();
     let related = tokio::task::spawn_blocking(move || {
-        names
-            .into_iter()
-            .map(|n| {
-                let id: Option<u32> = lib
-                    .db
-                    .read(|c| c.query_row("SELECT id FROM artists WHERE fold = ?1 AND (roles & 1) != 0", [fold(&n)], |r| r.get(0)).optional())
-                    .ok()
-                    .flatten();
-                Related { name: n, artist_id: id }
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .ok()?;
+        names.into_iter().map(|n| {
+            let id: Option<u32> = lib.db.read(|c| c.query_row("SELECT id FROM artists WHERE fold = ?1 AND (roles & 1) != 0", [fold(&n)], |r| r.get(0)).optional()).ok().flatten();
+            Related { name: n, artist_id: id }
+        }).collect::<Vec<_>>()
+    }).await.ok()?;
     Some((info, related))
 }
 
-/// A few paragraphs about a book series (Wikipedia), cached for a month.
-pub async fn series_info(lib: std::sync::Arc<Library>, name: &str) -> Option<(String, String)> {
-    let key = format!("series:{}", fold(name));
-    let now = chrono::Utc::now().timestamp();
-    let row: Option<(String, i64)> = lib
-        .db
-        .read(|c| c.query_row("SELECT info, refresh_after FROM artist_info WHERE artist_fold = ?1", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-        .ok()
-        .flatten();
-    if let Some((j, after)) = row
-        && now < after
+/// An album's introduction: its NFO's review, else a provider's (saved into
+/// a Trill `album.nfo` when the album has its own folder).
+pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<(String, String, Option<String>)> {
+    let al = lib.album(album)?;
+    if al.kind != Kind::Music {
+        return None;
+    }
+    let l2 = lib.clone();
+    let dir = tokio::task::spawn_blocking(move || album_dir(&l2, album)).await.ok().flatten();
+    if let Some(doc) = dir.as_ref().and_then(|d| nfo::Nfo::read(&d.join(nfo::ALBUM)))
+        && let Some(review) = doc.get("review")
     {
-        let v: serde_json::Value = serde_json::from_str(&j).ok()?;
-        return Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string()));
+        let source = doc.source("review");
+        return Some((review.to_string(), source.map(|s| s.from.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "album.nfo".into()),
+            source.map(|s| s.url.clone()).filter(|u| !u.is_empty())));
     }
-    let _busy = crate::activity::begin("lookup", "Looking up a series", name);
-    let words = ["series", "novels", "books", "franchise", "sitcom", "comedy", "trilogy", "saga"];
-    // "Harry Potter (Full-Cast Edition)" is about "Harry Potter";
-    // "Classic Goosebumps" about "Goosebumps".
-    let base = name.split(" (").next().unwrap_or(name).trim();
-    let mut tries = vec![name.to_string(), base.to_string()];
-    if let Some(rest) = base.strip_prefix("Classic ") {
-        tries.push(rest.to_string());
+    let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
+    let from_cache = |v: &Value| v["text"].as_str().map(|t| (t.to_string(), v["source"].as_str().unwrap_or_default().to_string(), v["url"].as_str().map(str::to_string)));
+    if let Some((v, stale)) = cached("album_info", "album_key", &key)
+        && !stale
+    {
+        return from_cache(&v);
     }
-    tries.dedup();
-    let mut found = None;
-    for t in &tries {
-        if let Some((text, url, _)) = wikipedia_summary(t, &words).await {
-            found = Some((text, url));
-            break;
-        }
-    }
+    let _busy = crate::activity::begin("lookup", "Looking up an album", al.title.clone());
+    let found = crate::plugins::ask("album_info", json!({"artist": al.artist, "album": al.title})).await;
     let v = match &found {
-        Some((text, url)) => serde_json::json!({"text": text, "url": url}),
-        None => serde_json::json!({}),
+        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
+        None => json!({}),
     };
-    // Found: keep a month; not found: try again in a week.
-    let after = now + if found.is_some() { 30 } else { 7 } * 86400;
-    let _ = lib.db.write(|c| {
-        c.execute(
-            "INSERT OR REPLACE INTO artist_info(artist_fold, fetched, refresh_after, info) VALUES(?1, ?2, ?3, ?4)",
-            rusqlite::params![key, now, after, v.to_string()],
-        )
-    });
-    found
+    keep("album_info", "album_key", &key, &v, if found.is_some() { 180 } else { 30 });
+    if let (Some(dir), Some(text)) = (dir, v["text"].as_str()) {
+        let source = nfo::Source { field: "review".into(), from: v["source"].as_str().unwrap_or_default().into(), url: v["url"].as_str().unwrap_or_default().into(), fetched: nfo::now() };
+        let (text, title, artist) = (text.to_string(), al.title.clone(), al.artist.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            nfo_fill(&dir.join(nfo::ALBUM), "album", &[("title", &title), ("artist", &artist)], "review", &[text], source, true)
+        }).await;
+    }
+    from_cache(&v)
 }
 
-/// A book's synopsis from Apple's audiobook catalogue, for books whose files
-/// have none (cached; misses are retried after a month).
+/// A few paragraphs about a book series, cached for a month (a week if not found).
+pub async fn series_info(name: &str) -> Option<(String, String, String)> {
+    let key = format!("series:{}", fold(name));
+    if let Some((v, stale)) = cached("artist_info", "artist_fold", &key)
+        && !stale
+    {
+        return Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str().unwrap_or("Wikipedia").to_string()));
+    }
+    let _busy = crate::activity::begin("lookup", "Looking up a series", name);
+    let found = crate::plugins::ask("series_info", json!({"name": name})).await;
+    let v = match &found {
+        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
+        None => json!({}),
+    };
+    keep("artist_info", "artist_fold", &key, &v, if found.is_some() { 30 } else { 7 });
+    Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str()?.to_string()))
+}
+
+/// A book's description from the catalogue, for books whose files have
+/// none (cached; misses are retried after a month).
 pub async fn book_synopsis(lib: std::sync::Arc<Library>, album: u32) -> Option<String> {
     let al = lib.album(album)?;
     let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
-    let now = chrono::Utc::now().timestamp();
-    let row: Option<(Option<String>, i64)> = lib
-        .db
-        .read(|c| c.query_row("SELECT synopsis, fetched FROM book_extra WHERE album_key = ?1", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-        .ok()
-        .flatten();
+    let row: Option<(Option<String>, i64)> = with(|c| c.query_row("SELECT synopsis, fetched FROM book_extra WHERE album_key = ?1", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional()).flatten();
     if let Some((syn, fetched)) = row
-        && (syn.is_some() || now - fetched < 30 * 86400)
+        && (syn.is_some() || now() - fetched < 30 * 86400)
     {
         return syn;
     }
     let _busy = crate::activity::begin("lookup", "Looking up a book", al.title.clone());
     let want = crate::artfetch_norm(&al.title);
-    let term = format!("{} {}", al.artist, al.title);
-    let v = json(client().get("https://itunes.apple.com/search").query(&[("term", term.as_str()), ("media", "audiobook"), ("entity", "audiobook"), ("limit", "10")])).await;
-    let syn = v.and_then(|v| {
-        v["results"].as_array()?.iter().find(|r| crate::artfetch_norm(r["collectionName"].as_str().unwrap_or("")) == want).and_then(|r| r["description"].as_str()).map(|d| {
+    let found = crate::plugins::ask("catalogue", json!({"media": "audiobook", "term": format!("{} {}", al.artist, al.title)})).await;
+    let syn = found.as_ref().and_then(|(_, v)| {
+        v["editions"].as_array()?.iter().find(|e| crate::artfetch_norm(e["title"].as_str().unwrap_or("")) == want).and_then(|e| e["description"].as_str()).map(|d| {
             strip_tags(&d.replace("<br />", "\n").replace("<br>", "\n").replace("</p>", "\n"))
         })
-    });
-    let _ = lib.db.write(|c| {
-        c.execute("INSERT OR REPLACE INTO book_extra(album_key, synopsis, source, fetched) VALUES(?1, ?2, 'Apple', ?3)", rusqlite::params![key, syn, now])
-    });
+    }).filter(|s| !s.is_empty());
+    let source = found.map(|(s, _)| s).unwrap_or_default();
+    with(|c| c.execute("INSERT OR REPLACE INTO book_extra(album_key, synopsis, source, fetched) VALUES(?1, ?2, ?3, ?4)", rusqlite::params![key, syn, source, now()]));
     syn
 }
 

@@ -1,0 +1,67 @@
+//! Deezer for Trill: top tracks, related artists and album genres. No key needed.
+
+use serde_json::{Value, json};
+
+const SERVICE: &str = "Deezer";
+
+fn deezer(url: &str) -> Result<Option<Value>, String> {
+    let v = get_json(url, 300)?;
+    // Deezer answers 200 with {"error": …} for missing records and limits.
+    if let Some(e) = v.as_ref().and_then(|v| v.get("error")) {
+        return if e["code"].as_i64() == Some(800) { Ok(None) } else { Err(format!("Deezer: {}", e["message"].as_str().unwrap_or("error"))) };
+    }
+    Ok(v)
+}
+
+/// Deezer's id for an artist: an exact name match, else the most popular result.
+fn artist_id(name: &str) -> Result<Option<i64>, String> {
+    let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=5", enc(name)))? else { return Ok(None) };
+    let want = fold(name);
+    let hits = found["data"].as_array().cloned().unwrap_or_default();
+    Ok(hits.iter().find(|a| a["name"].as_str().map(fold).as_deref() == Some(want.as_str())).or(hits.first()).and_then(|a| a["id"].as_i64()))
+}
+
+fn top_tracks(input: &Value) -> Result<Value, String> {
+    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(top) = deezer(&format!("https://api.deezer.com/artist/{id}/top?limit=40"))? else { return Ok(Value::Null) };
+    let tracks: Vec<Value> = top["data"].as_array().into_iter().flatten().filter_map(|t| {
+        Some(json!({"title": t["title"].as_str()?, "plays": t["rank"].as_u64(), "album": t["album"]["title"].as_str()}))
+    }).collect();
+    Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks}) })
+}
+
+fn related(input: &Value) -> Result<Value, String> {
+    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(v) = deezer(&format!("https://api.deezer.com/artist/{id}/related?limit=25"))? else { return Ok(Value::Null) };
+    let names: Vec<&str> = v["data"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    Ok(if names.is_empty() { Value::Null } else { json!({"artists": names}) })
+}
+
+fn genres(input: &Value) -> Result<Value, String> {
+    let (artist, album) = (input_text(input, "artist"), input_text(input, "album"));
+    if album.is_empty() {
+        return Ok(Value::Null);
+    }
+    let various = artist.is_empty() || fold(&artist) == "various artists";
+    let q = if various { format!("album:\"{album}\"") } else { format!("artist:\"{artist}\" album:\"{album}\"") };
+    let Some(found) = deezer(&format!("https://api.deezer.com/search/album?q={}&limit=10", enc(&q)))? else { return Ok(Value::Null) };
+    let want = fold(&album);
+    let Some(id) = found["data"].as_array().into_iter().flatten()
+        .find(|a| a["title"].as_str().map(fold).as_deref() == Some(want.as_str())
+            && (various || a["artist"]["name"].as_str().map(fold) == Some(fold(&artist))))
+        .and_then(|a| a["id"].as_i64()) else { return Ok(Value::Null) };
+    let Some(v) = deezer(&format!("https://api.deezer.com/album/{id}"))? else { return Ok(Value::Null) };
+    let names: Vec<&str> = v["genres"]["data"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()).collect();
+    Ok(if names.is_empty() { Value::Null } else { json!({"genres": names}) })
+}
+
+fn run(input: Value) -> Result<Value, String> {
+    match input["operation"].as_str().unwrap_or_default() {
+        "top_tracks" => top_tracks(&input),
+        "related_artists" => related(&input),
+        "genres" => genres(&input),
+        _ => Err("Unknown Deezer operation".into()),
+    }
+}
+
+include!("../../common/guest.rs");

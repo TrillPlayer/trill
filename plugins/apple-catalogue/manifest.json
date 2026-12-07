@@ -1,0 +1,19 @@
+{
+  "id": "apple-catalogue",
+  "name": "Apple catalogue",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Album and audiobook editions from Apple's public catalogue: covers, book descriptions, and publishers' age recommendations for importing books.",
+  "sends": "The titles and artists or authors of albums and books being imported or missing covers or descriptions.",
+  "permissions": [
+    { "id": "network", "name": "Apple catalogue lookups", "description": "Search itunes.apple.com." }
+  ],
+  "provides": ["catalogue", "artwork"],
+  "fields": [
+    { "id": "country", "label": "Store country", "kind": "text", "default": "GB", "description": "Two-letter country code of the catalogue to search." }
+  ],
+  "http_hosts": ["itunes.apple.com"],
+  "media_hosts": ["is1-ssl.mzstatic.com", "is2-ssl.mzstatic.com", "is3-ssl.mzstatic.com", "is4-ssl.mzstatic.com", "is5-ssl.mzstatic.com"],
+  "request_gap_ms": 3200
+}

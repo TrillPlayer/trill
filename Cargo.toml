@@ -45,6 +45,7 @@ ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 # Use the iterative interpreter on all Rust toolchains so guest execution cannot grow the native stack per instruction.
 wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "portable-dispatch", "prefer-btree-collections"] }
+roxmltree = "0.21"
 
 [features]
 # Faster allocator but ~10 MB higher idle RSS; off by default (memory matters more here).

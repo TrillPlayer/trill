@@ -33,7 +33,53 @@ const LRCLIB_BINARY: &[u8] = include_bytes!("../../plugins/lrclib/lrclib.wasm");
 const LRCLIB_ICON: &[u8] = include_bytes!("../../plugins/lrclib/icon.png");
 
 /// Kinds of data a data provider can supply, with the names people see.
-pub const DATA_KINDS: &[(&str, &str)] = &[("lyrics", "Lyrics")];
+pub const DATA_KINDS: &[(&str, &str)] = &[
+    ("lyrics", "Lyrics"),
+    ("genres", "Genres"),
+    ("artwork", "Covers"),
+    ("top_tracks", "Top tracks"),
+    ("related_artists", "Similar artists"),
+    ("artist_bio", "Artist and author introductions"),
+    ("artist_photo", "Artist photos"),
+    ("album_info", "Album introductions"),
+    ("series_info", "Book series introductions"),
+    ("catalogue", "Editions and age recommendations, for importing"),
+];
+
+/// Who is asked first for each kind, on a new install or when a kind is new.
+fn default_order(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "lyrics" => &["lrclib"],
+        "genres" => &["musicbrainz", "lastfm", "deezer"],
+        "artwork" => &["apple-catalogue", "musicbrainz"],
+        "top_tracks" => &["lastfm", "deezer"],
+        "related_artists" => &["lastfm", "deezer"],
+        "artist_bio" => &["wikipedia", "lastfm"],
+        "artist_photo" | "album_info" | "series_info" => &["wikipedia"],
+        "catalogue" => &["apple-catalogue"],
+        _ => &[],
+    }
+}
+
+macro_rules! bundled {
+    ($dir:literal, $file:literal) => {
+        (include_str!(concat!("../../plugins/", $dir, "/manifest.json")),
+         include_bytes!(concat!("../../plugins/", $dir, "/", $file)) as &[u8],
+         include_bytes!(concat!("../../plugins/", $dir, "/icon.png")) as &'static [u8])
+    };
+}
+
+/// Data providers that come with Trill, on from the start (they replace
+/// lookups Trill made itself).
+fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 5] {
+    [
+        bundled!("musicbrainz", "musicbrainz.wasm"),
+        bundled!("apple-catalogue", "apple-catalogue.wasm"),
+        bundled!("wikipedia", "wikipedia.wasm"),
+        bundled!("lastfm", "lastfm.wasm"),
+        bundled!("deezer", "deezer.wasm"),
+    ]
+}
 
 #[derive(Deserialize)]
 struct Permission {
@@ -107,6 +153,9 @@ pub struct Manifest {
     pub sends: String,
     #[serde(default)]
     pub fields: Vec<Field>,
+    /// The service's rate limit: Trill waits this long between requests.
+    #[serde(default)]
+    request_gap_ms: u64,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -174,6 +223,8 @@ pub struct Plugin {
     stations: Mutex<HashMap<String, Value>>,
     bbc_session: Option<bbc::Account>,
     bbc_episode_images: Mutex<HashMap<String, bbc::EpisodeArt>>,
+    /// A data provider's most recent failure (cleared by a success), for Settings.
+    last_error: Mutex<Option<(String, i64)>>,
 }
 
 fn key(id: &str) -> String {
@@ -216,7 +267,7 @@ impl Plugin {
             }
         };
         let runtime = if manifest.api == API {
-            runtime::Runtime::new(wasm)
+            runtime::Runtime::new(wasm, manifest.request_gap_ms)
         } else {
             Err("Plugin requires a different API version".into())
         };
@@ -240,6 +291,7 @@ impl Plugin {
             stations: Mutex::new(HashMap::new()),
             bbc_session: bbc_session.map(bbc::Account::new),
             bbc_episode_images: Mutex::new(bbc_episode_images),
+            last_error: Mutex::new(None),
         }
     }
 
@@ -286,6 +338,7 @@ impl Plugin {
             "source_prefix": self.manifest.source_prefix,
             "bbc_authenticated": self.bbc_session.as_ref().is_some_and(bbc::Account::connected),
             "provides": self.manifest.provides, "sends": self.manifest.sends,
+            "last_error": self.last_error.lock().as_ref().map(|(e, at)| json!({"error": e, "at": at})),
             "fields": self.manifest.fields.iter().map(|f| {
                 let mut field = json!(f);
                 let value = state.values.get(&f.id);
@@ -318,11 +371,22 @@ impl Plugin {
         }
         input["operation"] = json!(kind);
         input["settings"] = self.values();
-        let value = self.call(input).await?;
-        Ok((!value.is_null()).then_some(value))
+        match self.call(input).await {
+            Ok(value) => {
+                *self.last_error.lock() = None;
+                Ok((!value.is_null()).then_some(value))
+            }
+            Err(error) => {
+                if self.active() {
+                    *self.last_error.lock() = Some((error.clone(), chrono::Utc::now().timestamp()));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn change(&self, db: &Db, change: Change) -> Result<(), String> {
+        *self.last_error.lock() = None;
         let mut current = self.state.lock();
         let mut next = current.clone();
         let access_changed = !matches!(change, Change::Settings { .. });
@@ -677,7 +741,7 @@ impl Catalogue {
         }
     }
 
-    pub fn load(db: &Db, data: &std::path::Path, lyrics_fetch: bool) -> Self {
+    pub fn load(db: &Db, data: &std::path::Path, lyrics_fetch: bool, lastfm_key: Option<&str>) -> Self {
         let manifest: Manifest =
             serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
         let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
@@ -695,25 +759,38 @@ impl Catalogue {
             ..Installation::default()
         };
         let lrclib_default = if lyrics_fetch { on(&lrclib) } else { Installation { installed: true, ..Installation::default() } };
-        let plugins = vec![
+        let mut plugins = vec![
             Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, Installation::default(), Some(data.join("bbc-sounds.session")))),
             Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, apple_default, None)),
             Arc::new(Plugin::load(db, lrclib, LRCLIB_BINARY, LRCLIB_ICON, lrclib_default, None)),
         ];
+        for (manifest, binary, icon) in bundled_providers() {
+            let manifest: Manifest = serde_json::from_str(manifest).expect("checked bundled manifest");
+            let mut initial = on(&manifest);
+            // The Last.fm key used to live in the config file.
+            if manifest.id == "lastfm"
+                && let Some(key) = lastfm_key.map(str::trim).filter(|k| !k.is_empty())
+            {
+                initial.values.insert("api_key".into(), json!(key));
+            }
+            plugins.push(Arc::new(Plugin::load(db, manifest, binary, icon, initial, None)));
+        }
         let saved: Option<DataSettings> = db.read(|c| {
             c.query_row("SELECT value FROM settings WHERE key = ?1", [DATA_KEY], |r| r.get::<_, String>(0)).optional()
         }).ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
-        let data = saved.unwrap_or_else(|| {
-            // First start: every bundled provider, in catalogue order.
-            let mut d = DataSettings::default();
-            for (kind, _) in DATA_KINDS {
-                d.order.insert(kind.to_string(), plugins.iter().filter(|p| p.provides(kind)).map(|p| p.manifest.id.clone()).collect());
-            }
-            if let Ok(encoded) = serde_json::to_string(&d) {
-                let _ = db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]));
-            }
-            d
-        });
+        let mut data = saved.clone().unwrap_or_default();
+        // A kind Trill didn't know before gets its bundled providers. A kind
+        // already set up is left alone: a new provider never joins by itself.
+        for (kind, _) in DATA_KINDS {
+            data.order.entry(kind.to_string()).or_insert_with(|| {
+                default_order(kind).iter().filter(|id| plugins.iter().any(|p| p.manifest.id == **id)).map(|id| id.to_string()).collect()
+            });
+        }
+        if saved.as_ref().is_none_or(|s| s.order.len() != data.order.len())
+            && let Ok(encoded) = serde_json::to_string(&data)
+        {
+            let _ = db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]));
+        }
         Self { plugins, data: Mutex::new(data) }
     }
 
@@ -763,12 +840,36 @@ impl Catalogue {
                 continue;
             }
             match plugin.provide(kind, input.clone()).await {
-                Ok(Some(value)) => return Some((id.clone(), value)),
+                Ok(Some(value)) => return Some((plugin.manifest.name.clone(), value)),
                 Ok(None) => {}
                 Err(error) => tracing::debug!("{id}: no {kind}: {error}"),
             }
         }
         None
+    }
+
+    /// Every provider's answer for `kind`, in order (for choosing by hand,
+    /// such as covers). Returns (provider name, answer) pairs.
+    pub async fn provide_all(&self, kind: &str, input: Value) -> Vec<(String, Value)> {
+        let data = self.data_settings();
+        if !data.online {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for id in data.order.get(kind).into_iter().flatten() {
+            let Some(plugin) = self.get(id).filter(|p| p.active()) else { continue };
+            match plugin.provide(kind, input.clone()).await {
+                Ok(Some(value)) => out.push((plugin.manifest.name.clone(), value)),
+                Ok(None) => {}
+                Err(error) => tracing::debug!("{id}: no {kind}: {error}"),
+            }
+        }
+        out
+    }
+
+    /// Whether some data provider is allowed to have Trill download from this URL.
+    pub fn media_allowed(&self, url: &str) -> bool {
+        self.plugins.iter().any(|p| !p.manifest.media_hosts.is_empty() && runtime::allowed_url(url, &p.manifest.media_hosts).is_some())
     }
 
     /// Anyone who could answer for `kind` right now.
@@ -793,4 +894,40 @@ impl Catalogue {
 // role-qualified URL namespace, independent of their actual network address.
 pub fn is_source(url: &str) -> bool {
     url.starts_with("plugin:") || url.starts_with("bbc:live:")
+}
+
+// ------------------------------------------------------------------ asking from anywhere
+
+static SERVER: std::sync::OnceLock<std::sync::Weak<crate::server::Server>> = std::sync::OnceLock::new();
+
+/// Let the rest of Trill ask the data providers (set once at startup).
+pub fn install(server: &Arc<crate::server::Server>) {
+    let _ = SERVER.set(Arc::downgrade(server));
+}
+
+/// Ask the data providers for `kind`: (provider name, answer) from the first that has one.
+pub async fn ask(kind: &str, input: Value) -> Option<(String, Value)> {
+    let server = SERVER.get()?.upgrade()?;
+    server.plugins.provide(kind, input).await
+}
+
+/// The providers Trill would ask for `kind`, in order (for callers that
+/// judge each answer themselves and move on when it isn't good enough).
+pub fn providers(kind: &str) -> Vec<Arc<Plugin>> {
+    let Some(server) = SERVER.get().and_then(|s| s.upgrade()) else { return Vec::new() };
+    let data = server.plugins.data_settings();
+    if !data.online {
+        return Vec::new();
+    }
+    data.order.get(kind).into_iter().flatten().filter_map(|id| server.plugins.get(id).filter(|p| p.active()).cloned()).collect()
+}
+
+/// Every provider's answer for `kind`, in the chosen order.
+pub async fn ask_all(kind: &str, input: Value) -> Vec<(String, Value)> {
+    let Some(server) = SERVER.get().and_then(|s| s.upgrade()) else { return Vec::new() };
+    server.plugins.provide_all(kind, input).await
+}
+
+pub fn media_allowed(url: &str) -> bool {
+    SERVER.get().and_then(|s| s.upgrade()).is_some_and(|s| s.plugins.media_allowed(url))
 }

@@ -16,6 +16,7 @@ mod commands;
 mod config;
 mod core;
 mod fields;
+mod genres;
 mod http;
 mod intake;
 mod jive;
@@ -28,6 +29,7 @@ mod remote;
 mod security;
 mod server;
 mod shared;
+mod similar;
 mod slimproto;
 mod state;
 mod toplists;
@@ -136,12 +138,9 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         tracing::error!("couldn't open the lyrics database: {error}");
     }
     library::lyrics::set_storage_database(server.plugins.data_settings().lyrics_storage == "database");
-    {
-        let weak = std::sync::Arc::downgrade(&server);
-        library::lyrics::set_provider(Box::new(move |input| {
-            let weak = weak.clone();
-            Box::pin(async move { weak.upgrade()?.plugins.provide("lyrics", input).await })
-        }));
+    plugins::install(&server);
+    if let Err(error) = toplists::open(&server.cfg.data_dir.join("metadata.db"), &server.lib.db) {
+        tracing::error!("couldn't open the metadata database: {error}");
     }
     tokio::spawn(server.clone().run_lyrics_prep());
     // Check every song's lyrics for explicit words when the list has changed.
