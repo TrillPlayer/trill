@@ -585,7 +585,7 @@ function applyStatus(st) {
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
     S.status = st; statusAt = performance.now();
-    renderBar(); renderChip();
+    renderBar(); renderChip(); S.bookPage?.();
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
   }
 }
@@ -740,6 +740,7 @@ setInterval(() => {
   if (!S.seeking) paintClock();
   tickLyrics(lyricTime());
   tickListening();
+  S.bookPage?.();
 }, 250);
 // Play/pause: show the new state at once; the server confirms a moment later.
 function togglePlay() {
@@ -2328,6 +2329,19 @@ function authorTile(au, prog) {
       h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { src: cover(b.artwork_track_id, 150), alt: "", loading: "lazy" }))),
       h("b", {}, au.name), h("small", {}, cur ? `${cur.title} under way` : `${au.books.length} books`)));
 }
+// When a listening session was: "This morning, 08:12", "Last night, 20:14",
+// "Saturday evening", "3 Dec, afternoon".
+function listenedWhen(secs) {
+  const d = new Date(secs * 1000), now = new Date();
+  const hr = d.getHours();
+  const part = hr < 5 ? "night" : hr < 12 ? "morning" : hr < 17 ? "afternoon" : hr < 21 ? "evening" : "night";
+  const clock = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  if (days === 0) return `${part === "night" ? "Tonight" : `This ${part}`}, ${clock}`;
+  if (days === 1) return `${part === "night" ? "Last night" : `Yesterday ${part}`}, ${clock}`;
+  if (days < 7) return `${d.toLocaleDateString([], { weekday: "long" })} ${part}, ${clock}`;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${part}`;
+}
 async function bookView(id) {
   const P = S.pid;
   if (!P) return empty("Choose a player first", "Book positions are remembered separately for each player.");
@@ -2339,6 +2353,31 @@ async function bookView(id) {
   const partAt = (ms) => { let n = 0; for (const p of b.parts) { if (ms >= p.start_ms) n++; } return b.parts[Math.max(0, n - 1)]?.title || ""; };
   // The synopsis: from the files, else looked up (Apple) after the page shows.
   const synopsisBox = h("div", { class: "synopsis" }, b.synopsis ? clampText(b.synopsis) : "");
+  // The progress line follows playback: live while this book plays here,
+  // and the saved place again once it stops.
+  const fillBar = h("span", { style: `width:${pct}%` }), place = h("span", {});
+  const who = S.me ? "You" : playerName(P);
+  const saved = () => b.position_ms
+    ? `${who} stopped at ${fmtMs(b.position_ms)}, ${partAt(b.position_ms)}${b.updated ? `, ${ago(b.updated)}` : ""}`
+    : S.me ? "Not started yet" : `Not started on ${playerName(P)}`;
+  const show = (ms, text) => { fillBar.style.width = `${b.duration_ms ? (100 * ms) / b.duration_ms : 0}%`; place.textContent = text; };
+  show(pos, saved());
+  let wasHere = false;
+  S.bookPage = () => {
+    if (!place.isConnected || S.pid !== P) { S.bookPage = null; return; }
+    const st = S.status, book = st?.audiobook;
+    if (book && String(book.album_id) === String(id) && book.position_ms != null && st.mode !== "stop") {
+      wasHere = true;
+      const ms = Math.max(0, book.position_ms + (liveTime() - (st.time || 0)) * 1000);
+      show(ms, `${st.mode === "play" ? "Playing" : "Paused"} at ${fmtMs(ms)}, ${partAt(ms)}`);
+    } else if (wasHere) {
+      wasHere = false;
+      rpc(P, ["bookinfo", `album_id:${id}`]).then((x) => {
+        if (S.bookPage && !wasHere) { b.position_ms = x.position_ms; b.updated = x.updated; show(x.position_ms || 0, saved()); }
+      }).catch(() => {});
+    }
+  };
+  S.bookPage();
   if (!b.synopsis) rpc(P, ["bookextra", `album_id:${id}`]).then((x) => { if (x.synopsis) synopsisBox.replaceChildren(clampText(x.synopsis)); }).catch(() => {});
   return h("div", {},
     h("div", { class: "hero book-hero" }, h("img", { src: cover(b.artwork_track_id, 440), alt: "" }),
@@ -2351,8 +2390,7 @@ async function bookView(id) {
         b.current_bedtime_book ? h("p", { class: "read-by" }, "Current bedtime book") : null,
         b.narrators?.length ? h("p", { class: "read-by" }, `Read by ${b.narrators.length > 4 ? `${b.narrators.slice(0, 4).join(", ")} and ${b.narrators.length - 4} more` : b.narrators.join(", ")}`) : null,
         synopsisBox,
-        h("div", { class: "meter-big" }, h("span", { class: "track" }, h("span", { style: `width:${pct}%` })),
-          h("span", {}, pos ? `${S.me ? "You stopped" : `${playerName(P)} stopped`} at ${fmtMs(pos)}, ${partAt(pos)}${b.updated ? `, ${ago(b.updated)}` : ""}` : S.me ? "Not started yet" : `Not started on ${playerName(P)}`)),
+        h("div", { class: "meter-big" }, h("span", { class: "track" }, fillBar), place),
         // One way in (Continue / Play); the other ways to start live under ▾.
         h("div", { class: "bar-row hero-acts" },
           splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`]), [
@@ -2368,10 +2406,14 @@ async function bookView(id) {
           ]),
           mobile?.downloadButton("album", id, b.title),
           !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))))),
-    b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Resume from an earlier night"),
+    b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Earlier listening"),
+      h("p", { class: "muted" }, "Pick up from where an earlier session ended."),
       h("ol", { class: "list nights" }, b.nights.map((n) => h("li", {},
-        h("span", { class: "main-col" }, h("b", {}, ago(n.ended)), h("small", {}, `${fmtMs(n.start_ms)} to ${fmtMs(n.end_ms)}, ${partAt(n.start_ms)}`)),
-        h("button", { class: "mini", onclick: () => bedtime(n.end_ms) }, "Bedtime from here"))))) : null,
+        h("span", { class: "main-col" }, h("b", {}, listenedWhen(n.started)),
+          h("small", {}, `${fmtMs(n.start_ms)} to ${fmtMs(n.end_ms)}, ${partAt(n.start_ms)}${partAt(n.end_ms) !== partAt(n.start_ms) ? ` to ${partAt(n.end_ms)}` : ""}`)),
+        h("span", { class: "bar-row" },
+          h("button", { class: "mini", onclick: () => play([`album_id:${id}`, `from_ms:${n.end_ms}`], "load", `Playing from ${fmtMs(n.end_ms)}`) }, "Play from here"),
+          h("button", { class: "mini", title: `Bedtime story from ${fmtMs(n.end_ms)}`, onclick: () => bedtime(n.end_ms) }, "Bedtime")))))) : null,
     h("h2", {}, "Chapters"),
     trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"])));
 }

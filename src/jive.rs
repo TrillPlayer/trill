@@ -377,7 +377,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
     json!({"count": total, "offset": start, "item_loop": items, "window": win})
 }
 
-/// A book's menu: bedtime, continue, start over, chapters, earlier nights.
+/// A book's menu: bedtime, continue, start over, chapters, earlier listening.
 fn book_menu(lib: &Library, player: Option<&str>, album: u32) -> (usize, Vec<Value>, Value) {
     let Some(al) = lib.album(album) else { return (0, vec![], Value::Null) };
     let id = al.id.to_string();
@@ -398,7 +398,7 @@ fn book_menu(lib: &Library, player: Option<&str>, album: u32) -> (usize, Vec<Val
     }
     items.push(json!({"text": "Chapters", "actions": {"go": go(json!({"menu": 1, "mode": "tracks", "album_id": id}))}}));
     if player.map(|p| !lib.book_sessions(p, album, 1).is_empty()).unwrap_or(false) {
-        items.push(json!({"text": "Earlier nights", "actions": {"go": go(json!({"menu": 1, "mode": "booknights", "album_id": id}))}}));
+        items.push(json!({"text": "Earlier listening", "actions": {"go": go(json!({"menu": 1, "mode": "booknights", "album_id": id}))}}));
     }
     items.push(json!({"text": format!("{}, {}", al.artist, hms(al.duration_ms as u64)), "style": "itemNoAction"}));
     let n = items.len();
@@ -411,17 +411,18 @@ fn book_nights(lib: &Library, player: Option<&str>, album: u32) -> (usize, Vec<V
         .book_sessions(p, album, 14)
         .iter()
         .map(|s| {
-            let when = chrono::DateTime::from_timestamp(s.ended, 0)
-                .map(|d| d.with_timezone(&chrono::Local).format("%a %e %b").to_string())
+            let when = chrono::DateTime::from_timestamp(s.started, 0)
+                .map(|d| d.with_timezone(&chrono::Local).format("%a %e %b, %H:%M").to_string())
                 .unwrap_or_default();
             json!({
                 "text": format!("{when}: {} to {}", hms(s.start_ms), hms(s.end_ms)),
                 "style": "itemplay",
-                "actions": {"go": bedtime(json!({"album_id": album.to_string(), "from_ms": s.end_ms}))}
+                // Plays on from where that session ended (a bedtime story in the evening).
+                "actions": {"go": pc("load", json!({"album_id": album.to_string(), "from_ms": s.end_ms.to_string()}))}
             })
         })
         .collect();
-    (items.len(), items, window("", "Earlier nights"))
+    (items.len(), items, window("", "Earlier listening"))
 }
 
 /// `trackinfo items ... track_id:` -- the context ("more") menu for a song.

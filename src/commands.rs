@@ -1452,12 +1452,16 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         "playlist" => playlist_command(server, lib, v, pid, who.as_deref(), a).await,
         "playlistcontrol" => {
             let cmd = a.tag("cmd").unwrap_or("load").to_string();
+            // `from_ms:` starts a book at that point in the whole book.
+            let from_ms = a.tag("from_ms").and_then(|n| n.parse::<u64>().ok());
             let explicit_start = a.tag("play_index").is_some() || a.tag("restart").is_some();
-            if cmd == "load" && (!explicit_start || crate::core::books::bedtime_hours(19))
+            if cmd == "load" && (!explicit_start || from_ms.is_some() || crate::core::books::bedtime_hours(19))
                 && let Some(al) = a.tag_u32("album_id").and_then(|id| lib.album(id)).filter(|al| al.kind == Kind::Audiobook)
             {
                 if !book_allowed(&lib, v, al.id) { return err("Blocked by parental controls"); }
-                let position = if explicit_start {
+                let position = if from_ms.is_some() {
+                    from_ms
+                } else if explicit_start {
                     let index = a.tag("play_index").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
                     Some(lib.book_parts(al.id).get(index).ok_or("Unknown chapter")?.start_ms)
                 } else {
