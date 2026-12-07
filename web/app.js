@@ -2389,12 +2389,12 @@ async function artistView(id, label) {
       const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
         ? h("li", {}, lead(i),
             h("div", { class: "main-col" },
-              h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.title)),
+              h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
               h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
             h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
             h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
         : h("li", { class: "missing" }, lead(i),
-            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.title), h("small", {}, i.album || "Not in your library")),
+            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library")),
             h("span", {}),
             pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));
       draw();

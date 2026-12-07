@@ -144,7 +144,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             let info = exec(ctx, None, &["artistinfo", &id]).await?;
             let top = exec(ctx, None, &["toptracks", &id]).await.unwrap_or(Value::Null);
             Ok(json!({"bio": info["bio"], "similar_in_library": info["similar"], "similar_elsewhere": info["related"].as_array().map(|r| r.iter().filter(|x| x["artist_id"].is_null()).take(10).collect::<Vec<_>>()),
-                "top_tracks": top["items"].as_array().map(|items| items.iter().map(|i| json!({"rank": i["rank"], "title": i["title"], "track_id": i["track_id"], "in_library": !i["track_id"].is_null()})).collect::<Vec<_>>())}))
+                "top_tracks": top["items"].as_array().map(|items| items.iter().map(|i| json!({"rank": i["rank"], "title": i["title"], "track_id": i["track_id"], "explicit": i["explicit"], "in_library": !i["track_id"].is_null()})).collect::<Vec<_>>())}))
         }
         "listening_history" => {
             let lim = n("limit").unwrap_or(40).clamp(1, 200);

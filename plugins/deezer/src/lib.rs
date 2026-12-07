@@ -25,7 +25,7 @@ fn top_tracks(input: &Value) -> Result<Value, String> {
     let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
     let Some(top) = deezer(&format!("https://api.deezer.com/artist/{id}/top?limit=40"))? else { return Ok(Value::Null) };
     let tracks: Vec<Value> = top["data"].as_array().into_iter().flatten().filter_map(|t| {
-        Some(json!({"title": t["title"].as_str()?, "plays": t["rank"].as_u64(), "album": t["album"]["title"].as_str()}))
+        Some(json!({"title": t["title"].as_str()?, "plays": t["rank"].as_u64(), "album": t["album"]["title"].as_str(), "explicit": t["explicit_lyrics"].as_bool()}))
     }).collect();
     Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks}) })
 }

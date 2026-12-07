@@ -205,6 +205,10 @@ pub struct TopTrack {
     /// Popularity score (Deezer), for display.
     pub plays: Option<u64>,
     pub album: Option<String>,
+    /// Explicit: the provider's word for a song we don't have, the library's
+    /// for one we do. None when the provider doesn't say.
+    #[serde(default)]
+    pub explicit: Option<bool>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -246,6 +250,7 @@ async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack
         title: t["title"].as_str()?.to_string(),
         plays: t["plays"].as_u64(),
         album: t["album"].as_str().map(str::to_string),
+        explicit: t["explicit"].as_bool(),
     })).collect();
     let t = now();
     let days = if recent && !tracks.is_empty() { 7 } else { 30 };
@@ -265,7 +270,12 @@ pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<
     let recent = newest >= this_year - 2;
     let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [fold(&name)], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-    }).optional()).flatten().and_then(|(src, j, after)| Some((src, serde_json::from_str::<Vec<TopTrack>>(&j).ok()?, now() >= after)));
+    }).optional()).flatten().and_then(|(src, j, after)| {
+        let list = serde_json::from_str::<Vec<TopTrack>>(&j).ok()?;
+        // Saved before Deezer's explicit marks were kept: fetch again.
+        let unmarked = src.eq_ignore_ascii_case("deezer") && list.iter().all(|t| t.explicit.is_none());
+        Some((src, list, unmarked || now() >= after))
+    });
     let (source, list) = match row {
         Some((src, list, stale)) => {
             if stale {
@@ -305,6 +315,10 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
                 .iter()
                 .filter(|m| norm_title(&m.1) == want)
                 .min_by_key(|m| (m.4, if m.5 == 0 { 9999 } else { m.5 }));
+            let mut t = t;
+            if let Some(b) = best {
+                t.explicit = lib.track(b.0).map(|info| info.explicit());
+            }
             Item {
                 top: t,
                 track_id: best.map(|b| b.0),
