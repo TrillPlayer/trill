@@ -738,7 +738,7 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
             if r.compilation {
                 fl |= flags::COMPILATION;
             }
-            let lyrics = (r.path.with_extension("lrc").exists() || r.path.with_extension("txt").exists()) as i64;
+            let lyrics = super::lyrics::has_lyrics(&r.path) as i64;
             if let Some(old_id) = r.id {
                 if let Some(Some(old)) = tx.query_row("SELECT album_id FROM tracks WHERE id = ?1", [old_id], |r| r.get::<_, Option<i64>>(0)).optional()? {
                     affected.insert(old);

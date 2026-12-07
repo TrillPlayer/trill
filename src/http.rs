@@ -63,6 +63,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/albums/{id}/cover/options", get(api_cover_options))
         .route("/api/plugins", get(api_plugins))
         .route("/api/plugins/navigation", get(api_plugin_navigation))
+        .route("/api/data-providers", put(api_data_providers))
         .route("/api/plugins/{id}", put(api_plugin_change))
         .route("/api/plugins/bbc/session", put(api_bbc_session))
         .route("/api/{provider}/hidden", put(api_plugin_hidden))
@@ -161,7 +162,28 @@ fn cors_headers(h: &mut HeaderMap, origin: &str) {
 
 async fn api_plugins(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
-    axum::Json(json!({"plugins": server.plugins.overview()})).into_response()
+    axum::Json(json!({"plugins": server.plugins.overview(), "data": data_overview(&server)})).into_response()
+}
+
+fn data_overview(server: &Server) -> Value {
+    let kinds: Vec<Value> = crate::plugins::DATA_KINDS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
+    json!({"settings": server.plugins.data_settings(), "kinds": kinds})
+}
+
+/// Which data providers are asked, in what order, and where lyrics go.
+async fn api_data_providers(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    axum::Json(next): axum::Json<crate::plugins::DataSettings>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let storage = next.lyrics_storage == "database";
+    match server.plugins.set_data_settings(&server.lib.db, next) {
+        Ok(()) => {
+            crate::library::lyrics::set_storage_database(storage);
+            server.emit(None, &["plugins", "changed"]);
+            axum::Json(json!({"ok": true, "data": data_overview(&server)})).into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
 }
 
 async fn api_plugin_navigation(State(server): S) -> axum::Json<Value> {
@@ -228,7 +250,7 @@ async fn api_plugin_hidden(
     let Some(plugin) = server.plugins.get(&provider) else { return StatusCode::NOT_FOUND.into_response() };
     if !plugin.active() { return StatusCode::CONFLICT.into_response(); }
     let count = ids.len();
-    match plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: Some(ids), timing_ms: None }) {
+    match plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: Some(ids), timing_ms: None, values: None }) {
         Ok(()) => axum::Json(json!({"ok": true, "hidden": count})).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
     }

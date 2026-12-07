@@ -28,6 +28,31 @@ with approved stream URLs. The optional `programme_art` operation supplies
 artwork when a feed or episode lacks it. Providers can mark shows and episodes
 explicit so the host can filter them and enforce rules on playback.
 
+## Data providers
+
+Content providers (BBC Sounds, Apple Podcasts) add things to play. Data
+providers add information about what you already have. A data provider's
+manifest lists what it `provides` (for now `lyrics`) and what its service
+learns from each lookup (`sends`). It can ask for settings, including API keys,
+through `fields`. Keys are kept by Trill and never sent back to the browser.
+
+For each kind of data, **Settings → Plugins → Data providers** sets which
+providers Trill asks, in order. The first answer wins, and answers are never
+mixed. Installing a provider doesn't add it to an order, so it can't quietly
+change where your data comes from. Files in your music folders always win over
+every provider: existing `.lrc` and `.txt` lyrics are used first.
+
+A `lyrics` operation receives `artist`, `title`, `album`, `duration_ms` and
+`loose` (a song outside the library, such as on the radio). It returns
+`{"lrc", "plain", "instrumental"}` or null. Trill saves what it gets as sidecars
+next to the music, or in its own `lyrics.db` (Settings decides). Changing that
+setting only affects new downloads.
+
+### LRCLIB
+
+[LRCLIB](lrclib/) looks up lyrics, timed where possible, on lrclib.net.
+Rebuild it with `./plugins/lrclib/build.sh`.
+
 ## BBC Sounds
 
 [BBC Sounds](bbc/) is the first bundled provider. The plugin owns the station

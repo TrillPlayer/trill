@@ -75,11 +75,11 @@ fn words() -> &'static Words {
     WORDS.get_or_init(|| Words::new(DEFAULT_WORDS))
 }
 
-/// Does any of the track's lyric files use an explicit word?
+/// Do the track's lyrics (any sidecar, or the lyrics database) use an explicit word?
 pub fn lyrics_explicit(audio: &Path) -> bool {
     ["lrc", "txt"].iter().any(|ext| {
         std::fs::read_to_string(audio.with_extension(ext)).is_ok_and(|text| words().matches(&lyrics::parse(&text).plain))
-    })
+    }) || lyrics::stored(audio).is_some_and(|l| words().matches(&l.plain))
 }
 
 /// The flags with `EXPLICIT` set from the reasons and any override.

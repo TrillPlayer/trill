@@ -28,6 +28,12 @@ pub const APPLE_PODCASTS: &str = "apple-podcasts";
 const APPLE_MANIFEST: &str = include_str!("../../plugins/apple-podcasts/manifest.json");
 const APPLE_BINARY: &[u8] = include_bytes!("../../plugins/apple-podcasts/apple-podcasts.wasm");
 const APPLE_ICON: &[u8] = include_bytes!("../../web/icons/podcasts.png");
+const LRCLIB_MANIFEST: &str = include_str!("../../plugins/lrclib/manifest.json");
+const LRCLIB_BINARY: &[u8] = include_bytes!("../../plugins/lrclib/lrclib.wasm");
+const LRCLIB_ICON: &[u8] = include_bytes!("../../plugins/lrclib/icon.png");
+
+/// Kinds of data a data provider can supply, with the names people see.
+pub const DATA_KINDS: &[(&str, &str)] = &[("lyrics", "Lyrics")];
 
 #[derive(Deserialize)]
 struct Permission {
@@ -53,10 +59,26 @@ pub struct Navigation {
     pub rss: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Settings {
     pub stations: bool,
     pub timing: bool,
+}
+
+/// A setting a plugin asks for (shown in Settings → Plugins).
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    /// "text", "secret" (never sent back to the browser), "number", "toggle" or "choice".
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default: Value,
+    /// For "choice": [value, label] pairs.
+    #[serde(default)]
+    pub choices: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -71,9 +93,20 @@ pub struct Manifest {
     permissions: Vec<Permission>,
     pub navigation: Option<Navigation>,
     pub(super) http_hosts: Vec<String>,
+    #[serde(default)]
     media_hosts: Vec<String>,
+    #[serde(default)]
     stream_hosts: Vec<String>,
+    #[serde(default)]
     pub settings: Settings,
+    /// Data providers: the kinds of data this plugin supplies (`DATA_KINDS`).
+    #[serde(default)]
+    pub provides: Vec<String>,
+    /// What the provider's service learns from each lookup, for people deciding whether to trust it.
+    #[serde(default)]
+    pub sends: String,
+    #[serde(default)]
+    pub fields: Vec<Field>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -85,6 +118,8 @@ struct Installation {
     hidden: BTreeSet<String>,
     station_defaults_set: bool,
     timing_ms: Option<i64>,
+    /// Values for the manifest's `fields`.
+    values: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +134,9 @@ pub enum Change {
     Settings {
         hidden: Option<Vec<String>>,
         timing_ms: Option<i64>,
+        /// Field values; a secret sent as null is left as it is, "" clears it.
+        #[serde(default)]
+        values: Option<serde_json::Map<String, Value>>,
     },
 }
 
@@ -247,7 +285,41 @@ impl Plugin {
             "timing_ms": state.timing_ms.unwrap_or(35_000), "navigation": self.manifest.navigation,
             "source_prefix": self.manifest.source_prefix,
             "bbc_authenticated": self.bbc_session.as_ref().is_some_and(bbc::Account::connected),
+            "provides": self.manifest.provides, "sends": self.manifest.sends,
+            "fields": self.manifest.fields.iter().map(|f| {
+                let mut field = json!(f);
+                let value = state.values.get(&f.id);
+                if f.kind == "secret" {
+                    field["set"] = json!(value.and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+                } else {
+                    field["value"] = value.cloned().unwrap_or_else(|| f.default.clone());
+                }
+                field
+            }).collect::<Vec<_>>(),
         })
+    }
+
+    /// The field values a call is given (defaults filled in, secrets included).
+    fn values(&self) -> Value {
+        let state = self.state.lock();
+        Value::Object(self.manifest.fields.iter().map(|f| {
+            (f.id.clone(), state.values.get(&f.id).cloned().unwrap_or_else(|| f.default.clone()))
+        }).collect())
+    }
+
+    pub fn provides(&self, kind: &str) -> bool {
+        self.manifest.provides.iter().any(|k| k == kind)
+    }
+
+    /// Ask this data provider for one kind of data. `Ok(None)`: it has nothing.
+    pub async fn provide(self: &Arc<Self>, kind: &str, mut input: Value) -> Result<Option<Value>, String> {
+        if !self.provides(kind) {
+            return Err(format!("{} doesn't provide {kind}", self.manifest.name));
+        }
+        input["operation"] = json!(kind);
+        input["settings"] = self.values();
+        let value = self.call(input).await?;
+        Ok((!value.is_null()).then_some(value))
     }
 
     pub fn change(&self, db: &Db, change: Change) -> Result<(), String> {
@@ -284,9 +356,28 @@ impl Plugin {
                 next.enabled = false;
                 next.grants.clear();
             }
-            Change::Settings { hidden, timing_ms } => {
+            Change::Settings { hidden, timing_ms, values } => {
                 if !next.installed {
                     return Err("Install the plugin first".into());
+                }
+                for (id, value) in values.into_iter().flatten() {
+                    let field = self.manifest.fields.iter().find(|f| f.id == id).ok_or_else(|| format!("Unknown setting {id}"))?;
+                    let ok = match field.kind.as_str() {
+                        "secret" if value.is_null() => continue,
+                        "text" | "secret" => value.as_str().is_some_and(|s| s.len() <= 2000),
+                        "number" => value.is_number(),
+                        "toggle" => value.is_boolean(),
+                        "choice" => value.as_str().is_some_and(|s| field.choices.iter().any(|(v, _)| v == s)),
+                        _ => false,
+                    };
+                    if !ok {
+                        return Err(format!("Invalid value for {}", field.label));
+                    }
+                    let value = match value.as_str() {
+                        Some(s) => json!(s.trim()),
+                        None => value,
+                    };
+                    next.values.insert(id, value);
                 }
                 if let Some(hidden) = hidden {
                     if !self.manifest.settings.stations
@@ -550,7 +641,30 @@ impl Plugin {
     }
 }
 
-pub struct Catalogue(Vec<Arc<Plugin>>);
+/// Which data providers Trill asks, in what order, for each kind of data.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DataSettings {
+    /// Off: no data provider is asked anything (what Trill already has still shows).
+    pub online: bool,
+    /// Kind -> provider ids, first asked first. A provider not listed is never asked.
+    pub order: std::collections::BTreeMap<String, Vec<String>>,
+    /// Where downloaded lyrics for library songs go: "sidecar" or "database".
+    pub lyrics_storage: String,
+}
+
+impl Default for DataSettings {
+    fn default() -> Self {
+        Self { online: true, order: Default::default(), lyrics_storage: "sidecar".into() }
+    }
+}
+
+const DATA_KEY: &str = "data_providers";
+
+pub struct Catalogue {
+    plugins: Vec<Arc<Plugin>>,
+    data: Mutex<DataSettings>,
+}
 
 impl Catalogue {
     pub fn recorded_resume(&self, lib: &crate::library::Library, listener: &str, url: &str) -> u32 {
@@ -563,7 +677,7 @@ impl Catalogue {
         }
     }
 
-    pub fn load(db: &Db, data: &std::path::Path) -> Self {
+    pub fn load(db: &Db, data: &std::path::Path, lyrics_fetch: bool) -> Self {
         let manifest: Manifest =
             serde_json::from_str(BBC_MANIFEST).expect("checked BBC plugin manifest");
         let apple: Manifest = serde_json::from_str(APPLE_MANIFEST).expect("checked Apple Podcasts manifest");
@@ -573,29 +687,105 @@ impl Catalogue {
             grants: apple.permissions.iter().map(|p| p.id.clone()).collect(),
             ..Installation::default()
         };
-        Self(vec![
+        let lrclib: Manifest = serde_json::from_str(LRCLIB_MANIFEST).expect("checked LRCLIB manifest");
+        // Bundled data providers start on, as the lookups they replace were.
+        let on = |m: &Manifest| Installation {
+            installed: true, enabled: true,
+            grants: m.permissions.iter().map(|p| p.id.clone()).collect(),
+            ..Installation::default()
+        };
+        let lrclib_default = if lyrics_fetch { on(&lrclib) } else { Installation { installed: true, ..Installation::default() } };
+        let plugins = vec![
             Arc::new(Plugin::load(db, manifest, BBC_BINARY, BBC_ICON, Installation::default(), Some(data.join("bbc-sounds.session")))),
             Arc::new(Plugin::load(db, apple, APPLE_BINARY, APPLE_ICON, apple_default, None)),
-        ])
+            Arc::new(Plugin::load(db, lrclib, LRCLIB_BINARY, LRCLIB_ICON, lrclib_default, None)),
+        ];
+        let saved: Option<DataSettings> = db.read(|c| {
+            c.query_row("SELECT value FROM settings WHERE key = ?1", [DATA_KEY], |r| r.get::<_, String>(0)).optional()
+        }).ok().flatten().and_then(|s| serde_json::from_str(&s).ok());
+        let data = saved.unwrap_or_else(|| {
+            // First start: every bundled provider, in catalogue order.
+            let mut d = DataSettings::default();
+            for (kind, _) in DATA_KINDS {
+                d.order.insert(kind.to_string(), plugins.iter().filter(|p| p.provides(kind)).map(|p| p.manifest.id.clone()).collect());
+            }
+            if let Ok(encoded) = serde_json::to_string(&d) {
+                let _ = db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]));
+            }
+            d
+        });
+        Self { plugins, data: Mutex::new(data) }
     }
 
     pub fn get(&self, id: &str) -> Option<&Arc<Plugin>> {
-        self.0.iter().find(|plugin| plugin.manifest.id == id)
+        self.plugins.iter().find(|plugin| plugin.manifest.id == id)
     }
 
     pub fn source(&self, source: &str) -> Option<&Arc<Plugin>> {
-        self.0.iter().find(|plugin| plugin.owns(source))
+        self.plugins.iter().find(|plugin| plugin.owns(source))
+    }
+
+    pub fn data_settings(&self) -> DataSettings {
+        self.data.lock().clone()
+    }
+
+    pub fn set_data_settings(&self, db: &Db, mut next: DataSettings) -> Result<(), String> {
+        if !matches!(next.lyrics_storage.as_str(), "sidecar" | "database") {
+            return Err("Lyrics are saved next to the music or in the lyrics database".into());
+        }
+        for (kind, ids) in &mut next.order {
+            if !DATA_KINDS.iter().any(|(k, _)| k == kind) {
+                return Err(format!("Unknown kind of data: {kind}"));
+            }
+            let mut seen = BTreeSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
+            if let Some(id) = ids.iter().find(|id| !self.get(id).is_some_and(|p| p.provides(kind))) {
+                return Err(format!("{id} doesn't provide {kind}"));
+            }
+        }
+        let encoded = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        db.write(|c| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![DATA_KEY, encoded]))
+            .map_err(|e| e.to_string())?;
+        *self.data.lock() = next;
+        Ok(())
+    }
+
+    /// Ask the providers for `kind` in the chosen order; the first answer wins.
+    /// Returns the provider's id with its answer.
+    pub async fn provide(&self, kind: &str, input: Value) -> Option<(String, Value)> {
+        let data = self.data_settings();
+        if !data.online {
+            return None;
+        }
+        for id in data.order.get(kind).into_iter().flatten() {
+            let Some(plugin) = self.get(id) else { continue };
+            if !plugin.active() {
+                continue;
+            }
+            match plugin.provide(kind, input.clone()).await {
+                Ok(Some(value)) => return Some((id.clone(), value)),
+                Ok(None) => {}
+                Err(error) => tracing::debug!("{id}: no {kind}: {error}"),
+            }
+        }
+        None
+    }
+
+    /// Anyone who could answer for `kind` right now.
+    pub fn can_provide(&self, kind: &str) -> bool {
+        let data = self.data.lock();
+        data.online && data.order.get(kind).into_iter().flatten().any(|id| self.get(id).is_some_and(|p| p.active()))
     }
 
     pub fn navigation(&self) -> impl Iterator<Item = (&Arc<Plugin>, &Navigation)> {
-        self.0.iter().filter_map(|plugin| {
+        self.plugins.iter().filter_map(|plugin| {
             let nav = plugin.manifest.navigation.as_ref()?;
             plugin.active().then_some((plugin, nav))
         })
     }
 
     pub fn overview(&self) -> Vec<Value> {
-        self.0.iter().map(|plugin| plugin.overview()).collect()
+        self.plugins.iter().map(|plugin| plugin.overview()).collect()
     }
 }
 

@@ -281,7 +281,6 @@ CREATE TABLE IF NOT EXISTS book_sessions(id INTEGER PRIMARY KEY, player TEXT NOT
   end_ms INTEGER NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS book_sessions_player ON book_sessions(player, album_id, ended);
 CREATE TABLE IF NOT EXISTS bedtime_books(listener TEXT PRIMARY KEY, album_key TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS lyrics_lookups(path TEXT PRIMARY KEY, checked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS explicit_marks(path TEXT PRIMARY KEY, explicit INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS child_safe_books(album_key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS collapsed_book_shelves(user_id INTEGER NOT NULL, band INTEGER NOT NULL, PRIMARY KEY(user_id, band));

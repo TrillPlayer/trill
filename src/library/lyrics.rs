@@ -3,6 +3,7 @@
 
 use super::*;
 use serde::Serialize;
+use std::sync::OnceLock;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Line {
@@ -94,23 +95,30 @@ pub fn read(audio: &Path) -> Option<Lyrics> {
 struct Download {
     lyrics: Lyrics,
     lrc: Option<String>,
+    source: String,
 }
 
 impl Download {
-    fn from_record(record: &serde_json::Value) -> Option<Self> {
-        let synced = record["syncedLyrics"].as_str();
+    /// A data provider's answer: `{"lrc", "plain", "instrumental"}`.
+    fn from_answer(source: String, answer: &serde_json::Value) -> Option<Self> {
+        let synced = answer["lrc"].as_str();
         if let Some(raw) = synced {
             let lyrics = parse(raw);
             if !lyrics.synced.is_empty() && !lyrics.plain.is_empty() {
-                return Some(Self { lyrics, lrc: Some(raw.to_string()) });
+                return Some(Self { lyrics, lrc: Some(raw.to_string()), source });
             }
         }
-        let lyrics = record["plainLyrics"].as_str().and_then(plain)
+        let lyrics = answer["plain"].as_str().and_then(plain)
             .or_else(|| synced.and_then(plain))
-            .or_else(|| (record["instrumental"].as_bool() == Some(true)).then(|| Lyrics {
+            .or_else(|| (answer["instrumental"].as_bool() == Some(true)).then(|| Lyrics {
                 plain: "♪ Instrumental ♪".into(), synced: Vec::new(),
             }))?;
-        Some(Self { lyrics, lrc: None })
+        Some(Self { lyrics, lrc: None, source })
+    }
+
+    /// The text as it is stored: LRC when timed, else the words.
+    fn text(&self) -> &str {
+        self.lrc.as_deref().unwrap_or(&self.lyrics.plain)
     }
 
     fn save(&self, audio: &Path) -> std::io::Result<()> {
@@ -139,131 +147,135 @@ impl Download {
     }
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(crate::USER_AGENT)
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())
+// ------------------------------------------------------------------ the lyrics database
+
+/// Downloaded lyrics kept apart from the music database (`lyrics.db` in the
+/// data folder): songs outside the library, library songs when lyrics are
+/// set to be kept in the database, and lookups that found nothing (so they
+/// aren't repeated for a month).
+pub struct Store {
+    conn: parking_lot::Mutex<Connection>,
 }
 
-async fn fetch_lrclib(t: &TrackInfo) -> Result<Option<Download>, String> {
-    let artist = t.artists.first().or(t.album_artist.as_ref()).map(|a| a.1.as_str()).unwrap_or("");
-    if artist.is_empty() || t.title.is_empty() {
-        return Ok(None);
-    }
-    let _busy = crate::activity::begin("lookup", "Looking up lyrics", format!("{artist}, {}", t.title));
-    let client = client()?;
-    let duration = (f64::from(t.duration_ms) / 1000.0).round().to_string();
-    let mut q = vec![("artist_name", artist), ("track_name", t.title.as_str())];
-    if !t.album.is_empty() {
-        q.push(("album_name", &t.album));
-    }
-    if t.duration_ms > 0 {
-        q.push(("duration", &duration));
-    }
-    let resp = client.get("https://lrclib.net/api/get").query(&q).send().await.map_err(|e| e.to_string())?;
-    let record = if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        None
+static STORE: OnceLock<Store> = OnceLock::new();
+
+const STORE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS lyrics(key TEXT PRIMARY KEY, text TEXT NOT NULL, timed INTEGER NOT NULL, source TEXT NOT NULL, fetched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lookups(key TEXT PRIMARY KEY, checked INTEGER NOT NULL);
+";
+
+/// Open `lyrics.db` (once, at startup), moving over the lookups the music
+/// database used to keep.
+pub fn open_store(path: &Path, music: &Db) -> Result<(), String> {
+    let c = Connection::open(path).map_err(|e| e.to_string())?;
+    c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=10000;").map_err(|e| e.to_string())?;
+    c.execute_batch(STORE_SCHEMA).map_err(|e| e.to_string())?;
+    let old: Vec<(String, i64)> = music.read(|m| {
+        let exists = m.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lyrics_lookups'")?.exists([])?;
+        if !exists {
+            return Ok(Vec::new());
+        }
+        let mut st = m.prepare("SELECT path, checked FROM lyrics_lookups")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }).map_err(|e: rusqlite::Error| e.to_string())?;
+    if !old.is_empty() {
+        let mut c = c;
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        for (key, checked) in &old {
+            tx.execute("INSERT OR IGNORE INTO lookups(key, checked) VALUES(?1, ?2)", rusqlite::params![key, checked]).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        music.write(|m| m.execute_batch("DROP TABLE IF EXISTS lyrics_lookups")).map_err(|e| e.to_string())?;
+        tracing::info!("moved {} lyrics lookups into {}", old.len(), path.display());
+        let _ = STORE.set(Store { conn: parking_lot::Mutex::new(c) });
     } else {
-        Download::from_record(&read_record(resp).await?)
-    };
-    if record.as_ref().is_some_and(|r| r.lrc.is_some()) {
-        return Ok(record);
+        music.write(|m| m.execute_batch("DROP TABLE IF EXISTS lyrics_lookups")).map_err(|e| e.to_string())?;
+        let _ = STORE.set(Store { conn: parking_lot::Mutex::new(c) });
     }
-    let alternate = match search_lrclib_once(&client, artist, &t.title, Some(t)).await {
-        Ok(alternate) => alternate,
-        Err(error) if record.is_none() => return Err(error),
-        Err(error) => {
-            tracing::debug!("could not check for synced lyrics: {error}");
-            None
-        }
-    };
-    Ok(alternate.filter(|r| r.lrc.is_some()).or(record))
+    Ok(())
 }
 
-/// Look up a radio song by artist and title.
-async fn search_lrclib(artist: &str, title: &str) -> Result<Option<Download>, String> {
-    let _busy = crate::activity::begin("lookup", "Looking up lyrics", format!("{artist}, {title}"));
-    let client = client()?;
-    let direct = search_lrclib_once(&client, artist, title, None).await?;
-    if direct.as_ref().is_some_and(|r| r.lrc.is_some()) {
-        return Ok(direct);
+impl Store {
+    fn get(&self, key: &str) -> Option<Lyrics> {
+        let text: String = self.conn.lock().query_row("SELECT text FROM lyrics WHERE key = ?1", [key], |r| r.get(0)).optional().ok()??;
+        let parsed = parse(&text);
+        if !parsed.synced.is_empty() && !parsed.plain.is_empty() { Some(parsed) } else { plain(&text) }
     }
-    let (a2, t2) = (main_artist(artist), strip_credits(title));
-    if a2 != artist || t2 != title {
-        let alternate = search_lrclib_once(&client, &a2, &t2, None).await?;
-        return Ok(alternate.filter(|r| r.lrc.is_some() || direct.is_none()).or(direct));
-    }
-    Ok(direct)
-}
 
-/// "Traktor (feat. L Marshall)" -> "Traktor"
-fn strip_credits(title: &str) -> String {
-    let lower = title.to_ascii_lowercase();
-    let mut cut = title.len();
-    for pat in [" (feat", " [feat", " (ft.", " [ft.", " feat.", " ft.", " (with "] {
-        if let Some(i) = lower.find(pat) {
-            cut = cut.min(i);
+    fn has(&self, key: &str) -> bool {
+        self.conn.lock().query_row("SELECT 1 FROM lyrics WHERE key = ?1", [key], |_| Ok(())).optional().ok().flatten().is_some()
+    }
+
+    fn put(&self, key: &str, d: &Download) {
+        let now = chrono::Utc::now().timestamp();
+        if let Err(error) = self.conn.lock().execute(
+            "INSERT OR REPLACE INTO lyrics(key, text, timed, source, fetched) VALUES(?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![key, d.text(), d.lrc.is_some(), d.source, now],
+        ) {
+            tracing::warn!("could not keep lyrics in the lyrics database: {error}");
         }
     }
-    title[..cut].trim().to_string()
-}
 
-/// "Calvin Harris & Dua Lipa" -> "Calvin Harris"
-fn main_artist(artist: &str) -> String {
-    let lower = artist.to_ascii_lowercase();
-    let mut cut = artist.len();
-    for pat in [" & ", " x ", " feat", " ft.", ", ", " and "] {
-        if let Some(i) = lower.find(pat) {
-            cut = cut.min(i);
-        }
+    fn checked(&self, key: &str) -> bool {
+        self.conn.lock().query_row("SELECT checked > strftime('%s','now') - 30 * 86400 FROM lookups WHERE key = ?1", [key], |r| r.get::<_, bool>(0))
+            .optional().ok().flatten().unwrap_or(false)
     }
-    artist[..cut].trim().to_string()
-}
 
-async fn read_record(resp: reqwest::Response) -> Result<serde_json::Value, String> {
-    if !resp.status().is_success() {
-        return Err(format!("lrclib returned {}", resp.status()));
+    fn mark_checked(&self, key: &str) {
+        let now = chrono::Utc::now().timestamp();
+        let _ = self.conn.lock().execute("INSERT OR REPLACE INTO lookups(key, checked) VALUES(?1, ?2)", rusqlite::params![key, now]);
     }
-    serde_json::from_slice(&resp.bytes().await.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-async fn search_lrclib_once(
-    client: &reqwest::Client, artist: &str, title: &str, track: Option<&TrackInfo>,
-) -> Result<Option<Download>, String> {
-    let response = client.get("https://lrclib.net/api/search")
-        .query(&[("artist_name", artist), ("track_name", title)])
-        .send().await.map_err(|e| e.to_string())?;
-    let records = read_record(response).await?;
-    let fold_name = |text: &str| text.trim().to_lowercase();
-    let (artist, title) = (fold_name(artist), fold_name(title));
-    let mut hits = records.as_array().into_iter().flatten().filter_map(|record| {
-        let name = record["trackName"].as_str()?;
-        let by = record["artistName"].as_str()?;
-        if fold_name(name) != title || fold_name(by) != artist {
-            return None;
-        }
-        let mut difference = 0;
-        let mut other_album = false;
-        if let Some(t) = track {
-            if t.duration_ms == 0 {
-                return None;
-            }
-            difference = (1000.0 * record["duration"].as_f64()? - f64::from(t.duration_ms)).abs().round() as u32;
-            if difference > 2500 {
-                return None;
-            }
-            other_album = record["albumName"].as_str().is_none_or(|album| fold_name(album) != fold_name(&t.album));
-        }
-        let download = Download::from_record(record)?;
-        Some(((download.lrc.is_none(), other_album, difference), download))
-    }).collect::<Vec<_>>();
-    hits.sort_by_key(|(score, _)| *score);
-    Ok(hits.into_iter().next().map(|(_, download)| download))
+fn store() -> Option<&'static Store> {
+    STORE.get()
 }
 
-/// File name for cached lyrics of a song outside the library.
+fn track_key(audio: &Path) -> String {
+    format!("track:{}", audio.to_string_lossy())
+}
+
+/// A library song's lyrics: its sidecars first, then the lyrics database.
+pub fn read_track(audio: &Path) -> Option<Lyrics> {
+    read(audio).or_else(|| store()?.get(&track_key(audio)))
+}
+
+/// A library song's lyrics kept in the lyrics database (not its sidecars).
+pub fn stored(audio: &Path) -> Option<Lyrics> {
+    store()?.get(&track_key(audio))
+}
+
+/// Whether a library song has lyrics anywhere (sidecar or database).
+pub fn has_lyrics(audio: &Path) -> bool {
+    audio.with_extension("lrc").exists() || audio.with_extension("txt").exists()
+        || store().is_some_and(|s| s.has(&track_key(audio)))
+}
+
+// ------------------------------------------------------------------ asking data providers
+
+type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Option<(String, serde_json::Value)>> + Send>>;
+type Provider = Box<dyn Fn(serde_json::Value) -> Answer + Send + Sync>;
+
+static PROVIDER: OnceLock<Provider> = OnceLock::new();
+static TO_DATABASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How lyrics are asked for: the server's data providers (set once at startup).
+pub fn set_provider(provider: Provider) {
+    let _ = PROVIDER.set(provider);
+}
+
+/// Keep downloaded lyrics for library songs in the lyrics database rather
+/// than as sidecars. Only affects new downloads.
+pub fn set_storage_database(on: bool) {
+    TO_DATABASE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+async fn ask(input: serde_json::Value) -> Option<Download> {
+    let (source, answer) = (PROVIDER.get()?)(input).await?;
+    Download::from_answer(source, &answer)
+}
+
+/// File name for lyrics of a song outside the library, as earlier versions cached them.
 fn cache_name(artist: &str, title: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect::<String>().trim().trim_matches('.').to_string()
@@ -275,8 +287,8 @@ fn cache_name(artist: &str, title: &str) -> String {
 
 impl Library {
     /// Lyrics by artist and title (e.g. a song on the radio). Uses the
-    /// library's copy if it has the song, then the lyrics cache, then lrclib
-    /// (saving into the cache).
+    /// library's copy if it has the song, then what's kept (the lyrics
+    /// database, or a file earlier versions cached), then the data providers.
     pub async fn lyrics_for_song(&self, artist: &str, title: &str, cache_dir: &Path, fetch: bool) -> Option<Lyrics> {
         if artist.trim().is_empty() || title.trim().is_empty() {
             return None;
@@ -299,16 +311,18 @@ impl Library {
         {
             return Some(l);
         }
-        let path = cache_dir.join(cache_name(artist, title));
-        let cached = read(&path);
+        let song = format!("song:{}\u{1f}{}", artist.to_lowercase(), title.to_lowercase());
+        let cached = store().and_then(|s| s.get(&song)).or_else(|| read(&cache_dir.join(cache_name(artist, title))));
         let key = format!("song:v2:{}\u{1f}{}", artist.to_lowercase(), title.to_lowercase());
-        if !fetch || cached.as_ref().is_some_and(|l| !l.synced.is_empty()) || self.lyrics_checked(&key) {
+        if !fetch || cached.as_ref().is_some_and(|l| !l.synced.is_empty()) || store().is_some_and(|s| s.checked(&key)) {
             return cached;
         }
-        let download = self.lyrics_result(&key, search_lrclib(artist, title).await);
+        let _busy = crate::activity::begin("lookup", "Looking up lyrics", format!("{artist}, {title}"));
+        let download = self.lyrics_result(&key, ask(serde_json::json!({"artist": artist, "title": title, "loose": true})).await);
         if let Some(download) = download.filter(|d| d.lrc.is_some() || cached.is_none()) {
-            let _ = std::fs::create_dir_all(cache_dir);
-            Self::save_lyrics(&path, &download);
+            if let Some(s) = store() {
+                s.put(&song, &download);
+            }
             return Some(download.lyrics);
         }
         cached
@@ -317,18 +331,26 @@ impl Library {
     /// Find lyrics for a track, upgrading plain lyrics when matching timed lyrics exist.
     pub async fn lyrics(&self, id: TrackId, fetch: bool) -> Option<Lyrics> {
         let t = self.track(id)?;
-        let local = read(&t.path);
+        let local = read_track(&t.path);
         if local.is_some() && !t.lyrics {
             let _ = self.db.write(|c| c.execute("UPDATE tracks SET lyrics = 1 WHERE id = ?1", [id]));
             self.refresh_explicit(&[id]);
         }
         let key = format!("track:v2:{}", t.path.to_string_lossy());
-        if !fetch || t.kind != Kind::Music || local.as_ref().is_some_and(|l| !l.synced.is_empty()) || self.lyrics_checked(&key) {
+        if !fetch || t.kind != Kind::Music || local.as_ref().is_some_and(|l| !l.synced.is_empty()) || store().is_some_and(|s| s.checked(&key)) {
             return local;
         }
-        let download = self.lyrics_result(&key, fetch_lrclib(&t).await);
+        let artist = t.artists.first().or(t.album_artist.as_ref()).map(|a| a.1.as_str()).unwrap_or("");
+        if artist.is_empty() || t.title.is_empty() {
+            return local;
+        }
+        let download = {
+            let _busy = crate::activity::begin("lookup", "Looking up lyrics", format!("{artist}, {}", t.title));
+            ask(serde_json::json!({"artist": artist, "title": t.title, "album": t.album, "duration_ms": t.duration_ms})).await
+        };
+        let download = self.lyrics_result(&key, download);
         if let Some(download) = download.filter(|d| d.lrc.is_some() || local.is_none()) {
-            if Self::save_lyrics(&t.path, &download) {
+            if Self::keep_lyrics(&t.path, &download) {
                 if !t.lyrics {
                     let _ = self.db.write(|c| c.execute("UPDATE tracks SET lyrics = 1 WHERE id = ?1", [id]));
                 }
@@ -339,36 +361,31 @@ impl Library {
         local
     }
 
-    fn lyrics_checked(&self, key: &str) -> bool {
-        self.db.read(|c| {
-            c.query_row("SELECT checked > strftime('%s','now') - 30 * 86400 FROM lyrics_lookups WHERE path = ?1",
-                [key], |r| r.get::<_, bool>(0)).optional()
-        }).ok().flatten().unwrap_or(false)
+    /// Remember a lookup that found nothing timed, so it isn't repeated for a month.
+    fn lyrics_result(&self, key: &str, download: Option<Download>) -> Option<Download> {
+        if download.as_ref().is_none_or(|d| d.lrc.is_none())
+            && let Some(s) = store()
+        {
+            s.mark_checked(key);
+        }
+        download
     }
 
-    fn lyrics_result(&self, key: &str, result: Result<Option<Download>, String>) -> Option<Download> {
-        match result {
-            Ok(download) => {
-                if download.as_ref().is_none_or(|d| d.lrc.is_none()) {
-                    let now = chrono::Utc::now().timestamp();
-                    let _ = self.db.write(|c| c.execute("INSERT OR REPLACE INTO lyrics_lookups(path, checked) VALUES(?1, ?2)", rusqlite::params![key, now]));
-                }
-                download
-            }
-            Err(error) => {
-                tracing::debug!("lrclib lookup failed: {error}");
-                None
+    /// Keep a library song's downloaded lyrics: as sidecars, or in the
+    /// lyrics database (also where they go when the folder can't be written).
+    fn keep_lyrics(path: &Path, download: &Download) -> bool {
+        if !TO_DATABASE.load(std::sync::atomic::Ordering::Relaxed) {
+            match download.save(path) {
+                Ok(()) => return true,
+                Err(error) => tracing::warn!("could not save lyrics next to {}: {error}; keeping them in the lyrics database", path.display()),
             }
         }
-    }
-
-    fn save_lyrics(path: &Path, download: &Download) -> bool {
-        match download.save(path) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!("could not save lyrics for {}: {error}", path.display());
-                false
+        match store() {
+            Some(s) => {
+                s.put(&track_key(path), download);
+                true
             }
+            None => false,
         }
     }
 }
@@ -376,14 +393,6 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn credits() {
-        assert_eq!(strip_credits("Traktor (feat. L Marshall)"), "Traktor");
-        assert_eq!(strip_credits("Sleigh Ride"), "Sleigh Ride");
-        assert_eq!(main_artist("Calvin Harris & Dua Lipa"), "Calvin Harris");
-        assert_eq!(main_artist("Wretch 32"), "Wretch 32");
-    }
-
     #[test]
     fn lrc() {
         let l = parse("[ar:Someone]\n[00:01.50]First line\n[00:03.00][00:10.25]Chorus\n\n[00:05.00]Second");

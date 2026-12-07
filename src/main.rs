@@ -131,6 +131,18 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     }
     library::explicit::configure(&cfg.lyrics.explicit_words);
     let (server, core_rx) = server::Server::new(cfg);
+    // Downloaded lyrics live in their own database; data providers supply them.
+    if let Err(error) = library::lyrics::open_store(&server.cfg.data_dir.join("lyrics.db"), &server.lib.db) {
+        tracing::error!("couldn't open the lyrics database: {error}");
+    }
+    library::lyrics::set_storage_database(server.plugins.data_settings().lyrics_storage == "database");
+    {
+        let weak = std::sync::Arc::downgrade(&server);
+        library::lyrics::set_provider(Box::new(move |input| {
+            let weak = weak.clone();
+            Box::pin(async move { weak.upgrade()?.plugins.provide("lyrics", input).await })
+        }));
+    }
     tokio::spawn(server.clone().run_lyrics_prep());
     // Check every song's lyrics for explicit words when the list has changed.
     {

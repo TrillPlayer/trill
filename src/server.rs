@@ -55,7 +55,7 @@ impl Server {
             }
         };
         let state = Persisted::load(&lib.db);
-        let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir);
+        let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir, cfg.lyrics.fetch);
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -86,7 +86,7 @@ impl Server {
     /// their words can mark them explicit before they play. Only the first
     /// few of a big add: the rest are checked when someone views them.
     pub fn prepare_lyrics(&self, items: &[crate::queue::Item]) {
-        if !self.cfg.lyrics.fetch {
+        if !self.plugins.can_provide("lyrics") {
             return;
         }
         for item in items.iter().take(50) {
@@ -318,6 +318,7 @@ impl Server {
         }
         let s = self.clone();
         s.emit(None, &["rescan", "start"]);
+        let started = chrono::Utc::now().timestamp() - 1;
         tokio::task::spawn_blocking(move || {
             let roots: Vec<(PathBuf, Kind)> = s
                 .cfg
@@ -338,6 +339,19 @@ impl Server {
             tracing::info!("scan: {}", res.stats);
             if res.changed {
                 s.invalidate_views();
+                // Shop ahead: look up lyrics for songs that just arrived.
+                if s.plugins.can_provide("lyrics") {
+                    let new: Vec<TrackId> = s.lib.db.read(|c| {
+                        let mut st = c.prepare("SELECT id FROM tracks WHERE kind = 0 AND lyrics = 0 AND added >= ?1")?;
+                        st.query_map([started], |r| r.get(0))?.collect()
+                    }).unwrap_or_default();
+                    if !new.is_empty() {
+                        tracing::info!("looking up lyrics for {} new song(s)", new.len());
+                    }
+                    for id in new {
+                        let _ = s.lyrics_prep.send(id);
+                    }
+                }
             }
             // Work out which albums lack covers now, so the settings list is quick.
             let n = crate::artfetch::missing(&s.lib).len();

@@ -4031,7 +4031,37 @@ function pluginPermissions(plugin, onEnabled) {
   dialog.showModal();
 }
 
+// A plugin's own settings (its manifest's fields). Secrets are never sent
+// back: the box is empty, says whether one is set, and stays as it is if left empty.
+function pluginField(f) {
+  const hint = f.description ? h("small", {}, f.description) : null;
+  if (f.kind === "toggle") {
+    return h("label", { class: "switch" }, h("input", { type: "checkbox", name: f.id, checked: f.value ? true : null }), f.label, hint);
+  }
+  const input = f.kind === "choice"
+    ? h("select", { class: "inp", name: f.id }, f.choices.map(([value, label]) => h("option", { value, selected: f.value === value ? true : null }, label)))
+    : h("input", {
+      class: "inp", name: f.id, type: f.kind === "secret" ? "password" : f.kind === "number" ? "number" : "text",
+      value: f.kind === "secret" ? "" : f.value ?? "", autocomplete: "off",
+      placeholder: f.kind === "secret" ? (f.set ? "Set (type to replace)" : "Not set") : null,
+    });
+  return h("label", { class: "field" }, h("span", {}, f.label, hint), input);
+}
+function pluginFieldValues(form, fields) {
+  const values = {};
+  for (const f of fields) {
+    const el = form.elements[f.id];
+    if (!el) continue;
+    if (f.kind === "toggle") values[f.id] = el.checked;
+    else if (f.kind === "number") values[f.id] = Number(el.value);
+    else if (f.kind === "secret") values[f.id] = el.value === "" ? null : el.value;
+    else values[f.id] = el.value;
+  }
+  return values;
+}
+
 function configurePlugin(plugin, onSaved) {
+  const fields = plugin.fields || [];
   const timing = h("input", {
     class: "inp", type: "number", name: "timing", value: plugin.timing_ms / 1000, min: -120, max: 120, step: 0.001,
   });
@@ -4041,6 +4071,7 @@ function configurePlugin(plugin, onSaved) {
       event.preventDefault();
       const patch = { action: "settings" };
       if (plugin.settings.timing) patch.timing_ms = Math.round(Number(timing.value) * 1000);
+      if (fields.length) patch.values = pluginFieldValues(event.target, fields);
       const saved = await pluginChange(plugin, patch);
       dialog.close();
       await onSaved(saved);
@@ -4054,7 +4085,8 @@ function configurePlugin(plugin, onSaved) {
           await stationChooser(plugin);
         }) }, "Default stations") : null,
         plugin.settings.timing ? h("label", { class: "field" },
-          h("span", {}, "Radio timing (seconds)", h("small", {}, "Adjust the timing of programme information and lyrics.")), timing) : null
+          h("span", {}, "Radio timing (seconds)", h("small", {}, "Adjust the timing of programme information and lyrics.")), timing) : null,
+        fields.map(pluginField)
       ),
       h("div", { class: "dlg-foot" },
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
@@ -4115,9 +4147,66 @@ function bbcAccount(plugin, onSaved) {
   dialog.showModal();
 }
 
+// Which data providers Trill asks for each kind of data, in order; the
+// first with an answer wins. A provider left unticked is never asked.
+function dataProvidersCard(data, plugins, onChange) {
+  let settings = structuredClone(data.settings);
+  const card = h("section", { class: "card data-providers" });
+  const save = act(async () => {
+    const r = await api("PUT", "/api/data-providers", settings);
+    if (!r.ok) throw new Error(r.error || "Couldn't save the data providers");
+    settings = structuredClone(r.data.settings);
+    onChange?.(r.data);
+    draw();
+  });
+  const providersFor = (kind) => plugins.filter((p) => p.provides?.includes(kind));
+  function kindRow(kind) {
+    const order = settings.order[kind.id] || [];
+    const all = providersFor(kind.id);
+    const listed = [...order.map((id) => all.find((p) => p.id === id)).filter(Boolean), ...all.filter((p) => !order.includes(p.id))];
+    const move = (id, by) => {
+      const i = order.indexOf(id), j = i + by;
+      if (i < 0 || j < 0 || j >= order.length) return;
+      [order[i], order[j]] = [order[j], order[i]];
+      settings.order[kind.id] = order;
+      save();
+    };
+    return h("div", { class: "data-kind" }, h("h3", {}, kind.label),
+      listed.length ? h("ol", { class: "list data-order" }, listed.map((p) => {
+        const on = order.includes(p.id);
+        return h("li", {},
+          h("label", { class: "switch main-col" }, h("input", { type: "checkbox", checked: on ? true : null, onchange: (e) => {
+            settings.order[kind.id] = e.target.checked ? [...order, p.id] : order.filter((id) => id !== p.id);
+            save();
+          } }), h("span", {}, h("b", {}, p.name), h("small", {}, !p.installed ? "Not installed" : !p.active ? "Disabled" : on ? `Asked ${ordinal(order.indexOf(p.id) + 1)}` : "Not asked"))),
+          on ? h("span", { class: "bar-row" },
+            h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === 0 ? true : null, "aria-label": `Ask ${p.name} earlier`, onclick: () => move(p.id, -1) }, "↑"),
+            h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === order.length - 1 ? true : null, "aria-label": `Ask ${p.name} later`, onclick: () => move(p.id, 1) }, "↓")) : null);
+      })) : h("p", { class: "muted" }, "No plugin provides this yet."),
+      kind.id === "lyrics" ? h("label", { class: "field" },
+        h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music are always used first, and are never removed.")),
+        h("select", { class: "inp", onchange: (e) => { settings.lyrics_storage = e.target.value; save(); } },
+          h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
+          h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))) : null,
+      kind.id === "lyrics" && !(settings.online && order.some((id) => plugins.find((p) => p.id === id)?.active))
+        ? h("p", { class: "warn" }, "Nothing is looking up lyrics. Songs only count as explicit from their tags and lyrics you already have, so parental controls and baby mode miss songs with explicit words.") : null);
+  }
+  function draw() {
+    card.replaceChildren(h("h2", {}, "Data providers"),
+      h("p", { class: "muted" }, "Plugins that look up information about your music. For each kind, Trill asks the ticked providers in order and uses the first answer. Files in your music folders always win."),
+      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }),
+        "Look things up online", h("small", {}, "Off: no data provider is asked anything. What Trill already has still shows.")),
+      data.kinds.map(kindRow));
+  }
+  draw();
+  return card;
+}
+const ordinal = (n) => n === 1 ? "first" : n === 2 ? "second" : n === 3 ? "third" : `${n}th`;
+
 async function pluginsView() {
   const catalogue = await api("GET", "/api/plugins");
   let plugins = catalogue.plugins || [];
+  let dataCard = null;
   let tab = plugins.some((plugin) => plugin.installed) ? "installed" : "marketplace";
   const entries = h("div", { class: "plugin-list" });
   const search = h("input", { class: "inp", type: "search", placeholder: "Find a plugin", "aria-label": "Find a plugin", oninput: draw });
@@ -4132,6 +4221,9 @@ async function pluginsView() {
     plugins = plugins.map((item) => item.id === saved.id ? saved : item);
     await refreshPluginNavigation();
     draw();
+    const fresh = dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; });
+    dataCard?.replaceWith(fresh);
+    dataCard = fresh;
   }
   function draw() {
     const term = search.value.trim().toLowerCase();
@@ -4155,12 +4247,13 @@ async function pluginsView() {
           h("h3", {}, plugin.name),
           h("small", { class: "muted" }, [plugin.publisher, plugin.version, status, accountStatus].filter(Boolean).join(" · ")),
           h("p", {}, plugin.description),
+          plugin.sends ? h("p", { class: "muted plugin-sends" }, h("b", {}, "Shares: "), plugin.sends) : null,
           plugin.error ? h("p", { class: "warn" }, plugin.error) : null,
           h("details", {}, h("summary", {}, "Permissions"), h("ul", {}, plugin.permissions.map((permission) =>
             h("li", {}, `${permission.name} · ${permission.granted ? "Granted" : "Requires approval"}`))))),
         h("div", { class: "plugin-actions" }, plugin.installed ? [
           toggle,
-          (plugin.settings.stations || plugin.settings.timing) ? h("button", { class: "btn quiet", type: "button", onclick: () => configurePlugin(plugin, update) }, "Configure") : null,
+          (plugin.settings.stations || plugin.settings.timing || plugin.fields?.length) ? h("button", { class: "btn quiet", type: "button", onclick: () => configurePlugin(plugin, update) }, "Configure") : null,
           bbc && plugin.bbc_authenticated ? h("button", { class: "btn quiet", type: "button",
             "aria-label": "Sign out of BBC Sounds", onclick: act(async (event) => {
               const button = event.currentTarget;
@@ -4181,7 +4274,8 @@ async function pluginsView() {
       term ? "Try a different name." : "Choose a plugin from the Marketplace."));
   }
   draw();
-  return h("section", {}, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
+  dataCard = catalogue.data ? dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; }) : null;
+  return h("section", {}, dataCard, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
     h("div", { class: "seg", role: "group", "aria-label": "Plugin list" }, tabs), search), entries);
 }
 

@@ -100,12 +100,16 @@
 
 
 [lyrics]
-# Look up missing lyrics on lrclib.net. Lyrics for songs in your library are
-# saved as .lrc files next to the music, so other apps can use them too.
+# Lyrics are looked up by data provider plugins (LRCLIB to begin with).
+# Turn them on and off, choose their order, and choose whether downloads are
+# saved next to the music or in Trill's lyrics database in Settings → Plugins.
+# This setting only decides whether LRCLIB starts switched on, the first time
+# Trill runs.
 #fetch = true
 
-# Lyrics for songs that aren't in your library, such as songs on the radio.
-# Default: <data_dir>/lyrics
+# Where earlier versions kept lyrics for songs outside your library (such as
+# songs on the radio). They are still read; new ones go in lyrics.db in the
+# data folder. Default: <data_dir>/lyrics
 #cache_dir = "/var/lib/squeeze-rs/lyrics"
 
 # Songs whose lyrics use any of these words or phrases count as explicit

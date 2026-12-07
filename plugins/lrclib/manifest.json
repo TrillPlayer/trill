@@ -1,0 +1,14 @@
+{
+  "id": "lrclib",
+  "name": "LRCLIB",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Lyrics, timed where possible, from LRCLIB's free community database.",
+  "sends": "The artist, title, album and length of songs that have no lyrics yet, including songs heard on the radio.",
+  "permissions": [
+    { "id": "network", "name": "LRCLIB lyrics", "description": "Look up lyrics on lrclib.net." }
+  ],
+  "provides": ["lyrics"],
+  "http_hosts": ["lrclib.net"]
+}

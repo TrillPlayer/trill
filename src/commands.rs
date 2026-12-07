@@ -506,7 +506,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 None => cur,
             };
             if new != cur {
-                plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: None, timing_ms: Some(new) })?;
+                plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: None, timing_ms: Some(new), values: None })?;
             }
             Ok(json!({"offset_ms": new}))
         }
@@ -533,7 +533,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             Ok(json!({"description": text.unwrap_or_default()}))
         }
         "lyrics" => {
-            let fetch = a.tag("fetch") != Some("0") && server.cfg.lyrics.fetch;
+            let fetch = a.tag("fetch") != Some("0");
             // A song outside the library: given by artist/title, or the
             // radio song the player is hearing.
             let mut song = a.tag("artist").zip(a.tag("title")).map(|(x, y)| (x.to_string(), y.to_string()));
