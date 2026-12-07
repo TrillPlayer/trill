@@ -914,7 +914,7 @@ class TvActivity : ComponentActivity() {
                         val actions = RowActions(listOf(name, artist).filter(String::isNotBlank).joinToString(" · "), load, listOf("playlistcontrol", "cmd:insert", "$tag:$id"),
                             listOf("playlistcontrol", "cmd:add", "$tag:$id"), null)
                         val entry = listRow(name, artist, icon, actions, slots) { play(*load.toTypedArray()) }
-                        results.addView(entry, itemParams())
+                        results.addView(entry, itemParams(twoLines = artist.isNotBlank()))
                         if (first == null) first = entry
                     }
                 }
@@ -1057,7 +1057,7 @@ class TvActivity : ComponentActivity() {
                         }
                     }
                 }
-                results.addView(entry, if (entry is Button) itemParams() else LinearLayout.LayoutParams(-1, -2))
+                results.addView(entry, if (entry is Button) itemParams(twoLines = item.detail.isNotBlank()) else LinearLayout.LayoutParams(-1, -2))
                 if (index == focusAt) entry.post { if (entry.isFocusable) entry.requestFocus() else entry.focusSearch(View.FOCUS_DOWN)?.requestFocus() }
             }
             browseArtJob?.cancel()
@@ -1410,7 +1410,7 @@ class TvActivity : ComponentActivity() {
         slots: MutableList<ArtSlot>, action: () -> Unit,
     ): Button {
         val side = dp(41)
-        val entry = listButton(name, detail, action)
+        val entry = if (detail.isBlank()) listButton(name, detail, action) else twoLineButton(name, detail, action)
         entry.tag = actions
         entry.compoundDrawablePadding = dp(14)
         entry.setPadding(dp(8), 0, dp(17), 0)
@@ -1427,6 +1427,33 @@ class TvActivity : ComponentActivity() {
         }
         return entry
     }
+
+    /** A row with its title on top and the artist (or album) underneath, in a
+     *  lighter, smaller type. Each line is cut short on its own. */
+    private fun twoLineButton(name: String, detail: String, action: () -> Unit) =
+        button(name, action = action).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = 2
+            ellipsize = null
+            setLineSpacing(0f, .92f)
+            contentDescription = "$name, $detail"
+            val small = textSize * .78f
+            fun lines(width: Int) {
+                val room = (width - totalPaddingLeft - totalPaddingRight).toFloat().coerceAtLeast(1f)
+                val top = TextUtils.ellipsize(name, paint, room, TextUtils.TruncateAt.END)
+                val under = android.text.TextPaint(paint).apply { textSize = small; typeface = regular }
+                val bottom = TextUtils.ellipsize(detail, under, room, TextUtils.TruncateAt.END)
+                text = android.text.SpannableStringBuilder(top).append('\n').append(bottom).apply {
+                    val from = top.length + 1
+                    setSpan(android.text.style.AbsoluteSizeSpan(small.roundToInt()), from, length, 0)
+                    setSpan(android.text.style.TypefaceSpan(regular), from, length, 0)
+                }
+            }
+            text = "$name\n$detail"
+            addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if (right - left != oldRight - oldLeft) view.post { lines(right - left) }
+            }
+        }
 
     private val tileCache = LruCache<String, Bitmap>(40)
 
@@ -1767,7 +1794,7 @@ class TvActivity : ComponentActivity() {
 
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    private fun itemParams() = LinearLayout.LayoutParams(-1, dp(55)).apply { topMargin = dp(7) }
+    private fun itemParams(twoLines: Boolean = false) = LinearLayout.LayoutParams(-1, dp(if (twoLines) 66 else 55)).apply { topMargin = dp(7) }
     private infix fun LinearLayout.spaced(view: View) {
         val params = (view.layoutParams as? LinearLayout.LayoutParams)
             ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(52))
