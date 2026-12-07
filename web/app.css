@@ -850,11 +850,13 @@ a.chip { text-decoration: none; }
 .bar-track { position: absolute; left: 0; right: 0; top: 0; height: 3px; z-index: 1; pointer-events: none; container-type: inline-size; background: color-mix(in srgb, var(--phosphor) 16%, transparent); display: none; }
 .bar.timed .bar-track { display: block; }
 .bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
-.bar-knob { position: absolute; left: -6px; top: -4.5px; width: 12px; height: 12px; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .35); transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; transition: scale .12s; }
+/* The knob moves; its circle (::before) grows, so growing doesn't move it. */
+.bar-knob { position: absolute; left: -6px; top: -4.5px; width: 12px; height: 12px; transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; }
+.bar-knob::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .35); transition: scale .12s; }
 .bar.seekable .bar-knob { display: block; }
 .bar.prog-run .bar-track::before { animation: prog-fill var(--remain) linear forwards; }
 .bar.prog-run .bar-knob { animation: prog-knob var(--remain) linear forwards; }
-.bar.seekable:hover .bar-knob, .bar.scrubbing .bar-knob { scale: 1.25; }
+.bar.seekable:hover .bar-knob::before, .bar.scrubbing .bar-knob::before { scale: 1.25; }
 @keyframes prog-knob { from { transform: translateX(calc(var(--prog, 0) * 100cqw)); } to { transform: translateX(100cqw); } }
 .bar::before, .bar::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; will-change: transform; }
 .bar::before { transform-origin: left; transform: scaleX(var(--prog, 0)); background: linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 5%, transparent), color-mix(in srgb, var(--phosphor) 14%, transparent)); }
