@@ -1041,11 +1041,10 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .desc.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .desc-wrap .linkish { border: 0; background: none; padding: 0; color: var(--signal); font: inherit; font-size: 14px; cursor: pointer; margin: -8px 0 12px; }
 .mini { display: inline-flex; align-items: center; gap: 4px; }
-.mini svg { display: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.mini svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.mini:has(svg) { padding: 6px; }
+.mini:has(svg) span { display: none; }
 @media (max-width: 860px) {
-  .mini svg { display: block; }
-  .mini span { display: none; }
-  .mini { padding: 6px; }
   .eps li.ep { --episode-thumb: 40px; gap: 10px; }
   .list li { grid-template-columns: 2em minmax(0, 1fr) auto; }
   .list li .d { display: none; }

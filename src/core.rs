@@ -786,9 +786,16 @@ impl Core {
         if p.tr.playing_seq != Some(seq) {
             tracing::info!("{mac}: track change to stream {seq} (sent {:?}, output buffer {}/{} bytes)", p.tr.sent, p.tr.output_buf.1, p.tr.output_buf.0);
         }
+        // Squeezebox firmware ignores a pause that arrives while it is still
+        // buffering, then starts playing anyway: pause it again once it has.
+        let paused_early = p.tr.paused && p.tr.playing_seq != Some(seq);
         p.tr.playing_seq = Some(seq);
         while p.tr.sent.len() > 2 && p.tr.sent.front() != Some(&seq) {
             p.tr.sent.pop_front();
+        }
+        if paused_early && self.players.get(m).is_some_and(|mp| mp.mode == Mode::Pause) {
+            tracing::info!("{mac}: started while paused; pausing it again");
+            self.send(mac, Strm::simple(b'p', 0).encode());
         }
         let Some(mp) = self.players.get_mut(m) else { return };
         if mp.next.as_ref().map(|n| n.seq) == Some(seq) {

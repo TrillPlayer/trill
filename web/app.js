@@ -1337,7 +1337,7 @@ function trackList(tracks, onplay, opts = {}) {
       h("small", {}, ...[t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist, t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
       : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
     h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
-    h("span", { class: "bar-row" }, miniBtn("next", "Next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add", () => play([`track_id:${t.id}`], "add")),
+    h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${t.id}`], "add")),
       mobile?.downloadButton("track", t.id, t.title, true)))));
 }
 
@@ -2147,9 +2147,11 @@ async function artistView(id, label) {
       const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
       const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
         ? h("li", {}, lead(i),
-            h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.title), h("small", {}, i.local_album || "")),
+            h("div", { class: "main-col" },
+              h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.title)),
+              h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
             h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
-            h("span", { class: "bar-row" }, miniBtn("next", "Next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add", () => play([`track_id:${i.track_id}`], "add"))))
+            h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
         : h("li", { class: "missing" }, lead(i),
             h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.title), h("small", {}, i.album || "Not in your library")))));
       draw();
