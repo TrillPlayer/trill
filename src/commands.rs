@@ -508,6 +508,13 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             }
             Ok(json!({"count": items.len(), "items": items, "source": source}))
         }
+        // How popular each song on an album is: `albumpopularity album_id:<id>`.
+        "albumpopularity" => {
+            let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+            let scores = crate::toplists::album_popularity(lib.clone(), id).await;
+            let map: serde_json::Map<String, Value> = scores.into_iter().map(|(t, n)| (t.to_string(), json!(n))).collect();
+            Ok(json!({"tracks": map}))
+        }
         // Nudge live radio's song/lyrics timing: `radiosync adjust:+1000`.
         "radiosync" => {
             let plugin = server.plugins.get(a.tag("provider").unwrap_or("bbc")).ok_or("Unknown radio provider")?;

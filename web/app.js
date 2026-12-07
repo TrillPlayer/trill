@@ -1739,7 +1739,7 @@ const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(i
 function trackList(tracks, onplay, opts = {}) {
   if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
   const numbered = opts.numbers !== false;
-  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null },
+  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
     numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
     opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
       h("small", {}, ...[t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist, t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
@@ -2521,6 +2521,8 @@ async function albumView(id, onlyArtist, showAll) {
     if (d.error) throw new Error(d.error);
     coverDialog(id, d.album, () => { S.coverBust = Date.now(); heroImg.src = cover(a.artwork_track_id, 440); });
   }) }, heroImg, h("span", {}, "Change cover")) : heroImg;
+  const songs = trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null });
+  rpc(P, ["albumpopularity", `album_id:${id}`]).then((r) => popularityBars(songs, r?.tracks)).catch(() => {});
   // An introduction (album.nfo, else a data provider), filled in when it arrives.
   const about = h("div", { class: "album-about" });
   rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
@@ -2564,7 +2566,21 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-    trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null }));
+    songs);
+}
+// How popular each song is, as a faint bar behind its row (like Top tracks),
+// once the scores arrive: the list never waits for them.
+function popularityBars(list, scores) {
+  const values = Object.values(scores || {}).filter((n) => n > 0);
+  if (values.length < 2) return;
+  const lo = Math.min(...values), hi = Math.max(...values);
+  if (hi <= lo) return;
+  list.querySelectorAll("li[data-track]").forEach((li) => {
+    const n = scores[li.dataset.track];
+    if (!(n > 0)) return;
+    li.style.setProperty("--pop", (0.08 + 0.92 * (n - lo) / (hi - lo)).toFixed(3));
+    li.title = "Bar: how popular it is, against the album's other songs";
+  });
 }
 async function artistView(id, label) {
   const P = S.pid;

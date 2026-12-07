@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS artist_top(artist_fold TEXT PRIMARY KEY, source TEXT 
 CREATE TABLE IF NOT EXISTS artist_info(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT, source TEXT, fetched INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS genre_suggestions(album_key TEXT PRIMARY KEY, checked INTEGER NOT NULL, info TEXT);
+CREATE TABLE IF NOT EXISTS album_pop(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS album_info(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_checks(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ape_bad INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(name TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
@@ -519,6 +520,45 @@ pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<
         }).await;
     }
     from_cache(&v)
+}
+
+/// How popular each song on an album is, as the provider's score per track
+/// in the library (higher is more popular). Cached for a month, and misses
+/// too; a stale answer is used at once and refreshed in the background.
+pub async fn album_popularity(lib: std::sync::Arc<Library>, album: AlbumId) -> Vec<(TrackId, u64)> {
+    let Some(al) = lib.album(album).filter(|al| al.kind == Kind::Music) else { return vec![] };
+    let Some(key): Option<String> = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten() else { return vec![] };
+    let fetch = {
+        let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());
+        move || async move {
+            let found = crate::plugins::ask("album_popularity", json!({"artist": artist, "album": title})).await;
+            let v = found.map(|(source, a)| json!({"source": source, "tracks": a["tracks"]})).unwrap_or_else(|| json!({}));
+            keep("album_pop", "album_key", &key, &v, 30);
+            v
+        }
+    };
+    let v = match cached("album_pop", "album_key", &key) {
+        Some((v, stale)) => {
+            if stale { tokio::spawn(fetch()); }
+            v
+        }
+        None => fetch().await,
+    };
+    let scores: Vec<(String, u64, Option<u64>, Option<u64>)> = v["tracks"].as_array().into_iter().flatten()
+        .filter_map(|t| Some((norm_title(t["title"].as_str()?), t["plays"].as_u64()?, t["disc"].as_u64(), t["track"].as_u64())))
+        .collect();
+    if scores.is_empty() { return vec![]; }
+    let mine: Vec<(TrackId, String, i64, i64)> = lib.db.read(|c| {
+        let mut st = c.prepare("SELECT id, title, MAX(disc, 1), track_no FROM tracks WHERE album_id = ?1")?;
+        st.query_map([album], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+    }).unwrap_or_default();
+    // By title, else by the same place on the same disc.
+    mine.into_iter().filter_map(|(id, title, disc, num)| {
+        let want = norm_title(&title);
+        scores.iter().find(|s| s.0 == want)
+            .or_else(|| scores.iter().find(|s| s.3 == Some(num as u64) && s.2.unwrap_or(1) == disc as u64 && num > 0))
+            .map(|s| (id, s.1))
+    }).collect()
 }
 
 /// A few paragraphs about a book series, cached for a month (a week if not found).
