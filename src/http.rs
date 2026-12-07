@@ -1621,6 +1621,20 @@ async fn check_admin(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap
     Err((StatusCode::FORBIDDEN, axum::Json(json!({"error": msg}))).into_response())
 }
 
+/// The configuration for Settings, with secrets replaced by whether they're set.
+fn shown_config(cfg: &crate::config::Config) -> Value {
+    let mut v = serde_json::to_value(cfg).unwrap_or(Value::Null);
+    let hide = |v: &mut Value, section: &str, key: &str| {
+        if let Some(field) = v.get_mut(section).and_then(|s| s.get_mut(key)) {
+            let set = field.as_str().is_some_and(|s| !s.is_empty());
+            *field = if set { json!("(set)") } else { Value::Null };
+        }
+    };
+    hide(&mut v, "toplists", "lastfm_api_key");
+    hide(&mut v, "remote", "token");
+    v
+}
+
 async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let me = match check_admin(&server, addr, &headers).await {
         Ok(me) => me,
@@ -1667,7 +1681,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         "prefs": prefs,
         "profiles": st.profiles,
         "security": st.security,
-        "config": server.cfg,
+        "config": shown_config(&server.cfg),
         "config_file": server.cfg.source,
         "config_warnings": server.cfg.warnings,
         "lyrics_cache_dir": server.cfg.lyrics_cache(),
