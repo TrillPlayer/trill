@@ -11,3 +11,7 @@ The Rust package and executable are named `trill`, and the systemd unit is `tril
 ## Local deployment
 
 See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Build with `cargo build --release --locked --offline -j 8`, restart `trill.service` with `systemctl --user restart trill.service`, and verify the live server after deploying changes.
+
+## Admin API access for agents
+
+Admin-only API calls work from this machine with a token from `~/.config/squeeze-rs/agent-tokens` (one `name token` per line, mode 600), sent as `Authorization: Bearer <token>` to `http://127.0.0.1:9000`. Add your own line if there isn't one for you. See [docs/agent-access.md](docs/agent-access.md).

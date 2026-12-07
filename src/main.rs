@@ -18,6 +18,7 @@ mod core;
 mod fields;
 mod genres;
 mod http;
+mod agents;
 mod intake;
 mod jive;
 mod library;

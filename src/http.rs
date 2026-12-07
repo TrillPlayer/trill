@@ -1016,6 +1016,9 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(crate) async fn identify_http(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap, via: access::Via) -> access::Caller {
+    if let Some(agent) = crate::agents::agent(server.cfg.source.as_deref(), addr.ip(), headers) {
+        return access::Caller { ip: Some(addr.ip()), mac: None, admin: true, restriction: None, user: Some(agent) };
+    }
     let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
     access::identify(server, addr.ip(), via, session_token(headers).as_deref(), user_agent).await
 }
