@@ -327,17 +327,25 @@ async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         Ok(me) => me,
         Err(r) => return r,
     };
-    let lib = server.lib.clone();
     let list: Vec<(u32, String, String)> = picks.into_iter().map(|p| (p.album_id, p.genre, p.source)).collect();
-    let Ok(done) = tokio::task::spawn_blocking(move || crate::genres::apply(&lib, &list)).await else {
+    // Its own task, so the write and the rescan after it finish even if the
+    // page that asked goes away.
+    let job = tokio::spawn(async move {
+        let lib = server.lib.clone();
+        let done = tokio::task::spawn_blocking(move || crate::genres::apply(&lib, &list)).await;
+        if let Ok(done) = &done
+            && done.files > 0
+        {
+            server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {} files in {} albums", done.files, done.albums));
+            crate::genres::write_rescanning();
+            rescan_and_wait(&server).await;
+        }
+        crate::genres::write_finished();
+        done
+    });
+    let Ok(Ok(done)) = job.await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": "Writing stopped unexpectedly"}))).into_response();
     };
-    if done.files > 0 {
-        server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {} files in {} albums", done.files, done.albums));
-        crate::genres::write_rescanning();
-        rescan_and_wait(&server).await;
-    }
-    crate::genres::write_finished();
     axum::Json(json!({"ok": true, "files": done.files, "albums": done.albums, "failed": done.failed})).into_response()
 }
 
@@ -380,16 +388,20 @@ async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
         Ok(me) => me,
         Err(r) => return r,
     };
-    let host = server.clone();
-    let a = action.clone();
-    let result = tokio::task::spawn_blocking(move || crate::medic::fix(&host, &a)).await.unwrap_or_else(|e| Err(e.to_string()));
-    match result {
-        Ok(done) => {
+    // Its own task, so the fix and the rescan after it finish even if the page goes away.
+    let job = tokio::spawn(async move {
+        let host = server.clone();
+        let a = action.clone();
+        let result = tokio::task::spawn_blocking(move || crate::medic::fix(&host, &a)).await.unwrap_or_else(|e| Err(e.to_string()));
+        if let Ok(done) = &result {
             server.audit("medic.fix", me.user.as_ref(), None, format!("{action}: {done}"));
             rescan_and_wait(&server).await;
             crate::medic::check(server.clone());
-            axum::Json(json!({"ok": true, "message": done})).into_response()
         }
+        result
+    });
+    match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(done) => axum::Json(json!({"ok": true, "message": done})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }

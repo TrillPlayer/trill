@@ -419,6 +419,7 @@ a.chip { text-decoration: none; }
   .split-page .split-side { order: 1; }
   .artist-page .split-side { margin-top: 16px; }
   .split-page .split-late { order: 2; }
+  .split-page .split-side { margin-bottom: 24px; }
 }
 
 .read-by { color: var(--ink-2); margin: -8px 0 10px !important; font-size: 14px; }

@@ -138,7 +138,18 @@ fn run(server: &Server) -> Report {
     add("Tags read cleanly", damaged);
     add("Every album has a cover", missing_covers(lib));
     add("Every album has a genre", missing_genres(lib));
-    add("Track numbers are in order", track_numbers(lib));
+    let songs = album_songs(lib);
+    // Albums the fixes sort out completely leave the muddled list; an album
+    // whose numbers clash even without its copies stays on it.
+    let resolved = |al: &u32, away: &[&Song]| {
+        let mut seen = HashSet::new();
+        !songs[al].iter().filter(|s| !away.iter().any(|a| a.path == s.path)).any(|s| s.track > 0 && !seen.insert((s.disc, s.track)))
+    };
+    let handled: HashSet<u32> = album_copies(&songs).into_iter().filter(|(al, _, away)| resolved(al, away)).map(|(al, _, _)| al)
+        .chain(album_discs(&songs).into_iter().map(|(al, _)| al)).collect();
+    add("No songs in twice", copies(lib, &songs));
+    add("Every disc is numbered", unnumbered_discs(lib, &songs));
+    add("Track numbers are in order", track_numbers(lib, &handled));
     add("Every audiobook has a year", books_without_year(lib));
     let roots = roots(server);
     let walk = walk(&roots, &skip_dirs(&roots));
@@ -269,9 +280,233 @@ fn missing_genres(lib: &Library) -> Option<Finding> {
     })
 }
 
+/// A song on an album, for spotting copies and unnumbered discs.
+struct Song {
+    path: PathBuf,
+    title: String,
+    duration_ms: i64,
+    format: u8,
+    bitrate: i64,
+    size: i64,
+    disc: i64,
+    track: i64,
+    book: bool,
+}
+
+fn album_songs(lib: &Library) -> HashMap<u32, Vec<Song>> {
+    let rows: Vec<(u32, Song)> = lib.db.read(|c| {
+        let mut st = c.prepare("SELECT t.album_id, d.path, t.file, t.title, t.duration_ms, t.format, t.bitrate, t.size, t.disc, t.track_no, t.kind
+            FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE t.album_id IS NOT NULL")?;
+        st.query_map([], |r| Ok((r.get(0)?, Song {
+            path: Path::new(&r.get::<_, String>(1)?).join(r.get::<_, String>(2)?), title: r.get(3)?, duration_ms: r.get(4)?,
+            format: r.get(5)?, bitrate: r.get(6)?, size: r.get(7)?, disc: r.get(8)?, track: r.get(9)?, book: r.get::<_, i64>(10)? != 0,
+        })))?.collect()
+    }).unwrap_or_default();
+    let mut out: HashMap<u32, Vec<Song>> = HashMap::new();
+    for (al, s) in rows {
+        out.entry(al).or_default().push(s);
+    }
+    out
+}
+
+/// Letters and digits only, lowercased: "Watch The World" = "watch the world".
+fn squash(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (prev + usize::from(ca != cb)).min(row[j] + 1).min(row[j + 1] + 1);
+            prev = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// Words that make a title a different recording, not a copy.
+const VERSIONS: &[&str] = &["remix", "live", "edit", "version", "mix", "acoustic", "demo", "instrumental", "reprise", "extended", "radio", "dub", "unplugged", "session", "take", "mono", "stereo", "recording", "segue", "alternate", "outtake", "rehearsal"];
+
+/// The same recording twice: the same disc and track number, nearly the
+/// same title (a letter or two apart, or one with a "feat." the other lacks)
+/// and within 3 seconds. Songs at different numbers are never copies: albums
+/// have "Infinite Content" and "Infinite_Content", or takes #1 and #2.
+fn same_song(a: &Song, b: &Song) -> bool {
+    if a.track == 0 || a.track != b.track || a.disc != b.disc || (a.duration_ms - b.duration_ms).abs() > 3000 {
+        return false;
+    }
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+    if digits(&a.title) != digits(&b.title) {
+        return false;
+    }
+    let (x, y) = (squash(&a.title), squash(&b.title));
+    if x.is_empty() || y.is_empty() {
+        return false;
+    }
+    if x == y {
+        return true;
+    }
+    let (short, long) = if x.len() <= y.len() { (&x, &y) } else { (&y, &x) };
+    if long.contains(short.as_str()) {
+        let extra = long.replacen(short.as_str(), "", 1);
+        return short.len() >= 4 && !VERSIONS.iter().any(|v| extra.contains(v));
+    }
+    let (xc, yc): (Vec<char>, Vec<char>) = (x.chars().collect(), y.chars().collect());
+    edit_distance(&xc, &yc) * 10 <= xc.len().max(yc.len()).max(10)
+}
+
+/// Better copies first: lossless, then the higher bitrate, then a name
+/// without "(1)" or "copy", then the bigger file.
+fn copy_rank(s: &Song) -> (u8, i64, bool, i64) {
+    use crate::library::Format;
+    let f = Format::from_u8(s.format);
+    let kind = if f.lossless() { 0 } else if matches!(f, Format::Mp3 | Format::Other) { 2 } else { 1 };
+    let name = s.path.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    (kind, -s.bitrate, name.ends_with("(1)") || name.ends_with("(2)") || name.contains("copy"), -s.size)
+}
+
+/// For each album with the same song twice: the files to move away (keeping the best copy of each).
+fn album_copies(songs: &HashMap<u32, Vec<Song>>) -> Vec<(u32, Vec<&Song>, Vec<&Song>)> {
+    let mut out = Vec::new();
+    for (al, list) in songs {
+        if list.iter().any(|s| s.book) {
+            continue;
+        }
+        let mut done = vec![false; list.len()];
+        let (mut keep, mut away) = (Vec::new(), Vec::new());
+        for i in 0..list.len() {
+            if done[i] {
+                continue;
+            }
+            let mut group = vec![i];
+            for j in i + 1..list.len() {
+                if !done[j] && same_song(&list[i], &list[j]) {
+                    group.push(j);
+                }
+            }
+            if group.len() < 2 {
+                continue;
+            }
+            for &g in &group {
+                done[g] = true;
+            }
+            group.sort_by_key(|&g| copy_rank(&list[g]));
+            keep.push(&list[group[0]]);
+            away.extend(group[1..].iter().map(|&g| &list[g]));
+        }
+        if !away.is_empty() {
+            out.push((*al, keep, away));
+        }
+    }
+    out
+}
+
+fn format_name(f: u8) -> &'static str {
+    use crate::library::Format;
+    match Format::from_u8(f) { Format::Flac => "FLAC", Format::Mp3 => "MP3", Format::Aac => "AAC", Format::Alac => "ALAC", Format::Vorbis => "Ogg", Format::Opus => "Opus", _ => "other" }
+}
+
+fn copies(lib: &Library, songs: &HashMap<u32, Vec<Song>>) -> Option<Finding> {
+    let found = album_copies(songs);
+    if found.is_empty() {
+        return None;
+    }
+    let files: usize = found.iter().map(|(_, _, away)| away.len()).sum();
+    let mut items: Vec<Item> = found.iter().map(|(al, keep, away)| {
+        let kept: HashSet<&str> = keep.iter().map(|s| format_name(s.format)).collect();
+        let note = if kept.len() == 1 && away.iter().any(|s| s.format != keep[0].format) {
+            format!("{} cop{}, keeping the {}", away.len(), if away.len() == 1 { "y" } else { "ies" }, kept.into_iter().next().unwrap_or_default())
+        } else {
+            format!("{} cop{}", away.len(), if away.len() == 1 { "y" } else { "ies" })
+        };
+        album_item(lib, *al, note)
+    }).collect();
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    Some(Finding {
+        id: "copies".into(),
+        severity: "tidy".into(),
+        title: format!("{} album{} with songs in twice", items.len(), if items.len() == 1 { "" } else { "s" }),
+        explain: "The same recording is on these albums twice: nearly the same title and length, often an MP3 beside a FLAC. The best copy of each stays (lossless first, then the higher bitrate); the others, with their lyrics files, go to the removed-albums folder.".into(),
+        total: items.len(),
+        items: items.into_iter().take(MAX_ITEMS).collect(),
+        actions: vec![Action { id: "move_copies".into(), label: "Move the copies away".into(),
+            confirm: Some(format!("Move {files} copies from {} albums to the removed-albums folder?", found.len())) }],
+    })
+}
+
+/// "(CD2)", "Disc 2", "Part 2" in a file name: that disc's number.
+fn disc_in_name(name: &str) -> Option<u32> {
+    let lower = name.to_lowercase();
+    for word in ["cd", "disc", "disk", "part"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(word).map(|i| i + from) {
+            from = at + word.len();
+            let before_ok = at == 0 || !lower[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+            let rest = lower[from..].trim_start_matches([' ', '_', '-', '.']);
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if before_ok && !digits.is_empty() && !rest[digits.len()..].starts_with(|c: char| c.is_alphabetic()) {
+                return digits.parse().ok().filter(|n| (1..100).contains(n));
+            }
+        }
+    }
+    None
+}
+
+/// Albums whose discs each start again at track 1 with no disc numbers, but
+/// whose file names say which disc ("(CD2)", "Part 2"): (album, [(file, disc)]).
+fn album_discs(songs: &HashMap<u32, Vec<Song>>) -> Vec<(u32, Vec<(PathBuf, u32)>)> {
+    let mut out = Vec::new();
+    for (al, list) in songs {
+        let clash = {
+            let mut seen = HashSet::new();
+            list.iter().any(|s| s.track > 0 && !seen.insert((s.disc, s.track)))
+        };
+        if !clash || list.iter().any(|s| s.disc > 1) {
+            continue;
+        }
+        let named: Vec<Option<u32>> = list.iter().map(|s| s.path.file_name().and_then(|n| disc_in_name(&n.to_string_lossy()))).collect();
+        if named.iter().any(Option::is_none) || named.iter().collect::<HashSet<_>>().len() < 2 {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        if list.iter().zip(&named).any(|(s, d)| s.track > 0 && !seen.insert((*d, s.track))) {
+            continue;
+        }
+        out.push((*al, list.iter().zip(named).map(|(s, d)| (s.path.clone(), d.unwrap_or(1))).collect()));
+    }
+    out
+}
+
+fn unnumbered_discs(lib: &Library, songs: &HashMap<u32, Vec<Song>>) -> Option<Finding> {
+    let found = album_discs(songs);
+    if found.is_empty() {
+        return None;
+    }
+    let files: usize = found.iter().map(|(_, f)| f.len()).sum();
+    let mut items: Vec<Item> = found.iter().map(|(al, f)| {
+        let discs = f.iter().map(|(_, d)| *d).collect::<HashSet<_>>().len();
+        album_item(lib, *al, format!("{discs} discs, named in the file names"))
+    }).collect();
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    Some(Finding {
+        id: "unnumbered_discs".into(),
+        severity: "tidy".into(),
+        title: format!("{} album{} with discs that aren't numbered", items.len(), if items.len() == 1 { "" } else { "s" }),
+        explain: "Each disc starts again at track 1, so the songs play out of order, but the file names say which disc each is on (\"CD2\", \"Part 2\"). Numbering the discs writes that into each file's disc number tag.".into(),
+        total: items.len(),
+        items: items.into_iter().take(MAX_ITEMS).collect(),
+        actions: vec![Action { id: "number_discs".into(), label: "Number the discs".into(),
+            confirm: Some(format!("Write disc numbers into {files} files on {} albums?", found.len())) }],
+    })
+}
+
 /// Albums where two songs claim the same disc and track number (often two
 /// discs without disc numbers), or some songs have no number.
-fn track_numbers(lib: &Library) -> Option<Finding> {
+fn track_numbers(lib: &Library, handled: &HashSet<u32>) -> Option<Finding> {
     let rows: Vec<(u32, String)> = lib.db.read(|c| {
         let mut st = c.prepare(
             "SELECT album_id, CASE WHEN COUNT(*) = 1 THEN 'two songs are track ' || MAX(track_no) ELSE COUNT(*) || ' track numbers are used twice' END FROM (
@@ -287,8 +522,11 @@ fn track_numbers(lib: &Library) -> Option<Finding> {
         return None;
     }
     let mut notes: HashMap<u32, Vec<String>> = HashMap::new();
-    for (al, note) in rows {
+    for (al, note) in rows.into_iter().filter(|(al, _)| !handled.contains(al)) {
         notes.entry(al).or_default().push(note);
+    }
+    if notes.is_empty() {
+        return None;
     }
     let mut items: Vec<Item> = notes.into_iter().map(|(al, n)| album_item(lib, al, n.join("; "))).collect();
     items.sort_by(|a, b| a.label.cmp(&b.label));
@@ -296,7 +534,7 @@ fn track_numbers(lib: &Library) -> Option<Finding> {
         id: "track_numbers".into(),
         severity: "tidy".into(),
         title: format!("{} album{} with muddled track numbers", items.len(), if items.len() == 1 { "" } else { "s" }),
-        explain: "Songs play in the wrong order on these. Usually it's either a two-disc album without disc numbers, so both discs start at 1 (give each song its disc number in the album editor), or the same songs copied in twice, with names ending in (1) (remove the copies).".into(),
+        explain: "Songs play in the wrong order on these, and it needs a person to sort out: different songs share a number, or songs have none. Fix them in the album editor. (Copies of the same song and unnumbered discs are listed separately, with a fix.)".into(),
         total: items.len(),
         items: items.into_iter().take(MAX_ITEMS).collect(),
         actions: vec![],
@@ -556,6 +794,39 @@ pub fn fix(server: &Server, action: &str) -> Result<String, String> {
             let n = move_away(server, &roots, &found, "bins")?;
             Ok(format!("Moved {n} bins to the removed-albums folder"))
         }
+        "move_copies" => {
+            let songs = album_songs(&server.lib);
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for (_, _, away) in album_copies(&songs) {
+                for s in away {
+                    // Its lyrics go with it.
+                    for ext in ["lrc", "txt"] {
+                        let side = s.path.with_extension(ext);
+                        if side.exists() && !songs.values().flatten().any(|o| o.path != s.path && o.path.with_extension(ext) == side) {
+                            paths.push(side);
+                        }
+                    }
+                    paths.push(s.path.clone());
+                }
+            }
+            let songs_moved = paths.iter().filter(|p| !matches!(p.extension().and_then(|e| e.to_str()), Some("lrc" | "txt"))).count();
+            move_away(server, &roots, &paths, "copies")?;
+            Ok(format!("Moved {songs_moved} copies to the removed-albums folder"))
+        }
+        "number_discs" => {
+            let songs = album_songs(&server.lib);
+            let (mut written, mut failed) = (0, 0);
+            for (_, files) in album_discs(&songs) {
+                for (path, disc) in files {
+                    let change = crate::library::tagedit::TagChanges { disc: Some(disc), ..Default::default() };
+                    match crate::library::tagedit::write_tags(&path, &change) {
+                        Ok(()) => written += 1,
+                        Err(_) => failed += 1,
+                    }
+                }
+            }
+            Ok(if failed > 0 { format!("Numbered the discs in {written} files; {failed} couldn't be changed") } else { format!("Numbered the discs in {written} files") })
+        }
         _ => Err("Unknown fix".into()),
     }
 }
@@ -577,4 +848,38 @@ fn move_away(server: &Server, roots: &[(PathBuf, Kind)], paths: &[PathBuf], what
         n += 1;
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(title: &str, secs: i64) -> Song {
+        Song { path: PathBuf::from(format!("/x/{title}.mp3")), title: title.into(), duration_ms: secs * 1000, format: 1, bitrate: 320, size: 1, disc: 0, track: 1, book: false }
+    }
+
+    #[test]
+    fn copies_and_not() {
+        assert!(same_song(&song("Watch The World", 232), &song("Watch the World", 232)));
+        assert!(same_song(&song("Feel So Good", 320), &song("Feels So Good", 320)));
+        assert!(same_song(&song("Hey Baby (feat. Bounty Killer)", 206), &song("Hey Baby", 206)));
+        assert!(same_song(&song("Hangin' 'Round", 214), &song("Hangin' Around", 217)));
+        assert!(!same_song(&song("Boom Boom Pow", 307), &song("Where Ya Wanna Go", 308)));
+        assert!(!same_song(&song("Yoshimi Battles The Pink Robots Pt. 1", 285), &song("Yoshimi Battles the Pink Robots", 276)));
+        assert!(!same_song(&song("Song", 200), &song("Song (Live)", 201)));
+        assert!(!same_song(&song("Nebraska #1", 75), &song("Nebraska #2", 73)));
+        assert!(!same_song(&song("Sell Me a Coat", 183), &song("Sell Me a Coat (mono)", 182)));
+        let mut later = song("Infinite_Content", 99);
+        later.track = 2;
+        assert!(!same_song(&song("Infinite Content", 101), &later));
+    }
+
+    #[test]
+    fn discs_in_names() {
+        assert_eq!(disc_in_name("Danny the Champion of the World (CD2) - 01 .mp3"), Some(2));
+        assert_eq!(disc_in_name("(Roald Dahl) George's Marvellous Medicine (Part 2) - 01.mp3"), Some(2));
+        assert_eq!(disc_in_name("1-06 Homebound Train.mp3"), None);
+        assert_eq!(disc_in_name("Discotheque.mp3"), None);
+        assert_eq!(disc_in_name("Madame Rosette part1 - 06.mp3"), Some(1));
+    }
 }
