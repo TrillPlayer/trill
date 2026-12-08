@@ -404,8 +404,10 @@ a.chip { text-decoration: none; }
   .view:has(> .split-page) { overflow: hidden; padding-bottom: 0; }
   .split-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 28px; height: 100%; }
   .split-page > .split-main, .split-page > .split-side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 40px; margin: 0; }
+  /* The list is its own panel, not just the other half of the page. */
+  .split-page > .split-side { align-self: start; max-height: calc(100% - 16px); padding: 14px 14px 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 6px 24px rgba(0, 0, 0, .08); }
+  .split-page > .split-side > .list { margin: 0; }
   .split-page > .split-main { padding-right: 8px; }
-  .split-page.album-page > .split-side { align-self: start; max-height: 100%; padding-bottom: 0; margin-bottom: 40px; }
   .split-page:has(> .split-side:empty) { grid-template-columns: minmax(0, 1fr); }
   .split-page:has(> .split-side:empty) > .split-side { display: none; }
 }

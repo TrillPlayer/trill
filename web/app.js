@@ -2558,7 +2558,6 @@ async function albumView(id, onlyArtist, showAll) {
     about.replaceChildren(h("details", {}, h("summary", {}, "About this album"),
       h("p", {}, r.text), h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source)));
   }).catch(() => {});
-  songs.classList.add("split-side");
   return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
       h("div", {}, h("h1", {}, a.album),
@@ -2590,7 +2589,7 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-  ], songs);
+  ], h("section", { class: "split-side album-songs" }, songs));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.
@@ -2670,7 +2669,7 @@ async function artistView(id, label) {
         h("div", { class: "head" }, h("h2", {}, "Top tracks"),
           have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
         list,
-        items.length > 5 && !wide ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
+        ...(items.length > 5 && !wide ? [h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`)] : []));
     }).catch(() => {});
   }
   // Their own albums, then everything they appear on (compilations, other
