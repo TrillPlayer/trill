@@ -560,6 +560,15 @@ a.chip { text-decoration: none; }
 .album-about h2 { margin: 20px 0 6px; }
 .album-about summary { cursor: pointer; color: var(--ink-2); font-weight: 600; }
 .album-about p { margin: 8px 0 4px; line-height: 1.5; }
+.album-about h3 { margin: 22px 0 4px; font-size: 1.05rem; }
+.album-about h4 { margin: 16px 0 2px; font-size: .95rem; color: var(--ink-2); }
+.album-facts, .album-credits { max-width: 72ch; margin: 0 0 18px; }
+.album-facts:empty, .album-credits:empty { display: none; }
+.album-facts dl, .album-credits dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 0 0 6px; }
+.album-facts dl { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.album-facts dt, .album-credits dt { color: var(--ink-2); }
+.album-facts dd, .album-credits dd { margin: 0; }
+.album-credits h2 { margin: 20px 0 8px; }
 .related-online { display: block; margin: 10px 0 6px; }
 .genre-row { display: flex; gap: 8px; }
 .genre-row .inp { flex: 1; }

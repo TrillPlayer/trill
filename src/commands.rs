@@ -474,6 +474,11 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
                 None => json!({}),
             })
         }
+        // Facts and credits for an album, from every provider in order: `albumdetails album_id:`.
+        "albumdetails" => {
+            let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+            Ok(crate::toplists::album_details(lib.clone(), id).await.unwrap_or_else(|| json!({})))
+        }
         "artistinfo" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
             let author = a.tag("kind") == Some("author");

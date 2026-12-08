@@ -44,6 +44,7 @@ pub const DATA_KINDS: &[(&str, &str)] = &[
     ("artist_bio", "Artist and author introductions"),
     ("artist_photo", "Artist photos"),
     ("album_info", "Album introductions"),
+    ("album_details", "Album facts and credits (label, release date, producers, players)"),
     ("series_info", "Book series introductions"),
     ("catalogue", "Editions and age recommendations, for importing"),
 ];
@@ -52,7 +53,8 @@ pub const DATA_KINDS: &[(&str, &str)] = &[
 fn default_order(kind: &str) -> &'static [&'static str] {
     match kind {
         "lyrics" => &["lrclib"],
-        "genres" => &["musicbrainz", "deezer"],
+        "genres" => &["musicbrainz", "discogs", "deezer"],
+        "album_details" => &["discogs", "musicbrainz"],
         "artwork" => &["apple-catalogue", "musicbrainz"],
         "top_tracks" | "album_popularity" => &["deezer"],
         "related_artists" => &["deezer"],
@@ -73,12 +75,13 @@ macro_rules! bundled {
 
 /// Data providers that come with Trill, on from the start (they replace
 /// lookups Trill made itself).
-fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 4] {
+fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 5] {
     [
         bundled!("musicbrainz", "musicbrainz.wasm"),
         bundled!("apple-catalogue", "apple-catalogue.wasm"),
         bundled!("wikipedia", "wikipedia.wasm"),
         bundled!("deezer", "deezer.wasm"),
+        bundled!("discogs", "discogs.wasm"),
     ]
 }
 
@@ -126,6 +129,14 @@ pub struct Field {
     /// For "choice": [value, label] pairs.
     #[serde(default)]
     pub choices: Vec<(String, String)>,
+    /// A key built into Trill (`build.rs`) used while the field is empty.
+    #[serde(default, skip_serializing)]
+    pub builtin: Option<String>,
+}
+
+/// The value of a key built into Trill, if this build has it.
+fn built_in_key(name: &str) -> Option<&'static str> {
+    env!("TRILL_BUILT_IN_KEYS").split(';').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 
 #[derive(Deserialize)]
@@ -402,6 +413,7 @@ impl Plugin {
                 let value = state.values.get(&f.id);
                 if f.kind == "secret" {
                     field["set"] = json!(value.and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+                    field["built_in"] = json!(f.builtin.as_deref().and_then(built_in_key).is_some());
                 } else {
                     field["value"] = value.cloned().unwrap_or_else(|| f.default.clone());
                 }
@@ -414,7 +426,9 @@ impl Plugin {
     fn values(&self) -> Value {
         let state = self.state.lock();
         Value::Object(self.manifest.fields.iter().map(|f| {
-            (f.id.clone(), state.values.get(&f.id).cloned().unwrap_or_else(|| f.default.clone()))
+            let value = state.values.get(&f.id).filter(|v| v.as_str() != Some("")).cloned()
+                .or_else(|| f.builtin.as_deref().and_then(built_in_key).map(|k| json!(k)));
+            (f.id.clone(), value.unwrap_or_else(|| f.default.clone()))
         }).collect())
     }
 
@@ -968,6 +982,37 @@ impl Catalogue {
         None
     }
 
+    /// One answer put together from every provider for `kind`: each field
+    /// comes from the first provider in the chosen order that has it, so a
+    /// lower provider fills in what a higher one lacks but never overrides
+    /// it. `sources` names the provider behind each field, and `urls` each
+    /// provider's page for the item.
+    pub async fn provide_merged(&self, kind: &str, input: Value) -> Option<Value> {
+        let mut merged = serde_json::Map::new();
+        let (mut sources, mut urls) = (serde_json::Map::new(), serde_json::Map::new());
+        for (name, answer) in self.provide_all(kind, input).await {
+            let Value::Object(fields) = answer else { continue };
+            for (key, value) in fields {
+                let empty = value.is_null() || value.as_str() == Some("") || value.as_array().is_some_and(Vec::is_empty);
+                if empty {
+                    continue;
+                }
+                if key == "url" {
+                    urls.entry(name.clone()).or_insert(value);
+                } else if !merged.contains_key(&key) {
+                    sources.insert(key.clone(), json!(name));
+                    merged.insert(key, value);
+                }
+            }
+        }
+        if merged.is_empty() {
+            return None;
+        }
+        merged.insert("sources".into(), Value::Object(sources));
+        merged.insert("urls".into(), Value::Object(urls));
+        Some(Value::Object(merged))
+    }
+
     /// Every provider's answer for `kind`, in order (for choosing by hand,
     /// such as covers). Returns (provider name, answer) pairs.
     pub async fn provide_all(&self, kind: &str, input: Value) -> Vec<(String, Value)> {
@@ -1029,6 +1074,13 @@ pub fn install(server: &Arc<crate::server::Server>) {
 pub async fn ask(kind: &str, input: Value) -> Option<(String, Value)> {
     let server = SERVER.get()?.upgrade()?;
     server.plugins.provide(kind, input).await
+}
+
+/// Every provider's answer for `kind` put together field by field, the
+/// chosen order deciding which wins (see `Plugins::provide_merged`).
+pub async fn ask_merged(kind: &str, input: Value) -> Option<Value> {
+    let server = SERVER.get()?.upgrade()?;
+    server.plugins.provide_merged(kind, input).await
 }
 
 /// The providers Trill would ask for `kind`, in order (for callers that

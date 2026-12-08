@@ -2555,9 +2555,40 @@ async function albumView(id, onlyArtist, showAll) {
   const about = h("div", { class: "album-about" });
   rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
     if (!r?.text) return;
+    // Whole articles mark their sections with "## Heading" lines.
     about.replaceChildren(h("h2", {}, "About this album"),
-      ...r.text.split(/\n{2,}/).map((para) => h("p", {}, para)),
+      ...r.text.split(/\n{2,}/).map((para) => {
+        const head = para.match(/^(#{2,4}) (.+)$/);
+        return head ? h(head[1].length > 2 ? "h4" : "h3", {}, head[2]) : h("p", {}, para);
+      }),
       h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source));
+  }).catch(() => {});
+  // Facts and credits, put together from the providers in the order set in Plugins.
+  const facts = h("div", { class: "album-facts" });
+  const credits = h("div", { class: "album-credits" });
+  rpc(P, ["albumdetails", `album_id:${id}`]).then((d) => {
+    if (!d || !Object.keys(d).length) return;
+    const longDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T12:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : s;
+    const rows = [
+      ["Released", d.released && longDate(d.released)],
+      ["Label", d.label && [d.label, d.catalogue ? h("span", { class: "muted" }, ` · ${d.catalogue}`) : null]],
+      ["Format", d.format], ["Country", d.country],
+      ["Styles", [...(d.styles || []), ...(d.genres || [])].filter((g, i, all) => all.indexOf(g) === i).join(", ")],
+      ["Rating", d.rating && `${Number(d.rating.average).toFixed(1)} out of ${d.rating.of || 5} from ${d.rating.votes} people on ${d.sources?.rating || "Discogs"}`],
+    ].filter(([, v]) => v && (!Array.isArray(v) || v.length));
+    const named = Object.entries(d.urls || {});
+    const from = named.length ? h("small", { class: "muted" }, "From ", ...named.flatMap(([name, url], i) => [i ? (i === named.length - 1 ? " and " : ", ") : "",
+      h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name)])) : null;
+    if (rows.length) facts.replaceChildren(h("dl", {}, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), d.credits?.length ? null : from);
+    // The people who made the record first; sleeve design, photos and management last.
+    const weight = (role) => { const r = role.toLowerCase();
+      return /^(co-)?produc/.test(r) ? 0 : /writ|compos|lyrics|song/.test(r) ? 1 : /vocal|perform|featur/.test(r) ? 2
+        : /mix|record|engineer|master|program|arrang/.test(r) ? 4 : /art|design|photo|illustr|manage|lacquer|liner|layout|a&r|cut by|legal|admin/.test(r) ? 5 : 3; };
+    const sorted = (d.credits || []).map((c, i) => [weight(c.role), i, c]).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map((x) => x[2]);
+    if (sorted.length) credits.replaceChildren(h("h2", {}, "Credits"),
+      h("dl", {}, sorted.flatMap((c) => [h("dt", {}, c.role), h("dd", {}, c.names.join(", "))])),
+      d.sources?.credits ? h("small", { class: "muted" }, "Credits from ", d.urls?.[d.sources.credits] ? h("a", { href: d.urls[d.sources.credits], target: "_blank", rel: "noopener noreferrer" }, d.sources.credits) : d.sources.credits,
+        named.length > 1 ? [". Facts also from ", named.filter(([n]) => n !== d.sources.credits).map(([n]) => n).join(" and ")] : null) : from);
   }).catch(() => {});
   return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
@@ -2586,10 +2617,10 @@ async function albumView(id, onlyArtist, showAll) {
               toast(`Moved ${a.album} out of the library`);
             }) }, "Remove album…", h("small", {}, "Moves its files to the removed-albums folder"))] : null,
           ])))),
-    about,
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
+    facts, about, credits,
   ], h("section", { class: "split-side album-songs" }, songs));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
@@ -4567,7 +4598,7 @@ function pluginField(f) {
     : h("input", {
       class: "inp", name: f.id, type: f.kind === "secret" ? "password" : f.kind === "number" ? "number" : "text",
       value: f.kind === "secret" ? "" : f.value ?? "", autocomplete: "off",
-      placeholder: f.kind === "secret" ? (f.set ? "Set (type to replace)" : "Not set") : null,
+      placeholder: f.kind === "secret" ? (f.set ? "Set (type to replace)" : f.built_in ? "Using the one built into Trill" : "Not set") : null,
     });
   return h("label", { class: "field" }, h("span", {}, f.label, hint), input);
 }

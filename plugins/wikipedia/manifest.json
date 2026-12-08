@@ -7,7 +7,7 @@
   "description": "Introductions to artists, authors, albums and book series, and artists' photos, from the English Wikipedia.",
   "sends": "The names of artists, authors, albums and book series you look at.",
   "permissions": [
-    { "id": "network", "name": "Wikipedia lookups", "description": "Read article summaries on en.wikipedia.org." }
+    { "id": "network", "name": "Wikipedia lookups", "description": "Read articles on en.wikipedia.org." }
   ],
   "provides": ["artist_bio", "artist_photo", "album_info", "series_info"],
   "http_hosts": ["en.wikipedia.org"],

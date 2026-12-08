@@ -20,6 +20,61 @@ fn has_word(text: &str, words: &[&str]) -> bool {
 /// The article titled `name` (or "name (…)") whose short description has one
 /// of `words` (and `also`, if given): its summary text, link and image.
 fn summary(name: &str, words: &[&str], also: Option<&str>) -> Result<Option<(String, String, Option<String>)>, String> {
+    let Some(key) = find_page(name, words, also)? else { return Ok(None) };
+    let Some(sum) = get_json(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{}", enc(&key)), 300)? else { return Ok(None) };
+    let text = sum["extract"].as_str().unwrap_or_default().to_string();
+    if text.len() < 20 {
+        return Ok(None);
+    }
+    let url = sum["content_urls"]["desktop"]["page"].as_str().map(str::to_string).unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{key}"));
+    Ok(Some((text, url, sum["thumbnail"]["source"].as_str().map(str::to_string))))
+}
+
+/// Sections that are lists or tables in the article, which read badly as text
+/// (credits and dates come from other providers).
+const SKIP_SECTIONS: &[&str] = &["track listing", "personnel", "charts", "weekly charts", "year end charts", "year-end charts", "certifications",
+    "certifications and sales", "references", "external links", "notes", "see also", "release history", "sources", "bibliography",
+    "further reading", "footnotes", "citations", "accolades", "credits", "chart positions", "sales and certifications", "track list"];
+
+/// The whole article as plain text: the introduction, then each section
+/// worth reading as a "## Heading" line and its paragraphs.
+fn article(key: &str) -> Result<Option<(String, String)>, String> {
+    let url = format!("https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exsectionformat=wiki&redirects=1&format=json&formatversion=2&titles={}", enc(key));
+    let Some(v) = get_json(&url, 300)? else { return Ok(None) };
+    let Some(page) = v["query"]["pages"].as_array().and_then(|p| p.first()) else { return Ok(None) };
+    let raw = page["extract"].as_str().unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    let (mut skip_level, mut pending): (usize, Option<String>) = (0, None);
+    for line in raw.lines().map(str::trim) {
+        if line.starts_with("==") && line.ends_with("==") {
+            let level = line.chars().take_while(|c| *c == '=').count();
+            let heading = line.trim_matches('=').trim().to_string();
+            if skip_level > 0 && level > skip_level {
+                continue;
+            }
+            skip_level = if SKIP_SECTIONS.contains(&heading.to_lowercase().as_str()) { level } else { 0 };
+            pending = (skip_level == 0).then(|| format!("{} {heading}", "#".repeat(level.clamp(2, 4))));
+            continue;
+        }
+        if skip_level > 0 || line.is_empty() {
+            continue;
+        }
+        if let Some(h) = pending.take() {
+            out.push(h);
+        }
+        out.push(line.to_string());
+    }
+    let text = out.join("\n\n");
+    if text.len() < 20 {
+        return Ok(None);
+    }
+    let title = page["title"].as_str().unwrap_or(key).replace(' ', "_");
+    Ok(Some((text, format!("https://en.wikipedia.org/wiki/{}", enc(&title)))))
+}
+
+/// The key of the article titled `name` (or "name (…)") whose short
+/// description has one of `words` (and `also`, if given).
+fn find_page(name: &str, words: &[&str], also: Option<&str>) -> Result<Option<String>, String> {
     let Some(r) = get_json(&format!("https://en.wikipedia.org/w/rest.php/v1/search/title?q={}&limit=8", enc(name)), 300)? else { return Ok(None) };
     let want = fold(name);
     let page = r["pages"].as_array().into_iter().flatten().find(|p| {
@@ -31,14 +86,7 @@ fn summary(name: &str, words: &[&str], also: Option<&str>) -> Result<Option<(Str
         fold(base) == want && (has_word(desc, words) || has_word(kind, words))
             && also.is_none_or(|a| fold(desc).contains(&fold(a)) || fold(kind).contains(&fold(a)))
     });
-    let Some(key) = page.and_then(|p| p["key"].as_str()) else { return Ok(None) };
-    let Some(sum) = get_json(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{}", enc(key)), 300)? else { return Ok(None) };
-    let text = sum["extract"].as_str().unwrap_or_default().to_string();
-    if text.len() < 20 {
-        return Ok(None);
-    }
-    let url = sum["content_urls"]["desktop"]["page"].as_str().map(str::to_string).unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{key}"));
-    Ok(Some((text, url, sum["thumbnail"]["source"].as_str().map(str::to_string))))
+    Ok(page.and_then(|p| p["key"].as_str()).map(str::to_string))
 }
 
 fn person(input: &Value) -> Result<Option<(String, String, Option<String>)>, String> {
@@ -58,8 +106,11 @@ fn run(input: Value) -> Result<Value, String> {
         "album_info" => {
             let (artist, album) = (input_text(&input, "artist"), input_text(&input, "album"));
             let by = (!artist.is_empty() && fold(&artist) != "various artists").then_some(artist.as_str());
-            match summary(&album, ALBUMS, by)? {
-                Some((text, url, _)) => json!({"text": text, "url": url}),
+            match find_page(&album, ALBUMS, by)? {
+                Some(key) => match article(&key)? {
+                    Some((text, url)) => json!({"text": text, "url": url}),
+                    None => Value::Null,
+                },
                 None => Value::Null,
             }
         }

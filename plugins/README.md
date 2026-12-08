@@ -99,10 +99,16 @@ providers add information about what you already have. A data provider's
 manifest lists what it `provides` (for now `lyrics`) and what its service
 learns from each lookup (`sends`). It can ask for settings, including API keys,
 through `fields`. Keys are kept by Trill and never sent back to the browser.
+A field with `"builtin": "NAME"` uses an application key built into Trill
+while it's empty. Those come from a file outside the repository,
+`$TRILL_BUILD_KEYS` or `~/.config/trill/build-keys` (`NAME=value` lines), read
+by `build.rs`; without it the field just needs filling in.
 
 For each kind of data, **Settings → Plugins → Data providers** sets which
-providers Trill asks, in order. The first answer wins, and answers are never
-mixed. Installing a provider doesn't add it to an order, so it can't quietly
+providers Trill asks, in order. For most kinds the first answer wins and
+answers are never mixed. `album_details` is put together from every provider
+instead: each field comes from the highest provider that has it, so a lower
+one only fills gaps, and Trill records which provider gave each field. Installing a provider doesn't add it to an order, so it can't quietly
 change where your data comes from. Files in your music folders always win over
 every provider: existing `.lrc` and `.txt` lyrics are used first.
 
@@ -117,7 +123,8 @@ Kinds of data, and what each answer looks like:
 | `related_artists` | `artist` | `{"artists": [names]}` |
 | `artist_bio` | `artist`, `author` | `{"text", "url", "image"?}` |
 | `artist_photo` | `artist`, `author` | `{"image", "url"}` |
-| `album_info` | `artist`, `album` | `{"text", "url"}` |
+| `album_info` | `artist`, `album` | `{"text", "url"}`; `"## Heading"` lines mark sections |
+| `album_details` | `artist`, `album` | `{"released", "label", "catalogue", "country", "format", "type", "genres", "styles", "credits": [{"role", "names"}], "rating": {"average", "votes", "of"}, "url"}`, any of them |
 | `series_info` | `name` | `{"text", "url"}` |
 | `catalogue` | `media` (`music` or `audiobook`), `term` | `{"editions": [{"title", "artist", "year", "narrator", "description", "url"}]}` |
 
@@ -128,7 +135,8 @@ requests to suit the service's rate limit.
 
 The bundled providers share `common/guest.rs`. Each builds with its own
 `build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
-catalogue](apple-catalogue/), [Wikipedia](wikipedia/) and [Deezer](deezer/).
+catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Deezer](deezer/) and
+[Discogs](discogs/).
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is

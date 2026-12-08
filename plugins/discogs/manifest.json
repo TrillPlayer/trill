@@ -1,0 +1,19 @@
+{
+  "id": "discogs",
+  "name": "Discogs",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Album credits, labels, pressings, genres and styles from Discogs, the crowd-sourced record database.",
+  "sends": "The titles and artists of albums you look at or look up genres for.",
+  "permissions": [
+    { "id": "network", "name": "Discogs lookups", "description": "Search api.discogs.com." }
+  ],
+  "provides": ["album_details", "genres"],
+  "fields": [
+    { "id": "key", "label": "Consumer key", "kind": "secret", "builtin": "DISCOGS_KEY", "description": "Trill comes with its own. To use your own Discogs application instead, enter its key and secret." },
+    { "id": "secret", "label": "Consumer secret", "kind": "secret", "builtin": "DISCOGS_SECRET" }
+  ],
+  "http_hosts": ["api.discogs.com"],
+  "request_gap_ms": 1100
+}

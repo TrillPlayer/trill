@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT,
 CREATE TABLE IF NOT EXISTS genre_suggestions(album_key TEXT PRIMARY KEY, checked INTEGER NOT NULL, info TEXT);
 CREATE TABLE IF NOT EXISTS album_pop(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS album_info(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS album_article(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS album_details(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_checks(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ape_bad INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(name TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
 "#;
@@ -491,7 +493,11 @@ pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<
     }
     let l2 = lib.clone();
     let dir = tokio::task::spawn_blocking(move || album_dir(&l2, album)).await.ok().flatten();
-    if let Some(doc) = dir.as_ref().and_then(|d| nfo::Nfo::read(&d.join(nfo::ALBUM)))
+    // Trill's own Wikipedia introductions from before it saved whole
+    // articles are replaced by the article.
+    let doc = dir.as_ref().and_then(|d| nfo::Nfo::read(&d.join(nfo::ALBUM)));
+    let summary_only = doc.as_ref().and_then(|d| d.source("review")).is_some_and(|s| s.from == "Wikipedia" && s.fetched.as_str() < WHOLE_ARTICLES);
+    if let Some(doc) = doc.filter(|_| !summary_only)
         && let Some(review) = doc.get("review")
     {
         let source = doc.source("review");
@@ -500,7 +506,7 @@ pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<
     }
     let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
     let from_cache = |v: &Value| v["text"].as_str().map(|t| (t.to_string(), v["source"].as_str().unwrap_or_default().to_string(), v["url"].as_str().map(str::to_string)));
-    if let Some((v, stale)) = cached("album_info", "album_key", &key)
+    if let Some((v, stale)) = cached("album_article", "album_key", &key)
         && !stale
     {
         return from_cache(&v);
@@ -511,15 +517,45 @@ pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<
         Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
         None => json!({}),
     };
-    keep("album_info", "album_key", &key, &v, if found.is_some() { 180 } else { 30 });
+    keep("album_article", "album_key", &key, &v, if found.is_some() { 180 } else { 30 });
     if let (Some(dir), Some(text)) = (dir, v["text"].as_str()) {
         let source = nfo::Source { field: "review".into(), from: v["source"].as_str().unwrap_or_default().into(), url: v["url"].as_str().unwrap_or_default().into(), fetched: nfo::now() };
         let (text, title, artist) = (text.to_string(), al.title.clone(), al.artist.clone());
         let _ = tokio::task::spawn_blocking(move || {
-            nfo_fill(&dir.join(nfo::ALBUM), "album", &[("title", &title), ("artist", &artist)], "review", &[text], source, true)
+            nfo_fill(&dir.join(nfo::ALBUM), "album", &[("title", &title), ("artist", &artist)], "review", &[text], source, !summary_only)
         }).await;
     }
     from_cache(&v)
+}
+
+/// When Wikipedia introductions became whole articles (RFC 3339, compared as text).
+const WHOLE_ARTICLES: &str = "2026-12-08T12";
+
+/// Facts and credits for an album (release date, label, format, producers,
+/// players, styles), put together from every provider of `album_details` in
+/// the chosen order. Cached for six months, misses for a week; a stale
+/// answer is used at once and refreshed in the background.
+pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<Value> {
+    let al = lib.album(album).filter(|al| al.kind == Kind::Music)?;
+    let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
+    let fetch = {
+        let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());
+        move || async move {
+            let _busy = crate::activity::begin("lookup", "Looking up an album's credits", title.clone());
+            let found = crate::plugins::ask_merged("album_details", json!({"artist": artist, "album": title})).await;
+            let v = found.unwrap_or_else(|| json!({}));
+            keep("album_details", "album_key", &key, &v, if v.as_object().is_some_and(|o| !o.is_empty()) { 180 } else { 7 });
+            v
+        }
+    };
+    let v = match cached("album_details", "album_key", &key) {
+        Some((v, stale)) => {
+            if stale { tokio::spawn(fetch()); }
+            v
+        }
+        None => fetch().await,
+    };
+    v.as_object().is_some_and(|o| !o.is_empty()).then_some(v)
 }
 
 /// How popular each song on an album is, as the provider's score per track
