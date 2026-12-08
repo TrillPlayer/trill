@@ -747,6 +747,11 @@ impl Plugin {
             }
             self.remember_bbc_episode_art(db, &mut episodes);
         }
+        for episode in &mut episodes {
+            if let Some(t) = episode["title"].as_str() {
+                episode["title"] = json!(crate::podcasts::without_show(t, &title));
+            }
+        }
         Ok((title, episodes))
     }
 

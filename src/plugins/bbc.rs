@@ -85,6 +85,9 @@ impl Plugin {
                 if row["show"].as_str().is_none_or(str::is_empty) {
                     row["show"] = answer["title"].clone();
                 }
+                if let (Some(title), Some(show)) = (row["title"].as_str(), row["show"].as_str()) {
+                    row["title"] = json!(crate::podcasts::without_show(title, show));
+                }
                 if operation == "archive" && !row["programme_id"].as_str().is_some_and(valid_pid) {
                     row["programme_id"] = json!(id);
                 }

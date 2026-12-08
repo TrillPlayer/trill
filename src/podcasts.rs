@@ -125,6 +125,34 @@ fn duration_ms(s: &str) -> u64 {
     secs * 1000
 }
 
+/// An episode's title without its show's name, which the show page and Now
+/// Playing already give: "Sherlock Holmes Short Stories · A Study in
+/// Scarlet" is "A Study in Scarlet", and so is "A Study in Scarlet | Sherlock
+/// Holmes Short Stories". The name only goes when a separator (·, :, |, -,
+/// – or —) divides it from the rest, and a title that is only the name stays.
+pub fn without_show(title: &str, show: &str) -> String {
+    const SEPARATORS: &[char] = &['·', ':', '|', '-', '–', '—', '/', ','];
+    let (t, name) = (title.trim(), show.trim());
+    if name.is_empty() || t.len() <= name.len() {
+        return t.to_string();
+    }
+    let lower = t.to_lowercase();
+    let name_lower = name.to_lowercase();
+    let mut out = t;
+    if lower.starts_with(&name_lower) && t.is_char_boundary(name.len()) {
+        let rest = t[name.len()..].trim_start();
+        if rest.starts_with(SEPARATORS) {
+            out = rest.trim_start_matches(SEPARATORS).trim_start();
+        }
+    } else if lower.ends_with(&name_lower) && t.is_char_boundary(t.len() - name.len()) {
+        let rest = t[..t.len() - name.len()].trim_end();
+        if rest.ends_with(SEPARATORS) {
+            out = rest.trim_end_matches(SEPARATORS).trim_end();
+        }
+    }
+    if out.chars().any(char::is_alphanumeric) { out.to_string() } else { t.to_string() }
+}
+
 pub fn parse_feed(xml: &str) -> Feed {
     let head = xml.split("<item").next().unwrap_or("");
     let mut f = Feed {
@@ -141,7 +169,7 @@ pub fn parse_feed(xml: &str) -> Feed {
         let published = tag(item, "pubDate").and_then(|d| chrono::DateTime::parse_from_rfc2822(unescape(d).trim()).ok()).map(|d| d.timestamp()).unwrap_or(0);
         f.episodes.push(FeedEpisode {
             guid: tag(item, "guid").map(unescape).filter(|g| !g.is_empty()).unwrap_or_else(|| url.clone()),
-            title: tag(item, "title").map(unescape).unwrap_or_default(),
+            title: without_show(&tag(item, "title").map(unescape).unwrap_or_default(), &f.title),
             url,
             published,
             duration_ms: tag(item, "itunes:duration").map(|d| duration_ms(&unescape(d))).unwrap_or(0),
@@ -565,5 +593,20 @@ mod tests {
         assert!(f.episodes[0].published > 0);
         assert_eq!(f.episodes[1].guid, "http://x/1.mp3");
         assert_eq!(f.episodes[1].duration_ms, 95_000);
+    }
+}
+
+#[cfg(test)]
+mod show_names {
+    use super::without_show;
+
+    #[test]
+    fn strips_the_show() {
+        assert_eq!(without_show("Sherlock Holmes Short Stories · A Study in Scarlet", "Sherlock Holmes Short Stories"), "A Study in Scarlet");
+        assert_eq!(without_show("The Rest Is History: 412. Napoleon", "The Rest Is History"), "412. Napoleon");
+        assert_eq!(without_show("Napoleon | The Rest Is History", "The Rest Is History"), "Napoleon");
+        assert_eq!(without_show("Taskmaster The Podcast", "Taskmaster"), "Taskmaster The Podcast");
+        assert_eq!(without_show("Desert Island Discs", "Desert Island Discs"), "Desert Island Discs");
+        assert_eq!(without_show("Desert Island Discs: ", "Desert Island Discs"), "Desert Island Discs:");
     }
 }

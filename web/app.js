@@ -169,7 +169,12 @@ const clampText = (text, extra) => {
   const p = h("p", { class: "desc clamped" }, text);
   const tail = extra ? h("span", { class: "desc-extra", hidden: true }, extra) : null;
   const more = h("button", { class: "linkish", onclick: () => { const c = p.classList.toggle("clamped"); more.textContent = c ? "More" : "Less"; if (tail) tail.hidden = c; } }, "More");
-  return h("div", { class: "desc-wrap" }, p, text.length > 180 ? more : null, tail);
+  // "More" only when the text is cut short (or there's a link to reveal).
+  if (!tail) {
+    more.hidden = true;
+    new ResizeObserver(() => { if (p.classList.contains("clamped")) more.hidden = p.scrollHeight <= p.clientHeight + 1; }).observe(p);
+  }
+  return h("div", { class: "desc-wrap" }, p, more, tail);
 };
 const empty = (title, text) => h("div", { class: "empty" }, h("strong", {}, title), text);
 
@@ -3094,8 +3099,9 @@ function programmeTile(provider, show, { subtitle = show.network, synopsis } = {
 function bbcProgrammeGrid(provider, programmes) {
   return h("div", { class: "grid" }, programmes.map((show) => programmeTile(provider, show)));
 }
-function bbcEpisodeRows(provider, episodes) {
-  return episodes.map((episode) => episodeRow(episode, { art: true, provider }));
+// `onShow`: rows on the show's own page, which don't repeat its name.
+function bbcEpisodeRows(provider, episodes, onShow = false) {
+  return episodes.map((episode) => episodeRow(episode, { art: true, provider, onShow }));
 }
 async function sourceShowView(provider, pid) {
   const player = S.pid;
@@ -3111,7 +3117,7 @@ async function sourceShowView(provider, pid) {
   const r = initial.count ? initial : await rules("episodes").catch(() => initial);
   if (info?.image || r.episodes_loop?.[0]?.image) cover.src = programmeArt(info?.image || r.episodes_loop[0].image);
   const title = info?.title || r.title || provider.navigation.label;
-  const rows = h("ol", { class: "list eps" }, bbcEpisodeRows(provider, r.episodes_loop || []));
+  const rows = h("ol", { class: "list eps" }, bbcEpisodeRows(provider, r.episodes_loop || [], true));
   let offset = 30;
   const moreLabel = h("span", {}, "Load more episodes");
   const more = h("button", { class: "episode-more", type: "button", hidden: !r.more, onclick: act(async () => {
@@ -3119,7 +3125,7 @@ async function sourceShowView(provider, pid) {
     moreLabel.textContent = "Loading episodes…";
     try {
       const page = await rules("archive", offset);
-      rows.append(...bbcEpisodeRows(provider, page.episodes_loop || []));
+      rows.append(...bbcEpisodeRows(provider, page.episodes_loop || [], true));
       offset += 30;
       more.hidden = !page.more;
     } finally {
@@ -3136,7 +3142,8 @@ async function sourceShowView(provider, pid) {
   }) }, subscribed ? "Subscribed" : "Subscribe");
   return h("div", {},
     h("div", { class: "head programme-head" }, cover, h("h1", {}, title), player || S.me ? toggle : null),
-    info?.network ? h("p", { class: "muted" }, info.network) : null,
+    // "Sounds" is the BBC's network for Sounds-only shows: nothing new on a Sounds page.
+    info?.network && !/^(bbc )?sounds$/i.test(info.network) && info.network !== provider.navigation.label ? h("p", { class: "muted" }, info.network) : null,
     info?.description || info?.synopsis ? clampText(info.description || info.synopsis) : null,
     h("p", {}, h("a", { href: providerPath(provider.id) }, `Back to ${provider.navigation.label}`)),
     r.count || r.more ? h("div", { class: "programme-episodes" }, rows, more) : empty("No episodes available", ""));
@@ -3229,7 +3236,7 @@ function episodeRow(e, opts = {}) {
     : typeof e.published === "string" ? e.published.replace(/ \d\d:\d\d:\d\d.*$/, "") : null;
   const time = started && e.duration_ms ? `${fmtMs(Math.max(0, e.duration_ms - e.position_ms))} left`
     : started ? fmtMs(e.position_ms) : e.duration_ms ? fmtMs(e.duration_ms) : null;
-  const details = [time, e.finished ? "Played" : null, opts.art ? e.show || opts.provider?.navigation.label : null, when, e.description]
+  const details = [time, e.finished ? "Played" : null, opts.art && !opts.onShow ? e.show || opts.provider?.navigation.label : null, when, e.description]
     .filter(Boolean).join(" · ");
   const playEpisode = (mode) => {
     if (!remote) return epPlay(e, mode);

@@ -1113,7 +1113,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .hero > div > p:first-of-type { grid-column: 2; margin: 0; align-self: start; }
   .hero > div > :not(h1):not(p:first-of-type) { grid-column: 1 / -1; margin: 0; }
 }
-.desc { margin: 0 0 12px; color: var(--ink-2); }
+.desc { margin: 0 0 12px; color: var(--ink-2); white-space: pre-line; }
 .desc.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .desc-wrap .linkish { border: 0; background: none; padding: 0; color: var(--signal); font: inherit; font-size: 14px; cursor: pointer; margin: -8px 0 12px; }
 .mini { display: inline-flex; align-items: center; gap: 4px; }
