@@ -667,7 +667,7 @@ a.chip { text-decoration: none; }
 .names a, .grid > * { content-visibility: auto; contain-intrinsic-size: auto 200px; }
 .names a { contain-intrinsic-size: auto 32px; }
 
-.book-hero > img { object-fit: contain; }
+.book-hero > img, .book-hero .hero-cover-btn img { object-fit: contain; }
 
 /* players */
 .rooms .head { margin-bottom: 12px; }

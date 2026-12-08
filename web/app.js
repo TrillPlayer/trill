@@ -2932,9 +2932,16 @@ async function bookView(id) {
     }
   };
   S.bookPage();
+  // Admins change the cover by clicking it, as on an album.
+  const coverImg = h("img", { src: cover(b.artwork_track_id, 440), alt: "" });
+  const bookCover = S.admin ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
+    const d = await api("GET", `/api/albums/${id}/details`);
+    if (d.error) throw new Error(d.error);
+    coverDialog(id, d.album, () => { S.coverBust = Date.now(); coverImg.src = cover(b.artwork_track_id, 440); });
+  }) }, coverImg, h("span", {}, "Change cover")) : coverImg;
   if (!b.synopsis) rpc(P, ["bookextra", `album_id:${id}`]).then((x) => { if (x.synopsis) synopsisBox.replaceChildren(clampText(x.synopsis)); }).catch(() => {});
   return h("div", {},
-    h("div", { class: "hero book-hero" }, h("img", { src: cover(b.artwork_track_id, 440), alt: "" }),
+    h("div", { class: "hero book-hero" }, bookCover,
       h("div", {}, h("h1", {}, b.title),
         h("p", {}, b.author_id ? h("a", { href: `#/books/${b.author_id}` }, b.author) : b.author, `, ${fmtMs(b.duration_ms)}`),
         b.age_rating?.minimum_age != null ? h("p", { class: "read-by" },
