@@ -32,7 +32,8 @@ pub struct Similar {
 struct Artist {
     name: String,
     songs: u32,
-    /// Normalised tf-idf genre weights.
+    /// Each genre's share of the artist's songs times how distinctive the
+    /// genre is (a genre most artists have is worth almost nothing).
     genres: Vec<(u32, f32)>,
     /// How much the genres can be trusted, 0-1: a few songs on
     /// compilations say little, a few albums of their own say a lot.
@@ -101,9 +102,10 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
             // Eight songs of their own (or 32 on compilations) is full trust.
             artist.genre_trust = (evidence / 8.0).min(1.0);
             let total: f32 = evidence.max(1.0);
-            let mut v: Vec<(u32, f32)> = list.into_iter().map(|(g, c)| (g, (c / total) * (n / df[&g] as f32).ln().max(0.05))).collect();
-            let norm = v.iter().map(|x| x.1 * x.1).sum::<f32>().sqrt().max(1e-6);
-            v.iter_mut().for_each(|x| x.1 /= norm);
+            // Full weight for a genre on at most 2% of artists; "Pop", on
+            // most of them, counts for next to nothing.
+            let distinct = |g: u32| ((n / df[&g] as f32).ln() / 50f32.ln()).clamp(0.0, 1.0);
+            let mut v: Vec<(u32, f32)> = list.into_iter().map(|(g, c)| (g, (c / total) * distinct(g))).collect();
             v.sort_by_key(|x| x.0);
             artist.genres = v;
         }
@@ -188,14 +190,15 @@ fn graph(lib: &Library) -> Option<Arc<Graph>> {
     Some(g)
 }
 
-fn cosine(a: &[(u32, f32)], b: &[(u32, f32)]) -> (f32, Vec<(u32, f32)>) {
+/// How much of their (distinctive) genres two artists share, 0-1.
+fn overlap(a: &[(u32, f32)], b: &[(u32, f32)]) -> (f32, Vec<(u32, f32)>) {
     let (mut i, mut j, mut sum, mut shared) = (0, 0, 0.0, Vec::new());
     while i < a.len() && j < b.len() {
         match a[i].0.cmp(&b[j].0) {
             std::cmp::Ordering::Less => i += 1,
             std::cmp::Ordering::Greater => j += 1,
             std::cmp::Ordering::Equal => {
-                let w = a[i].1 * b[j].1;
+                let w = a[i].1.min(b[j].1);
                 sum += w;
                 shared.push((a[i].0, w));
                 i += 1;
@@ -215,7 +218,7 @@ pub fn similar(lib: &Library, artist_id: u32, provider: &[String], limit: usize)
     let named: HashMap<u32, usize> = provider.iter().enumerate().filter_map(|(rank, n)| Some((*g.by_fold.get(&fold(n))?, rank))).collect();
     let max_listen = g.listening.iter().filter(|(k, _)| k.0 == artist_id || k.1 == artist_id).map(|(_, v)| *v).fold(0.0f32, f32::max).max(1.0);
     let mut out: Vec<Similar> = g.artists.iter().filter(|(id, a)| **id != artist_id && a.songs >= 2).filter_map(|(&id, other)| {
-        let (genre, shared) = cosine(&me.genres, &other.genres);
+        let (genre, shared) = overlap(&me.genres, &other.genres);
         let genre = genre * me.genre_trust.min(other.genre_trust);
         let records = g.records.get(&pair(artist_id, id)).copied().unwrap_or(0.0);
         let listened = g.listening.get(&pair(artist_id, id)).copied().unwrap_or(0.0) / max_listen;
