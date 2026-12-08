@@ -34,6 +34,9 @@ struct Artist {
     songs: u32,
     /// Normalised tf-idf genre weights.
     genres: Vec<(u32, f32)>,
+    /// How much the genres can be trusted, 0-1: a few songs on
+    /// compilations say little, a few albums of their own say a lot.
+    genre_trust: f32,
     year: Option<f32>,
     /// Has an album of their own (not only songs on compilations).
     own_album: bool,
@@ -72,7 +75,7 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
             for row in rows {
                 let (id, name, f, songs, year, own_album) = row?;
                 by_fold.insert(f, id);
-                artists.insert(id, Artist { name, songs, genres: Vec::new(), year: year.map(|y| y as f32), own_album });
+                artists.insert(id, Artist { name, songs, genres: Vec::new(), genre_trust: 0.0, year: year.map(|y| y as f32), own_album });
             }
         }
         // Genres per artist, weighted by how rare the genre is among artists.
@@ -94,7 +97,10 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
         let n = artists.len().max(1) as f32;
         for (a, list) in counts {
             let Some(artist) = artists.get_mut(&a) else { continue };
-            let total: f32 = list.iter().map(|x| x.1).sum::<f32>().max(1.0);
+            let evidence: f32 = list.iter().map(|x| x.1).sum();
+            // Eight songs of their own (or 32 on compilations) is full trust.
+            artist.genre_trust = (evidence / 8.0).min(1.0);
+            let total: f32 = evidence.max(1.0);
             let mut v: Vec<(u32, f32)> = list.into_iter().map(|(g, c)| (g, (c / total) * (n / df[&g] as f32).ln().max(0.05))).collect();
             let norm = v.iter().map(|x| x.1 * x.1).sum::<f32>().sqrt().max(1e-6);
             v.iter_mut().for_each(|x| x.1 /= norm);
@@ -210,13 +216,16 @@ pub fn similar(lib: &Library, artist_id: u32, provider: &[String], limit: usize)
     let max_listen = g.listening.iter().filter(|(k, _)| k.0 == artist_id || k.1 == artist_id).map(|(_, v)| *v).fold(0.0f32, f32::max).max(1.0);
     let mut out: Vec<Similar> = g.artists.iter().filter(|(id, a)| **id != artist_id && a.songs >= 2).filter_map(|(&id, other)| {
         let (genre, shared) = cosine(&me.genres, &other.genres);
+        let genre = genre * me.genre_trust.min(other.genre_trust);
         let records = g.records.get(&pair(artist_id, id)).copied().unwrap_or(0.0);
         let listened = g.listening.get(&pair(artist_id, id)).copied().unwrap_or(0.0) / max_listen;
         let rank = named.get(&id).copied();
         let from_provider = rank.map(|r| 1.0 / (1.0 + r as f32 / 5.0)).unwrap_or(0.0);
         // Being played together counts for less between artists with nothing else in common.
         let listen_weight = if genre > 0.1 || records > 0.0 || rank.is_some() { 0.2 } else { 0.05 };
-        let mut score = 0.5 * genre + 0.3 * (records * 2.0).min(1.0) + listen_weight * listened.min(1.0) + 0.35 * from_provider;
+        // The less the library says about this artist, the more the online list counts.
+        let provider_weight = 0.35 + 0.35 * (1.0 - me.genre_trust);
+        let mut score = 0.5 * genre + 0.3 * (records * 2.0).min(1.0) + listen_weight * listened.min(1.0) + provider_weight * from_provider;
         if score < 0.08 {
             return None;
         }
@@ -243,7 +252,7 @@ pub fn similar(lib: &Library, artist_id: u32, provider: &[String], limit: usize)
             why.push((0.25 * listened, "Often played together here".into()));
         }
         if rank.is_some() {
-            why.push((0.35 * from_provider, "Listed as similar online".into()));
+            why.push((provider_weight * from_provider, "Listed as similar online".into()));
         }
         why.sort_by(|a, b| b.0.total_cmp(&a.0));
         Some(Similar { artist_id: id, name: other.name.clone(), score, why: why.into_iter().map(|w| w.1).collect() })
