@@ -2666,13 +2666,14 @@ async function artistView(id, label) {
   const own = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) === id) : r.albums_loop;
   const guest = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) !== id) : [];
   const tile = (a) => albumTile(a, isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
-  return h("div", {},
-    h("div", { class: "head" }, h("h1", {}, title),
+  const head = h("div", { class: "head" }, h("h1", {}, title),
       h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
-        isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null)),
-    // About (bio, related artists) beside the top tracks; stacked on phones.
-    isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, bioBox, relBox), topBox) : null,
+        isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
+  return h("div", {},
+    // The name and about (bio, related artists) beside the top tracks, whose
+    // heading sits level with the name; stacked on phones.
+    isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, head, bioBox, relBox), topBox) : head,
     isArtist && own.length ? h("h2", {}, "Albums") : null,
     own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
     guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null);

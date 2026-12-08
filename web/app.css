@@ -394,7 +394,8 @@ a.chip { text-decoration: none; }
 .artist-top .artist-bio { margin: 0; max-width: none; }
 .artist-top .related { margin-top: 12px; }
 .artist-top .related h3 { margin: 0 0 8px; font-size: 15px; }
-.artist-top .top-tracks .head { margin: 0 0 8px; }
+.artist-top .about > .head, .artist-top .top-tracks .head { min-height: 52px; margin: 0 0 16px; }
+.artist-top .top-tracks .head { justify-content: space-between; }
 .artist-top .top-tracks h2 { margin: 0; }
 .desc-extra { display: inline-block; margin-left: 12px; font-size: 14px; }
 .desc-wrap .linkish { margin: -8px 0 4px; }
