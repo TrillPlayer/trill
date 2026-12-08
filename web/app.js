@@ -176,6 +176,8 @@ const clampText = (text, extra) => {
   }
   return h("div", { class: "desc-wrap" }, p, more, tail);
 };
+// A show's description: in full unless it's long.
+const showDescription = (text) => text.length > 700 ? clampText(text) : h("p", { class: "desc" }, text);
 const empty = (title, text) => h("div", { class: "empty" }, h("strong", {}, title), text);
 
 // ---------------------------------------------------------------- players
@@ -3144,7 +3146,7 @@ async function sourceShowView(provider, pid) {
     h("div", { class: "head programme-head" }, cover, h("h1", {}, title), player || S.me ? toggle : null),
     // "Sounds" is the BBC's network for Sounds-only shows: nothing new on a Sounds page.
     info?.network && !/^(bbc )?sounds$/i.test(info.network) && info.network !== provider.navigation.label ? h("p", { class: "muted" }, info.network) : null,
-    info?.description || info?.synopsis ? clampText(info.description || info.synopsis) : null,
+    info?.description || info?.synopsis ? showDescription(info.description || info.synopsis) : null,
     h("p", {}, h("a", { href: providerPath(provider.id) }, `Back to ${provider.navigation.label}`)),
     r.count || r.more ? h("div", { class: "programme-episodes" }, rows, more) : empty("No episodes available", ""));
 }
@@ -3263,7 +3265,7 @@ function episodeRow(e, opts = {}) {
     ];
   });
   return h("li", { class: `ep${e.finished ? " played" : ""}` },
-    opts.art ? h("img", { src: remote ? programmeArt(e.image, 120) : e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
+    opts.art ? h("img", { src: remote || /^https?:/.test(e.image || "") ? programmeArt(e.image, 120) : e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
     h("button", { class: "main-col", title: e.guidance || details, onclick: () => playEpisode("play") },
       h("b", {}, e.explicit && !opts.showExplicit ? [explicitMark(), " "] : null, e.title),
       details ? h("small", {}, details) : null,
@@ -3352,7 +3354,7 @@ async function podcastShowView(id) {
     h("div", { class: "hero" }, h("img", { src: sh.image || "/imageproxy/none", alt: "" }),
       h("div", {}, h("h1", {}, sh.title), h("p", {}, sh.author),
         sh.explicit ? h("p", { class: "show-flag" }, explicitMark(), " This show is marked explicit by its publisher.") : null,
-        sh.description ? clampText(sh.description) : null,
+        sh.description ? showDescription(sh.description) : null,
         h("div", { class: "bar-row hero-acts" },
           latest ? h("button", { class: "btn", onclick: () => epPlay(latest) }, svgIcon("play"), h("span", {}, latest.position_ms && !latest.finished ? "Continue latest" : "Play latest")) : null,
           favouriteToggle("show", [`id:${id}`], sh.title, { class: "btn quiet favourite-toggle", text: true,
@@ -3362,7 +3364,7 @@ async function podcastShowView(id) {
               await rpc(P, [APPLE_PODCASTS, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
               toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
             }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
-    r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
+    r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved, art: true, onShow: true }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
 }
 
 // ---------------------------------------------------------------- favourites

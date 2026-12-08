@@ -98,20 +98,65 @@ fn unescape(s: &str) -> String {
     s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
 }
 
-/// Strip HTML tags from a description and shorten it.
-fn plain(s: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in unescape(s).chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+/// HTML entities left in text once tags are gone: feeds often escape their
+/// HTML twice, leaving "&nbsp;" and "&rsquo;" behind.
+fn entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '#')).map(|i| i + 1);
+        let decoded = end.filter(|&e| rest[e..].starts_with(';') && e > 1).and_then(|e| {
+            let name = &rest[1..e];
+            let c = if let Some(n) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                u32::from_str_radix(n, 16).ok().and_then(char::from_u32)
+            } else if let Some(n) = name.strip_prefix('#') {
+                n.parse().ok().and_then(char::from_u32)
+            } else {
+                Some(match name {
+                    "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'', "nbsp" => ' ',
+                    "rsquo" => '’', "lsquo" => '‘', "rdquo" => '”', "ldquo" => '“', "ndash" => '–', "mdash" => '—',
+                    "hellip" => '…', "copy" => '©', "reg" => '®', "trade" => '™', "eacute" => 'é', "pound" => '£', "euro" => '€',
+                    _ => return None,
+                })
+            };
+            c.map(|c| (c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => { out.push(c); rest = &rest[len..]; }
+            None => { out.push('&'); rest = &rest[1..]; }
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if out.chars().count() > max { format!("{}…", out.chars().take(max).collect::<String>()) } else { out }
+    out.push_str(rest);
+    out
+}
+
+/// Plain text from a description's HTML, shortened to `max` characters.
+/// `paragraphs` keeps its paragraph breaks (as blank lines); otherwise it's
+/// one line.
+fn plain(s: &str, max: usize, paragraphs: bool) -> String {
+    let html = unescape(s);
+    let mut out = String::new();
+    let mut tag: Option<String> = None;
+    for c in html.chars() {
+        match (&mut tag, c) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                let name = t.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
+                if matches!(name.as_str(), "p" | "br" | "li" | "div" | "h1" | "h2" | "h3" | "h4" | "ul" | "ol" | "blockquote") {
+                    out.push('\n');
+                }
+                tag = None;
+            }
+            (Some(t), c) => t.push(c),
+            (None, c) => out.push(c),
+        }
+    }
+    let text = entities(&out);
+    let lines: Vec<String> = text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    let out = lines.join(if paragraphs { "\n\n" } else { " " });
+    if out.chars().count() > max { format!("{}…", out.chars().take(max).collect::<String>().trim_end()) } else { out }
 }
 
 fn is_explicit(s: Option<&str>) -> bool {
@@ -159,7 +204,7 @@ pub fn parse_feed(xml: &str) -> Feed {
         title: tag(head, "title").map(unescape).unwrap_or_default(),
         author: tag(head, "itunes:author").map(unescape).unwrap_or_default(),
         image: attr(head, "itunes:image", "href").map(unescape).or_else(|| tag(head, "image").and_then(|i| tag(i, "url")).map(unescape)),
-        description: tag(head, "description").or(tag(head, "itunes:summary")).map(|d| plain(d, 600)).unwrap_or_default(),
+        description: tag(head, "description").or(tag(head, "itunes:summary")).map(|d| plain(d, 1500, true)).unwrap_or_default(),
         explicit: is_explicit(tag(head, "itunes:explicit")),
         episodes: vec![],
     };
@@ -174,7 +219,7 @@ pub fn parse_feed(xml: &str) -> Feed {
             published,
             duration_ms: tag(item, "itunes:duration").map(|d| duration_ms(&unescape(d))).unwrap_or(0),
             explicit: is_explicit(tag(item, "itunes:explicit")),
-            description: tag(item, "description").or(tag(item, "itunes:summary")).map(|d| plain(d, 400)).unwrap_or_default(),
+            description: tag(item, "description").or(tag(item, "itunes:summary")).map(|d| plain(d, 400, false)).unwrap_or_default(),
         });
     }
     f
@@ -593,6 +638,18 @@ mod tests {
         assert!(f.episodes[0].published > 0);
         assert_eq!(f.episodes[1].guid, "http://x/1.mp3");
         assert_eq!(f.episodes[1].duration_ms, 95_000);
+    }
+}
+
+#[cfg(test)]
+mod descriptions {
+    use super::plain;
+
+    #[test]
+    fn cleans_html() {
+        assert_eq!(plain("<![CDATA[<p>Why so fraught?&nbsp;Last week</p><p>It&rsquo;s &#8220;stuff&#x201D; &amp; more</p>]]>", 400, true), "Why so fraught? Last week\n\nIt’s “stuff” & more");
+        assert_eq!(plain("&lt;p&gt;One&lt;/p&gt;&lt;p&gt;Two &amp;amp; three&lt;/p&gt;", 400, false), "One Two & three");
+        assert_eq!(plain("AT&T & co; 5 &lt 6", 400, false), "AT&T & co; 5 &lt 6");
     }
 }
 
