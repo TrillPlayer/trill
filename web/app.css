@@ -556,7 +556,8 @@ a.chip { text-decoration: none; }
 .hero-cover-btn span { position: absolute; inset: auto 0 0 0; padding: 8px; background: rgba(15, 21, 32, .65); color: #fff; font-size: 13px; font-weight: 600; opacity: 0; transition: opacity .15s; }
 .hero-cover-btn:hover span, .hero-cover-btn:focus-visible span { opacity: 1; }
 @media (hover: none) { .hero-cover-btn span { opacity: 1; } }
-.album-about { margin: -8px 0 18px; max-width: 72ch; }
+.album-about { margin: 0 0 18px; max-width: 72ch; }
+.album-about h2 { margin: 20px 0 6px; }
 .album-about summary { cursor: pointer; color: var(--ink-2); font-weight: 600; }
 .album-about p { margin: 8px 0 4px; line-height: 1.5; }
 .related-online { display: block; margin: 10px 0 6px; }

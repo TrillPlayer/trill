@@ -2555,8 +2555,9 @@ async function albumView(id, onlyArtist, showAll) {
   const about = h("div", { class: "album-about" });
   rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
     if (!r?.text) return;
-    about.replaceChildren(h("details", {}, h("summary", {}, "About this album"),
-      h("p", {}, r.text), h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source)));
+    about.replaceChildren(h("h2", {}, "About this album"),
+      ...r.text.split(/\n{2,}/).map((para) => h("p", {}, para)),
+      h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source));
   }).catch(() => {});
   return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
