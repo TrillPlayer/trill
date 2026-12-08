@@ -2579,7 +2579,7 @@ async function albumView(id, onlyArtist, showAll) {
     const named = Object.entries(d.urls || {});
     const from = named.length ? h("small", { class: "muted" }, "From ", ...named.flatMap(([name, url], i) => [i ? (i === named.length - 1 ? " and " : ", ") : "",
       h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name)])) : null;
-    if (rows.length) facts.replaceChildren(h("dl", {}, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), d.credits?.length ? null : from);
+    if (rows.length) facts.replaceChildren(...[h("dl", {}, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), d.credits?.length ? null : from].filter(Boolean));
     // The people who made the record first; sleeve design, photos and management last.
     const weight = (role) => { const r = role.toLowerCase();
       return /^(co-)?produc/.test(r) ? 0 : /writ|compos|lyrics|song/.test(r) ? 1 : /vocal|perform|featur/.test(r) ? 2
@@ -2588,7 +2588,7 @@ async function albumView(id, onlyArtist, showAll) {
     if (sorted.length) credits.replaceChildren(h("h2", {}, "Credits"),
       h("dl", {}, sorted.flatMap((c) => [h("dt", {}, c.role), h("dd", {}, c.names.join(", "))])),
       d.sources?.credits ? h("small", { class: "muted" }, "Credits from ", d.urls?.[d.sources.credits] ? h("a", { href: d.urls[d.sources.credits], target: "_blank", rel: "noopener noreferrer" }, d.sources.credits) : d.sources.credits,
-        named.length > 1 ? [". Facts also from ", named.filter(([n]) => n !== d.sources.credits).map(([n]) => n).join(" and ")] : null) : from);
+        named.length > 1 ? [". Facts also from ", named.filter(([n]) => n !== d.sources.credits).map(([n]) => n).join(" and ")] : null) : from || "");
   }).catch(() => {});
   return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
@@ -2620,8 +2620,7 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-    facts, about, credits,
-  ], h("section", { class: "split-side album-songs" }, songs));
+  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits]);
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.
