@@ -148,6 +148,17 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         tracing::error!("couldn't open the metadata database: {error}");
     }
     tokio::spawn(server.clone().run_lyrics_prep());
+    // Songs found to be explicit leave age-restricted queues at once.
+    {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<library::TrackId>>();
+        library::explicit::on_newly_explicit(tx);
+        let s = server.clone();
+        tokio::spawn(async move {
+            while let Some(ids) = rx.recv().await {
+                s.call(move |c| c.pull_from_restricted(&ids)).await;
+            }
+        });
+    }
     // Check every song's lyrics for explicit words when the list has changed.
     {
         let s = server.clone();

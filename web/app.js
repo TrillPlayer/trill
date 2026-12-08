@@ -2606,7 +2606,11 @@ async function artistView(id, label) {
     title = null;
   }
   const r = await rpc(P, ["albums", 0, 1000, filter, "tags:lyjaSEk", filter.startsWith("artist") ? "sort:yearalbum" : "sort:album"]);
-  if (!title) title = r.albums_loop.find((a) => String(a.artist_id) === id)?.artist || (await rpc(P, ["titles", 0, 1, filter, "tags:a"])).titles_loop?.[0]?.artist || "Artist";
+  if (!title) title = r.albums_loop.find((a) => String(a.artist_id) === id)?.artist || await (async () => {
+    // A song's credit can name several people: use this artist's own name.
+    const t = (await rpc(P, ["titles", 0, 1, filter, "tags:aS"])).titles_loop?.[0];
+    return t?.artist_credits?.find(([cid]) => String(cid) === id)?.[1] || t?.artist;
+  })() || "Artist";
   const isArtist = filter.startsWith("artist");
   // Bio, top tracks and related artists come from outside services: the
   // page shows straight away and these fill in when they arrive.

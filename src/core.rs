@@ -3051,6 +3051,30 @@ impl Core {
         }).collect()
     }
 
+    /// Take songs that have just turned out to be explicit out of the queue of
+    /// every player that may not play them (baby mode or a parental profile).
+    pub fn pull_from_restricted(&mut self, ids: &[TrackId]) {
+        let masters: HashSet<String> = self.players.keys().map(|id| self.master_of(id)).collect();
+        for m in masters {
+            let queued: HashSet<TrackId> = self.queue_track_ids(&m).into_iter().filter(|t| ids.contains(t)).collect();
+            if queued.is_empty() {
+                continue;
+            }
+            let baby = self.baby_mode(&m);
+            let views: Vec<_> = self.group(&m).iter().filter_map(|id| self.server.view_for_player(id)).collect();
+            let blocked: HashSet<TrackId> = queued.into_iter()
+                .filter(|t| baby || views.iter().any(|v| !v.tracks.get(*t))).collect();
+            if blocked.is_empty() {
+                continue;
+            }
+            let n = self.queue_delete_where(&m, |item| matches!(item, Item::Track(id) if blocked.contains(id)));
+            tracing::info!("{m}: took {n} newly explicit song(s) out of the queue");
+            for member in self.group(&m) {
+                self.notify(&member, &["playlist", "delete"]);
+            }
+        }
+    }
+
     /// Remove queue items matching a predicate (e.g. every track from an album).
     pub fn queue_delete_where(&mut self, id: &str, pred: impl Fn(&Item) -> bool) -> usize {
         let m = self.master_of(id);

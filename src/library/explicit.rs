@@ -65,6 +65,19 @@ fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
 
 static WORDS: OnceLock<Words> = OnceLock::new();
 
+/// Songs that have just become explicit are sent here, so the server can
+/// take them out of age-restricted players' queues straight away.
+static NEWLY_EXPLICIT: OnceLock<tokio::sync::mpsc::UnboundedSender<Vec<TrackId>>> = OnceLock::new();
+
+pub fn on_newly_explicit(tx: tokio::sync::mpsc::UnboundedSender<Vec<TrackId>>) {
+    let _ = NEWLY_EXPLICIT.set(tx);
+}
+
+/// Do these words use an explicit word or phrase?
+pub fn text_explicit(text: &str) -> bool {
+    words().matches(text)
+}
+
 /// Use the configured word list (call once at startup; the default list
 /// applies until then).
 pub fn configure<S: AsRef<str>>(list: &[S]) {
@@ -107,7 +120,7 @@ pub fn marked(c: &Connection, path: &str) -> DbResult<Option<bool>> {
 }
 
 /// Bump when the rules change, so the library is checked again.
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 
 impl Library {
     /// Check these tracks' lyrics again and update their verdicts and their
@@ -135,6 +148,7 @@ impl Library {
         self.db.write(|c| {
             let tx = c.transaction()?;
             let mut changed = Vec::new();
+            let mut now_explicit = Vec::new();
             let mut albums = HashSet::new();
             for (id, path, fl) in checked {
                 let fl = verdict(fl, marked(&tx, &path)?);
@@ -147,6 +161,9 @@ impl Library {
                 if (old as u8 ^ fl) & flags::EXPLICIT != 0 {
                     changed.push(id);
                     albums.extend(album);
+                    if fl & flags::EXPLICIT != 0 {
+                        now_explicit.push(id);
+                    }
                 }
             }
             for album in albums {
@@ -156,8 +173,17 @@ impl Library {
                 )?;
             }
             tx.commit()?;
+            if !now_explicit.is_empty() {
+                tracing::info!("songs now explicit: {now_explicit:?}");
+                if let Some(tx) = NEWLY_EXPLICIT.get() {
+                    let _ = tx.send(now_explicit);
+                }
+            }
             Ok(changed)
-        }).unwrap_or_default()
+        }).unwrap_or_else(|e| {
+            tracing::error!("could not save explicit verdicts: {e}");
+            Vec::new()
+        })
     }
 
     /// Mark a song explicit or clean by hand, or (None) go back to its tags

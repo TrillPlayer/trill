@@ -320,7 +320,22 @@ impl Library {
     }
 
     /// Find lyrics for a track, upgrading plain lyrics when matching timed lyrics exist.
+    /// Lyrics with explicit words on a song not yet flagged get it checked at once.
     pub async fn lyrics(&self, id: TrackId, fetch: bool) -> Option<Lyrics> {
+        let found = self.find_lyrics(id, fetch).await;
+        if let Some(l) = &found
+            && super::explicit::text_explicit(&l.plain)
+            && self.track(id).is_some_and(|t| t.kind == Kind::Music && !t.explicit())
+        {
+            // One file read and one small write, like the rest of this lookup.
+            if self.refresh_explicit(&[id]).is_empty() {
+                tracing::debug!("track {id}: lyrics use explicit words but it stays clean (tagged or marked clean)");
+            }
+        }
+        found
+    }
+
+    async fn find_lyrics(&self, id: TrackId, fetch: bool) -> Option<Lyrics> {
         let t = self.track(id)?;
         let local = read_track(&t.path);
         if local.is_some() && !t.lyrics {

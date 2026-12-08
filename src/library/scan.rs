@@ -33,6 +33,8 @@ struct FileEntry {
     path: PathBuf,
     size: u64,
     mtime: i64,
+    /// A lyrics sidecar (.lrc or .txt), not a song.
+    lyrics: bool,
 }
 
 fn mtime_of(md: &std::fs::Metadata) -> i64 {
@@ -96,8 +98,10 @@ fn walk(roots: &[PathBuf], inboxes: &[PathBuf], progress: &ScanProgress) -> Vec<
                             } else if md.is_file() {
                                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
                                 if Format::from_ext(ext).is_some() {
-                                    local.push(FileEntry { path: p, size: md.len(), mtime: mtime_of(&md) });
+                                    local.push(FileEntry { path: p, size: md.len(), mtime: mtime_of(&md), lyrics: false });
                                     progress.found.fetch_add(1, Ordering::Relaxed);
+                                } else if ext == "lrc" || ext == "txt" {
+                                    local.push(FileEntry { path: p, size: md.len(), mtime: mtime_of(&md), lyrics: true });
                                 }
                             }
                         }
@@ -488,6 +492,14 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
             rows.collect()
         })
         .unwrap_or_default();
+    // Lyrics sidecars written since the last scan: their songs' explicit
+    // verdicts are checked again, whoever wrote them.
+    let since: i64 = lib.db.get_setting("last_scan").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
+    let (sidecars, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(f, _)| f.lyrics);
+    let fresh: HashSet<PathBuf> = sidecars.into_iter()
+        .filter(|(f, kind)| *kind == Kind::Music && f.mtime >= since - 5)
+        .map(|(f, _)| f.path.with_extension("")).collect();
+    let mut lyrics_changed: Vec<TrackId> = Vec::new();
     let mut seen: HashSet<TrackId> = HashSet::new();
     let now = chrono::Utc::now().timestamp() as u32;
     let mut to_read: Vec<(FileEntry, Kind, Option<TrackId>, u32)> = Vec::new();
@@ -495,6 +507,9 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
         match existing.get(&f.path) {
             Some(&(id, size, mtime, k, added)) => {
                 seen.insert(id);
+                if !fresh.is_empty() && fresh.contains(&f.path.with_extension("")) {
+                    lyrics_changed.push(id);
+                }
                 if full || size != f.size || mtime != f.mtime || k != kind {
                     to_read.push((f, kind, Some(id), added));
                 }
@@ -540,6 +555,9 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
     } else {
         // Roots may still need registering (first run with an empty folder).
         let _ = lib.db.write(|c| apply(c, &roots, vec![], &[]));
+    }
+    if !lyrics_changed.is_empty() {
+        lib.refresh_explicit(&lyrics_changed);
     }
     lib.db.set_setting("last_scan", Some(&chrono::Utc::now().timestamp().to_string()));
     let counts = lib.counts(Kind::Music);
