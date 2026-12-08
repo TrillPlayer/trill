@@ -399,6 +399,16 @@ a.chip { text-decoration: none; }
 .artist-top .top-tracks h2 { margin: 0; }
 .desc-extra { display: inline-block; margin-left: 12px; font-size: 14px; }
 .desc-wrap .linkish { margin: -8px 0 4px; }
+/* All top tracks shown: they keep the right column for the whole page and
+   the albums carry on down the left. */
+@media (min-width: 1101px) {
+  /* The last row is flexible so the long column's height lands there, not
+     between the albums. */
+  .artist-page.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(6, auto) 1fr; column-gap: 28px; align-items: start; }
+  .artist-page.split > * { grid-column: 1; }
+  .artist-page.split > .artist-top { display: contents; }
+  .artist-page.split .top-tracks { grid-column: 2; grid-row: 1 / 8; }
+}
 @media (max-width: 1100px) { .artist-top { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
 
 .read-by { color: var(--ink-2); margin: -8px 0 10px !important; font-size: 14px; }

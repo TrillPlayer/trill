@@ -2658,7 +2658,7 @@ async function artistView(id, label) {
         h("div", { class: "head" }, h("h2", {}, "Top tracks"),
           have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
         list,
-        items.length > 5 ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
+        items.length > 5 ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.closest(".artist-page")?.classList.toggle("split", showAll); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
     }).catch(() => {});
   }
   // Their own albums, then everything they appear on (compilations, other
@@ -2670,7 +2670,7 @@ async function artistView(id, label) {
       h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
         isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
-  return h("div", {},
+  return h("div", { class: isArtist ? "artist-page" : null },
     // The name and about (bio, related artists) beside the top tracks, whose
     // heading sits level with the name; stacked on phones.
     isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, head, bioBox, relBox), topBox) : head,
