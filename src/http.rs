@@ -57,7 +57,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
         .route("/api/albums/{id}/genres", get(api_album_genres))
         .route("/api/genres/lookup", get(api_genres_status).post(api_genres_start).delete(api_genres_cancel))
-        .route("/api/genres/apply", post(api_genres_apply))
+        .route("/api/genres/apply", get(api_genres_progress).post(api_genres_apply))
         .route("/api/albums/{id}/remove", post(api_album_remove))
         .route("/api/activity", get(api_activity))
         .route("/api/albums/{id}/cover", post(api_album_cover).layer(axum::extract::DefaultBodyLimit::max(30 << 20)))
@@ -314,6 +314,14 @@ struct GenrePick {
 }
 
 /// Write accepted genres into the albums' files, then rescan.
+/// How far writing genres has got.
+async fn api_genres_progress(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    axum::Json(crate::genres::write_progress()).into_response()
+}
+
 async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(picks): axum::Json<Vec<GenrePick>>) -> Response {
     let me = match check_admin(&server, addr, &headers).await {
         Ok(me) => me,
@@ -326,8 +334,10 @@ async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     };
     if done.files > 0 {
         server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {} files in {} albums", done.files, done.albums));
+        crate::genres::write_rescanning();
         rescan_and_wait(&server).await;
     }
+    crate::genres::write_finished();
     axum::Json(json!({"ok": true, "files": done.files, "albums": done.albums, "failed": done.failed})).into_response()
 }
 

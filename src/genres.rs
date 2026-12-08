@@ -224,12 +224,53 @@ pub struct Failure {
 /// One write at a time (two clicks mustn't race over the same files).
 static WRITING: Mutex<()> = Mutex::new(());
 
+/// How far a write has got, for the page to follow.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WriteProgress {
+    pub running: bool,
+    /// "writing", then "rescanning" while the library catches up.
+    pub phase: &'static str,
+    pub albums: usize,
+    pub album: Option<AlbumId>,
+    pub files_done: usize,
+    pub files_total: usize,
+    /// Albums written (or given up on) so far.
+    pub finished: Vec<AlbumId>,
+}
+
+static PROGRESS: Mutex<WriteProgress> = Mutex::new(WriteProgress { running: false, phase: "", albums: 0, album: None, files_done: 0, files_total: 0, finished: Vec::new() });
+
+pub fn write_progress() -> WriteProgress {
+    PROGRESS.lock().clone()
+}
+
+/// The write is over (after the library has caught up).
+pub fn write_finished() {
+    let mut p = PROGRESS.lock();
+    p.running = false;
+    p.album = None;
+}
+
+pub fn write_rescanning() {
+    let mut p = PROGRESS.lock();
+    p.phase = "rescanning";
+    p.album = None;
+}
+
 /// Write accepted genres into each album's files (and its Trill NFO). An
 /// album whose files can't all be written is reported, and the rest carry on.
 pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
     let _one = WRITING.lock();
+    *PROGRESS.lock() = WriteProgress { running: true, phase: "writing", albums: picks.len(), ..Default::default() };
     let mut out = Written::default();
     for (album, genre, source) in picks {
+        let tracks = lib.album_track_ids(*album);
+        {
+            let mut p = PROGRESS.lock();
+            p.album = Some(*album);
+            p.files_done = 0;
+            p.files_total = tracks.len();
+        }
         let genre = genre.split(';').map(str::trim).filter(|g| !g.is_empty()).collect::<Vec<_>>().join("; ");
         if genre.is_empty() {
             continue;
@@ -237,12 +278,13 @@ pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
         let changes = crate::library::tagedit::TagChanges { genre: Some(genre.clone()), ..Default::default() };
         let mut problems = Vec::new();
         let mut done = 0;
-        for t in lib.album_track_ids(*album) {
+        for t in tracks {
             let Some(path) = lib.track_path(t) else { continue };
             match crate::library::tagedit::write_tags(&path, &changes) {
                 Ok(()) => done += 1,
                 Err(e) => problems.push(e),
             }
+            PROGRESS.lock().files_done += 1;
         }
         out.files += done;
         if !problems.is_empty() {
@@ -251,6 +293,7 @@ pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
             let written = if done > 0 { format!(" The other {done} files were written.") } else { String::new() };
             out.failed.push(Failure { album_id: *album, title, reason: format!("{}{more}.{written}", problems[0]) });
         }
+        PROGRESS.lock().finished.push(*album);
         if done == 0 {
             continue;
         }

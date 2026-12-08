@@ -1353,3 +1353,8 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .play-group .pg-more:hover { background: var(--alloy); }
 @container (max-width: 420px) { .play-group .pg-play span { display: none; } }
 .more-btn { font-size: 20px; line-height: 1; font-weight: 700; }
+
+/* Genre writing: the album being written fills a bar. */
+.genre-list .genre-meter[hidden] { display: none; }
+.genre-list .genre-meter { display: block; width: 80px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; align-self: center; }
+.genre-list .genre-meter > span { display: block; height: 100%; background: var(--signal); transition: width .4s; }

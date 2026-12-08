@@ -5111,18 +5111,27 @@ function genresTab() {
   const results = h("div", {});
   const listCard = h("section", { class: "card" });
   let timer, list = [], shown = new Set(), edits = new Map(), skip = new Set(), writing = false, failed = [];
+  // Each album's row and its progress bar, so a write can show where it's got to.
+  const rowFor = new Map();
+  let writeButton = null, polling = false;
   const picks = () => list.filter((s) => !skip.has(s.album_id)).map((s) => ({ album_id: s.album_id, genre: edits.get(s.album_id) ?? s.genres.join("; "), source: edits.has(s.album_id) ? "" : s.source }));
   // The list only changes when asked, so typing in it isn't interrupted.
   const drawList = (running) => {
     const ticked = list.length - list.filter((s) => skip.has(s.album_id)).length;
-    fill(listCard, h("div", { class: "head" }, h("h2", {}, `Suggestions (${list.length})`), h("span", { class: "grow" }),
-      list.length ? h("button", { class: "btn", disabled: writing || !ticked ? true : null, onclick: write }, writing ? "Writing tags…" : `Write ${ticked} to files…`) : null),
+    rowFor.clear();
+    writeButton = list.length ? h("button", { class: "btn", disabled: writing || !ticked ? true : null, onclick: write }, writing ? "Writing tags…" : `Write ${ticked} to files…`) : null;
+    fill(listCard, h("div", { class: "head" }, h("h2", {}, `Suggestions (${list.length})`), h("span", { class: "grow" }), writeButton),
       list.length ? [h("p", { class: "muted" }, "Change a suggestion before writing it (separate genres with ;), or untick albums to leave them as they are. You can write these while the lookup carries on."),
-        h("ul", { class: "list genre-list" }, list.map((s) => h("li", {},
-          h("input", { type: "checkbox", checked: skip.has(s.album_id) ? null : true, "aria-label": `Write genres for ${s.title}`, onchange: (e) => { e.target.checked ? skip.delete(s.album_id) : skip.add(s.album_id); drawList(running); } }),
-          h("a", { class: "main-col", href: `#/album/${s.album_id}` }, h("b", {}, s.title), h("small", {}, `${s.artist}, from ${s.source}`)),
-          h("input", { class: "inp", value: edits.get(s.album_id) ?? s.genres.join("; "), "aria-label": `Genres for ${s.title}`, oninput: (e) => edits.set(s.album_id, e.target.value) }),
-          h("span"))))]
+        h("ul", { class: "list genre-list" }, list.map((s) => {
+          const bar = h("span", { style: "width:0%" });
+          const row = h("li", {},
+            h("input", { type: "checkbox", checked: skip.has(s.album_id) ? null : true, "aria-label": `Write genres for ${s.title}`, onchange: (e) => { e.target.checked ? skip.delete(s.album_id) : skip.add(s.album_id); drawList(running); } }),
+            h("a", { class: "main-col", href: `#/album/${s.album_id}` }, h("b", {}, s.title), h("small", {}, `${s.artist}, from ${s.source}`)),
+            h("input", { class: "inp", value: edits.get(s.album_id) ?? s.genres.join("; "), "aria-label": `Genres for ${s.title}`, oninput: (e) => edits.set(s.album_id, e.target.value) }),
+            h("span", { class: "genre-meter", hidden: true }, bar));
+          rowFor.set(s.album_id, { row, bar });
+          return row;
+        }))]
         : h("p", { class: "muted" }, running ? "Suggestions appear here as they're found." : "No suggestions waiting."));
   };
   const drawFailed = () => fill(results, failed.length ? h("section", { class: "card" }, h("h2", {}, "Couldn't write"),
@@ -5134,6 +5143,7 @@ function genresTab() {
     if (!chosen.length) return;
     if (!confirm(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
     writing = true; drawList(true);
+    follow();
     try {
       const w = await api("POST", "/api/genres/apply", chosen);
       if (!w.ok) throw new Error(w.error || "Couldn't write the genres");
@@ -5143,6 +5153,31 @@ function genresTab() {
       for (const p of chosen) if (!kept.has(p.album_id)) edits.delete(p.album_id);
     } finally { writing = false; drawFailed(); refresh(true); }
   });
+  // While genres are being written: a bar fills on the album being written,
+  // and albums leave the list once they're done.
+  const follow = async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      for (;;) {
+        const p = await api("GET", "/api/genres/apply").catch(() => null);
+        if (!p || !box.isConnected) break;
+        for (const id of p.finished || []) {
+          const r = rowFor.get(id);
+          if (r && !failed.some((f) => f.album_id === id)) { r.row.remove(); rowFor.delete(id); }
+        }
+        const cur = p.album != null ? rowFor.get(p.album) : null;
+        if (cur) {
+          cur.bar.parentElement.hidden = false;
+          cur.bar.style.width = `${p.files_total ? Math.round((100 * p.files_done) / p.files_total) : 0}%`;
+        }
+        if (writeButton) writeButton.textContent = !p.running ? "Writing tags…" : p.phase === "rescanning" ? "Updating the library…"
+          : `Writing album ${Math.min((p.finished || []).length + 1, p.albums)} of ${p.albums}…`;
+        if (!p.running) break;
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    } finally { polling = false; }
+  };
   const refresh = async (relist) => {
     clearTimeout(timer);
     if (box.dataset.drawn && !box.isConnected) return;
@@ -5170,7 +5205,13 @@ function genresTab() {
     if (st.running) timer = setTimeout(() => refresh(false), 3000);
   };
   box.append(progress, results, listCard);
-  refresh(true);
+  refresh(true).then(async () => {
+    const p = await api("GET", "/api/genres/apply").catch(() => null);
+    if (!p?.running) return;
+    writing = true; drawList(true);
+    await follow();
+    writing = false; refresh(true);
+  });
   return box;
 }
 
