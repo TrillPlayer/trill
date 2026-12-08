@@ -157,6 +157,16 @@ pub fn write_tags(path: &Path, c: &TagChanges) -> Result<(), String> {
     }
     if let Some(v) = &c.artist {
         set_text(tag, ItemKey::TrackArtist, v);
+        // The scanner credits the ARTISTS list before ARTIST, so it has to
+        // follow: one name becomes the new one; a list that no longer fits
+        // the new artist is removed (the scanner then splits ARTIST).
+        let listed: Vec<String> = tag.get_strings(&ItemKey::TrackArtists).map(str::to_string).collect();
+        let new = v.trim().to_lowercase();
+        if listed.len() == 1 {
+            set_text(tag, ItemKey::TrackArtists, v);
+        } else if !listed.is_empty() && !listed.iter().all(|a| new.contains(&a.trim().to_lowercase())) {
+            tag.remove_key(&ItemKey::TrackArtists);
+        }
     }
     if let Some(v) = &c.album {
         set_text(tag, ItemKey::AlbumTitle, v);
