@@ -336,6 +336,46 @@ struct Say {
     /// The player the person is looking at, for "here".
     #[serde(default)]
     player: Option<String>,
+    /// The page they're on ("#/album/1115") and its heading.
+    #[serde(default)]
+    page: Option<String>,
+    #[serde(default)]
+    page_title: Option<String>,
+}
+
+/// What the person is looking at, in words the agent can act on: "the album
+/// The Fat of the Land by The Prodigy (album_id 1115)".
+fn describe_page(server: &Server, page: &str, title: Option<&str>) -> Option<String> {
+    let path = page.trim_start_matches('#').trim_start_matches('/');
+    let parts: Vec<String> = path.split('/').map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned()).collect();
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    let id = |i: usize| parts.get(i).and_then(|p| p.parse::<u32>().ok());
+    let named = |what: &str| title.map(|t| format!("{what} \"{t}\""));
+    let found = match parts.first().map(String::as_str).unwrap_or("") {
+        "album" | "book" => id(1).and_then(|a| server.lib.album(a)).map(|al| {
+            let what = if parts[0] == "book" { "audiobook" } else { "album" };
+            format!("the {what} {} by {} (album_id {})", al.title, al.artist, id(1).unwrap_or_default())
+        }),
+        "artist" => id(1).map(|a| {
+            let name: Option<String> = server.lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [a], |r| r.get(0)).optional()).ok().flatten();
+            format!("the artist {} (artist_id {a})", name.or(title.map(str::to_string)).unwrap_or_default())
+        }),
+        "radio" if parts.get(1).map(String::as_str) == Some("provider") => {
+            let provider = parts.get(2).cloned().unwrap_or_default();
+            match parts.get(3) {
+                Some(show) => Some(format!("{} on {provider} ({show})", named("the programme").unwrap_or_else(|| "a programme".into()))),
+                None => Some(format!("{provider}'s page")),
+            }
+        }
+        "series" => Some(format!("the book series {}", parts.get(1).cloned().unwrap_or_default())),
+        "search" => Some(format!("search results for \"{}\"", parts.get(1).cloned().unwrap_or_default())),
+        "settings" => Some(format!("the {} settings page", parts.get(1).cloned().unwrap_or_else(|| "players".into()))),
+        "now" => Some("Now Playing".into()),
+        "tour" => named("the tour"),
+        _ => None,
+    };
+    let found = found.or_else(|| named("the page"))?;
+    Some(format!("{found}, at {page}"))
 }
 
 async fn api_create(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(say): axum::Json<Say>) -> Response {
@@ -349,15 +389,17 @@ async fn api_create(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>
         c.execute("INSERT INTO assistant_sessions(title, user, player, created, updated) VALUES(?1, ?2, ?3, ?4, ?4)", params![title, user, say.player, t])?;
         Ok(c.last_insert_rowid())
     }) { Ok(id) => id, Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e.to_string()}))).into_response() };
-    ask(&server, sid, &caller, text, say.player.as_deref());
+    ask(&server, sid, &caller, text, &say);
     axum::Json(json!({"id": sid})).into_response()
 }
 
-fn ask(server: &Arc<Server>, sid: i64, caller: &Caller, text: &str, player: Option<&str>) {
+fn ask(server: &Arc<Server>, sid: i64, caller: &Caller, text: &str, say: &Say) {
     add_message(server, sid, "user", text);
     let who = caller.user.as_ref().map(|u| u.name.as_str()).unwrap_or("Someone");
-    let here = player.map(|p| format!(" They're looking at the {} player.", player_name(server, p))).unwrap_or_default();
-    poke(server, sid, format!("{who} says:{here}\n\n{text}"));
+    let here = say.player.as_deref().map(|p| format!(" They have the {} player selected.", player_name(server, p))).unwrap_or_default();
+    let page = say.page.as_deref().and_then(|p| describe_page(server, p, say.page_title.as_deref()))
+        .map(|p| format!(" They're looking at {p} (\"this\" and \"here\" usually mean it).")).unwrap_or_default();
+    poke(server, sid, format!("{who} says:{here}{page}\n\n{text}"));
 }
 
 async fn api_session(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
@@ -376,7 +418,7 @@ async fn api_say(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h
     if load(&server, id).is_none() { return StatusCode::NOT_FOUND.into_response(); }
     let text = say.text.trim();
     if text.is_empty() { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Say something"}))).into_response(); }
-    ask(&server, id, &caller, text, say.player.as_deref());
+    ask(&server, id, &caller, text, &say);
     axum::Json(json!({"ok": true})).into_response()
 }
 

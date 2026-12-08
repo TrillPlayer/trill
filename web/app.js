@@ -1608,8 +1608,10 @@ async function askRender(keepScroll, listOnly) {
     const text = box.value.trim();
     if (!text) return;
     box.value = ASK.draft = "";
-    if (ASK.id) await api("POST", `/api/assistant/${ASK.id}`, { text, player: S.pid || null });
-    else ASK.id = (await api("POST", "/api/assistant", { text, player: S.pid || null })).id;
+    // The page behind the panel, so "this album" means something.
+    const page = { page: location.hash || "#/", page_title: document.querySelector(".view h1")?.textContent?.trim() || null };
+    if (ASK.id) await api("POST", `/api/assistant/${ASK.id}`, { text, player: S.pid || null, ...page });
+    else ASK.id = (await api("POST", "/api/assistant", { text, player: S.pid || null, ...page })).id;
     askRender();
   });
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
