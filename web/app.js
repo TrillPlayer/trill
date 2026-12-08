@@ -2048,6 +2048,15 @@ function savePlaylistDialog(player, stamp) {
   document.body.append(dialog);
   dialog.showModal();
 }
+// Wide windows: a page's main content on the left and its track list on the
+// right, each filling the window and scrolling on its own. Narrow ones stack
+// them, the list after the main content except anything marked late.
+const WIDE = "(min-width: 1101px)";
+function splitPage(cls, main, side, late = []) {
+  return h("div", { class: `split-page ${cls}` },
+    h("div", { class: "split-main" }, ...main, ...late.flat().filter(Boolean).map((el) => { el.classList?.add("split-late"); return el; })),
+    side);
+}
 // Play, Play next and Add to queue as one control, wherever something can
 // be played: Play stands out (with its label when there's room), the other
 // two are always icons.
@@ -2549,7 +2558,8 @@ async function albumView(id, onlyArtist, showAll) {
     about.replaceChildren(h("details", {}, h("summary", {}, "About this album"),
       h("p", {}, r.text), h("small", { class: "muted" }, r.url ? h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer" }, r.source) : r.source)));
   }).catch(() => {});
-  return h("div", {},
+  songs.classList.add("split-side");
+  return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
       h("div", {}, h("h1", {}, a.album),
         h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
@@ -2580,7 +2590,7 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-    songs);
+  ], songs);
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.
@@ -2615,7 +2625,7 @@ async function artistView(id, label) {
   // Bio, top tracks and related artists come from outside services: the
   // page shows straight away and these fill in when they arrive.
   const bioBox = h("div", { class: "artist-bio" });
-  const topBox = h("section", { class: "top-tracks" });
+  const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related" });
   if (isArtist) {
     rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
@@ -2634,7 +2644,9 @@ async function artistView(id, label) {
       const items = t.items || [];
       if (!items.length) return;
       const have = items.filter((i) => i.track_id);
-      let showAll = false;
+      // Side by side, the whole list has room; stacked, five to start with.
+      const wide = matchMedia(WIDE).matches;
+      let showAll = wide;
       const list = h("ol", { class: "list tops with-track-art" });
       // Popularity as a faint bar behind each row, from the least popular
       // song in the list to the most (Deezer's scores sit close together).
@@ -2658,7 +2670,7 @@ async function artistView(id, label) {
         h("div", { class: "head" }, h("h2", {}, "Top tracks"),
           have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
         list,
-        items.length > 5 ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.closest(".artist-page")?.classList.toggle("split", showAll); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
+        items.length > 5 && !wide ? h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`) : null);
     }).catch(() => {});
   }
   // Their own albums, then everything they appear on (compilations, other
@@ -2670,13 +2682,15 @@ async function artistView(id, label) {
       h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
         isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
-  return h("div", { class: isArtist ? "artist-page" : null },
-    // The name and about (bio, related artists) beside the top tracks, whose
-    // heading sits level with the name; stacked on phones.
-    isArtist ? h("div", { class: "artist-top" }, h("div", { class: "about" }, head, bioBox, relBox), topBox) : head,
+  const albums = [
     isArtist && own.length ? h("h2", {}, "Albums") : null,
     own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
-    guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null);
+    guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null];
+  // Artists: name, bio and similar artists, then albums, with the top tracks
+  // down the right (their heading level with the name). Stacked, the top
+  // tracks come before the albums, as before.
+  if (isArtist) return splitPage("artist-page", [head, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
+  return h("div", {}, head, ...albums.flat());
 }
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;

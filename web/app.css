@@ -389,27 +389,34 @@ a.chip { text-decoration: none; }
 .card-head .btn { display: inline-flex; align-items: center; gap: 6px; }
 .card-head .btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
 
-.artist-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; margin-bottom: 8px; }
-.artist-top .about { min-width: 0; }
-.artist-top .artist-bio { margin: 0; max-width: none; }
-.artist-top .related { margin-top: 12px; }
-.artist-top .related h3 { margin: 0 0 8px; font-size: 15px; }
-.artist-top .about > .head, .artist-top .top-tracks .head { min-height: 52px; margin: 0 0 16px; }
-.artist-top .top-tracks .head { justify-content: space-between; }
-.artist-top .top-tracks h2 { margin: 0; }
+.artist-page .about { min-width: 0; }
+.artist-page .artist-bio { margin: 0; max-width: none; }
+.artist-page .related { margin-top: 12px; }
+.artist-page .related h3 { margin: 0 0 8px; font-size: 15px; }
+.artist-page .split-main > .head, .artist-page .top-tracks .head { min-height: 52px; margin: 0 0 16px; }
+.artist-page .top-tracks .head { justify-content: space-between; }
+.artist-page .top-tracks h2 { margin: 0; }
 .desc-extra { display: inline-block; margin-left: 12px; font-size: 14px; }
 .desc-wrap .linkish { margin: -8px 0 4px; }
-/* All top tracks shown: they keep the right column for the whole page and
-   the albums carry on down the left. */
+/* Side by side (wide windows): each column fills the window and scrolls on
+   its own; the page itself doesn't scroll. */
 @media (min-width: 1101px) {
-  /* The last row is flexible so the long column's height lands there, not
-     between the albums. */
-  .artist-page.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(6, auto) 1fr; column-gap: 28px; align-items: start; }
-  .artist-page.split > * { grid-column: 1; }
-  .artist-page.split > .artist-top { display: contents; }
-  .artist-page.split .top-tracks { grid-column: 2; grid-row: 1 / 8; }
+  .view:has(> .split-page) { overflow: hidden; padding-bottom: 0; }
+  .split-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 28px; height: 100%; }
+  .split-page > .split-main, .split-page > .split-side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 40px; margin: 0; }
+  .split-page > .split-main { padding-right: 8px; }
+  .split-page.album-page > .split-side { align-self: start; max-height: 100%; padding-bottom: 0; margin-bottom: 40px; }
+  .split-page:has(> .split-side:empty) { grid-template-columns: minmax(0, 1fr); }
+  .split-page:has(> .split-side:empty) > .split-side { display: none; }
 }
-@media (max-width: 1100px) { .artist-top { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+/* Stacked: one column; anything marked late goes after the list. */
+@media (max-width: 1100px) {
+  .split-page { display: flex; flex-direction: column; }
+  .split-page > .split-main { display: contents; }
+  .split-page .split-side { order: 1; }
+  .artist-page .split-side { margin-top: 16px; }
+  .split-page .split-late { order: 2; }
+}
 
 .read-by { color: var(--ink-2); margin: -8px 0 10px !important; font-size: 14px; }
 .synopsis { max-width: 70ch; }
