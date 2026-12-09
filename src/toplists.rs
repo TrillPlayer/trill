@@ -243,6 +243,11 @@ pub fn norm_title(t: &str) -> String {
     deunicode::deunicode(&s).chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A normalised title without a leading article.
+fn bare_title(t: &str) -> &str {
+    ["the ", "a ", "an "].iter().find_map(|a| t.strip_prefix(a).filter(|r| !r.is_empty())).unwrap_or(t)
+}
+
 /// Ask the providers and cache. `recent`: the artist has a release in the
 /// last two years (refresh weekly rather than monthly).
 async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
@@ -317,7 +322,16 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
             let best = mine
                 .iter()
                 .filter(|m| norm_title(&m.1) == want)
-                .min_by_key(|m| (m.4, if m.5 == 0 { 9999 } else { m.5 }));
+                .min_by_key(|m| (m.4, if m.5 == 0 { 9999 } else { m.5 }))
+                // Else the same song on the same album, give or take a leading
+                // "The" or "A" ("Song For The Dead", "A Song for the Dead"),
+                // or the first of two songs run together ("A / B").
+                .or_else(|| {
+                    let album = norm_title(t.album.as_deref()?);
+                    let want = bare_title(&want);
+                    mine.iter().find(|m| norm_title(&m.3) == album
+                        && (bare_title(&norm_title(&m.1)) == want || m.1.split_once(" / ").is_some_and(|(first, _)| bare_title(&norm_title(first)) == want)))
+                });
             let mut t = t;
             if let Some(b) = best {
                 t.explicit = lib.track(b.0).map(|info| info.explicit());
