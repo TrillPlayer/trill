@@ -475,9 +475,10 @@ pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: b
         }
     }
     let names = info.related.clone();
+    let source = info.related_source.clone().unwrap_or_else(|| "a data provider".into());
     let related = tokio::task::spawn_blocking(move || {
         names.into_iter().map(|n| {
-            let id: Option<u32> = lib.db.read(|c| c.query_row("SELECT id FROM artists WHERE fold = ?1 AND (roles & 1) != 0", [fold(&n)], |r| r.get(0)).optional()).ok().flatten();
+            let id = crate::library::aliases::artist_named(&lib, &n, Some(&source)).filter(|id| *id != artist_id);
             Related { name: n, artist_id: id }
         }).collect::<Vec<_>>()
     }).await.ok()?;

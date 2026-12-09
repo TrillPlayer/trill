@@ -9,7 +9,7 @@
 //! Tours plugin that turns all of this on and off. See `plugins/tours/README.md`.
 
 use crate::access::Caller;
-use crate::library::{fold, Library, TrackId};
+use crate::library::{Library, TrackId};
 use crate::server::Server;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -317,20 +317,17 @@ struct Found {
 /// The library's copy of a tour's song: by the artist, with the same title,
 /// on the album named if there is one, else a studio album, the earliest.
 fn find(lib: &Library, song: &Song) -> Option<Found> {
-    let name = fold(&song.artist);
-    let bare = name.strip_prefix("the ").map(str::to_string);
+    let artist = crate::library::aliases::artist_named(lib, &song.artist, None)?;
     let want = crate::toplists::norm_title(&song.title);
     let album = crate::toplists::norm_title(&song.album);
     let rows: Vec<(TrackId, String, String, bool, i64, f64)> = lib.db.read(|c| {
         let mut st = c.prepare(
             "SELECT t.id, t.title, al.title, al.compilation OR lower(al.title) LIKE '%live%', al.year, t.duration_ms / 1000.0
-             FROM artists ar JOIN tracks t JOIN albums al ON al.id = t.album_id
-             WHERE ar.fold IN (?1, ?2, ?3) AND t.kind = 0
-               AND (al.artist_id = ar.id OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ar.id AND ta.role = 0))",
+             FROM tracks t JOIN albums al ON al.id = t.album_id
+             WHERE t.kind = 0
+               AND (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0))",
         )?;
-        let the = format!("the {name}");
-        let bare = bare.clone().unwrap_or_else(|| name.clone());
-        st.query_map([&name, &the, &bare], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect()
+        st.query_map([artist], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect()
     }).unwrap_or_default();
     rows.into_iter()
         .filter(|r| crate::toplists::norm_title(&r.1) == want)

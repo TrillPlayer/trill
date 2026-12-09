@@ -5,6 +5,7 @@
 //! Reads use a small pool of connections (WAL mode, so they never block on
 //! the scanner); writes go through a single writer connection.
 
+pub mod aliases;
 pub mod artwork;
 pub mod books;
 pub mod explicit;
@@ -288,6 +289,9 @@ CREATE TABLE IF NOT EXISTS collapsed_book_shelves(user_id INTEGER NOT NULL, band
 CREATE TABLE IF NOT EXISTS intake_jobs(id TEXT PRIMARY KEY, revision TEXT NOT NULL, job TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS book_age_ratings(album_key TEXT PRIMARY KEY, minimum_age INTEGER CHECK(minimum_age BETWEEN 0 AND 18),
   source TEXT NOT NULL, source_url TEXT);
+CREATE TABLE IF NOT EXISTS artist_aliases(artist_fold TEXT NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(artist_fold, key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS artist_aliases_key ON artist_aliases(key);
 "#;
 
 pub type DbResult<T> = rusqlite::Result<T>;

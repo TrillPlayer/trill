@@ -1359,3 +1359,11 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .genre-list .genre-meter[hidden] { display: none; }
 .genre-list .genre-meter { display: block; width: 80px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; align-self: center; }
 .genre-list .genre-meter > span { display: block; height: 100%; background: var(--signal); transition: width .4s; }
+
+/* An artist's other names, under their name. */
+.aka { margin: -6px 0 12px; font-size: 14px; }
+.aka:empty { display: none; }
+.alias-list { list-style: none; padding: 0; margin: 0 0 12px; }
+.alias-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.alias-list li > span { flex: 1; }
+.alias-list:empty { display: none; }

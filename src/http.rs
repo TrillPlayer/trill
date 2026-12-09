@@ -55,6 +55,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
         .route("/api/books/child-safe", get(api_child_safe_list))
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
+        .route("/api/artists/{id}/aliases", axum::routing::put(api_artist_aliases))
         .route("/api/albums/{id}/genres", get(api_album_genres))
         .route("/api/genres/lookup", get(api_genres_status).post(api_genres_start).delete(api_genres_cancel))
         .route("/api/genres/apply", get(api_genres_progress).post(api_genres_apply))
@@ -800,6 +801,23 @@ async fn api_album_cover(State(server): S, ConnectInfo(addr): ConnectInfo<Socket
             }
             axum::Json(json!({"ok": true, "saved": how})).into_response()
         }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AliasEdit {
+    aliases: Vec<crate::library::aliases::Alias>,
+}
+
+/// Replace an artist's other names (saved in the database and artist.nfo).
+async fn api_artist_aliases(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(b): axum::Json<AliasEdit>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    match tokio::task::spawn_blocking(move || crate::library::aliases::set(&lib, id, b.aliases)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(list) => axum::Json(json!({"aliases": list})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }

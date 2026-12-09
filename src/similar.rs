@@ -13,7 +13,7 @@
 //! The graph is built in memory from the music database (a few thousand
 //! artists: milliseconds) and rebuilt when the library changes.
 
-use crate::library::{Library, fold};
+use crate::library::Library;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -51,7 +51,6 @@ struct Graph {
     /// (a, b) with a < b -> weight.
     records: HashMap<(u32, u32), f32>,
     listening: HashMap<(u32, u32), f32>,
-    by_fold: HashMap<String, u32>,
 }
 
 static GRAPH: Mutex<Option<Arc<Graph>>> = Mutex::new(None);
@@ -64,7 +63,6 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
     lib.db.read(|c| {
         let tracks: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| r.get(0))?;
         let mut artists: HashMap<u32, Artist> = HashMap::new();
-        let mut by_fold = HashMap::new();
         {
             let mut st = c.prepare(
                 "SELECT a.id, a.name, a.fold, COUNT(*), AVG(NULLIF(t.year, 0)),
@@ -74,8 +72,7 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
             )?;
             let rows = st.query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, u32>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, bool>(5)?)))?;
             for row in rows {
-                let (id, name, f, songs, year, own_album) = row?;
-                by_fold.insert(f, id);
+                let (id, name, _, songs, year, own_album) = row?;
                 artists.insert(id, Artist { name, songs, genres: Vec::new(), genre_trust: 0.0, year: year.map(|y| y as f32), own_album });
             }
         }
@@ -171,7 +168,7 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
             }
             flush(&mut sitting);
         }
-        Ok(Graph { built: Instant::now(), tracks, artists, genre_names, records, listening, by_fold })
+        Ok(Graph { built: Instant::now(), tracks, artists, genre_names, records, listening })
     })
 }
 
@@ -215,7 +212,8 @@ fn overlap(a: &[(u32, f32)], b: &[(u32, f32)]) -> (f32, Vec<(u32, f32)>) {
 pub fn similar(lib: &Library, artist_id: u32, provider: &[String], limit: usize) -> Vec<Similar> {
     let Some(g) = graph(lib) else { return Vec::new() };
     let Some(me) = g.artists.get(&artist_id) else { return Vec::new() };
-    let named: HashMap<u32, usize> = provider.iter().enumerate().filter_map(|(rank, n)| Some((*g.by_fold.get(&fold(n))?, rank))).collect();
+    let named: HashMap<u32, usize> = provider.iter().enumerate()
+        .filter_map(|(rank, n)| Some((crate::library::aliases::artist_named(lib, n, None).filter(|id| g.artists.contains_key(id))?, rank))).collect();
     let max_listen = g.listening.iter().filter(|(k, _)| k.0 == artist_id || k.1 == artist_id).map(|(_, v)| *v).fold(0.0f32, f32::max).max(1.0);
     let mut out: Vec<Similar> = g.artists.iter().filter(|(id, a)| **id != artist_id && a.songs >= 2).filter_map(|(&id, other)| {
         let (genre, shared) = overlap(&me.genres, &other.genres);

@@ -2666,8 +2666,15 @@ async function artistView(id, label) {
   const bioBox = h("div", { class: "artist-bio" });
   const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related" });
+  // Other names they go by (so outside services' names find them).
+  const akaBox = h("p", { class: "aka muted" });
+  const showAka = (list) => {
+    const edit = S.admin ? h("button", { class: "linkish", onclick: () => aliasDialog(id, title, list, showAka) }, list.length ? "Edit" : "Add another name") : null;
+    akaBox.replaceChildren(...(list.length ? ["Also known as ", ...list.flatMap((x, i) => [i ? ", " : "", h("span", { title: x.source ? `Matched by ${x.source}` : null }, x.name)]), edit ? " · " : ""] : []), edit || "");
+  };
   if (isArtist) {
     rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
+      showAka(info.aliases || []);
       if (info.bio) bioBox.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
         clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null));
       // Similar artists from the library itself, then a few more suggested
@@ -2728,8 +2735,40 @@ async function artistView(id, label) {
   // Artists: name, bio and similar artists, then albums, with the top tracks
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
-  if (isArtist) return splitPage("artist-page", [head, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
+  if (isArtist) return splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
   return h("div", {}, head, ...albums.flat());
+}
+// Edit the other names an artist goes by.
+function aliasDialog(id, name, list, onSaved) {
+  let names = list.map((x) => ({ ...x }));
+  const rows = h("ul", { class: "alias-list" });
+  const draw = () => rows.replaceChildren(...names.map((x, i) => h("li", {},
+    h("span", {}, x.name), x.source ? h("small", { class: "muted" }, ` from ${x.source}`) : null,
+    h("button", { class: "mini", type: "button", "aria-label": `Remove ${x.name}`, onclick: () => { names.splice(i, 1); draw(); } }, "Remove"))));
+  const input = h("input", { class: "inp", placeholder: "Another name, as other services spell it", "aria-label": "Another name" });
+  const add = (e) => {
+    e?.preventDefault();
+    const v = input.value.trim();
+    if (v && !names.some((x) => x.name.toLowerCase() === v.toLowerCase())) names.push({ name: v, source: "" });
+    input.value = ""; draw(); input.focus();
+  };
+  const save = h("button", { class: "btn", onclick: act(async () => {
+    if (input.value.trim()) add();
+    const r = await api("PUT", `/api/artists/${id}/aliases`, { aliases: names });
+    if (r.error) throw new Error(r.error);
+    toast("Saved"); onSaved(r.aliases || []); dlg.close();
+  }) }, "Save");
+  const dlg = h("dialog", { class: "dlg", "aria-label": `Other names for ${name}` },
+    h("div", { class: "dlg-head" }, h("h2", {}, `Other names for ${name}`)),
+    h("div", { class: "dlg-body" },
+      h("p", { class: "muted" }, "Names other services use for this artist, so their suggestions and lists find them here. Saved in the artist's artist.nfo too."),
+      rows, h("form", { class: "bar-row", onsubmit: add }, input, h("button", { class: "btn quiet", type: "submit" }, "Add"))),
+    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"), save));
+  dlg.addEventListener("close", () => dlg.remove());
+  draw();
+  document.body.append(dlg);
+  dlg.showModal();
+  input.focus();
 }
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;

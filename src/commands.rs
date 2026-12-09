@@ -486,13 +486,14 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             // Similar artists worked out from the library (online lists help, but aren't needed).
             let online: Vec<String> = found.as_ref().map(|(i, _)| i.related.clone()).unwrap_or_default();
             let l2 = lib.clone();
-            let similar = if author { Vec::new() } else {
-                tokio::task::spawn_blocking(move || crate::similar::similar(&l2, id, &online, 16)).await.unwrap_or_default()
-            };
+            let (similar, aliases) = tokio::task::spawn_blocking(move || {
+                let similar = if author { Vec::new() } else { crate::similar::similar(&l2, id, &online, 16) };
+                (similar, crate::library::aliases::aliases(&l2, id))
+            }).await.unwrap_or_default();
             match found {
                 Some((info, related)) => Ok(json!({"bio": info.bio, "bio_source": info.bio_source, "bio_url": info.bio_url, "image": info.image,
-                    "related": related, "related_source": info.related_source, "similar": similar})),
-                None => Ok(json!({"similar": similar})),
+                    "related": related, "related_source": info.related_source, "similar": similar, "aliases": aliases})),
+                None => Ok(json!({"similar": similar, "aliases": aliases})),
             }
         }
         // An artist's most-played songs worldwide, matched to the library:

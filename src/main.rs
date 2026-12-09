@@ -170,6 +170,11 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     }
     tokio::spawn(core::run(server.clone(), core_rx));
     tokio::spawn(cometd::run(server.clone()));
+    // Artists' other names, from their artist.nfo files.
+    {
+        let lib = server.lib.clone();
+        tokio::task::spawn_blocking(move || library::aliases::load_from_nfos(&lib));
+    }
     // Which albums lack covers, worked out in the background for Settings.
     {
         let lib = server.lib.clone();
