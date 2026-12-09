@@ -126,6 +126,7 @@ Kinds of data, and what each answer looks like:
 | `top_tracks` | `artist` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
 | `related_artists` | `artist` | `{"artists": [names]}` |
 | `artist_albums` | `artist` | `{"albums": [{"title", "released", "type" (album, ep, single, compilation), "cover", "url", "explicit"}]}` |
+| `artist_search` | `query` | `{"artists": [{"name", "image", "fans", "url"}]}` |
 | `artist_bio` | `artist`, `author` | `{"text", "url", "image"?}` |
 | `artist_photo` | `artist`, `author` | `{"image", "url"}` |
 | `album_info` | `artist`, `album` | `{"text", "url"}`; `"## Heading"` lines mark sections |

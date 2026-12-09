@@ -1761,6 +1761,12 @@ function pluginActions(place, ctx, mini) {
   return slot;
 }
 
+// A song's artists, each linking to their page.
+function artistLinks(t) {
+  const credits = t.artist_credits || [];
+  if (credits.length) return h("span", {}, credits.flatMap(([cid, name], k) => [k ? " & " : "", h("a", { href: `#/artist/${cid}` }, name)]));
+  return t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist;
+}
 const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", title: title || label, "aria-label": title || label, onclick }, svgIcon(icon), h("span", {}, label));
 const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
 function trackList(tracks, onplay, opts = {}) {
@@ -1769,7 +1775,7 @@ function trackList(tracks, onplay, opts = {}) {
   return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
     numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
     opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
-      h("small", {}, ...[t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist, t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
+      h("small", {}, ...[artistLinks(t), t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
       : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
     h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
     h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${t.id}`], "add")),
@@ -2560,7 +2566,7 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
 // their songs first (with a way to see the whole album).
 async function albumView(id, onlyArtist, showAll) {
   const P = S.pid;
-  const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaWE", "sort:tracknum"]),
+  const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaSWE", "sort:tracknum"]),
     onlyArtist ? rpc(P, ["titles", 0, 500, `album_id:${id}`, `artist_id:${onlyArtist}`, "tags:a"]) : null]);
   const a = al.albums_loop?.[0];
   if (!a) return empty("That album isn't available", "It may have been removed, or it's blocked for this player.");
@@ -2679,6 +2685,8 @@ async function artistView(id, label) {
     return t?.artist_credits?.find(([cid]) => String(cid) === id)?.[1] || t?.artist;
   })() || "Artist";
   const isArtist = filter.startsWith("artist");
+  // Various Artists isn't anyone: no introduction, top tracks or similar artists.
+  const someone = isArtist && !/^various artists$/i.test(title.trim());
   // Bio, top tracks and related artists come from outside services: the
   // page shows straight away and these fill in when they arrive.
   const bioBox = h("div", { class: "artist-bio" });
@@ -2691,7 +2699,7 @@ async function artistView(id, label) {
     const edit = S.admin ? h("button", { class: "linkish", onclick: () => aliasDialog(id, title, list, showAka) }, list.length ? "Edit" : "Add another name") : null;
     akaBox.replaceChildren(...(list.length ? ["Also known as ", ...list.flatMap((x, i) => [i ? ", " : "", h("span", { title: x.source ? `Matched by ${x.source}` : null }, x.name)]), edit ? " · " : ""] : []), edit || "");
   };
-  if (isArtist) {
+  if (someone) {
     rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
       showAka(info.aliases || []);
       if (info.bio) bioBox.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
@@ -2721,11 +2729,11 @@ async function artistView(id, label) {
     isArtist && own.length ? h("h2", {}, "Albums") : null,
     own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
     guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null,
-    isArtist ? missingBox : null];
+    someone ? missingBox : null];
   // Artists: name, bio and similar artists, then albums, with the top tracks
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
-  if (isArtist) return splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
+  if (someone) return splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
   return h("div", {}, head, ...albums.flat());
 }
 // Edit the other names an artist goes by.
@@ -2879,6 +2887,14 @@ async function searchView(term) {
     query: () => rpc(P, [provider.id, "search", `term:${term}`]).then((r) => r.shows_loop || r.results || []),
     render: (items) => provider.navigation.rss ? grid(items, showTile, ["", ""]) : bbcProgrammeGrid(provider, items),
   }));
+  // Artists a data provider knows that the library doesn't have.
+  providers.unshift({
+    key: "elsewhere", name: "Artists not in your library",
+    query: () => rpc(P, ["searchartists", `term:${term}`]).then((r) => r.artists || []),
+    render: (items) => grid(items, (x) => h("a", { class: "tile outside-artist", href: `#/artist/name/${enc(x.name)}` },
+      h("span", { class: "art" }, x.image ? h("img", { src: x.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : h("span", { class: "no-art" })),
+      h("b", {}, x.name), x.fans ? h("small", {}, `${Number(x.fans).toLocaleString()} fans`) : null), ["", ""]),
+  });
   // Live stations, by name, from every provider that has them.
   for (const provider of S.providers.filter((p) => p.navigation.live)) {
     providers.push({

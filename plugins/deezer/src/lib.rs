@@ -75,6 +75,19 @@ fn album_popularity(input: &Value) -> Result<Value, String> {
     Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks}) })
 }
 
+/// Artists whose names match a search, most popular first.
+fn artist_search(input: &Value) -> Result<Value, String> {
+    let q = input_text(input, "query");
+    if q.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=12", enc(&q)))? else { return Ok(Value::Null) };
+    let artists: Vec<Value> = found["data"].as_array().into_iter().flatten().filter_map(|a| {
+        Some(json!({"name": a["name"].as_str()?, "image": a["picture_medium"].as_str(), "fans": a["nb_fan"].as_u64(), "url": a["link"].as_str()}))
+    }).collect();
+    Ok(if artists.is_empty() { Value::Null } else { json!({"artists": artists}) })
+}
+
 /// An artist's releases, newest first: albums, EPs, singles, compilations.
 fn artist_albums(input: &Value) -> Result<Value, String> {
     let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
@@ -100,6 +113,7 @@ fn run(input: Value) -> Result<Value, String> {
         "genres" => genres(&input),
         "album_popularity" => album_popularity(&input),
         "artist_albums" => artist_albums(&input),
+        "artist_search" => artist_search(&input),
         _ => Err("Unknown Deezer operation".into()),
     }
 }

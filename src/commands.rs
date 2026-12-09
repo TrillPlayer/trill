@@ -492,6 +492,30 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             Ok(json!({"name": name, "bio": info.bio, "bio_source": info.bio_source, "bio_url": info.bio_url, "image": info.image,
                 "related": related, "related_source": info.related_source}))
         }
+        // Artists a data provider knows whose names match a search, leaving
+        // out those the library has: `searchartists term:<words>`.
+        "searchartists" => {
+            let term = a.tag("term").unwrap_or_default().trim().to_string();
+            if term.chars().count() < 2 {
+                return Ok(json!({"count": 0, "artists": []}));
+            }
+            let Some((source, found)) = crate::plugins::ask("artist_search", json!({"query": term})).await else {
+                return Ok(json!({"count": 0, "artists": []}));
+            };
+            let l2 = lib.clone();
+            // Their search also suggests similar artists: keep the names with every word searched for.
+            let words: Vec<String> = crate::library::fold(&term).split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect();
+            let artists: Vec<Value> = tokio::task::spawn_blocking(move || {
+                let mut seen = std::collections::HashSet::new();
+                found["artists"].as_array().into_iter().flatten()
+                    .filter(|x| x["name"].as_str().is_some_and(|n| {
+                        let f = crate::library::fold(n);
+                        words.iter().all(|w| f.contains(w.as_str())) && seen.insert(f) && crate::library::aliases::artist_named(&l2, n, None).is_none()
+                    }))
+                    .take(8).cloned().collect()
+            }).await.unwrap_or_default();
+            Ok(json!({"source": source, "count": artists.len(), "artists": artists}))
+        }
         // An artist's records from a data provider, ours marked with `album_id`:
         // `artistalbums artist_id:<id>` or `artistalbums artist:<name>`.
         "artistalbums" => {

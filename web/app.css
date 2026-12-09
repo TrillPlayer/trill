@@ -1384,3 +1384,5 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .chip.missing a:hover { text-decoration: underline; }
 .plugin-choices li.picked button.main-col { opacity: .6; }
 .plugin-choices li.picked b::before { content: "✓ "; color: var(--signal); }
+.outside-artist .art img, .outside-artist .no-art { border-radius: 50%; }
+.outside-artist { text-align: center; }
