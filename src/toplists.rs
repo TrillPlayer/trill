@@ -24,6 +24,7 @@ const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artist_top(artist_fold TEXT PRIMARY KEY, source TEXT NOT NULL, fetched INTEGER NOT NULL,
   refresh_after INTEGER NOT NULL, tracks TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS artist_info(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS artist_albums(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT, source TEXT, fetched INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS genre_suggestions(album_key TEXT PRIMARY KEY, checked INTEGER NOT NULL, info TEXT);
 CREATE TABLE IF NOT EXISTS album_pop(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
@@ -276,6 +277,20 @@ pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<
     let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
     let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
     let recent = newest >= this_year - 2;
+    let (source, list) = top_list(&name, recent).await?;
+    let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
+    Some((source, matched))
+}
+
+/// Top tracks of an artist the library doesn't have (none of them matched).
+pub async fn top_tracks_named(name: &str) -> Option<(String, Vec<Item>)> {
+    let (source, list) = top_list(name, false).await?;
+    Some((source, list.into_iter().map(|t| Item { top: t, track_id: None, album_id: None, local_album: None, duration: None }).collect()))
+}
+
+/// The cached list (refreshed in the background when stale), else fetched now.
+async fn top_list(name: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
+    let name = name.to_string();
     let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [fold(&name)], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
     }).optional()).flatten().and_then(|(src, j, after)| {
@@ -294,8 +309,7 @@ pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<
         }
         None => refresh_top(&name, recent).await?,
     };
-    let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
-    Some((source, matched))
+    Some((source, list))
 }
 
 /// Pair each top track with the library's best copy by this artist.
@@ -497,6 +511,109 @@ pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: b
         }).collect::<Vec<_>>()
     }).await.ok()?;
     Some((info, related))
+}
+
+/// Introduction, photo and similar artists for an artist the library
+/// doesn't have, by name (cached as for any artist; nothing is saved to disk).
+pub async fn outside_artist_info(lib: std::sync::Arc<Library>, name: &str) -> (Info, Vec<Related>) {
+    let key = fold(name);
+    let info = match cached("artist_info", "artist_fold", &key).and_then(|(v, stale)| Some((serde_json::from_value::<Info>(v).ok()?, stale))).filter(|(i, _)| i.v >= 2) {
+        Some((info, stale)) => {
+            if stale || info.v < INFO_VERSION {
+                let (n2, k2) = (name.to_string(), key.clone());
+                tokio::spawn(async move {
+                    let fresh = fetch_info(&n2, false, true).await;
+                    keep("artist_info", "artist_fold", &k2, &json!(fresh), 30);
+                });
+            }
+            info
+        }
+        None => {
+            let fresh = fetch_info(name, false, true).await;
+            keep("artist_info", "artist_fold", &key, &json!(fresh), 30);
+            fresh
+        }
+    };
+    let (names, source) = (info.related.clone(), info.related_source.clone().unwrap_or_else(|| "a data provider".into()));
+    let related = tokio::task::spawn_blocking(move || names.into_iter()
+        .map(|n| Related { artist_id: crate::library::aliases::artist_named(&lib, &n, Some(&source)), name: n })
+        .collect::<Vec<_>>()).await.unwrap_or_default();
+    (info, related)
+}
+
+/// One of an artist's records, from a data provider.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Release {
+    pub title: String,
+    /// "YYYY-MM-DD" (or part of it).
+    pub released: Option<String>,
+    /// "album", "ep", "single" or "compilation".
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub cover: Option<String>,
+    pub url: Option<String>,
+    pub explicit: Option<bool>,
+    /// The library's copy, if we have it.
+    #[serde(default)]
+    pub album_id: Option<u32>,
+}
+
+/// An artist's records, oldest first, editions of the same record shown once
+/// (the original, unless it's only a single), each matched to the library's
+/// copy when there's an `artist_id`. Cached for a fortnight.
+pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: Option<u32>) -> Option<(String, Vec<Release>)> {
+    let key = fold(name);
+    let fetch = |name: String, key: String| async move {
+        let found = crate::plugins::ask("artist_albums", json!({"artist": name})).await;
+        let v = match &found {
+            Some((source, a)) => json!({"source": source, "albums": a["albums"]}),
+            None => json!({}),
+        };
+        keep("artist_albums", "artist_fold", &key, &v, if found.is_some() { 14 } else { 3 });
+        v
+    };
+    let v = match cached("artist_albums", "artist_fold", &key) {
+        Some((v, stale)) => {
+            if stale {
+                let (n2, k2) = (name.to_string(), key.clone());
+                tokio::spawn(async move { fetch(n2, k2).await; });
+            }
+            v
+        }
+        None => {
+            let _busy = crate::activity::begin("lookup", "Looking up an artist's records", name.to_string());
+            fetch(name.to_string(), key).await
+        }
+    };
+    let source = v["source"].as_str()?.to_string();
+    let all: Vec<Release> = serde_json::from_value(v["albums"].clone()).ok()?;
+    // Editions of one record (deluxe, remastered) share a title once tidied.
+    let rank = |r: &Release| (r.kind != "album" && r.kind != "ep", r.released.clone().unwrap_or_else(|| "9999".into()));
+    let mut by_title: Vec<(String, Release)> = Vec::new();
+    for r in all {
+        let t = norm_title(&r.title);
+        match by_title.iter_mut().find(|(k, _)| *k == t) {
+            Some((_, kept)) => if rank(&r) < rank(kept) { *kept = r; },
+            None => by_title.push((t, r)),
+        }
+    }
+    // "Title: Luxe & Reduxe", "Title: 25th Anniversary": a reissue of Title.
+    let titles: Vec<String> = by_title.iter().map(|(k, _)| k.clone()).collect();
+    let mut list: Vec<Release> = by_title.into_iter()
+        .filter(|(_, r)| !r.title.split_once(": ").is_some_and(|(first, _)| { let f = norm_title(first); titles.contains(&f) && norm_title(&r.title) != f }))
+        .map(|(_, r)| r).collect();
+    list.sort_by(|a, b| a.released.cmp(&b.released));
+    if let Some(id) = artist_id {
+        let mine: Vec<(u32, String)> = lib.db.read(|c| {
+            let mut st = c.prepare("SELECT id, title FROM albums WHERE artist_id = ?1 AND kind = 0")?;
+            st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        }).unwrap_or_default();
+        for r in &mut list {
+            let want = norm_title(&r.title);
+            r.album_id = mine.iter().find(|(_, t)| { let t = norm_title(t); t == want || bare_title(&t) == bare_title(&want) }).map(|(id, _)| *id);
+        }
+    }
+    Some((source, list))
 }
 
 /// An album's introduction: its NFO's review, else a provider's (saved into

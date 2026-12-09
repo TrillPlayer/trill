@@ -1372,3 +1372,13 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .plugin-choices li { display: block; }
 .plugin-choices button.main-col { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: 8px 4px; }
 .plugin-choices small { color: var(--ink-2); }
+
+/* Records from a data provider (an artist's discography). */
+.records-missing:empty { display: none; }
+.records-note { margin: -6px 0 12px; font-size: 13px; }
+.records-more { margin: 14px 0 10px; }
+.release-missing .art img { opacity: .82; }
+.release-missing .tile-link:hover .art img { opacity: 1; }
+.tile .no-art { display: block; width: 100%; aspect-ratio: 1; border-radius: var(--r-s); background: var(--line); }
+.chip.missing a { color: inherit; text-decoration: none; cursor: pointer; }
+.chip.missing a:hover { text-decoration: underline; }

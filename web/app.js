@@ -1107,7 +1107,7 @@ async function routeNow() {
       case "home": location.replace("#/music"); return;
       case "music": content = await musicView(arg || "featured"); break;
       case "album": content = await albumView(arg, b); break;
-      case "artist": content = await artistView(arg, b); break;
+      case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || "")) : await artistView(arg, b); break;
       case "search": content = await searchView(arg || ""); break;
       case "books": content = await booksView(/^\d+$/.test(arg) ? arg : null); break;
       case "book": content = await bookView(arg); break;
@@ -2683,6 +2683,7 @@ async function artistView(id, label) {
   const bioBox = h("div", { class: "artist-bio" });
   const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related" });
+  const missingBox = h("div", { class: "records-missing" });
   // Other names they go by (so outside services' names find them).
   const akaBox = h("p", { class: "aka muted" });
   const showAka = (list) => {
@@ -2701,40 +2702,10 @@ async function artistView(id, label) {
       if (local.length || elsewhere.length) fill(relBox, h("h3", {}, "Similar artists"),
         local.length ? h("div", { class: "chips" }, local.map((x) => h("a", { class: "chip", href: `#/artist/${x.artist_id}`, title: x.why.join(". ") }, x.name))) : null,
         elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
-          h("div", { class: "chips" }, elsewhere.map((x) => h("span", { class: "chip missing" }, x.name, pluginActions("related_artist.missing", { artist: x.name }, true))))] : null);
+          h("div", { class: "chips" }, elsewhere.map(relatedChip))] : null);
     }).catch(() => {});
-    rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => {
-      const items = t.items || [];
-      if (!items.length) return;
-      const have = items.filter((i) => i.track_id);
-      // Side by side, the whole list has room; stacked, five to start with.
-      const wide = matchMedia(WIDE).matches;
-      let showAll = wide;
-      const list = h("ol", { class: "list tops with-track-art" });
-      // Popularity as a faint bar behind each row, from the least popular
-      // song in the list to the most (Deezer's scores sit close together).
-      const scores = items.map((i) => i.plays).filter((n) => n > 0);
-      const lo = Math.min(...scores), hi = Math.max(...scores);
-      const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
-      const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
-      const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
-        ? h("li", { style: pop(i), title: i.plays ? "Bar: how popular it is, against the others here" : null }, lead(i),
-            h("div", { class: "main-col" },
-              h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
-              h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
-            h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
-            h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
-        : h("li", { class: "missing", style: pop(i) }, lead(i),
-            h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library")),
-            h("span", {}),
-            pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));
-      draw();
-      topBox.replaceChildren(
-        h("div", { class: "head" }, h("h2", {}, "Top tracks"),
-          have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
-        list,
-        ...(items.length > 5 && !wide ? [h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`)] : []));
-    }).catch(() => {});
+    rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => fillTopTracks(topBox, t, title)).catch(() => {});
+    rpc(P, ["artistalbums", `artist_id:${id}`]).then((r) => fill(missingBox, ...recordsSection(r, title, true))).catch(() => {});
   }
   // Their own albums, then everything they appear on (compilations, other
   // artists' records).
@@ -2748,7 +2719,8 @@ async function artistView(id, label) {
   const albums = [
     isArtist && own.length ? h("h2", {}, "Albums") : null,
     own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
-    guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null];
+    guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null,
+    isArtist ? missingBox : null];
   // Artists: name, bio and similar artists, then albums, with the top tracks
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
@@ -2786,6 +2758,90 @@ function aliasDialog(id, name, list, onSaved) {
   document.body.append(dlg);
   dlg.showModal();
   input.focus();
+}
+// An artist's top tracks into `topBox` (ours playable, the rest marked missing).
+function fillTopTracks(topBox, t, title) {
+  const items = t.items || [];
+  if (!items.length) return;
+  const have = items.filter((i) => i.track_id);
+  // Side by side, the whole list has room; stacked, five to start with.
+  const wide = matchMedia(WIDE).matches;
+  let showAll = wide;
+  const list = h("ol", { class: "list tops with-track-art" });
+  // Popularity as a faint bar behind each row, from the least popular
+  // song in the list to the most (Deezer's scores sit close together).
+  const scores = items.map((i) => i.plays).filter((n) => n > 0);
+  const lo = Math.min(...scores), hi = Math.max(...scores);
+  const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
+  const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
+  const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
+    ? h("li", { style: pop(i), title: i.plays ? "Bar: how popular it is, against the others here" : null }, lead(i),
+        h("div", { class: "main-col" },
+          h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
+          h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
+        h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
+        h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
+    : h("li", { class: "missing", style: pop(i) }, lead(i),
+        h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library")),
+        h("span", {}),
+        pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));
+  draw();
+  topBox.replaceChildren(
+    h("div", { class: "head" }, h("h2", {}, "Top tracks"),
+      have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
+    list,
+    ...(items.length > 5 && !wide ? [h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`)] : []));
+}
+
+// An artist's records from a data provider. `missingOnly`: just those the
+// library doesn't have (their page already shows ours).
+function recordsSection(r, artist, missingOnly) {
+  const all = (r.albums || []).filter((x) => !missingOnly || !x.album_id);
+  if (!all.length) return [];
+  const main = all.filter((x) => x.type === "album" || x.type === "ep");
+  const rest = all.filter((x) => !main.includes(x));
+  const tile = (x) => releaseTile(x, artist);
+  const restGrid = h("div", { class: "grid", hidden: true }, rest.map(tile));
+  return [h("h2", {}, missingOnly ? "Not in your library" : "Records"),
+    h("p", { class: "muted records-note" }, `From ${r.source}.`),
+    main.length ? grid(main, tile, ["", ""]) : null,
+    rest.length ? [h("button", { class: "linkish records-more", onclick: (e) => { restGrid.hidden = !restGrid.hidden; e.target.textContent = restGrid.hidden ? `Show ${rest.length} singles and compilations` : "Hide singles and compilations"; } }, `Show ${rest.length} singles and compilations`), restGrid] : null];
+}
+const RELEASE_KIND = { ep: "EP", single: "Single", compilation: "Compilation" };
+function releaseTile(x, artist) {
+  const year = (x.released || "").slice(0, 4);
+  const inner = [h("span", { class: "art" }, x.cover ? h("img", { src: x.cover, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : h("span", { class: "no-art" })), h("b", {}, x.title)];
+  return h("div", { class: x.album_id ? "tile" : "tile release-missing" },
+    x.album_id ? h("a", { class: "tile-link", href: `#/album/${x.album_id}` }, inner)
+      : x.url ? h("a", { class: "tile-link", href: x.url, target: "_blank", rel: "noopener", title: "Open it on the provider's site" }, inner) : h("div", { class: "tile-link" }, inner),
+    h("small", {}, x.explicit ? [explicitMark(), " "] : null, [year, RELEASE_KIND[x.type]].filter(Boolean).join(" · ")),
+    x.album_id ? null : pluginActions("album.missing", { artist, album: x.title, year }, true));
+}
+
+// An artist the library has nothing by: what they've made, from outside services.
+async function outsideArtistView(name) {
+  const P = S.pid;
+  const info = await rpc(P, ["artistinfo", `artist:${name}`]);
+  if (info.artist_id) { location.replace(`#/artist/${info.artist_id}`); return h("div"); }
+  const topBox = h("section", { class: "top-tracks split-side" });
+  const recordsBox = h("div", {}, h("p", { class: "muted" }, "Looking up their records…"));
+  rpc(P, ["toptracks", `artist:${name}`]).then((t) => fillTopTracks(topBox, t, name)).catch(() => {});
+  rpc(P, ["artistalbums", `artist:${name}`]).then((r) => {
+    const parts = recordsSection(r, name, false);
+    recordsBox.replaceChildren(...(parts.length ? parts.flat().filter(Boolean) : [h("p", { class: "muted" }, "No records found for them.")]));
+  }).catch(() => recordsBox.replaceChildren());
+  const bio = info.bio ? h("div", { class: "artist-bio" }, info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
+    clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null)) : null;
+  const rel = info.related || [];
+  const head = h("div", { class: "head" }, h("h1", {}, name),
+    h("div", { class: "bar-row" }, h("span", { class: "muted" }, "Not in your library"), pluginActions("related_artist.missing", { artist: name })));
+  const relBox = rel.length ? h("section", { class: "related" }, h("h3", {}, "Similar artists"), h("div", { class: "chips" }, rel.slice(0, 16).map(relatedChip))) : null;
+  return splitPage("artist-page", [head, h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]);
+}
+// A similar artist: ours link to their page, others to what they've made.
+function relatedChip(x) {
+  return x.artist_id ? h("a", { class: "chip", href: `#/artist/${x.artist_id}` }, x.name)
+    : h("span", { class: "chip missing" }, h("a", { href: `#/artist/name/${enc(x.name)}`, title: "Not in your library: see what they've made" }, x.name), pluginActions("related_artist.missing", { artist: x.name }, true));
 }
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;

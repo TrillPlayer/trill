@@ -1,5 +1,5 @@
-//! Deezer for Trill: top tracks, related artists, album genres and how popular
-//! each song on an album is. No key needed.
+//! Deezer for Trill: top tracks, related artists, discographies, album genres
+//! and how popular each song on an album is. No key needed.
 
 use serde_json::{Value, json};
 
@@ -75,12 +75,31 @@ fn album_popularity(input: &Value) -> Result<Value, String> {
     Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks}) })
 }
 
+/// An artist's releases, newest first: albums, EPs, singles, compilations.
+fn artist_albums(input: &Value) -> Result<Value, String> {
+    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(v) = deezer(&format!("https://api.deezer.com/artist/{id}/albums?limit=150"))? else { return Ok(Value::Null) };
+    let albums: Vec<Value> = v["data"].as_array().into_iter().flatten().filter_map(|a| {
+        Some(json!({
+            "title": a["title"].as_str()?,
+            "released": a["release_date"].as_str(),
+            "type": match a["record_type"].as_str().unwrap_or("album") { "compile" => "compilation", t => t },
+            "cover": a["cover_big"].as_str().or(a["cover_medium"].as_str()),
+            "fans": a["fans"].as_u64(),
+            "explicit": a["explicit_lyrics"].as_bool(),
+            "url": a["link"].as_str(),
+        }))
+    }).collect();
+    Ok(if albums.is_empty() { Value::Null } else { json!({"albums": albums}) })
+}
+
 fn run(input: Value) -> Result<Value, String> {
     match input["operation"].as_str().unwrap_or_default() {
         "top_tracks" => top_tracks(&input),
         "related_artists" => related(&input),
         "genres" => genres(&input),
         "album_popularity" => album_popularity(&input),
+        "artist_albums" => artist_albums(&input),
         _ => Err("Unknown Deezer operation".into()),
     }
 }

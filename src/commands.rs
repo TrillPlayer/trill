@@ -479,6 +479,32 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             let id = a.tag_u32("album_id").ok_or("missing album_id")?;
             Ok(crate::toplists::album_details(lib.clone(), id).await.unwrap_or_else(|| json!({})))
         }
+        // An artist the library doesn't have, by name: `artistinfo artist:<name>`
+        // (`artist_id` in the answer when the name is one of ours after all).
+        "artistinfo" if a.tag_u32("artist_id").is_none() => {
+            let name = a.tag("artist").filter(|n| !n.trim().is_empty()).ok_or("missing artist_id or artist")?.trim().to_string();
+            let l2 = lib.clone();
+            let n2 = name.clone();
+            if let Some(id) = tokio::task::spawn_blocking(move || crate::library::aliases::artist_named(&l2, &n2, None)).await.ok().flatten() {
+                return Ok(json!({"artist_id": id}));
+            }
+            let (info, related) = crate::toplists::outside_artist_info(lib.clone(), &name).await;
+            Ok(json!({"name": name, "bio": info.bio, "bio_source": info.bio_source, "bio_url": info.bio_url, "image": info.image,
+                "related": related, "related_source": info.related_source}))
+        }
+        // An artist's records from a data provider, ours marked with `album_id`:
+        // `artistalbums artist_id:<id>` or `artistalbums artist:<name>`.
+        "artistalbums" => {
+            let id = a.tag_u32("artist_id");
+            let name = match id {
+                Some(id) => lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [id], |r| r.get::<_, String>(0))).map_err(|_| "no such artist")?,
+                None => a.tag("artist").filter(|n| !n.trim().is_empty()).ok_or("missing artist_id or artist")?.trim().to_string(),
+            };
+            Ok(match crate::toplists::artist_albums(lib.clone(), &name, id).await {
+                Some((source, albums)) => json!({"source": source, "count": albums.len(), "albums": albums}),
+                None => json!({"count": 0, "albums": []}),
+            })
+        }
         "artistinfo" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
             let author = a.tag("kind") == Some("author");
@@ -498,6 +524,13 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         }
         // An artist's most-played songs worldwide, matched to the library:
         // `toptracks artist_id:<id>`.
+        "toptracks" if a.tag_u32("artist_id").is_none() => {
+            let name = a.tag("artist").filter(|n| !n.trim().is_empty()).ok_or("missing artist_id or artist")?.trim().to_string();
+            Ok(match crate::toplists::top_tracks_named(&name).await {
+                Some((source, items)) => json!({"count": items.len(), "items": items, "source": source}),
+                None => json!({"count": 0, "items": [], "source": null}),
+            })
+        }
         "toptracks" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
             let Some((source, mut items)) = crate::toplists::top_tracks(lib.clone(), id).await else {
