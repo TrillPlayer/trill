@@ -161,6 +161,15 @@ pub fn start(server: Arc<Server>) {
     }).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let tours = Tours { list: RwLock::new(load_all(&dir)), dir, sessions: Mutex::new(sessions) };
     let _ = TOURS.set(tours);
+    // Look up every stop now, so the first list of tours is as quick as the rest.
+    let lib = server.lib.clone();
+    tokio::task::spawn_blocking(move || {
+        for t in self::tours().list.read().iter() {
+            for s in &t.doc.stops {
+                find(&lib, &s.song);
+            }
+        }
+    });
     tokio::spawn(watch(server));
 }
 
@@ -307,6 +316,7 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 // ------------------------------------------------------------------ the library
 
+#[derive(Clone)]
 struct Found {
     id: TrackId,
     title: String,
@@ -316,7 +326,30 @@ struct Found {
 
 /// The library's copy of a tour's song: by the artist, with the same title,
 /// on the album named if there is one, else a studio album, the earliest.
+/// Found songs, kept until the library or an artist's aliases change: every
+/// list of tours looks up every stop, so this makes it a few map lookups.
+static FOUND: Mutex<Option<((u64, u64), HashMap<(String, String, String), Option<Found>>)>> = Mutex::new(None);
+
 fn find(lib: &Library, song: &Song) -> Option<Found> {
+    let version = (lib.generation(), crate::library::aliases::version());
+    let key = (song.artist.clone(), song.title.clone(), song.album.clone());
+    {
+        let mut memo = FOUND.lock();
+        if memo.as_ref().is_none_or(|(v, _)| *v != version) {
+            *memo = Some((version, HashMap::new()));
+        }
+        if let Some(found) = memo.as_ref().and_then(|(_, m)| m.get(&key)) {
+            return found.clone();
+        }
+    }
+    let found = look_up(lib, song);
+    if let Some((v, m)) = FOUND.lock().as_mut() && *v == version {
+        m.insert(key, found.clone());
+    }
+    found
+}
+
+fn look_up(lib: &Library, song: &Song) -> Option<Found> {
     let artist = crate::library::aliases::artist_named(lib, &song.artist, None)?;
     let want = crate::toplists::norm_title(&song.title);
     let album = crate::toplists::norm_title(&song.album);

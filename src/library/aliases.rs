@@ -39,6 +39,13 @@ pub fn match_key(name: &str) -> String {
     words.concat()
 }
 
+/// Bumped whenever aliases change, so lookups cached elsewhere are redone.
+static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn version() -> u64 {
+    VERSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Loose keys of the library's performers; keys two artists share are left out.
 struct Index {
     generation: u64,
@@ -142,6 +149,7 @@ pub fn set(lib: &Library, artist_id: u32, list: Vec<Alias>) -> Result<Vec<Alias>
         }
         tx.commit()
     }).map_err(|e| e.to_string())?;
+    VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     save_nfo(lib, artist_id, &name, &list);
     Ok(list)
 }
@@ -204,6 +212,7 @@ pub fn load_from_nfos(lib: &Library) {
         });
     }
     if found > 0 {
+        VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::info!("read {found} artist aliases from artist.nfo files");
     }
 }
