@@ -1712,6 +1712,7 @@ function runPluginAction(a, ctx) {
     if (a.plays) toast(`Finding ${ctx.title || "it"}…`);
     const r = await api("POST", `/api/plugins/${enc(a.plugin)}/actions/${enc(a.id)}`, { context: ctx, values, player: a.plays ? S.pid : undefined });
     if (!r.ok) throw new Error(r.error || `${a.plugin_name} couldn't do that`);
+    if (r.choices?.length) return pluginChoices(a, r, (picked) => send({ ...values, ...picked }));
     toast(r.message || "Done");
   };
   if (!fields.length) return act(() => send({}))();
@@ -1727,6 +1728,22 @@ function runPluginAction(a, ctx) {
       h("div", { class: "dlg-foot" },
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
         h("button", { class: "btn", type: "submit" }, a.submit || a.label))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+// A plugin answered with choices: pick one to run the action with it.
+function pluginChoices(a, r, run) {
+  const dialog = h("dialog", { class: "dlg", "aria-label": a.title || a.label },
+    h("div", { class: "dlg-head" }, h("h2", {}, a.title || a.label), h("small", { class: "muted" }, a.plugin_name)),
+    h("div", { class: "dlg-body" }, r.message ? h("p", { class: "muted" }, r.message) : null,
+      h("ul", { class: "list plugin-choices" }, r.choices.map((c) => h("li", {},
+        h("button", { class: "main-col", type: "button", onclick: act(async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try { await run(c.values); dialog.close(); } finally { b.disabled = false; }
+        }) }, h("b", {}, c.label), c.detail ? h("small", {}, c.detail) : null))))),
+    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel")));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();

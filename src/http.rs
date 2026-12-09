@@ -482,6 +482,15 @@ async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
             message = format!("Playing {} from {}", meta.title, plugin.manifest.name);
         }
     }
+    // Choices to pick from: the action runs again with the picked one's values.
+    let choices: Vec<Value> = reply["choices"].as_array().into_iter().flatten().take(10).filter_map(|c| {
+        let label = c["label"].as_str()?.chars().take(300).collect::<String>();
+        let values = c["values"].as_object()?;
+        Some(json!({"label": label, "detail": c["detail"].as_str().map(|d| d.chars().take(300).collect::<String>()), "values": values}))
+    }).collect();
+    if !choices.is_empty() {
+        return axum::Json(json!({"ok": true, "message": reply["message"].as_str(), "choices": choices})).into_response();
+    }
     server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
     axum::Json(json!({"ok": true, "message": message})).into_response()
 }

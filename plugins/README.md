@@ -61,7 +61,10 @@ unless `"admin_only": false`.
 
 Trill calls the plugin with `{"operation": "action", "action", "context",
 "values", "settings"}`. It answers `{"message": "..."}`, which is shown to the
-person, or an error. Every action is written to the audit log. Places are
+person, or an error. To let the person choose (which release to download, say)
+it answers `{"message": "...", "choices": [{"label", "detail", "values"}]}`
+instead (up to ten): Trill lists them, and picking one runs the action again
+with the form's values plus that choice's `values`. Every action is written to the audit log. Places are
 listed by `GET /api/plugins` (`action_places`); new ones are added to
 `ACTION_PLACES` in `src/plugins/mod.rs` and a `pluginActions(place, context)`
 call in the web UI.
