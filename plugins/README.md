@@ -54,6 +54,7 @@ unless `"admin_only": false`.
 |---|---|---|
 | `top_track.missing` | An artist's top track that isn't in the library | `artist`, `title`, `album` |
 | `related_artist.missing` | A similar artist not in the library | `artist` |
+| `album.missing` | One of an artist's records not in the library | `artist`, `album`, `year` |
 | `artist` | An artist's page header | `artist`, `artist_id` |
 | `album` | An album's page header | `artist`, `album`, `album_id`, `year` |
 | `book` | An audiobook's page header | `author`, `title`, `album_id`, `year` |
@@ -124,6 +125,7 @@ Kinds of data, and what each answer looks like:
 | `artwork` | `title`, `artist`, `book`, `query` | `{"options": [{"title", "artist", "year", "thumb", "url", "score"?}]}` |
 | `top_tracks` | `artist` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
 | `related_artists` | `artist` | `{"artists": [names]}` |
+| `artist_albums` | `artist` | `{"albums": [{"title", "released", "type" (album, ep, single, compilation), "cover", "url", "explicit"}]}` |
 | `artist_bio` | `artist`, `author` | `{"text", "url", "image"?}` |
 | `artist_photo` | `artist`, `author` | `{"image", "url"}` |
 | `album_info` | `artist`, `album` | `{"text", "url"}`; `"## Heading"` lines mark sections |
