@@ -325,7 +325,8 @@ fn find(lib: &Library, song: &Song) -> Option<Found> {
             "SELECT t.id, t.title, al.title, al.compilation OR lower(al.title) LIKE '%live%', al.year, t.duration_ms / 1000.0
              FROM tracks t JOIN albums al ON al.id = t.album_id
              WHERE t.kind = 0
-               AND (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0))",
+               AND t.id IN (SELECT track_id FROM track_artists WHERE artist_id = ?1 AND role = 0
+                            UNION SELECT t2.id FROM albums a2 JOIN tracks t2 ON t2.album_id = a2.id WHERE a2.artist_id = ?1)",
         )?;
         st.query_map([artist], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect()
     }).unwrap_or_default();
