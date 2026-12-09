@@ -1739,11 +1739,12 @@ function pluginChoices(a, r, run) {
     h("div", { class: "dlg-body" }, r.message ? h("p", { class: "muted" }, r.message) : null,
       h("ul", { class: "list plugin-choices" }, r.choices.map((c) => h("li", {},
         h("button", { class: "main-col", type: "button", onclick: act(async (e) => {
+          // Stays open so several can be picked; each one picked is marked.
           const b = e.currentTarget;
           b.disabled = true;
-          try { await run(c.values); dialog.close(); } finally { b.disabled = false; }
+          try { await run(c.values); b.closest("li").classList.add("picked"); b.querySelector("small")?.append(" · Started"); } catch (err) { b.disabled = false; throw err; }
         }) }, h("b", {}, c.label), c.detail ? h("small", {}, c.detail) : null))))),
-    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel")));
+    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Done")));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
