@@ -775,7 +775,8 @@ a.chip { text-decoration: none; }
 .book-chapter { margin-top: 24px; }
 .book-chapter p { margin: 0; color: var(--phosphor); font-size: 13px; font-weight: 650; }
 .book-chapter h2 { margin: 4px 0 10px; font-size: 18px; overflow-wrap: anywhere; }
-.book-chapter input { display: block; margin: 8px 0 3px; }
+.book-player input { display: block; margin: 8px 0 3px; }
+.book-chapter + .book-player, .book-identity + .book-player { margin-top: 14px; }
 .book-times { display: flex; justify-content: space-between; gap: 8px; color: var(--glass-ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .book-transport { display: flex; justify-content: center; align-items: center; margin: 18px 0; }
 .book-transport .buttons { gap: clamp(2px, 1vw, 12px); }
@@ -1063,14 +1064,16 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .book-cover { margin: 16px auto 0; width: clamp(112px, min(48vw, 25dvh), 208px); flex: none; }
   .now-listening .book-identity { box-sizing: border-box; width: 100%; max-width: 536px; margin: 14px auto 0; padding: 0 18px; }
   .now-listening .book-navigation { order: 1; flex: 1 0 auto; margin-top: 14px; }
-  .now-listening .book-player { order: 2; position: sticky; bottom: 0; z-index: 2; box-sizing: border-box; width: 100%;
-    padding: 0 18px env(safe-area-inset-bottom); background: var(--glass); border-top: 1px solid var(--glass-line); }
-  .now-listening .book-player > * { max-width: 500px; margin-left: auto; margin-right: auto; }
-  .book-chapter { margin-top: 10px; }
-  .book-transport { margin: 6px auto 8px; }
+  /* Placed and sized as the music controls are. */
+  .now-listening .book-player { order: 2; position: sticky; bottom: 0; z-index: 2; box-sizing: border-box; width: 100%; margin: 0;
+    padding: 10px 16px 12px; background: var(--glass); }
+  .now-listening .book-player input { margin: 0; }
+  .now-listening .book-player .book-times { padding-top: 4px; }
+  .now-listening .book-chapter { box-sizing: border-box; width: 100%; max-width: 536px; margin: 12px auto 0; padding: 0 18px; }
+  .book-transport { margin: 0; }
   .book-transport .buttons { gap: 3px; }
   .book-transport .ico { width: 40px; height: 40px; }
-  .book-transport .ico.main { width: 52px; height: 52px; }
+  .book-transport .ico.main { width: 56px; height: 56px; }
   .book-navigation { display: block; border-left: 0; border-top: 1px solid var(--glass-line); background: transparent; padding-bottom: 12px; }
   .book-chapters, .now-listening .queue-items { overflow: visible; }
   .vol-btn { display: grid; }

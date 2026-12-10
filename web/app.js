@@ -3768,12 +3768,12 @@ function renderListeningNow(book, podcast) {
             : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
         author ? authorLine : null,
         seriesLine),
-      // The chapter and its controls: on a phone, kept at the bottom of the screen.
+      book ? h("div", { class: "book-chapter" }, h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })) : null,
+      // Position and controls: on a phone, at the bottom of the screen as
+      // for any other playing.
       h("div", { class: "book-player" },
-        h("div", { class: "book-chapter" },
-          book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
-          scrub,
-          h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" }))),
+        scrub,
+        h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" })),
         h("div", { class: "book-transport now-control-row" },
           h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next),
           nowVolumeButton("book-volume")))));
