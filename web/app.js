@@ -3751,6 +3751,12 @@ function renderListeningNow(book, podcast) {
   };
   const skips = [-1, 1].map(skipSecondsButton);
   const author = book ? book.author : podcast.artist;
+  // Author and series become links once the book's details arrive.
+  const authorLine = h("p", { class: "book-author" }, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author);
+  const seriesLine = h("p", { class: "book-series", hidden: true });
+  const overall = book ? h("div", { class: "book-overall" },
+    h("div", { class: "book-times" }, h("span", {}, "Book progress"), h("span", { id: "book-left" })),
+    h("progress", { id: "book-progress", max: book.duration_ms || 1, value: 0, "aria-label": "Book progress" })) : null;
   const panel = h("section", { id: "book-now", class: "book-now", "data-book": key },
     h("img", { class: "book-cover", src: artOf(S.status.playlist_loop?.[0], 600), alt: "" }),
     h("div", { class: "book-listening" },
@@ -3760,17 +3766,17 @@ function renderListeningNow(book, podcast) {
           podcast ? podcast.url?.startsWith("podcast:ep:")
             ? favouriteToggle("episode", [`id:${podcast.url.slice("podcast:ep:".length)}`], podcast.title)
             : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
-        author ? h("p", {}, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author) : null),
-      h("div", { class: "book-chapter" },
-        book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
-        scrub,
-        h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" }))),
-      h("div", { class: "book-transport now-control-row" },
-        h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next),
-        nowVolumeButton("book-volume")),
-      book ? h("div", { class: "book-overall" },
-        h("div", { class: "book-times" }, h("span", {}, "Book progress"), h("span", { id: "book-left" })),
-        h("progress", { id: "book-progress", max: book.duration_ms || 1, value: 0, "aria-label": "Book progress" })) : null));
+        author ? authorLine : null,
+        seriesLine),
+      // The chapter and its controls: on a phone, kept at the bottom of the screen.
+      h("div", { class: "book-player" },
+        h("div", { class: "book-chapter" },
+          book ? [h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })] : null,
+          scrub,
+          h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" }))),
+        h("div", { class: "book-transport now-control-row" },
+          h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next),
+          nowVolumeButton("book-volume")))));
   panel.updateTransport = (st) => {
     if (book) return;
     previous.disabled = Number(st.playlist_cur_index) <= 0;
@@ -3789,12 +3795,17 @@ function renderListeningNow(book, podcast) {
       }
     }
   };
-  view.replaceChildren(panel, book ? h("aside", { class: "book-navigation" }, tabs, chapters, queue) : queue);
+  view.replaceChildren(panel, book ? h("aside", { class: "book-navigation" }, overall, tabs, chapters, queue) : queue);
   renderBar();
   tickListening();
   if (!book) { loadQueue(); return; }
   rpc(player, ["bookinfo", `album_id:${book.album_id}`]).then((info) => {
     if (!panel.isConnected) return;
+    if (info.author_id && info.author) fill(authorLine, h("a", { href: `#/books/${info.author_id}` }, info.author));
+    if (info.series?.name) {
+      fill(seriesLine, info.series.part ? `Book ${info.series.part} of ` : "Part of ", h("a", { href: `#/series/${enc(info.series.name)}` }, info.series.name));
+      seriesLine.hidden = false;
+    }
     parts = info.parts || [];
     fill(chapters, parts.length ? h("ol", {}, parts.map((part, i) => h("li", {},
       h("button", { type: "button", "data-chapter": i + 1, onclick: () => seek(part) },
