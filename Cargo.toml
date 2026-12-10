@@ -39,6 +39,7 @@ scraper = { version = "0.24", default-features = false }
 rubato = "0.16"
 rusqlite = { version = "0.43.0", features = ["bundled", "array"] }
 sha2 = "0.11.3"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 mdns-sd = "0.22.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 ring = "0.17.14"
@@ -57,6 +58,13 @@ strip = true
 opt-level = 3
 incremental = true
 lto = "off"
+
+# Dependencies build once, so give each one codegen unit: with LTO off,
+# that is what lets the compiler inline within a crate. Without it the
+# plugin interpreter (wasmi) runs about 7 times slower, and image and
+# audio decoding suffer too. Trill's own code stays incremental.
+[profile.release.package."*"]
+codegen-units = 1
 
 [profile.release-lto]
 inherits = "release"

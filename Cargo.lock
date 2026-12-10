@@ -2707,6 +2707,7 @@ dependencies = [
  "cookie_store",
  "deunicode",
  "fastrand",
+ "flate2",
  "futures-util",
  "hyper",
  "hyper-util",

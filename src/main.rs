@@ -80,6 +80,13 @@ pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (sel
 
 fn main() {
     mem::init();
+    // SQLite keeps memory statistics (which Trill never reads) under one
+    // global lock taken on every allocation: with it, four searches at
+    // once took as long as four in a row. Must come before the first
+    // connection opens.
+    unsafe {
+        rusqlite::ffi::sqlite3_config(rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS, 0i32);
+    }
     let args = config::Args::parse();
     if args.print_config {
         print!("{}", config::TEMPLATE);

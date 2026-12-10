@@ -150,7 +150,13 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     }
     let (method_s, uri_s) = (method.to_string(), req.uri().to_string());
     let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let gzip_ok = accepts_gzip(req.headers());
     let mut resp = next.run(req).await;
+    // Big JSON answers (whole album lists, search results) go gzipped to
+    // clients that take it: a tenth of the size over a phone's connection.
+    if gzip_ok {
+        resp = compress_json(resp).await;
+    }
     // What apps ask for, for debugging compatibility (`--log info,wire=debug`).
     if !uri_s.starts_with("/events") && !uri_s.starts_with("/ui/") {
         tracing::debug!(target: "wire", "{} {method_s} {uri_s} -> {} ({ua})", addr.ip(), resp.status().as_u16());
@@ -161,11 +167,29 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     resp
 }
 
+async fn compress_json(resp: Response) -> Response {
+    const WORTH_IT: u64 = 8 << 10;
+    let json = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    let big = axum::body::HttpBody::size_hint(resp.body()).exact().is_some_and(|n| n >= WORTH_IT);
+    if !json || !big || resp.headers().contains_key(header::CONTENT_ENCODING) {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 << 20).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let packed = tokio::task::spawn_blocking(move || gzip(&bytes)).await.unwrap_or_default();
+    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts.headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(packed))
+}
+
 fn cors_headers(h: &mut HeaderMap, origin: &str) {
     if let Ok(v) = HeaderValue::from_str(origin) {
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
     }
-    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    h.append(header::VARY, HeaderValue::from_static("Origin"));
     h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, x-admin-pin"));
     h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"));
 }
@@ -867,7 +891,7 @@ async fn api_album_cover_previous(State(server): S, headers: HeaderMap, Path(id)
     let lib = server.lib.clone();
     let bytes = tokio::task::spawn_blocking(move || album_cover_path(&lib, id).and_then(|c| std::fs::read(c.with_file_name("cover.previous.jpg")).ok())).await.ok().flatten();
     match bytes {
-        Some(b) => image_response(&headers, b, "image/jpeg"),
+        Some(b) => image_response(&headers, b, "image/jpeg", NO_CACHE),
         None => (StatusCode::NOT_FOUND, "no previous cover").into_response(),
     }
 }
@@ -1193,14 +1217,14 @@ async fn ui_icon(State(server): S, Path(file): Path<String>) -> Response {
     ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
 }
 
-async fn ui_index(State(server): S) -> Response {
-    ui_file(&server, "index.html", "text/html; charset=utf-8", INDEX_HTML).await
+async fn ui_index(State(server): S, headers: HeaderMap) -> Response {
+    ui_file(&server, &headers, "index.html", "text/html; charset=utf-8", INDEX_HTML).await
 }
 
-async fn ui_asset(State(server): S, Path(file): Path<String>) -> Response {
+async fn ui_asset(State(server): S, headers: HeaderMap, Path(file): Path<String>) -> Response {
     let (content_type, bytes): (&str, &[u8]) = match file.as_str() {
-        "app.js" => return ui_file(&server, "app.js", "text/javascript; charset=utf-8", APP_JS).await,
-        "app.css" => return ui_file(&server, "app.css", "text/css; charset=utf-8", APP_CSS).await,
+        "app.js" => return ui_file(&server, &headers, "app.js", "text/javascript; charset=utf-8", APP_JS).await,
+        "app.css" => return ui_file(&server, &headers, "app.css", "text/css; charset=utf-8", APP_CSS).await,
         "fonts.css" => ("text/css; charset=utf-8", include_bytes!("../branding/fonts/fonts.css")),
         "Nunito.ttf" => ("font/ttf", include_bytes!("../branding/fonts/Nunito.ttf")),
         "OFL.txt" => ("text/plain; charset=utf-8", include_bytes!("../branding/fonts/OFL.txt")),
@@ -1215,7 +1239,38 @@ async fn ui_asset(State(server): S, Path(file): Path<String>) -> Response {
     ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
 }
 
-async fn ui_file(server: &Server, file: &str, content_type: &'static str, embedded: &'static str) -> Response {
+/// Whether the client takes gzip.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.trim().split(';').next() == Some("gzip")))
+}
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 4), flate2::Compression::fast());
+    let _ = z.write_all(bytes);
+    z.finish().unwrap_or_default()
+}
+
+/// An embedded web file, gzipped once, and its ETag.
+struct Packed {
+    tag: String,
+    gz: Vec<u8>,
+}
+
+fn packed(file: &str, body: &'static str) -> &'static Packed {
+    use sha2::{Digest, Sha256};
+    static PACKS: std::sync::OnceLock<parking_lot::Mutex<HashMap<String, &'static Packed>>> = std::sync::OnceLock::new();
+    let mut packs = PACKS.get_or_init(Default::default).lock();
+    packs.entry(file.to_string()).or_insert_with(|| {
+        let tag = format!("\"{}\"", Sha256::digest(body.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let _ = std::io::Write::write_all(&mut z, body.as_bytes());
+        Box::leak(Box::new(Packed { tag, gz: z.finish().unwrap_or_default() }))
+    })
+}
+
+async fn ui_file(server: &Server, headers: &HeaderMap, file: &str, content_type: &'static str, embedded: &'static str) -> Response {
     if let Some(dir) = &server.cfg.web_dir {
         let path = dir.join(file);
         return match tokio::fs::read(&path).await {
@@ -1227,7 +1282,19 @@ async fn ui_file(server: &Server, file: &str, content_type: &'static str, embedd
             }
         };
     }
-    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache")], embedded).into_response()
+    // Checked each time (a new version shows at once), but answered with
+    // "not modified" when it hasn't changed, and sent gzipped when it has.
+    let p = packed(file, embedded);
+    let tag = HeaderValue::from_str(&p.tag).unwrap_or(HeaderValue::from_static("\"\""));
+    let vary = (header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    let cache = (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().trim_start_matches("W/") == p.tag)) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag), cache, vary]).into_response();
+    }
+    if accepts_gzip(headers) && !p.gz.is_empty() {
+        return ([(header::CONTENT_TYPE, HeaderValue::from_static(content_type)), (header::CONTENT_ENCODING, HeaderValue::from_static("gzip")), (header::ETAG, tag), cache, vary], p.gz.clone()).into_response();
+    }
+    ([(header::CONTENT_TYPE, HeaderValue::from_static(content_type)), (header::ETAG, tag), cache, vary], embedded).into_response()
 }
 
 // ------------------------------------------------------------------ JSON-RPC
@@ -1688,7 +1755,15 @@ async fn jsonrpc(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h
     };
     let caller = identify_http(&server, addr, &headers, access::Via::JsonRpc).await;
     tracing::debug!(target: "wire", "{} jsonrpc {}", addr.ip(), req.get("params").map(|p| p.to_string()).unwrap_or_default().chars().take(300).collect::<String>());
+    let started = std::time::Instant::now();
+    let what = req.get("params").and_then(|p| p.get(1)).and_then(|c| c.as_array())
+        .map(|a| a.iter().take(3).map(value_to_arg).collect::<Vec<_>>().join(" ")).unwrap_or_default();
     let resp = handle_rpc(&server, &caller, req).await;
+    // Anything slow enough to notice, for finding what holds pages up.
+    let took = started.elapsed();
+    if took > std::time::Duration::from_millis(50) {
+        tracing::debug!(target: "trill::slow", "{} ms: {what}", took.as_millis());
+    }
     axum::Json(resp).into_response()
 }
 
@@ -1700,7 +1775,15 @@ pub async fn handle_rpc(server: &Arc<Server>, caller: &access::Caller, mut req: 
         .and_then(|c| c.as_array())
         .map(|a| a.iter().map(value_to_arg).collect())
         .unwrap_or_default();
-    let result = commands::execute(server, caller, player.as_deref(), &cmd).await;
+    // A search takes a few tens of milliseconds of database work: let the
+    // runtime move other tasks (player connections, audio streams) to
+    // another thread meanwhile, instead of waiting behind it.
+    let searching = cmd.iter().any(|c| c.starts_with("search:") || c.starts_with("term:"));
+    let result = if searching && tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(commands::execute(server, caller, player.as_deref(), &cmd)))
+    } else {
+        commands::execute(server, caller, player.as_deref(), &cmd).await
+    };
     match result {
         Ok(r) => {
             req["result"] = r;
@@ -1805,14 +1888,24 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
 /// Artwork is sent with a fingerprint (ETag) and "check before reuse", so a
 /// changed cover shows straight away everywhere, while an unchanged one costs
 /// only a tiny "not modified" reply.
-fn image_response(headers: &HeaderMap, bytes: Vec<u8>, mime: &'static str) -> Response {
+/// How long a browser may keep an image without asking again.
+/// What changes from moment to moment (the current song's cover) is always
+/// checked.
+const NO_CACHE: &str = "no-cache";
+/// A library cover changes only when someone replaces it (the page that
+/// did adds `?v=`): kept an hour, then shown at once while it is checked.
+const COVER_CACHE: &str = "max-age=3600, stale-while-revalidate=2592000";
+/// Another site's picture, by its own address: it doesn't change.
+const REMOTE_CACHE: &str = "max-age=604800, stale-while-revalidate=2592000";
+
+fn image_response(headers: &HeaderMap, bytes: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
     use sha2::{Digest, Sha256};
     let tag = format!("\"{}\"", Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
     let fresh = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.split(',').any(|t| t.trim() == tag)).unwrap_or(false);
     if fresh {
-        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag), (header::CACHE_CONTROL, "no-cache".to_string())]).into_response();
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, tag), (header::CACHE_CONTROL, cache.to_string())]).into_response();
     }
-    ([(header::CONTENT_TYPE, mime.to_string()), (header::CACHE_CONTROL, "no-cache".to_string()), (header::ETAG, tag)], bytes).into_response()
+    ([(header::CONTENT_TYPE, mime.to_string()), (header::CACHE_CONTROL, cache.to_string()), (header::ETAG, tag)], bytes).into_response()
 }
 
 async fn artwork(State(server): S, headers: HeaderMap, Path((id, file)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>) -> Response {
@@ -1840,12 +1933,23 @@ async fn artwork(State(server): S, headers: HeaderMap, Path((id, file)): Path<(S
             && let Some(bytes) = crate::board::current_cover(&server, &player.to_ascii_lowercase()).await
             && let Some(img) = tokio::task::spawn_blocking(move || crate::board::resized(&bytes, spec.w, spec.h)).await.ok().flatten()
         {
-            return image_response(&headers, img, "image/jpeg");
+            return image_response(&headers, img, "image/jpeg", NO_CACHE);
         }
         return placeholder();
     };
     let lib = server.lib.clone();
     let cache = server.cfg.artwork_cache();
+    // The current song's cover changes with the song; a numbered one doesn't.
+    let policy = if id == "current" { NO_CACHE } else { COVER_CACHE };
+    // Already resized: read straight from disk, without queueing behind
+    // covers that are being resized.
+    let found = {
+        let (lib, cache) = (lib.clone(), cache.clone());
+        tokio::task::spawn_blocking(move || crate::library::artwork::cached(&lib, track, spec, &cache)).await.ok().flatten()
+    };
+    if let Some((bytes, mime)) = found {
+        return image_response(&headers, bytes, mime, policy);
+    }
     // Resizing decodes the full-size image; bound how many run at once.
     static RESIZE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = RESIZE.acquire().await;
@@ -1858,7 +1962,7 @@ async fn artwork(State(server): S, headers: HeaderMap, Path((id, file)): Path<(S
     .ok()
     .flatten();
     match res {
-        Some((bytes, mime)) => image_response(&headers, bytes, mime),
+        Some((bytes, mime)) => image_response(&headers, bytes, mime, policy),
         None => placeholder(),
     }
 }
@@ -1871,7 +1975,7 @@ async fn imageproxy(headers: HeaderMap, Path(rest): Path<String>) -> Response {
     let spec = crate::library::artwork::parse_spec(file);
     let Some(bytes) = crate::board::remote_image(&url).await else { return placeholder() };
     match tokio::task::spawn_blocking(move || crate::board::resized(&bytes, spec.w, spec.h)).await.ok().flatten() {
-        Some(img) => image_response(&headers, img, "image/jpeg"),
+        Some(img) => image_response(&headers, img, "image/jpeg", REMOTE_CACHE),
         None => placeholder(),
     }
 }

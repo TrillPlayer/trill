@@ -2199,6 +2199,7 @@ async function whoIsListening(force) {
     document.body.append(dlg);
     dlg.showModal();
   });
+  return true;
 }
 async function switchPerson() {
   await webFetch("/api/logout", { method: "POST" }).catch(() => {});
@@ -5569,16 +5570,18 @@ function profileEditor(house, name) {
       await route();
       return;
     }
-    await Promise.all([whoIsListening(), refreshPluginNavigation()]);
-    await refreshPlayers();
+    // Everything the first page needs, at once rather than one after another.
+    const players = refreshPlayers();
+    const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players]);
+    // Someone just signed in: what they may see can differ.
+    if (asked) await refreshPlayers();
     // Resume a browser player after reload only when this device has no player of its own.
     try {
       if (!mobile && S.localPlayer === false && sessionStorage.getItem("playhere")) {
         playHere(true).catch(() => wpLetGo());
       }
     } catch {}
-    await refreshStatus();
-    await route();
+    await Promise.all([refreshStatus(), route()]);
     connectEvents();
   };
   if (mobile) await mobile.init(openLibrary);

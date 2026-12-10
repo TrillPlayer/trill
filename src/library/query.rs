@@ -70,6 +70,9 @@ fn text_array(items: &[String]) -> Value {
 struct Search {
     exact: String,
     fuzzy: String,
+    /// Whether `fuzzy` lists spelling variants (hundreds of terms, so
+    /// worth matching once rather than in both the count and the page).
+    expanded: bool,
 }
 
 impl Search {
@@ -87,10 +90,22 @@ impl Search {
             .chain(words.iter().skip(6).map(|word| format!("\"{word}\"*")))
             .collect::<Vec<_>>()
             .join(" AND ");
-        Some(Self { exact, fuzzy })
+        let expanded = words.iter().take(6).any(|word| (4..=24).contains(&word.len()));
+        Some(Self { exact, fuzzy, expanded })
     }
 
-    fn add_filter(&self, filter: &mut Where, column: &str, kind: char) {
+    fn add_filter(&self, db: &super::Db, filter: &mut Where, column: &str, kind: char) {
+        if self.expanded {
+            let found = db.read(|c| {
+                let mut st = c.prepare_cached("SELECT ref FROM fts WHERE fts MATCH ?1 AND kind = ?2")?;
+                st.query_map(rusqlite::params![self.fuzzy, kind.to_string()], |r| r.get::<_, i64>(0))?.collect::<DbResult<Vec<i64>>>()
+            });
+            if let Ok(ids) = found {
+                let list = if ids.is_empty() { "NULL".to_string() } else { ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",") };
+                filter.and(&format!("{column} IN ({list})"), []);
+                return;
+            }
+        }
         filter.and(&format!("{column} IN (SELECT ref FROM fts WHERE fts MATCH ? AND kind = '{kind}')"), [Value::Text(self.fuzzy.clone())]);
     }
 
@@ -246,7 +261,7 @@ impl Library {
         }
         let search = q.search.and_then(Search::new);
         if let Some(search) = &search {
-            search.add_filter(&mut w, "al.id", 'a');
+            search.add_filter(&self.db, &mut w, "al.id", 'a');
         }
         w.view(view, "al.id", "a");
         let shuffled;
@@ -313,7 +328,7 @@ impl Library {
         }
         let search = q.search.and_then(Search::new);
         let (order, order_vals) = if let Some(search) = search {
-            search.add_filter(&mut w, "a.id", 'r');
+            search.add_filter(&self.db, &mut w, "a.id", 'r');
             (search.exact_first("a.id", 'r', "a.sort, a.id"), vec![Value::Text(search.exact)])
         } else {
             ("a.sort".to_string(), vec![])
@@ -448,7 +463,7 @@ impl Library {
         if let Some(query) = q.search
             && let Some(search) = Search::new(query)
         {
-            search.add_filter(&mut w, "t.id", 't');
+            search.add_filter(&self.db, &mut w, "t.id", 't');
             if q.sort.is_none() {
                 let title = fold(query);
                 let words = serde_json::json!(title.split_whitespace().collect::<Vec<_>>());

@@ -116,13 +116,23 @@ impl Server {
         let _ = self.core_tx.send(msg);
     }
 
-    /// Run a closure on the core actor and await its result.
-    pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Core) -> R + Send + 'static) -> R {
+    /// Run a closure on the core actor and await its result. Work that
+    /// holds the core up (and with it every player's timing) is logged with
+    /// where it came from.
+    #[track_caller]
+    pub fn call<R: Send + 'static, F: FnOnce(&mut Core) -> R + Send + 'static>(&self, f: F) -> impl Future<Output = R> + use<R, F> {
         let (tx, rx) = oneshot::channel();
+        let from = std::panic::Location::caller();
         self.core(CoreMsg::Call(Box::new(move |c| {
-            let _ = tx.send(f(c));
+            let started = std::time::Instant::now();
+            let result = f(c);
+            let took = started.elapsed();
+            if took > std::time::Duration::from_millis(25) {
+                tracing::debug!(target: "trill::slow", "core busy {} ms for {}:{}", took.as_millis(), from.file(), from.line());
+            }
+            let _ = tx.send(result);
         })));
-        rx.await.expect("core actor stopped")
+        async move { rx.await.expect("core actor stopped") }
     }
 
     pub fn now_ms(&self) -> u64 {

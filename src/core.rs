@@ -298,14 +298,35 @@ pub async fn run(server: Arc<Server>, mut rx: mpsc::UnboundedReceiver<CoreMsg>) 
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
+                let started = Instant::now();
+                let what = match &msg {
+                    CoreMsg::Connect { .. } => "a player connecting",
+                    CoreMsg::Disconnect { .. } => "a player leaving",
+                    CoreMsg::Slim { .. } => "a player message",
+                    CoreMsg::Call(_) => "",
+                };
                 core.handle(msg);
+                stalled(started, what);
             }
             _ = tick.tick() => {
                 n += 1;
+                let started = Instant::now();
                 core.tick(n);
+                stalled(started, "the timer");
             }
         }
+        let started = Instant::now();
         core.flush_dirty();
+        stalled(started, "status updates");
+    }
+}
+
+/// Everything players do passes through the core one message at a time:
+/// note anything that holds it up long enough to disturb their timing.
+fn stalled(started: Instant, what: &str) {
+    let took = started.elapsed();
+    if !what.is_empty() && took > Duration::from_millis(25) {
+        tracing::debug!(target: "trill::slow", "core busy {} ms on {what}", took.as_millis());
     }
 }
 

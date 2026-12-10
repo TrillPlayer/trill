@@ -277,6 +277,8 @@ CREATE TABLE IF NOT EXISTS players(id TEXT PRIMARY KEY, prefs TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, rules TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS favorites(pos INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stats(path TEXT PRIMARY KEY, plays INTEGER NOT NULL DEFAULT 0, last_played INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS stats_last_played ON stats(last_played);
+CREATE INDEX IF NOT EXISTS stats_plays ON stats(plays);
 CREATE TABLE IF NOT EXISTS book_progress(player TEXT NOT NULL, album_id INTEGER NOT NULL, track_id INTEGER NOT NULL, offset_ms INTEGER NOT NULL,
   book_ms INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(player, album_id));
 CREATE TABLE IF NOT EXISTS book_sessions(id INTEGER PRIMARY KEY, player TEXT NOT NULL, album_id INTEGER NOT NULL, start_ms INTEGER NOT NULL,
@@ -733,11 +735,10 @@ impl Library {
         self.db
             .read(|c| {
                 let recent = if recent.is_empty() {
-                    let mut st = c.prepare(
-                        "SELECT DISTINCT t.album_id FROM stats s JOIN dirs d ON substr(s.path, 1, length(d.path) + 1) = d.path || '/' \
-                         JOIN tracks t ON t.dir_id = d.id AND d.path || '/' || t.file = s.path \
+                    let mut st = c.prepare(&format!(
+                        "SELECT DISTINCT t.album_id FROM stats s {STATS_TRACK} \
                          WHERE s.last_played > 0 AND t.kind = 0 AND t.album_id IS NOT NULL ORDER BY s.last_played DESC LIMIT 5",
-                    )?;
+                    ))?;
                     st.query_map([], |r| r.get(0))?.collect::<Result<Vec<_>, _>>()?
                 } else {
                     recent
@@ -753,16 +754,20 @@ impl Library {
                 ).optional()?;
                 let list = recent.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
                 let order = shuffle.map(query::album_shuffle_order).unwrap_or_else(|| "random()".into());
+                // Start from the recent artists and genres and find their
+                // albums through the indexes, rather than scoring every album.
                 let sql = format!(
                     "WITH ra AS (SELECT DISTINCT ta.artist_id FROM tracks t JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 0 \
                                  WHERE t.album_id IN ({list}) AND ta.artist_id <> (SELECT id FROM artists WHERE fold = 'various artists')),
-                          rg AS (SELECT DISTINCT tg.genre_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE t.album_id IN ({list}))
-                     SELECT al.id,
-                       (EXISTS(SELECT 1 FROM tracks t JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 0 WHERE t.album_id = al.id AND ta.artist_id IN (SELECT artist_id FROM ra))) * 2
-                       + (EXISTS(SELECT 1 FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE t.album_id = al.id AND tg.genre_id IN (SELECT genre_id FROM rg))) AS score
-                     FROM albums al WHERE al.kind = 0 AND al.tracks > 0 AND al.id NOT IN ({list}) AND score > 0
+                          rg AS (SELECT DISTINCT tg.genre_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE t.album_id IN ({list})),
+                          sc AS (SELECT t.album_id AS id, 2 AS s FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+                                   WHERE ta.role = 0 AND ta.artist_id IN (SELECT artist_id FROM ra)
+                                 UNION SELECT t.album_id, 1 FROM track_genres tg JOIN tracks t ON t.id = tg.track_id
+                                   WHERE tg.genre_id IN (SELECT genre_id FROM rg))
+                     SELECT al.id, sum(sc.s) AS score FROM sc JOIN albums al ON al.id = sc.id
+                     WHERE al.kind = 0 AND al.tracks > 0 AND al.id NOT IN ({list})
                          AND (?1 IS NULL OR al.id IN (SELECT id FROM allowed WHERE kind = 'a' AND profile = ?1))
-                     ORDER BY score DESC, {order} LIMIT ?2 OFFSET ?3"
+                     GROUP BY al.id ORDER BY score DESC, {order} LIMIT ?2 OFFSET ?3"
                 );
                 let mut st = c.prepare(&sql)?;
                 let count = i64::try_from(count).unwrap_or(i64::MAX);
@@ -839,15 +844,21 @@ impl Library {
     pub fn top_played(&self, n: usize) -> Vec<(TrackId, u32, i64)> {
         self.db
             .read(|c| {
-                let mut st = c.prepare(
-                    "SELECT t.id, s.plays, s.last_played FROM stats s JOIN dirs d ON substr(s.path, 1, length(d.path) + 1) = d.path || '/' \
-                     JOIN tracks t ON t.dir_id = d.id AND d.path || '/' || t.file = s.path WHERE s.plays > 0 ORDER BY s.plays DESC LIMIT ?1",
-                )?;
+                let mut st = c.prepare(&format!(
+                    "SELECT t.id, s.plays, s.last_played FROM stats s {STATS_TRACK} WHERE s.plays > 0 ORDER BY s.plays DESC LIMIT ?1",
+                ))?;
                 st.query_map([n as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
             })
             .unwrap_or_default()
     }
 }
+
+/// Joins a `stats s` row to its track `t`: the folder by its exact path,
+/// then the file in it, both through unique indexes. (Matching folders by
+/// prefix compares every folder with every row.) CROSS JOIN keeps SQLite
+/// from starting at the tracks.
+const STATS_TRACK: &str = "CROSS JOIN dirs d ON d.path = rtrim(rtrim(s.path, replace(s.path, '/', '')), '/') \
+    CROSS JOIN tracks t ON t.dir_id = d.id AND t.file = substr(s.path, length(d.path) + 2)";
 
 #[cfg(test)]
 mod tests {

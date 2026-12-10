@@ -12,6 +12,7 @@ import android.util.Base64
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import okhttp3.Cache
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -74,6 +75,12 @@ internal class TrillConnection(private val context: Context) {
     private val prefs = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val networkManager = context.getSystemService(ConnectivityManager::class.java)
     private val json = "application/json".toMediaType()
+
+    init {
+        // Covers and artist pictures, kept as long as the server says
+        // (WebView doesn't cache what the app fetches for it).
+        if (httpCache == null) httpCache = Cache(java.io.File(context.cacheDir, "http"), 64L shl 20)
+    }
 
     val account: Account?
         get() {
@@ -319,6 +326,10 @@ internal class TrillConnection(private val context: Context) {
         val request = Request.Builder().url(url).header("User-Agent", "Trill Android")
         cookie?.let { request.header("Cookie", it) }
         headers.forEach { (name, value) -> request.header(name, value) }
+        // Only pictures go in the disk cache, never anyone's data.
+        if (!(path.startsWith("/music/") || path.startsWith("/imageproxy/") || path.startsWith("/icons/"))) {
+            request.header("Cache-Control", "no-store")
+        }
         val call = request.method(method, requestBody).build()
         if (SystemClock.elapsedRealtime() >= awayUntil || !RemoteTunnel.paired) {
             try {
@@ -442,10 +453,12 @@ internal class TrillConnection(private val context: Context) {
         private var remote: OkHttpClient? = null
         @Volatile private var awayUntil = 0L
         @Volatile private var lastPairAttempt = 0L
+        @Volatile private var httpCache: Cache? = null
         internal const val PLAYER_PORT = 3483
 
         @Synchronized
         private fun remoteClient(): OkHttpClient = remote ?: OkHttpClient.Builder()
+            .cache(httpCache)
             .socketFactory(RemoteTunnel.socketFactory())
             .followRedirects(false)
             .followSslRedirects(false)
@@ -458,6 +471,7 @@ internal class TrillConnection(private val context: Context) {
             lastClient?.takeIf { lastRoute == route }?.let { return it }
             lastClient?.connectionPool?.evictAll()
             val client = OkHttpClient.Builder()
+                .cache(httpCache)
                 .socketFactory(route.network.socketFactory)
                 .dns(object : Dns {
                     override fun lookup(hostname: String) =

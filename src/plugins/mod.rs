@@ -292,6 +292,10 @@ pub struct Plugin {
     revision: watch::Sender<u64>,
     calls: Semaphore,
     stations: Mutex<HashMap<String, Value>>,
+    /// The plugin's last station list and when it came: it is worked out
+    /// from a reply the plugin caches for a minute, so asking again within
+    /// half that gives the same answer.
+    listed: Mutex<Option<(std::time::Instant, Value)>>,
     bbc_session: Option<bbc::Account>,
     bbc_episode_images: Mutex<HashMap<String, bbc::EpisodeArt>>,
     /// A data provider's most recent failure (cleared by a success), for Settings.
@@ -360,6 +364,7 @@ impl Plugin {
             revision: watch::channel(0).0,
             calls: Semaphore::new(16),
             stations: Mutex::new(HashMap::new()),
+            listed: Mutex::new(None),
             bbc_session: bbc_session.map(bbc::Account::new),
             bbc_episode_images: Mutex::new(bbc_episode_images),
             last_error: Mutex::new(None),
@@ -642,7 +647,16 @@ impl Plugin {
     }
 
     pub async fn stations(self: &Arc<Self>, all: bool) -> Result<Vec<Value>, String> {
-        let listed = self.call(json!({"operation": "stations"})).await?;
+        let recent = self.listed.lock().as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(30)).map(|(_, v)| v.clone());
+        let listed = match recent {
+            Some(v) => v,
+            None => {
+                let v = self.call(json!({"operation": "stations"})).await?;
+                *self.listed.lock() = Some((std::time::Instant::now(), v.clone()));
+                v
+            }
+        };
         let mut list: Vec<Value> =
             serde_json::from_value(listed).map_err(|_| "Invalid station list")?;
         let state = self.state.lock();

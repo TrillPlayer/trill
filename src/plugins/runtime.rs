@@ -187,6 +187,7 @@ impl Runtime {
                 reply: None,
                 status: 0,
                 requests: 0,
+                waited: Duration::ZERO,
                 deadline: Instant::now() + Duration::from_secs(if input["operation"] == "action" { 60 } else { 15 }),
             },
         );
@@ -216,6 +217,7 @@ impl Runtime {
                     .map_or(0, |reply| reply.fetched_ms)
             })
             .map_err(|e| e.to_string())?;
+        let started = Instant::now();
         let instance = linker
             .instantiate_and_start(&mut store, &runtime.module)
             .map_err(|e| e.to_string())?;
@@ -237,6 +239,12 @@ impl Runtime {
         let result = run
             .call(&mut store, (position, body.len() as i32))
             .map_err(|e| e.to_string())? as u64;
+        let took = started.elapsed();
+        if took > Duration::from_millis(50) {
+            let call = store.data();
+            tracing::debug!(target: "trill::slow", "{} {} took {} ms ({} requests, {} ms of them waiting, fuel used {})", plugin.manifest.id, input["operation"].as_str().unwrap_or_default(),
+                took.as_millis(), call.requests, call.waited.as_millis(), fuel.saturating_sub(store.get_fuel().unwrap_or(0)));
+        }
         let count = result as u32 as usize;
         if count > MAX_REPLY {
             return Err("Plugin response is too large".into());
@@ -385,6 +393,8 @@ struct Call {
     status: u16,
     requests: u8,
     deadline: Instant,
+    /// Time spent in the host's HTTP functions, for the slow-call log.
+    waited: Duration,
 }
 
 fn memory(caller: &Caller<'_, Call>) -> Result<Memory, Error> {
@@ -425,6 +435,7 @@ fn http_get(
         .map_err(|e| Error::new(e.clone()))?;
     let mut changes = ctx.plugin.revision.subscribe();
     let wait = ctx.deadline.saturating_duration_since(Instant::now());
+    let asked = Instant::now();
     let result = ctx.host.block_on(async {
         if *changes.borrow_and_update() != ctx.generation { return Err(403u16); }
         tokio::select! {
@@ -437,6 +448,7 @@ fn http_get(
             }
         }
     });
+    ctx.waited += asked.elapsed();
     match result {
         Ok(reply) => {
             let length = reply.data.len() as i32;
