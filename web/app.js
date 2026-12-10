@@ -3234,7 +3234,11 @@ function radioLogo(st) {
   const art = h("span", { class: "radio-art", "aria-hidden": "true" });
   art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
     // Square art fills the tile; a wide or tall logo shows whole.
-    onload: (e) => { const img = e.currentTarget, r = img.naturalWidth / img.naturalHeight; if (r > 1.25 || r < 0.8) img.classList.add("fit"); },
+    onload: (e) => {
+      const img = e.currentTarget, r = img.naturalWidth / img.naturalHeight;
+      if (img.naturalWidth < 16 || img.naturalHeight < 16) img.replaceWith(initials());
+      else if (r > 1.25 || r < 0.8) img.classList.add("fit");
+    },
     onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
   return art;
 }
