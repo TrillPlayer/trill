@@ -188,6 +188,9 @@ unsafe extern "C" {
     fn AAudioStream_getBufferSizeInFrames(stream: *mut c_void) -> c_int;
     fn AAudioStream_setBufferSizeInFrames(stream: *mut c_void, frames: c_int) -> c_int;
     fn AAudioStream_getFramesRead(stream: *mut c_void) -> i64;
+    fn AAudioStream_getState(stream: *mut c_void) -> c_int;
+    fn AAudioStream_getXRunCount(stream: *mut c_void) -> c_int;
+    fn AAudioStream_getBufferCapacityInFrames(stream: *mut c_void) -> c_int;
     fn AAudioStream_getTimestamp(
         stream: *mut c_void,
         clock: c_int,
@@ -207,10 +210,54 @@ unsafe extern "C" {
 #[derive(Default)]
 struct Device {
     handle: Option<NonNull<c_void>>,
+    /// What the stream was opened for, to open it again if Android stops it.
+    format: Option<Format>,
     rate: i64,
     channels: usize,
     buffer_frames: i64,
+    capacity_frames: i64,
+    xruns: c_int,
+    revived: Option<std::time::Instant>,
     samples: Vec<f32>,
+}
+
+const STATE_STARTING: c_int = 3;
+const STATE_STARTED: c_int = 4;
+const ERROR_DISCONNECTED: c_int = -899;
+
+impl Device {
+    /// A stream Android stopped or disconnected (a pause, a change of
+    /// output, the app in the background) plays nothing however much is
+    /// written to it: open a new one.
+    fn revive(&mut self) -> io::Result<bool> {
+        let Some(stream) = self.handle else { return Ok(false) };
+        let state = unsafe { AAudioStream_getState(stream.as_ptr()) };
+        if matches!(state, STATE_STARTING | STATE_STARTED)
+            || self.revived.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return Ok(false);
+        }
+        self.revived = Some(std::time::Instant::now());
+        let format = self.format.ok_or_else(|| io::Error::other("AAudio format unknown"))?;
+        self.configure(format)?;
+        Ok(true)
+    }
+
+    /// Each time the device ran dry, give it a little more audio in hand
+    /// (up to the stream's capacity): a phone in a pocket gets less CPU.
+    fn grow_on_underrun(&mut self, stream: *mut c_void) {
+        let xruns = unsafe { AAudioStream_getXRunCount(stream) };
+        if xruns <= self.xruns {
+            return;
+        }
+        self.xruns = xruns;
+        let wanted = (self.buffer_frames + self.rate / 50).min(self.capacity_frames);
+        if wanted > self.buffer_frames
+            && let Ok(size) = result(unsafe { AAudioStream_setBufferSizeInFrames(stream, wanted as c_int) })
+        {
+            self.buffer_frames = i64::from(size);
+        }
+    }
 }
 
 impl Drop for Device {
@@ -232,7 +279,7 @@ impl Output for Device {
             AAudioStreamBuilder_setChannelCount(builder, c_int::from(format.channels));
             AAudioStreamBuilder_setFormat(builder, PCM_FLOAT);
             AAudioStreamBuilder_setPerformanceMode(builder, LOW_LATENCY);
-            AAudioStreamBuilder_setBufferCapacityInFrames(builder, (format.rate / 10) as c_int);
+            AAudioStreamBuilder_setBufferCapacityInFrames(builder, (format.rate / 4) as c_int);
             let opened = AAudioStreamBuilder_openStream(builder, &mut handle);
             AAudioStreamBuilder_delete(builder);
             result(opened)?;
@@ -251,8 +298,12 @@ impl Output for Device {
             }
             self.rate = i64::from(format.rate);
             self.channels = usize::from(format.channels);
-            // Leave enough headroom to absorb control-thread scheduling delays.
-            AAudioStream_setBufferSizeInFrames(handle, (format.rate / 25) as c_int);
+            self.format = Some(format);
+            self.xruns = 0;
+            self.capacity_frames = i64::from(AAudioStream_getBufferCapacityInFrames(handle).max(0));
+            // A tenth of a second in hand absorbs the control thread's
+            // scheduling delays; more is added if the device still runs dry.
+            AAudioStream_setBufferSizeInFrames(handle, (format.rate / 10) as c_int);
             self.buffer_frames = i64::from(result(AAudioStream_getBufferSizeInFrames(handle))?);
             if self.buffer_frames == 0 {
                 return Err(io::Error::other("AAudio returned an empty playback buffer"));
@@ -264,10 +315,12 @@ impl Output for Device {
     }
 
     fn writable_frames(&mut self, _format: Format, _queued: usize) -> io::Result<usize> {
+        self.revive()?;
         let stream = self
             .handle
             .ok_or_else(|| io::Error::other("AAudio is closed"))?
             .as_ptr();
+        self.grow_on_underrun(stream);
         // The presentation timestamp can stall after an underrun. The
         // read/write counters describe the buffer's capacity independently.
         let buffered = unsafe {
@@ -292,6 +345,12 @@ impl Output for Device {
         // Zero timeout keeps the SlimProto loop responsive to stop and status.
         let written =
             unsafe { AAudioStream_write(stream.as_ptr(), self.samples.as_ptr().cast(), frames, 0) };
+        if written == ERROR_DISCONNECTED {
+            // Headphones out, Bluetooth gone: carry on with the new output.
+            let format = self.format.ok_or_else(|| io::Error::other("AAudio format unknown"))?;
+            self.configure(format)?;
+            return Ok(0);
+        }
         let written = result(written)? as usize;
         tap(&self.samples[..written * self.channels], self.channels);
         Ok(written)

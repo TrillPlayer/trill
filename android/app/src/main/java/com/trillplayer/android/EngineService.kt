@@ -56,6 +56,9 @@ class EngineService : Service() {
                     return true
                 }
                 worker = thread(name = "Trill SlimProto") {
+                    // This thread feeds the audio device: if Android lets it
+                    // wait too long, the device runs dry and the sound breaks up.
+                    runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
                     var failed = false
                     try {
                         failed = rust?.run(host, id, name.toByteArray()) != 0
