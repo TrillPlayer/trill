@@ -27,6 +27,7 @@ mod library;
 mod logfile;
 mod parental;
 mod podcasts;
+mod radio;
 mod queue;
 mod remote;
 mod security;

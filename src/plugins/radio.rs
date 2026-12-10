@@ -28,6 +28,15 @@ pub fn denied_source(
     url: &str,
     rules: &[Profile],
 ) -> Option<Denied> {
+    if let Some(id) = url.strip_prefix(crate::radio::PREFIX) {
+        return if !allows_live(rules) {
+            Some(Denied::Remote)
+        } else if crate::radio::station(&lib.db, id).is_none() {
+            Some(Denied::Station)
+        } else {
+            None
+        };
+    }
     let provider = catalogue.source(url);
     let podcast = crate::podcasts::episode_id(url)
         .map(|id| crate::podcasts::episode_source(lib, id).is_none_or(|s| s.1))

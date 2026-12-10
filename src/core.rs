@@ -1279,7 +1279,12 @@ impl Core {
         let server = self.server.clone();
         let m = m.to_string();
         tokio::spawn(async move {
-            let res = if let Some(plugin) = server.plugins.source(&url).filter(|_| crate::plugins::tracks::is_track(&url)) {
+            let res = if let Some(id) = url.strip_prefix(crate::radio::PREFIX) {
+                match crate::radio::station(&server.lib.db, id) {
+                    Some(station) => resolve_remote_url(&station.stream, None).await,
+                    None => Err(Denied::Station.message().into()),
+                }
+            } else if let Some(plugin) = server.plugins.source(&url).filter(|_| crate::plugins::tracks::is_track(&url)) {
                 // A plugin's song: fetched whole into the cache, then played as a file.
                 crate::plugins::tracks::fetch(plugin, &url, &server.cfg.data_dir, server.cfg.plugins.track_cache_mb).await
                     .map(|path| (path.to_string_lossy().into_owned(), StrmFormat::auto(b'a')))
@@ -1594,6 +1599,19 @@ impl Core {
         }
         tracing::info!("moved the queue from {fm} to {tm} ({} ms in)", at);
         Ok(())
+    }
+
+    pub fn stop_disabled_stations(&mut self) {
+        let catalogue = crate::radio::catalogue(&self.server.lib.db);
+        let stopped: Vec<_> = self.players.iter().filter_map(|(player_id, player)| {
+            let Item::Url { url, .. } = &player.cur.as_ref()?.item else { return None };
+            let id = url.strip_prefix(crate::radio::PREFIX)?;
+            (!catalogue.enabled || !catalogue.stations.iter().any(|station| station.id == id))
+                .then(|| player_id.clone())
+        }).collect();
+        for player in stopped {
+            self.stop_group(&player);
+        }
     }
 
     pub fn stop_group(&mut self, m: &str) {

@@ -37,6 +37,7 @@ impl Args {
                     && k.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
                     && !(v.starts_with("//") && matches!(k, "file" | "http" | "https" | "db"))
                     && !crate::plugins::is_source(c)
+                    && !c.starts_with(crate::radio::PREFIX)
                     && !(k == "podcast" && v.starts_with("ep:"));
                 if key_ok && !a.pos.is_empty() {
                     a.tags.insert(k.to_string(), v.to_string());
@@ -442,6 +443,19 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         "radio" if a.p(1) == "items" => crate::plugins::radio::menu(
             &server.plugins, &lib, who.as_deref().unwrap_or_default(), &remote_rules(), &a,
         ).await,
+        "internet-radio" if a.p(1) == "stations" => {
+            let catalogue = crate::radio::catalogue(&lib.db);
+            let blocked = !crate::plugins::radio::allows_live(&remote_rules());
+            let stations: Vec<_> = if catalogue.enabled && !blocked {
+                catalogue.stations.into_iter().map(|station| json!({
+                    "id": station.id, "title": station.title, "country": station.country,
+                    "url": format!("{}{}", crate::radio::PREFIX, station.id),
+                })).collect()
+            } else {
+                Vec::new()
+            };
+            Ok(json!({"enabled": catalogue.enabled, "blocked": blocked, "stations_loop": stations}))
+        }
         "podcasts" | crate::plugins::APPLE_PODCASTS => crate::plugins::rss::dispatch(server, &lib, pid.as_deref(), who.as_deref(), &remote_rules(), &a).await,
         name if let Some(plugin) = server.plugins.get(name) => crate::plugins::dispatch(plugin, &lib.db, who.as_deref(), &remote_rules(), &a).await,
         // Move what's playing to another player: `<from> transfer to:<player>`.
@@ -1003,11 +1017,17 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 "station" => {
                     let id = a.tag("id").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
                         .ok_or("Unknown station")?;
-                    let provider = server.plugins.get(a.tag("provider").unwrap_or("bbc")).ok_or("Unknown radio provider")?;
-                    let title = provider.cached_station(id).and_then(|s| s["title"].as_str().map(str::to_owned))
-                        .unwrap_or_else(|| a.tag("title").unwrap_or(id).to_owned());
-                    let prefix = provider.manifest.source_prefix.as_deref().ok_or("Unknown radio provider")?;
-                    (format!("{prefix}{id}"), title)
+                    let provider = a.tag("provider").unwrap_or("bbc");
+                    if provider == "internet-radio" {
+                        let station = crate::radio::station(&server.lib.db, id).ok_or("Unknown station")?;
+                        (format!("{}{id}", crate::radio::PREFIX), station.title)
+                    } else {
+                        let provider = server.plugins.get(provider).ok_or("Unknown radio provider")?;
+                        let title = provider.cached_station(id).and_then(|s| s["title"].as_str().map(str::to_owned))
+                            .unwrap_or_else(|| a.tag("title").unwrap_or(id).to_owned());
+                        let prefix = provider.manifest.source_prefix.as_deref().ok_or("Unknown radio provider")?;
+                        (format!("{prefix}{id}"), title)
+                    }
                 }
                 "episode" => {
                     let id: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("Unknown episode")?;
@@ -1187,7 +1207,8 @@ pub fn resolve_url(lib: &Library, v: Option<&View>, url: &str, title: &str) -> V
     if let Some(id) = url.strip_prefix("trill:album:").and_then(|id| id.parse().ok()) {
         return lib.album_track_ids(id).into_iter().filter(|&id| v.is_none_or(|v| v.tracks.get(id))).map(Item::Track).collect();
     }
-    if url.starts_with("http://") || url.starts_with("https://") || crate::plugins::is_source(url) || url.starts_with("podcast:ep:") {
+    if url.starts_with("http://") || url.starts_with("https://") || crate::plugins::is_source(url)
+        || url.starts_with("podcast:ep:") || url.starts_with(crate::radio::PREFIX) {
         return vec![Item::Url { url: url.to_string(), title: title.to_string() }];
     }
     let path: PathBuf = if url.starts_with("file://") { fields::url_to_path(url).unwrap_or_default() } else { PathBuf::from(url) };
