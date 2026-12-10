@@ -211,6 +211,8 @@ pub async fn directory(query: DirectoryQuery) -> Result<serde_json::Value, Strin
     let mut args: Vec<(&str, String)> = vec![
         ("hidebroken", "true".into()), ("limit", limit), ("offset", offset), ("order", order.into()),
         ("reverse", (order != "name").to_string()), ("bitrateMin", min_bitrate),
+        // Above CD quality is a mislabelled stream, which would top "best quality".
+        ("bitrateMax", "1411".into()),
     ];
     if let Some(name) = text(&query.name) {
         args.push(("name", name));
@@ -231,8 +233,12 @@ pub async fn directory(query: DirectoryQuery) -> Result<serde_json::Value, Strin
     let mut rows: Vec<DirectoryRow> = directory_get(&client, "stations/search", &args).await?;
     let more = rows.len() > PAGE as usize;
     rows.truncate(PAGE as usize);
+    // A station is often listed once per stream format: keep its first, best-placed entry.
+    let mut seen = std::collections::HashSet::new();
     let stations: Vec<_> = rows.into_iter()
         .filter(|row| row.url_resolved.starts_with("http://") || row.url_resolved.starts_with("https://"))
+        .filter(|row| seen.insert((deunicode::deunicode(&clean_title(&row.name)).to_lowercase()
+            .chars().filter(|c| c.is_alphanumeric()).collect::<String>(), row.countrycode.to_ascii_uppercase())))
         .map(|row| {
             let details = Details {
                 logo: row.favicon, country_code: row.countrycode, tags: tags(&row.tags),
@@ -269,7 +275,7 @@ pub async fn directory_filters() -> Result<serde_json::Value, String> {
     }
     let client = directory_client()?;
     let busiest = [("hidebroken", "true"), ("order", "stationcount"), ("reverse", "true")];
-    let tag_args = [("hidebroken", "true"), ("order", "stationcount"), ("reverse", "true"), ("limit", "160")];
+    let tag_args = [("hidebroken", "true"), ("order", "stationcount"), ("reverse", "true"), ("limit", "1000")];
     let (countries, languages, genres) = tokio::join!(
         directory_get::<Vec<Row>>(&client, "countries", &busiest),
         directory_get::<Vec<Row>>(&client, "languages", &busiest),
@@ -286,24 +292,27 @@ pub async fn directory_filters() -> Result<serde_json::Value, String> {
         }).collect();
     // The most-used tags, less the ones that say nothing about the music.
     let genres: Vec<_> = genres.unwrap_or_default().into_iter()
-        .filter(|row| is_genre(&row.name)).take(40)
+        .filter(|row| is_genre(&row.name)).take(48)
         .map(|row| serde_json::json!({"name": row.name, "count": row.stationcount})).collect();
     let value = serde_json::json!({"genres": genres, "countries": countries, "languages": languages});
     *cache.lock() = Some((std::time::Instant::now(), value.clone()));
     Ok(value)
 }
 
+/// Radio Browser's tags mix genres with places, languages and names, so the
+/// chips come from this list, busiest first.
+const GENRES: &[&str] = &[
+    "pop", "rock", "news", "talk", "dance", "oldies", "classical", "jazz", "electronic", "country", "hits",
+    "christian", "classic rock", "house", "80s", "90s", "70s", "60s", "chillout", "ambient", "lounge", "blues",
+    "soul", "funk", "r&b", "hip hop", "rap", "reggae", "latin", "folk", "metal", "alternative", "indie",
+    "punk", "techno", "trance", "disco", "gospel", "sports", "comedy", "world music", "easy listening",
+    "smooth jazz", "top 40", "schlager", "salsa", "reggaeton", "k-pop", "j-pop", "soundtrack", "edm",
+    "drum and bass", "hard rock", "kids", "public radio", "culture", "religion", "instrumental", "piano",
+    "opera", "bollywood", "afrobeats", "lofi", "chill",
+];
+
 fn is_genre(tag: &str) -> bool {
-    const NOT_GENRES: &[&str] = &[
-        "radio", "fm", "am", "music", "musica", "música", "musique", "musik", "online", "internet", "internet radio",
-        "local", "local news", "local music", "community", "community radio", "public radio", "free", "hits",
-        "station", "webradio", "web radio", "entertainment", "variety", "various", "mixed", "misc", "other",
-        "news talk", "information", "regional", "student", "university", "college", "christian music",
-        "estación", "noticias", "musica variada", "música variada", "adult contemporary music",
-    ];
-    let tag = tag.trim();
-    !tag.is_empty() && tag.chars().count() <= 24 && !tag.chars().any(|c| c.is_ascii_digit())
-        && !NOT_GENRES.contains(&tag.to_lowercase().as_str())
+    GENRES.contains(&tag.trim().to_lowercase().as_str())
 }
 
 /// A station's tags as a short list: lower case, distinct, a handful.
@@ -400,7 +409,9 @@ mod tests {
     fn genres_skip_filler() {
         assert!(is_genre("jazz"));
         assert!(!is_genre("radio"));
-        assert!(!is_genre("80s"));
+        assert!(is_genre("Smooth Jazz"));
+        assert!(!is_genre("usa"));
+        assert!(!is_genre("western-europe"));
         assert_eq!(tags("Jazz, jazz,  smooth jazz,,"), vec!["jazz", "smooth jazz"]);
     }
 }

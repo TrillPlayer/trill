@@ -3223,16 +3223,18 @@ const displayNames = (type) => { try { return new Intl.DisplayNames(navigator.la
 const regionNames = displayNames("region"), languageNames = displayNames("language");
 const named = (names, code, fallback = "") => { try { return (code && names?.of(code)) || fallback; } catch { return fallback; } };
 const radioCountry = (st) => named(regionNames, st.country_code, st.country);
-const radioQuality = (st) => [st.bitrate ? `${st.bitrate} kbps` : null, st.codec].filter(Boolean).join(" ");
+const radioQuality = (st) => [st.codec, st.bitrate ? `${st.bitrate}k` : null].filter(Boolean).join(" ");
 const radioGenres = (st) => (st.tags || []).slice(0, 3).join(", ");
-// A station's logo, or its initials where it has none (or it won't load).
+// A station's logo on a soft tile, or its initials where it has none or
+// it won't load (many directory logos are dead links or web pages).
 function radioLogo(st) {
-  const initials = () => h("span", { class: "radio-mono", "aria-hidden": "true" },
+  const hue = [...st.title].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7);
+  const initials = () => h("span", { class: "radio-mono", style: `--hue:${hue}` },
     st.title.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "♪");
-  if (!st.logo) return initials();
-  const src = /^https:/i.test(st.logo) ? st.logo : programmeArt(st.logo, 240);
-  return h("img", { class: "radio-logo", src, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
-    onerror: (e) => e.currentTarget.replaceWith(initials()) });
+  const art = h("span", { class: "radio-art", "aria-hidden": "true" });
+  art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+    onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
+  return art;
 }
 // Filters for finding stations, kept while you move around the app.
 const radioSearch = { name: "", genre: "", country: "", language: "", quality: "", order: "popular" };
@@ -3277,7 +3279,7 @@ async function internetRadioView(radio) {
   return h("div", { class: "radio-overview internet-radio" },
     h("section", {},
       h("div", { class: "head radio-section-head" }, h("h2", {}, "Household stations"), h("span", { class: "grow" }),
-        S.admin ? h("button", { class: "btn quiet", type: "button", onclick: addStream }, svgIcon("add"), h("span", {}, "Add a stream")) : null,
+        S.admin ? h("button", { class: "btn quiet", type: "button", onclick: addStream }, "Add a stream") : null,
         S.admin ? rowOptions("Internet Radio", "Internet radio options", (close) => [
           h("button", { type: "button", onclick: act(async () => {
             close();
@@ -3294,6 +3296,7 @@ function radioFinder(P, onAdded) {
   const f = radioSearch;
   let added = new Map();
   let offset = 0, version = 0;
+  const shown = new Set();
   const grid = h("div", { class: "grid radio-results" });
   const status = h("p", { class: "muted", role: "status" }, "Finding stations…");
   const moreButton = h("button", { class: "btn quiet", type: "button", onclick: act(() => load(true)) }, "Show more stations");
@@ -3364,7 +3367,9 @@ function radioFinder(P, onAdded) {
     try {
       const r = await rpc(P, [INTERNET_RADIO.id, "directory", ...query()]);
       if (current !== version) return;
-      const tiles = (r.stations || []).map(tile);
+      if (!append) shown.clear();
+      const key = (st) => `${st.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")}|${st.country_code}`;
+      const tiles = (r.stations || []).filter((st) => !shown.has(key(st)) && shown.add(key(st))).map(tile);
       if (append) grid.append(...tiles); else grid.replaceChildren(...tiles);
       offset = r.next ?? offset + tiles.length;
       more.hidden = !r.more;
@@ -3398,7 +3403,7 @@ function radioFinder(P, onAdded) {
       h("button", { class: "tile-link", type: "button", title: `Play ${st.title}`, onclick: play },
         h("span", { class: "art" }, radioLogo(st)),
         h("b", {}, st.title),
-        h("small", {}, [radioCountry(st), radioQuality(st)].filter(Boolean).join(" · ") || "Internet radio"),
+        h("small", {}, [radioQuality(st), radioCountry(st)].filter(Boolean).join(" · ") || "Internet radio"),
         st.tags?.length ? h("small", { class: "radio-tags" }, radioGenres(st)) : null),
       h("div", { class: "tile-acts" },
         h("button", { class: "ta main", type: "button", title: "Play", "aria-label": `Play ${st.title}`, onclick: play }, svgIcon("play")),
@@ -3491,9 +3496,9 @@ function stationCard(provider, st, saved, P, { onRemove } = {}) {
       h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
       st.logo ? h("img", { class: "st-logo", src: st.logo, alt: "", loading: "lazy" }) : null),
     internet ? h("span", { class: "st-text" },
-      radioGenres(st) ? h("span", { class: "st-name" }, radioGenres(st)) : null,
+      h("span", { class: "st-name" }, radioCountry(st) || navigation.label),
       h("b", { class: "st-prog" }, st.title),
-      h("small", {}, [radioCountry(st), radioQuality(st)].filter(Boolean).join(" · ") || navigation.label))
+      h("small", {}, [radioQuality(st), radioGenres(st)].filter(Boolean).join(" · ")))
       : h("span", { class: "st-text" },
         h("span", { class: "st-name" }, st.title),
         st.on_now ? h("b", { class: "st-prog" }, st.on_now) : null,
