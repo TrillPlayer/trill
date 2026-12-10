@@ -220,6 +220,15 @@ pub fn fold(s: &str) -> String {
     out
 }
 
+/// Text for the search index. Searches lose their apostrophes ("you're"
+/// becomes "youre"), so the index does too: otherwise it holds "you" and "re".
+pub fn fts_text(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02bc}')).collect()
+}
+
+/// SQL doing what `fts_text` does, for index rows written before it.
+const FTS_STRIP_APOSTROPHES: &str = "replace(replace(replace(replace(text, char(39), ''), char(8217), ''), char(8216), ''), char(700), '')";
+
 /// Sort key: folded with leading articles removed.
 pub fn sort_key(s: &str) -> String {
     let f = fold(s);
@@ -373,6 +382,13 @@ impl Db {
                 "UPDATE albums SET explicit = (SELECT COUNT(*) FROM tracks t WHERE t.album_id = albums.id AND (t.flags & 1) != 0);
                  INSERT INTO settings(key, value) VALUES('explicit_counts', '1');",
             )?;
+        }
+        // The index drops apostrophes, as searches do ("You’re Welcome").
+        if !w.prepare("SELECT 1 FROM settings WHERE key = 'fts_apostrophes'")?.exists([])? {
+            w.execute_batch(&format!(
+                "UPDATE fts SET text = {FTS_STRIP_APOSTROPHES} WHERE text <> {FTS_STRIP_APOSTROPHES};
+                 INSERT INTO settings(key, value) VALUES('fts_apostrophes', '1');",
+            ))?;
         }
         let v: Option<i64> = w
             .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get::<_, String>(0))

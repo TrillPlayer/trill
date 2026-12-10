@@ -633,7 +633,7 @@ impl Ids<'_> {
             None => {
                 self.tx.execute("INSERT INTO artists(name, sort, fold) VALUES(?1, ?2, ?3)", params![name, sort_key(name), key])?;
                 let id = self.tx.last_insert_rowid();
-                self.tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 2, ?1, 'r', ?2)", params![name, id])?;
+                self.tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 2, ?1, 'r', ?2)", params![super::fts_text(name), id])?;
                 id
             }
         };
@@ -804,7 +804,7 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
             }
             // The full credit stays searchable ("Guetta Sia" finds the song).
             let search_text = if credits.is_empty() { ttitle.clone() } else { format!("{ttitle} {}", credits.join(" ")) };
-            tx.prepare_cached("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4, ?1, 't', ?2)")?.execute(params![search_text, id])?;
+            tx.prepare_cached("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4, ?1, 't', ?2)")?.execute(params![super::fts_text(&search_text), id])?;
         }
         let various = ids.artist("Various Artists")?;
         for al in affected {
@@ -876,7 +876,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
             None => {
                 tx.execute("INSERT INTO artists(name, sort, fold) VALUES(?1, ?2, ?3)", params![aa, sort_key(&aa), key])?;
                 let x = tx.last_insert_rowid();
-                tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 2, ?1, 'r', ?2)", params![aa, x])?;
+                tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 2, ?1, 'r', ?2)", params![super::fts_text(&aa), x])?;
                 x
             }
         };
@@ -900,7 +900,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
         params![id, artist, from_tag as i64, compilation as i64, year, discs, dur, explicit as i64, added, rows[0].id, rows.len() as i64],
     )?;
     let title: String = tx.query_row("SELECT title FROM albums WHERE id = ?1", [id], |r| r.get(0))?;
-    tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 1, ?1, 'a', ?2)", params![title, id])?;
+    tx.execute("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4 + 1, ?1, 'a', ?2)", params![super::fts_text(&title), id])?;
     Ok(())
 }
 
