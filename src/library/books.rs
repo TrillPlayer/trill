@@ -492,6 +492,18 @@ impl Library {
     }
 }
 
+impl Library {
+    /// Has this listener already had this book at bedtime tonight (since
+    /// 7 pm, or 7 pm yesterday before 6 am)? Then another go extends it.
+    pub fn bedtime_tonight(&self, listener: &str, album: AlbumId) -> bool {
+        use chrono::{Local, TimeZone, Timelike};
+        let now = Local::now();
+        let night = if now.hour() < 6 { now.date_naive().pred_opt().unwrap_or(now.date_naive()) } else { now.date_naive() };
+        let Some(since) = night.and_hms_opt(19, 0, 0).and_then(|t| Local.from_local_datetime(&t).earliest()) else { return false };
+        self.book_sessions(listener, album, 1).first().is_some_and(|s| s.ended >= since.timestamp())
+    }
+}
+
 /// "1:10:12" / "12:05"
 pub fn hms(ms: u64) -> String {
     let s = ms / 1000;

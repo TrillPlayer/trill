@@ -1167,7 +1167,7 @@ async function refreshBedtimeBanner() {
       await playBedtime(player, `album_id:${book.id}`);
       location.hash = "#/now";
     } finally { button.disabled = false; }
-  }) }, svgIcon("play"), "Start bedtime book") : !onBooks
+  }) }, svgIcon("play"), book.extend ? "Extend bedtime" : "Start bedtime book") : !onBooks
     ? h("a", { class: "btn", href: "#/books" }, "Choose a bedtime book") : null;
   fill(slot, h("section", { class: "bedtime-banner", "aria-label": "Bedtime" },
     svgIcon("moon"),
@@ -3085,7 +3085,8 @@ async function bookView(id) {
         // One way in (Continue / Play); the other ways to start live under ▾.
         h("div", { class: "bar-row hero-acts" },
           splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`]), [
-            { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
+            b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
+              : { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
             b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
               await rpc(P, ["bedtime", "select", `album_id:${id}`]);
               toast(`Set ${b.title} as your bedtime book`);

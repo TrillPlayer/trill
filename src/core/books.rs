@@ -202,6 +202,9 @@ impl Core {
         let lib = self.lib();
         let book = lib.album(album).filter(|a| a.kind == crate::library::Kind::Audiobook).ok_or("Unknown book")?;
         let (recap_min, new_min) = self.players.get(id).map(|p| (p.prefs.bedtime_recap_min, p.prefs.bedtime_new_min)).unwrap_or((20, 100));
+        // A second go tonight carries on where the last one stopped.
+        let extend = lib.bedtime_tonight(&self.server.listener_key(&self.master_of(id)), album);
+        let recap = recap && !extend;
         let start = if recap { last.saturating_sub(u64::from(recap_min) * 60_000) } else { last };
         let total = Duration::from_millis(last - start + u64::from(new_min) * 60_000);
         let label = self.book_play(id, album, start, &[(id.to_string(), Instant::now() + total)])?;
@@ -209,7 +212,8 @@ impl Core {
         if let Err(e) = lib.set_bedtime_book(&listener, album, false) {
             tracing::error!("saving current bedtime book: {e}");
         }
-        let msg = format!("Bedtime story: {} from {label}, for {} minutes", book.title, total.as_secs().div_ceil(60));
+        let msg = format!("{}: {} from {label}, for {} minutes", if extend { "Bedtime extended" } else { "Bedtime story" },
+            book.title, total.as_secs().div_ceil(60));
         tracing::info!("{id}: {msg}");
         self.notify(id, &["bedtime", "start", &book.title]);
         Ok(msg)

@@ -422,7 +422,8 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             let key = who.as_deref().unwrap_or("");
             let (start, show) = bedtime_reminder(&lib, key);
             let book = show.then(|| current_bedtime_book(&lib, key, v)).flatten();
-            Ok(json!({"start": start.format("%H:%M").to_string(), "show": show, "book": book.map(|b| json!({"id": b.id, "title": b.title}))}))
+            Ok(json!({"start": start.format("%H:%M").to_string(), "show": show,
+                "book": book.map(|b| json!({"id": b.id, "title": b.title, "extend": lib.bedtime_tonight(key, b.id)}))}))
         }
         "menu" | "menustatus" => {
             let show_bedtime = who.as_deref().is_some_and(|key| bedtime_reminder(&lib, key).1);
@@ -1660,6 +1661,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 "position_ms": progress.as_ref().map(|p| p.book_ms), "updated": progress.as_ref().map(|p| p.updated),
                 "nights": nights, "bedtime_recap_min": recap, "bedtime_new_min": new,
                 "current_bedtime_book": lib.bedtime_book(&key) == Some(album),
+                "bedtime_extend": crate::core::books::bedtime_hours(19) && lib.bedtime_tonight(&key, album),
                 "child_safe": lib.book_child_safe(album),
                 "age_rating": age_rating, "age_band": age_band,
                 "series": lib.book_series(album).map(|(s, p)| json!({"name": s, "part": p})),
