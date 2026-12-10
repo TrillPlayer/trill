@@ -764,7 +764,6 @@ a.chip { text-decoration: none; }
 .favourite-toggle:disabled { opacity: .4; }
 
 .view.now.now-listening { grid-template-columns: minmax(0, 1fr) clamp(228px, 26vw, 340px); }
-.app:has(.now-listening) .bar { display: none; }
 .book-now { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); align-content: safe center; align-items: center; gap: clamp(18px, 3vw, 48px); padding: clamp(20px, 3.4vw, 54px); overflow-y: auto; }
 .book-cover { display: block; width: 100%; max-width: 340px; aspect-ratio: 1; object-fit: cover; border-radius: var(--r-l); background: var(--glass-2); box-shadow: 0 14px 32px rgba(0, 0, 0, .28); }
 .book-listening { min-width: 0; }
@@ -775,6 +774,8 @@ a.chip { text-decoration: none; }
 .book-chapter { margin-top: 24px; }
 .book-chapter p { margin: 0; color: var(--phosphor); font-size: 13px; font-weight: 650; }
 .book-chapter h2 { margin: 4px 0 10px; font-size: 18px; overflow-wrap: anywhere; }
+/* As with music, the bar at the bottom carries the controls; a phone has its own. */
+.book-player { display: none; }
 .book-player input { display: block; margin: 8px 0 3px; }
 .book-chapter + .book-player, .book-identity + .book-player { margin-top: 14px; }
 .book-times { display: flex; justify-content: space-between; gap: 8px; color: var(--glass-ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -810,9 +811,6 @@ a.chip { text-decoration: none; }
 .book-chapters b { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .chapter-index, .chapter-length { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--glass-ink-2); }
 
-@media (min-width: 861px) {
-  .app:has(.now-listening) { grid-template-rows: 64px minmax(0, 1fr); }
-}
 @media (min-width: 861px) and (max-width: 1280px) {
   .book-now { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .book-cover { width: min(100%, 162px); }
@@ -1065,7 +1063,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .now-listening .book-identity { box-sizing: border-box; width: 100%; max-width: 536px; margin: 14px auto 0; padding: 0 18px; }
   .now-listening .book-navigation { order: 1; flex: 1 0 auto; margin-top: 14px; }
   /* Placed and sized as the music controls are. */
-  .now-listening .book-player { order: 2; position: sticky; bottom: 0; z-index: 2; box-sizing: border-box; width: 100%; margin: 0;
+  .now-listening .book-player { display: block; order: 2; position: sticky; bottom: 0; z-index: 2; box-sizing: border-box; width: 100%; margin: 0;
     padding: 10px 16px 12px; background: var(--glass); }
   .now-listening .book-player input { margin: 0; }
   .now-listening .book-player .book-times { padding-top: 4px; }
