@@ -176,6 +176,7 @@ svg { flex: none; }
 .radio-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: var(--r-s); background: var(--alloy); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .st-art .radio-art { height: 100%; }
 .tile .radio-art img, .st-art .radio-art img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; border-radius: 0; padding: 0; background: #fff; box-shadow: none; }
+.radio-art img.fit { object-fit: contain; }
 .radio-mono { display: grid; place-items: center; width: 100%; height: 100%; aspect-ratio: 1; border-radius: 0; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 34px; font-weight: 650; letter-spacing: .03em; }
 .st-art .radio-mono { font-size: 30px; }
 .internet-radio .station { padding-right: 84px; }

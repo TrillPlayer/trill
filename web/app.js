@@ -3233,6 +3233,8 @@ function radioLogo(st) {
     st.title.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "♪");
   const art = h("span", { class: "radio-art", "aria-hidden": "true" });
   art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+    // Square art fills the tile; a wide or tall logo shows whole.
+    onload: (e) => { const img = e.currentTarget, r = img.naturalWidth / img.naturalHeight; if (r > 1.25 || r < 0.8) img.classList.add("fit"); },
     onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
   return art;
 }
