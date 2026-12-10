@@ -1082,6 +1082,7 @@ function providerForUrl(url) {
 
 const providerPath = (id) => `#/radio/provider/${enc(id)}`;
 const APPLE_PODCASTS = "apple-podcasts";
+const INTERNET_RADIO = { id: "internet-radio", navigation: { live: true, label: "Internet Radio" } };
 async function refreshPluginNavigation() {
   refreshTourNavigation();
   const response = await api("GET", "/api/plugins/navigation").catch(() => null);
@@ -2896,15 +2897,12 @@ async function searchView(term) {
       h("span", { class: "art" }, x.image ? h("img", { src: x.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : h("span", { class: "no-art" })),
       h("b", {}, x.name), x.fans ? h("small", {}, `${Number(x.fans).toLocaleString()} fans`) : null), ["", ""]),
   });
-  // Live stations, by name, from every provider that has them.
-  for (const provider of S.providers.filter((p) => p.navigation.live)) {
-    providers.push({
-      key: `${provider.id}-stations`, name: `${provider.navigation.label} stations`,
-      query: () => rpc(P, [provider.id, "stations", "all:1"]).then((r) => (r.stations_loop || [])
-        .filter((st) => words.every((w) => st.title.toLowerCase().includes(w)))),
-      render: (items) => h("div", { class: "stations" }, items.map((st) => stationCard(provider, st, null, P))),
-    });
-  }
+  providers.push({
+    key: "live-stations", name: "Live stations",
+    query: () => liveStations(P).then((stations) => stations
+      .filter(({ station }) => words.every((word) => station.title.toLowerCase().includes(word)))),
+    render: (items) => h("div", { class: "stations" }, items.map(({ provider, station }) => stationCard(provider, station, null, P))),
+  });
   const queryHash = location.hash.split("/").slice(0, 3).join("/");
   if (term.trim().length >= 2 && providers.length) {
     const status = h("p", { class: "muted", role: "status" }, "Searching media providers…");
@@ -3122,12 +3120,17 @@ const playUrl = (url, title) => act(async () => {
 })();
 async function radioView(providerId, arg, detail) {
   const providers = S.providers.filter(({ navigation }) => navigation.live || navigation.recorded);
-  const provider = providers.find(({ id }) => id === providerId);
+  const radio = await rpc(S.pid, [INTERNET_RADIO.id, "stations"]).catch(() => ({}));
+  // Internet Radio follows the live providers, before podcasts.
+  const live = providers.filter(({ navigation }) => !navigation.rss);
+  const tabs = [...live, ...(S.admin || radio.enabled ? [INTERNET_RADIO] : []), ...providers.filter((p) => !live.includes(p))];
+  const provider = tabs.find(({ id }) => id === providerId);
   const head = h("div", { class: "head radio-head" }, h("h1", {}, "Radio"),
     h("nav", { class: "seg radio-tabs", "aria-label": "Radio" },
       h("a", { href: "#/radio", "aria-current": !providerId ? "page" : null }, "Overview"),
-      providers.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
-  if (!providerId && providers.length) return h("div", {}, head, await radioOverview(providers));
+      tabs.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
+  if (!providerId) return h("div", {}, head, await radioOverview(providers, radio));
+  if (provider === INTERNET_RADIO) return h("div", {}, head, await internetRadioView(radio));
   if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
     S.admin ? "Enable a provider in Settings → Plugins." : ""));
   const { id, navigation } = provider;
@@ -3153,10 +3156,28 @@ async function radioView(providerId, arg, detail) {
   }
   return h("div", {}, head, content);
 }
-async function radioOverview(providers) {
+const stationName = (station) => station.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+function combineStations(sections, radio) {
+  const stations = sections.flatMap(({ provider, live }) =>
+    (live?.stations_loop || []).map((station) => ({ provider, station })));
+  const selected = new Set(stations.map(({ station }) => stationName(station)));
+  for (const station of radio?.stations_loop || []) {
+    if (!selected.has(stationName(station))) stations.push({ provider: INTERNET_RADIO, station });
+  }
+  return stations;
+}
+async function liveStations(player) {
+  const load = (provider) => rpc(player, [provider.id, "stations"]).catch(() => null);
+  const [radio, ...sections] = await Promise.all([load(INTERNET_RADIO),
+    ...S.providers.filter(({ navigation }) => navigation.live).map(async (provider) => ({ provider, live: await load(provider) }))]);
+  return combineStations(sections, radio);
+}
+async function radioOverview(providers, radio) {
   const player = S.pid;
   const load = (provider, action) => rpc(player, [provider.id, action]).catch(() => null);
-  const [saved, ...sections] = await Promise.all([savedFavourites(player), ...providers.map(async (provider) => {
+  const [saved, ...sections] = await Promise.all([
+    savedFavourites(player),
+    ...providers.map(async (provider) => {
     const { navigation } = provider;
     const [live, progress, subscriptions] = await Promise.all([
       navigation.live ? load(provider, "stations") : null,
@@ -3165,8 +3186,9 @@ async function radioOverview(providers) {
     ]);
     return { provider, live, progress, subscriptions };
   })]);
-  const live = sections.flatMap(({ provider, live }) =>
-    (live?.stations_loop || []).map((station) => stationCard(provider, station, saved, player)));
+  const live = combineStations(sections, radio)
+    .sort((a, b) => Number(saved?.has(b.station.url) || false) - Number(saved?.has(a.station.url) || false))
+    .map(({ provider, station }) => stationCard(provider, station, saved, player));
   const progress = sections.flatMap(({ provider, progress }) =>
     (progress?.episodes || []).map((episode) => ({ provider, episode })))
     .sort((a, b) => (b.episode.updated || 0) - (a.episode.updated || 0));
@@ -3189,33 +3211,314 @@ async function radioOverview(providers) {
       subscriptions.length ? h("div", { class: "grid" }, subscriptions)
         : h("p", { class: "muted" }, "Find programmes to subscribe to in the provider tabs.")));
 }
+
+// ---------------------------------------------------------------- internet radio
+// The household's stations, then the Radio Browser directory to find more.
+// Anyone allowed live radio can browse and play; admins add and remove.
+const radioEdit = async (change) => {
+  const result = await api("PUT", "/api/internet-radio", change);
+  if (result.error) throw new Error(result.error);
+};
+const displayNames = (type) => { try { return new Intl.DisplayNames(navigator.languages, { type, fallback: "none" }); } catch { return null; } };
+const regionNames = displayNames("region"), languageNames = displayNames("language");
+const named = (names, code, fallback = "") => { try { return (code && names?.of(code)) || fallback; } catch { return fallback; } };
+const radioCountry = (st) => named(regionNames, st.country_code, st.country);
+const radioQuality = (st) => [st.codec, st.bitrate ? `${st.bitrate}k` : null].filter(Boolean).join(" ");
+const radioGenres = (st) => (st.tags || []).slice(0, 3).join(", ");
+// A station's logo on a soft tile, or its initials where it has none or
+// it won't load (many directory logos are dead links or web pages).
+function radioLogo(st) {
+  const hue = [...st.title].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7);
+  const initials = () => h("span", { class: "radio-mono", style: `--hue:${hue}` },
+    st.title.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "♪");
+  const art = h("span", { class: "radio-art", "aria-hidden": "true" });
+  art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+    onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
+  return art;
+}
+// Filters for finding stations, kept while you move around the app.
+const radioSearch = { name: "", genre: "", country: "", language: "", quality: "", order: "popular" };
+const RADIO_QUALITY = [["", "Any quality"], ["128", "128 kbps or better"], ["256", "256 kbps or better"],
+  ["AAC", "AAC"], ["MP3", "MP3"], ["FLAC", "Lossless (FLAC)"]];
+const RADIO_ORDER = [["popular", "Most popular"], ["trending", "Trending"], ["listened", "Most listened"],
+  ["bitrate", "Best quality"], ["name", "Name"]];
+
+async function internetRadioView(radio) {
+  const P = S.pid;
+  if (!radio.enabled) {
+    if (!S.admin) return empty("Internet radio is off", "");
+    return h("div", { class: "empty" }, h("strong", {}, "Internet radio is off"),
+      h("p", {}, "Turn it on to browse tens of thousands of stations from the Radio Browser directory, and pick some for the household."),
+      h("button", { class: "btn", type: "button", onclick: act(async () => { await radioEdit({ action: "enable", enabled: true }); route(); }) },
+        "Turn on internet radio"));
+  }
+  if (radio.blocked) return empty("Internet radio is blocked on this player", "Parental controls here don’t allow internet streams.");
+  const saved = await savedFavourites(P);
+  let household = radio.stations_loop || [];
+  const cards = h("div", { class: "stations" });
+  const none = h("p", { class: "muted" });
+  const paint = () => {
+    cards.replaceChildren(...household.map((st) => stationCard(INTERNET_RADIO, st, saved, P, { onRemove: refresh })));
+    cards.hidden = !household.length;
+    none.hidden = !!household.length;
+    none.textContent = S.admin ? "No stations yet. Add some from the directory below: they appear here and on the Radio overview for everyone."
+      : "No stations have been picked for the household yet. Find one below.";
+    finder.added(household);
+  };
+  async function refresh() {
+    household = (await rpc(P, [INTERNET_RADIO.id, "stations"])).stations_loop || [];
+    paint();
+  }
+  const addStream = () => customRadioStream(async (title, stream) => {
+    await radioEdit({ action: "adopt", title, stream });
+    toast(`Added ${title}`);
+    await refresh();
+  });
+  const finder = radioFinder(P, refresh);
+  paint();
+  return h("div", { class: "radio-overview internet-radio" },
+    h("section", {},
+      h("div", { class: "head radio-section-head" }, h("h2", {}, "Household stations"), h("span", { class: "grow" }),
+        S.admin ? rowOptions("Internet Radio", "Internet radio options", (close) => [
+          h("button", { type: "button", onclick: () => { close(); addStream(); } }, "Add a stream URL"),
+          h("button", { type: "button", onclick: act(async () => {
+            close();
+            await radioEdit({ action: "enable", enabled: false });
+            toast("Internet radio turned off");
+            route();
+          }) }, "Turn off internet radio")]) : null),
+      cards, none),
+    finder.element);
+}
+
+// Search, genre chips and filters over the directory, a page at a time.
+function radioFinder(P, onAdded) {
+  const f = radioSearch;
+  let added = new Map();
+  let offset = 0, version = 0;
+  const shown = new Set();
+  const grid = h("div", { class: "grid radio-results" });
+  const status = h("p", { class: "muted", role: "status" }, "Finding stations…");
+  const moreButton = h("button", { class: "btn quiet", type: "button", onclick: act(() => load(true)) }, "Show more stations");
+  const more = h("div", { class: "radio-more", hidden: true }, moreButton);
+  const reset = h("button", { class: "btn quiet radio-reset", type: "button", hidden: true, onclick: () => {
+    Object.assign(f, { name: "", genre: "", country: "", language: "", quality: "", order: "popular" });
+    search.value = "";
+    for (const el of [country, language, quality, order]) el.value = f[el.name];
+    paintGenres();
+    load();
+  } }, "Clear filters");
+  const choose = (name, label, options) => h("select", { class: "inp", name, "aria-label": label,
+    onchange: (e) => { f[name] = e.currentTarget.value; load(); } },
+  options.map(([value, text]) => h("option", { value, selected: value === f[name] ? true : null }, text)));
+  let typing;
+  const search = h("input", { type: "search", class: "inp", name: "name", value: f.name, placeholder: "Search stations",
+    "aria-label": "Search stations by name", oninput: () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => { if (search.isConnected) { f.name = search.value.trim(); load(); } }, 300);
+    } });
+  const country = choose("country", "Country", [["", "Any country"]]);
+  const language = choose("language", "Language", [["", "Any language"]]);
+  const quality = choose("quality", "Quality", RADIO_QUALITY);
+  const order = choose("order", "Sort by", RADIO_ORDER);
+  const genres = h("div", { class: "chips radio-genres", role: "group", "aria-label": "Genres" });
+  let genreList = [], allGenres = false;
+  function paintGenres() {
+    const names = genreList.map((g) => g.name);
+    if (f.genre && !names.includes(f.genre)) names.unshift(f.genre);
+    const shown = allGenres ? names : names.slice(0, 18);
+    if (f.genre && !shown.includes(f.genre)) shown.push(f.genre);
+    const chip = (name, label = name) => h("button", { type: "button", class: "chip", "aria-pressed": String(f.genre === name),
+      onclick: () => { f.genre = name; paintGenres(); load(); } }, label);
+    genres.replaceChildren(chip("", "All genres"), ...shown.map((name) => chip(name)),
+      names.length > 18 ? h("button", { type: "button", class: "chip quiet", onclick: () => { allGenres = !allGenres; paintGenres(); } },
+        allGenres ? "Fewer genres" : "More genres") : null);
+  }
+  paintGenres();
+  rpc(P, [INTERNET_RADIO.id, "filters"]).then((r) => {
+    genreList = r.genres || [];
+    paintGenres();
+    const options = (rows, label) => rows.map((row) => [row.value, label(row)]).filter(([, text]) => text)
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    country.append(...options((r.countries || []).map((c) => ({ ...c, value: c.code })), (c) => named(regionNames, c.code, c.name))
+      .map(([value, text]) => h("option", { value }, text)));
+    language.append(...options((r.languages || []).map((l) => ({ ...l, value: l.name })),
+      (l) => named(languageNames, l.code, l.name.replace(/^./, (c) => c.toUpperCase())))
+      .map(([value, text]) => h("option", { value }, text)));
+    country.value = f.country;
+    language.value = f.language;
+  }).catch(() => {});
+
+  const query = () => {
+    const tags = { name: f.name, genre: f.genre, country: f.country, language: f.language, order: f.order,
+      ...(/^\d+$/.test(f.quality) ? { min_bitrate: f.quality } : { codec: f.quality }) };
+    return [...Object.entries(tags).filter(([, v]) => v).map(([k, v]) => `${k}:${v}`), `offset:${offset}`];
+  };
+  async function load(append = false) {
+    const current = ++version;
+    if (!append) {
+      offset = 0;
+      status.hidden = false;
+      status.textContent = "Finding stations…";
+      grid.setAttribute("aria-busy", "true");
+    }
+    reset.hidden = !(f.name || f.genre || f.country || f.language || f.quality || f.order !== "popular");
+    moreButton.disabled = true;
+    try {
+      const r = await rpc(P, [INTERNET_RADIO.id, "directory", ...query()]);
+      if (current !== version) return;
+      if (!append) shown.clear();
+      // The directory often lists a station once per stream, sometimes without its country.
+      const key = (st) => st.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      const tiles = (r.stations || []).filter((st) => !shown.has(key(st)) && shown.add(key(st))).map(tile);
+      if (append) grid.append(...tiles); else grid.replaceChildren(...tiles);
+      offset = r.next ?? offset + tiles.length;
+      more.hidden = !r.more;
+      status.hidden = !!grid.children.length;
+      if (!grid.children.length) status.textContent = "No stations match. Try another genre or fewer filters.";
+    } catch (error) {
+      if (current !== version) return;
+      if (!append) grid.replaceChildren();
+      status.hidden = false;
+      status.textContent = error.message;
+    } finally {
+      if (current === version) {
+        grid.removeAttribute("aria-busy");
+        moreButton.disabled = false;
+      }
+    }
+  }
+  function tile(st) {
+    const mine = () => added.get(st.id);
+    const play = (e) => { e.preventDefault(); playUrl(mine()?.url || st.stream, st.title); };
+    const adopt = () => mine() ? h("span", { class: "ta done", title: "In household stations" }, svgIcon("check"))
+      : h("button", { class: "ta", type: "button", title: "Add to household stations", "aria-label": `Add ${st.title} to household stations`,
+        onclick: act(async (e) => {
+          e.stopPropagation();
+          const { id: directory_id, stream, title, country, logo, country_code, tags, codec, bitrate, homepage } = st;
+          await radioEdit({ action: "adopt", title, stream, country, directory_id, logo, country_code, tags, codec, bitrate, homepage });
+          toast(`Added ${title}`);
+          await onAdded();
+        }) }, svgIcon("add"));
+    const el = h("div", { class: "tile radio-tile", "data-id": st.id },
+      h("button", { class: "tile-link", type: "button", title: `Play ${st.title}`, onclick: play },
+        h("span", { class: "art" }, radioLogo(st)),
+        h("b", {}, st.title),
+        h("small", {}, [radioQuality(st), radioCountry(st)].filter(Boolean).join(" · ") || "Internet radio"),
+        st.tags?.length ? h("small", { class: "radio-tags" }, radioGenres(st)) : null),
+      h("div", { class: "tile-acts" },
+        h("button", { class: "ta main", type: "button", title: "Play", "aria-label": `Play ${st.title}`, onclick: play }, svgIcon("play")),
+        S.admin ? adopt() : null));
+    el.refresh = () => { if (S.admin) el.querySelector(".tile-acts").lastChild.replaceWith(adopt()); };
+    return el;
+  }
+  load();
+  return {
+    element: h("section", {},
+      h("div", { class: "head radio-section-head" }, h("h2", {}, "Find stations"), h("span", { class: "grow" }),
+        h("small", { class: "muted" }, "From ", h("a", { href: "https://www.radio-browser.info/", target: "_blank", rel: "noopener" }, "Radio Browser"))),
+      h("form", { class: "radio-filters", role: "search", "aria-label": "Find stations", onsubmit: (e) => {
+        e.preventDefault();
+        clearTimeout(typing);
+        f.name = search.value.trim();
+        load();
+      } }, search, country, language, quality, order, reset),
+      genres, status, grid, more),
+    added(stations) {
+      added = new Map(stations.filter((st) => st.directory_id).map((st) => [st.directory_id, st]));
+      for (const el of grid.children) el.refresh?.();
+    },
+  };
+}
+
+function customRadioStream(save) {
+  const dialog = h("dialog", { class: "dlg radio-stream-dialog", "aria-labelledby": "radio-custom-title" },
+    h("div", { class: "dlg-head" }, h("h2", { id: "radio-custom-title" }, "Add a custom stream")));
+  const error = h("p", { class: "radio-stream-error", role: "alert", hidden: true });
+  const submit = h("button", { class: "btn", type: "submit" }, "Add station");
+  const form = h("form", { oninput: () => { error.hidden = true; }, onsubmit: async (event) => {
+    event.preventDefault();
+    const title = form.elements.title.value.trim();
+    const stream = form.elements.stream.value.trim();
+    error.hidden = true;
+    if (event.submitter?.value === "play") {
+      if (!/^https?:\/\//i.test(stream)) {
+        error.textContent = "Enter an HTTP or HTTPS stream URL.";
+        error.hidden = false;
+        return;
+      }
+      playUrl(stream, title || new URL(stream).hostname);
+      return;
+    }
+    submit.disabled = true;
+    try {
+      await save(title, stream);
+      dialog.close();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {
+      submit.disabled = false;
+    }
+  } }, h("div", { class: "dlg-body radio-stream-fields" },
+    h("label", {}, "Station name", h("input", { name: "title", class: "inp", required: true, maxlength: 160, autofocus: true })),
+    h("label", {}, "Stream URL", h("input", { name: "stream", class: "inp", type: "url", required: true,
+      placeholder: "https://…", "aria-describedby": "radio-stream-formats" })),
+    h("small", { id: "radio-stream-formats", class: "muted" }, "MP3, AAC or HLS streams, or an M3U or PLS playlist."),
+    error),
+  h("div", { class: "dlg-foot" },
+    h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
+    h("button", { class: "btn quiet", type: "submit", value: "play", formnovalidate: true, onclick: (event) => {
+      if (!form.elements.stream.reportValidity()) event.preventDefault();
+    } }, "Play"), submit));
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 const stationSchedulePath = (id, st) => `${providerPath(id)}/schedule:${enc(st.service || st.id)}`;
 function stationCatchup(id, station) {
   return h("a", { class: "ico station-catchup", href: stationSchedulePath(id, station),
     title: "Catch-up", "aria-label": `Catch-up for ${station.title}` }, svgIcon("calendar"));
 }
 // A live station with its artwork, what's on and the programme description.
-function stationCard(provider, st, saved, P) {
+function stationCard(provider, st, saved, P, { onRemove } = {}) {
   const { id, navigation } = provider;
   const track = h("span", { class: "st-track", hidden: true });
-  rpc(P, [id, "track", `id:${st.id}`]).then((r) => {
+  if (provider !== INTERNET_RADIO) rpc(P, [id, "track", `id:${st.id}`]).then((r) => {
     if (r.track) { track.textContent = `Now playing: ${r.track.artist}, ${r.track.title}`; track.hidden = false; }
   }).catch(() => {});
   const url = st.url;
+  // Internet stations have no programmes: the name leads, with genre, country and quality.
+  const internet = provider === INTERNET_RADIO;
   const play = h("button", { class: "station", onclick: () => playUrl(url, st.title), "aria-label": `Play ${st.title}` },
-    h("span", { class: "st-art" },
+    internet ? h("span", { class: "st-art" }, radioLogo(st)) : h("span", { class: "st-art" },
       h("img", { src: st.image || st.logo || "/imageproxy/none", alt: "", loading: "lazy" }),
       st.logo ? h("img", { class: "st-logo", src: st.logo, alt: "", loading: "lazy" }) : null),
-    h("span", { class: "st-text" },
-      h("span", { class: "st-name" }, st.title),
-      h("b", { class: "st-prog" }, st.on_now || st.title),
-      h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
-      st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
-      track));
+    internet ? h("span", { class: "st-text" },
+      h("span", { class: "st-name" }, radioCountry(st) || navigation.label),
+      h("b", { class: "st-prog" }, st.title),
+      h("small", {}, [radioQuality(st), radioGenres(st)].filter(Boolean).join(" · ")))
+      : h("span", { class: "st-text" },
+        h("span", { class: "st-name" }, st.title),
+        st.on_now ? h("b", { class: "st-prog" }, st.on_now) : null,
+        h("small", {}, [st.slot, st.left].filter(Boolean).join(", ")),
+        st.synopsis ? h("span", { class: "st-syn" }, st.synopsis) : null,
+        track));
   return h("div", { class: "station-card" }, play, h("div", { class: "station-actions" },
     favouriteToggle("station", [`id:${st.id}`, `title:${st.title}`, `provider:${id}`], st.title,
       { class: "ico favourite-toggle station-favourite", saved: saved?.has(url) ?? null }),
-    navigation.recorded ? stationCatchup(id, st) : null));
+    navigation.recorded ? stationCatchup(id, st) : null,
+    internet && S.admin && onRemove ? rowOptions(st.title, "Station options", (close) => [
+      st.homepage ? h("a", { href: st.homepage, target: "_blank", rel: "noopener", onclick: close }, "Station website") : null,
+      h("button", { type: "button", onclick: act(async () => {
+        close();
+        await radioEdit({ action: "remove", id: st.id });
+        toast(`Removed ${st.title}`);
+        await onRemove();
+      }) }, "Remove from household stations"),
+    ]) : null));
 }
 function liveProviderView(provider, catalogue, saved, P) {
   const { navigation } = provider;

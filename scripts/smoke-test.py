@@ -11,7 +11,10 @@ Jive menu API. Quick mode checks library and protocol integration.
 """
 import argparse
 from datetime import datetime
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.request
+from threading import Thread
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTTP, CLI, SLIM = 29000, 29090, 23483
@@ -103,6 +106,49 @@ def verify_queues(by):
     for player in (K, B):
         rpc(player, ["stop"]); rpc(player, ["playlist", "clear"])
 
+def verify_internet_radio(music):
+    print("internet radio")
+    class QuietFiles(SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def copyfile(self, source, outputfile):
+            try:
+                super().copyfile(source, outputfile)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The listener has read enough to identify the stream.
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietFiles, directory=music)) as media:
+        thread = Thread(target=media.serve_forever, daemon=True)
+        thread.start()
+        try:
+            source = f"http://127.0.0.1:{media.server_port}/Aurora%20Lane/Second%20Wind/01.mp3"
+            settings = "/api/internet-radio"
+            stations = lambda: res(K, ["internet-radio", "stations"])
+            check("built-in radio starts disabled", stations().get("enabled") is False)
+            check("the directory is closed while radio is off", "turned off" in str(rpc(K, ["internet-radio", "directory"]).get("error", "")))
+            api("PUT", settings, {"action": "enable", "enabled": True})
+            api("PUT", settings, {"action": "adopt", "title": "Smoke Radio | MP3", "stream": source,
+                                  "logo": "https://example.com/logo.png", "country_code": "gb", "tags": ["Jazz", "jazz", "soul"],
+                                  "codec": "MP3", "bitrate": 128})
+            adopted = stations()["stations_loop"]
+            check("adopted stations use saved station IDs", len(adopted) == 1 and adopted[0]["url"].startswith("trill:station:"))
+            check("adopted stations keep their card details", adopted[0]["title"] == "Smoke Radio" and adopted[0]["country_code"] == "GB"
+                  and adopted[0]["tags"] == ["jazz", "soul"] and adopted[0]["bitrate"] == 128 and adopted[0]["logo"].startswith("https://"))
+            station = adopted[0]
+            rpc(K, ["playlist", "play", station["url"], station["title"]])
+            check("adopted MP3 stream plays", bool(wait_for(lambda: res(K, ["status"]).get("time", 0) > 0)))
+            api("PUT", settings, {"action": "enable", "enabled": False})
+            check("disabling radio stops and hides adopted stations", res(K, ["status"])["mode"] == "stop" and stations()["stations_loop"] == [])
+            check("disabled adopted station cannot play", "unavailable" in str(rpc(K, ["playlist", "play", station["url"]]).get("error", "")))
+            api("PUT", settings, {"action": "enable", "enabled": True})
+            check("re-enabling keeps adopted stations", stations()["stations_loop"] == adopted)
+            api("PUT", settings, {"action": "remove", "id": station["id"]})
+            check("removing a station drops it from the catalogue", stations()["stations_loop"] == [])
+        finally:
+            media.shutdown()
+            thread.join()
+
 def verify_protocols(album_id):
     print("protocols")
     with socket.create_connection(("127.0.0.1", CLI), timeout=5) as sock, sock.makefile("rw") as stream:
@@ -189,6 +235,7 @@ def main():
         rpc(K, ["mixer", "volume", "55"]); check("volume", res(K, ["mixer", "volume", "?"])["_volume"] == 55)
 
         verify_queues(by)
+        verify_internet_radio(music)
 
         print("sync")
         rpc(K, ["stop"])

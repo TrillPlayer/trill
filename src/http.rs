@@ -35,6 +35,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/board/{player}/lyrics", get(board_lyrics))
         .route("/board/{player}/cover", get(board_cover))
         .route("/api/state", get(api_state))
+        .route("/api/internet-radio", get(api_internet_radio).put(api_edit_internet_radio))
         .route("/api/profiles/{name}", put(api_put_profile).delete(api_delete_profile))
         .route("/api/players/{id}/prefs", get(api_get_player_prefs).put(api_player_prefs))
         .route("/api/players/{id}/timer", post(api_player_timer))
@@ -2059,6 +2060,29 @@ pub(crate) async fn check_admin(server: &Arc<Server>, addr: SocketAddr, headers:
     }
     let msg = if crate::users::list(&server.lib.db).is_empty() { "This device can't change household settings" } else { "Only an admin can do that: switch to an admin from the player menu" };
     Err((StatusCode::FORBIDDEN, axum::Json(json!({"error": msg}))).into_response())
+}
+
+async fn api_edit_internet_radio(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    axum::Json(edit): axum::Json<crate::radio::Edit>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await {
+        return response;
+    }
+    match crate::radio::edit(&server.lib.db, edit) {
+        Ok(catalogue) => {
+            server.call(|core| core.stop_disabled_stations()).await;
+            axum::Json(json!({"enabled": catalogue.enabled})).into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
+}
+
+async fn api_internet_radio(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await {
+        return response;
+    }
+    axum::Json(crate::radio::catalogue(&server.lib.db)).into_response()
 }
 
 /// The configuration for Settings, with secrets replaced by whether they're set.

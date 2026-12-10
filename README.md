@@ -80,6 +80,15 @@ writes that file and caps its size. It backs up its database once a day into
   skips any that are queued anyway.
 * **Play counts and ratings** stored by path, so they survive rescans.
 * **Favourites**, including internet radio (playlists `.pls`/`.m3u` resolved).
+* **Internet radio** from the [Radio Browser](https://www.radio-browser.info/)
+  directory, turned on by an admin under Radio → Internet Radio. Anyone allowed
+  live radio can search it by name and filter by genre, country, language and
+  quality (bit rate or codec), sorted by popularity, trends, listens, quality
+  or name. Admins add stations, or any stream URL, to the household's list,
+  which keeps each station's logo, genres and quality, and appears on the Radio
+  overview and in search alongside selected BBC live stations. Stream URLs can
+  point to MP3 or AAC audio, `.pls`/`.m3u` playlists, or HLS (`.m3u8`, requires
+  ffmpeg).
 * **Audiobooks** as a separate library (never mixed into music), grouped into
   series (from the files' own series tags) and authors, with synopses,
   narrators and author bios. Each person's place in every book is kept, and
