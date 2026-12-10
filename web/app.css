@@ -176,7 +176,7 @@ svg { flex: none; }
 .radio-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: var(--r-s); background: var(--alloy); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .st-art .radio-art { height: 100%; }
 .tile .radio-art img, .st-art .radio-art img { width: 62%; height: 62%; aspect-ratio: auto; object-fit: contain; background: #fff; border-radius: 14%; padding: 6%; box-sizing: border-box; box-shadow: 0 1px 4px rgba(15, 21, 32, .18); }
-.radio-mono { display: grid; place-items: center; width: 62%; aspect-ratio: 1; border-radius: 50%; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 26px; font-weight: 650; letter-spacing: .03em; }
+.radio-mono { display: grid; place-items: center; width: 62%; aspect-ratio: 1; border-radius: 14%; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 26px; font-weight: 650; letter-spacing: .03em; }
 .st-art .radio-mono { font-size: 22px; }
 .internet-radio .station { padding-right: 84px; }
 .radio-stream-dialog { width: min(460px, calc(100vw - 32px)); }
@@ -190,7 +190,7 @@ svg { flex: none; }
   .radio-tabs a { white-space: nowrap; }
   .radio-filters select.inp { flex: 1 1 40%; max-width: none; }
   .radio-results { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 18px 14px; }
-  .radio-genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding-inline: 16px; }
+  .chips.radio-genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding-inline: 16px; }
   .radio-genres .chip { white-space: nowrap; flex: none; }
   .radio-mono { font-size: 22px; }
 }

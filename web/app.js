@@ -3279,8 +3279,8 @@ async function internetRadioView(radio) {
   return h("div", { class: "radio-overview internet-radio" },
     h("section", {},
       h("div", { class: "head radio-section-head" }, h("h2", {}, "Household stations"), h("span", { class: "grow" }),
-        S.admin ? h("button", { class: "btn quiet", type: "button", onclick: addStream }, "Add a stream") : null,
         S.admin ? rowOptions("Internet Radio", "Internet radio options", (close) => [
+          h("button", { type: "button", onclick: () => { close(); addStream(); } }, "Add a stream URL"),
           h("button", { type: "button", onclick: act(async () => {
             close();
             await radioEdit({ action: "enable", enabled: false });
@@ -3368,7 +3368,8 @@ function radioFinder(P, onAdded) {
       const r = await rpc(P, [INTERNET_RADIO.id, "directory", ...query()]);
       if (current !== version) return;
       if (!append) shown.clear();
-      const key = (st) => `${st.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")}|${st.country_code}`;
+      // The directory often lists a station once per stream, sometimes without its country.
+      const key = (st) => st.title.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
       const tiles = (r.stations || []).filter((st) => !shown.has(key(st)) && shown.add(key(st))).map(tile);
       if (append) grid.append(...tiles); else grid.replaceChildren(...tiles);
       offset = r.next ?? offset + tiles.length;
