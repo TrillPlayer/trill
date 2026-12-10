@@ -25,7 +25,9 @@ npx svgo@4 --config branding/svgo.config.mjs -i new.svg -o branding/svg/trill-ic
 
 `build.py` (needs Inkscape) regenerates the lockups, every PNG in `light/` and
 `dark/`, and `Preview.png`. Run it after changing a master. The web app,
-Android, Android TV and the website take their artwork from here.
+Android, Android TV and the website
+([TrillPlayer/trill-website](https://github.com/TrillPlayer/trill-website)) take
+their artwork from here.
 
 `trill-birds.vectorcraft` is the editable source of the wren artwork.
 

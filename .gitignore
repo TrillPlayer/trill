@@ -38,5 +38,4 @@ __pycache__/
 .agents/
 .aws/
 .codex/
-/website/.openai/
 packaging/out/

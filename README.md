@@ -9,7 +9,7 @@ Trill watches library folders and scans changed files incrementally.
 - [Android](android/README.md)
 - [Android TV](android-tv/README.md)
 - [Standalone Linux player](slimproto-player/README.md)
-- [Project website source](website/README.md)
+- [Project website](https://github.com/TrillPlayer/trill-website) (its own repository)
 
 ## Quick start
 
@@ -207,7 +207,6 @@ plugins/        bundled plugin guests (Rust → Wasm) and their manifests
 slimproto-player/  standalone Rust SlimProto player (Linux, and the Android engine)
 android/        Android phone app
 android-tv/     Android TV app
-website/        project website
 branding/       logos, palette and fonts
 ```
 
