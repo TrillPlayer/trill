@@ -443,18 +443,37 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         "radio" if a.p(1) == "items" => crate::plugins::radio::menu(
             &server.plugins, &lib, who.as_deref().unwrap_or_default(), &remote_rules(), &a,
         ).await,
-        "internet-radio" if a.p(1) == "stations" => {
+        "internet-radio" => {
             let catalogue = crate::radio::catalogue(&lib.db);
             let blocked = !crate::plugins::radio::allows_live(&remote_rules());
-            let stations: Vec<_> = if catalogue.enabled && !blocked {
-                catalogue.stations.into_iter().map(|station| json!({
-                    "id": station.id, "title": station.title, "country": station.country,
-                    "url": format!("{}{}", crate::radio::PREFIX, station.id),
-                })).collect()
-            } else {
-                Vec::new()
-            };
-            Ok(json!({"enabled": catalogue.enabled, "blocked": blocked, "stations_loop": stations}))
+            match a.p(1) {
+                "stations" => {
+                    let stations: Vec<_> = if catalogue.enabled && !blocked {
+                        catalogue.stations.iter().map(crate::radio::listing).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(json!({"enabled": catalogue.enabled, "blocked": blocked, "stations_loop": stations}))
+                }
+                // Anyone who may listen to live radio can browse the directory;
+                // only admins add stations to the household's list.
+                "directory" | "filters" if !catalogue.enabled => err("Internet radio is turned off"),
+                "directory" | "filters" if blocked => err(crate::parental::Denied::Remote.message()),
+                "directory" => crate::radio::directory(crate::radio::DirectoryQuery {
+                    name: a.tag("name").map(str::to_owned), tag: a.tag("genre").map(str::to_owned),
+                    country: a.tag("country").map(str::to_owned), language: a.tag("language").map(str::to_owned),
+                    codec: a.tag("codec").map(str::to_owned), min_bitrate: a.tag_u32("min_bitrate"),
+                    order: a.tag("order").map(str::to_owned), offset: a.tag_u32("offset").unwrap_or(0),
+                }).await.map_err(|error| {
+                    tracing::warn!("Radio Browser: {error}");
+                    "The station directory is unavailable just now".to_owned()
+                }),
+                "filters" => crate::radio::directory_filters().await.map_err(|error| {
+                    tracing::warn!("Radio Browser filters: {error}");
+                    "The station directory is unavailable just now".to_owned()
+                }),
+                _ => err("Unknown internet radio command"),
+            }
         }
         "podcasts" | crate::plugins::APPLE_PODCASTS => crate::plugins::rss::dispatch(server, &lib, pid.as_deref(), who.as_deref(), &remote_rules(), &a).await,
         name if let Some(plugin) = server.plugins.get(name) => crate::plugins::dispatch(plugin, &lib.db, who.as_deref(), &remote_rules(), &a).await,

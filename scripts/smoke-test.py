@@ -126,10 +126,15 @@ def verify_internet_radio(music):
             settings = "/api/internet-radio"
             stations = lambda: res(K, ["internet-radio", "stations"])
             check("built-in radio starts disabled", stations().get("enabled") is False)
+            check("the directory is closed while radio is off", "turned off" in str(rpc(K, ["internet-radio", "directory"]).get("error", "")))
             api("PUT", settings, {"action": "enable", "enabled": True})
-            api("PUT", settings, {"action": "adopt", "title": "Smoke Radio", "stream": source})
+            api("PUT", settings, {"action": "adopt", "title": "Smoke Radio | MP3", "stream": source,
+                                  "logo": "https://example.com/logo.png", "country_code": "gb", "tags": ["Jazz", "jazz", "soul"],
+                                  "codec": "MP3", "bitrate": 128})
             adopted = stations()["stations_loop"]
             check("adopted stations use saved station IDs", len(adopted) == 1 and adopted[0]["url"].startswith("trill:station:"))
+            check("adopted stations keep their card details", adopted[0]["title"] == "Smoke Radio" and adopted[0]["country_code"] == "GB"
+                  and adopted[0]["tags"] == ["jazz", "soul"] and adopted[0]["bitrate"] == 128 and adopted[0]["logo"].startswith("https://"))
             station = adopted[0]
             rpc(K, ["playlist", "play", station["url"], station["title"]])
             check("adopted MP3 stream plays", bool(wait_for(lambda: res(K, ["status"]).get("time", 0) > 0)))
