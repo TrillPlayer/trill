@@ -949,6 +949,11 @@ async fn serverstatus(server: &Arc<Server>, lib: &Library, a: &Args, visible: Op
     if let Some(states) = states {
         r["picker_states"] = json!(states);
     }
+    // `prefs:a,b` asks for server preferences alongside the status, as LMS
+    // does; Home Assistant names the server from `prefs:libraryname`.
+    for name in a.tag("prefs").unwrap_or("").split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        r[name] = pref_value(server, None, name);
+    }
     if scanning {
         r["rescan"] = json!(1);
         r["progressname"] = json!(server.scan.phase.lock().clone());
@@ -960,8 +965,12 @@ async fn serverstatus(server: &Arc<Server>, lib: &Library, a: &Args, visible: Op
 
 fn pref(server: &Arc<Server>, pid: Option<&str>, a: &Args) -> Value {
     // `pref <name> ?` / `playerpref <name> ?` – return sensible defaults.
-    let name = a.p(1);
-    let val = match name {
+    let val = pref_value(server, pid, a.p(1));
+    json!({"_p2": val, "_value": val})
+}
+
+fn pref_value(server: &Arc<Server>, pid: Option<&str>, name: &str) -> Value {
+    match name {
         "language" => json!("EN"),
         "mediadirs" | "audiodir" => json!(server.cfg.library.music_dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(",")),
         "libraryname" => json!(server.cfg.name),
@@ -970,8 +979,7 @@ fn pref(server: &Arc<Server>, pid: Option<&str>, a: &Args) -> Value {
         "digitalVolumeControl" => json!(1),
         "replayGainMode" => json!(pid.and_then(|p| server.state.lock().players.get(p).map(|x| x.replay_gain)).unwrap_or(0)),
         _ => json!(""),
-    };
-    json!({"_p2": val, "_value": val})
+    }
 }
 
 async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, restricted: bool, view: Option<&View>, rules: &[Profile], a: &Args) -> Result<Value, String> {
