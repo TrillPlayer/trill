@@ -4,7 +4,7 @@ Where Trill stands: what works, what has only been checked lightly, and
 what is known to be wrong or missing. Kept honest on purpose; update it when
 something here changes.
 
-*Last updated 5 December 2026.*
+*Last updated 10 December 2026.*
 
 ## In daily use
 
@@ -24,6 +24,8 @@ reconfigured. It serves:
 Beyond the LMS compatibility layer described in the README:
 
 **Since 3 December** (not yet written up in detail below)
+* Home Assistant names the server "Trill" (from `serverstatus prefs:libraryname`)
+  instead of its IP address, and discovery answers the `VERS` tag HA asks for.
 * A plugin system: Wasm guests with a permission-checked HTTP broker. BBC
   Sounds and Apple Podcasts are bundled. A Spotify plugin was tried and
   removed on 5 December 2026; it's in the git history. See [plugins/README.md](../plugins/README.md).

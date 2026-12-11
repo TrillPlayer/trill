@@ -156,6 +156,15 @@ def verify_protocols(album_id):
         stream.flush()
         line = stream.readline().strip()
     check("telnet CLI", " mode " in line, line)
+    # Home Assistant's Squeezebox integration: UDP discovery (its request ends
+    # with a bare VERS tag), then serverstatus naming the server.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(3)
+        udp.sendto(b"eIPAD\0NAME\0JSON\0UUID\0VERS", ("127.0.0.1", SLIM))
+        reply = udp.recv(1500)
+    check("discovery answers Home Assistant", reply.startswith(b"E") and b"JSON" in reply and b"VERS" in reply, reply)
+    status = res("", ["serverstatus", "-", "-", "prefs:libraryname"])
+    check("serverstatus names the server for Home Assistant", status.get("libraryname") == "Smoke" and "uuid" in status, status.get("libraryname"))
 
     def post(messages):
         request = urllib.request.Request(f"http://127.0.0.1:{HTTP}/cometd", json.dumps(messages).encode())
