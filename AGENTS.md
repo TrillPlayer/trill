@@ -10,7 +10,17 @@ The Rust package and executable are named `trill`, and the systemd unit is `tril
 
 ## Local deployment
 
-See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Build with `cargo build --release --locked --offline -j 8`, restart `trill.service` with `systemctl --user restart trill.service`, and verify the live server after deploying changes.
+See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Deploy with `scripts/deploy.sh` from `/ned/projects/trill`: it backs up the source state, builds with `cargo build --release --locked --offline -j 8`, restarts `trill.service`, and records the deploy. Verify the live server afterwards.
+
+## Shared working copy and deploys
+
+The working copy in `/ned/projects/trill` is the source of truth, and several agents work in it at once. Never stash, reset, check out over or otherwise overwrite other agents' uncommitted changes.
+
+When you work somewhere else (a temp folder, a worktree or a branch), land the work in `/ned/projects/trill` before deploying. Never copy a binary into place.
+
+Deploy only with `scripts/deploy.sh`. It records the source of every deploy under `~/.local/share/trill/deploys/` and refuses to deploy if the live server was last deployed from anywhere else. Take a backup patch (`git diff HEAD`) before merging anything into the working copy.
+
+Avoid restarting while a bedtime player is playing unless Oli says so. `scripts/deploy.sh --wait-idle` waits for them.
 
 ## Admin API access for agents
 
