@@ -5191,6 +5191,11 @@ function bbcAccount(plugin, onSaved) {
 
 // Which data providers Trill asks for each kind of data, in order; the
 // first with an answer wins. A provider left unticked is never asked.
+// Notes for the kinds where the order means a little more than that.
+const KIND_NOTES = {
+  artwork: "The first sure match is used. When you choose a cover yourself, every ticked plugin offers its covers.",
+  album_details: "Plugins lower down fill in facts the ones above don't have, but never replace them.",
+};
 function dataProvidersCard(data, plugins, onChange) {
   let settings = structuredClone(data.settings);
   const card = h("section", { class: "card data-providers" });
@@ -5214,6 +5219,7 @@ function dataProvidersCard(data, plugins, onChange) {
       save();
     };
     return h("div", { class: "data-kind" }, h("h3", {}, kind.label),
+      KIND_NOTES[kind.id] ? h("p", { class: "muted" }, KIND_NOTES[kind.id]) : null,
       listed.length ? h("ol", { class: "list data-order" }, listed.map((p) => {
         const on = order.includes(p.id);
         return h("li", {},
@@ -5221,7 +5227,7 @@ function dataProvidersCard(data, plugins, onChange) {
             settings.order[kind.id] = e.target.checked ? [...order, p.id] : order.filter((id) => id !== p.id);
             save();
           } }), h("span", {}, h("b", {}, p.name), h("small", {}, !p.installed ? "Not installed" : !p.active ? "Disabled" : on ? `Asked ${ordinal(order.indexOf(p.id) + 1)}` : "Not asked"))),
-          on ? h("span", { class: "bar-row" },
+          on && order.length > 1 ? h("span", { class: "bar-row" },
             h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === 0 ? true : null, "aria-label": `Ask ${p.name} earlier`, onclick: () => move(p.id, -1) }, "↑"),
             h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === order.length - 1 ? true : null, "aria-label": `Ask ${p.name} later`, onclick: () => move(p.id, 1) }, "↓")) : null);
       })) : h("p", { class: "muted" }, "No plugin provides this yet."),
@@ -5234,11 +5240,12 @@ function dataProvidersCard(data, plugins, onChange) {
         ? h("p", { class: "warn" }, "Nothing is looking up lyrics. Songs only count as explicit from their tags and lyrics you already have, so parental controls and baby mode miss songs with explicit words.") : null);
   }
   function draw() {
-    card.replaceChildren(
-      h("p", { class: "muted" }, "Plugins that look up information about your music. For each kind, Trill asks the ticked providers in order and uses the first answer. Files in your music folders always win."),
-      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }),
-        "Look things up online", h("small", {}, "Off: no data provider is asked anything. What Trill already has still shows.")),
-      data.kinds.map(kindRow));
+    fill(card,
+      h("p", { class: "muted" }, "Tags and files in your music folders always come first. When something is missing, Trill asks the ticked plugins for that kind of information from the top down: if the first has no answer, it asks the next. Unticked plugins are never asked."),
+      h("div", { class: "field" },
+        h("span", {}, "Online lookups", h("small", {}, "When this is off, no plugin is asked anything. What Trill already has still shows.")),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }), "Look things up online")),
+      h("div", { class: settings.online ? "data-kinds" : "data-kinds offline" }, data.kinds.map(kindRow)));
   }
   draw();
   return card;
@@ -5327,8 +5334,8 @@ async function pluginsView() {
         h("div", { class: "plugin-list" }, info.map(card))] : null,
       !matching.length ? empty(term ? "No plugins match this search" : tab === "installed" ? "No plugins installed" : "Every plugin is installed",
         term ? "Try a different name." : tab === "installed" ? "Choose Not installed to see what's available." : "") : null,
-      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Who to ask for each kind of information"),
-        h("small", { class: "muted" }, " The order the plugins above are asked in, and whether Trill looks anything up online.")), dataCard) : null);
+      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Where Trill looks things up"),
+        h("small", { class: "muted" }, "Which of the plugins above are asked for lyrics, covers, genres and more, and in what order.")), dataCard) : null);
   }
   dataCard = catalogue.data ? dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; }) : null;
   draw();

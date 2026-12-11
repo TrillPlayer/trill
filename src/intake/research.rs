@@ -16,7 +16,7 @@ impl Catalogue {
     async fn search(&self, kind: Kind, term: &str) -> Result<Vec<Metadata>, String> {
         let media = if kind == Kind::Audiobook { "audiobook" } else { "music" };
         if crate::plugins::providers("catalogue").is_empty() {
-            return Err("No catalogue provider is switched on (Settings → Plugins → Data providers)".into());
+            return Err("No catalogue provider is switched on (Settings → Plugins → Where Trill looks things up)".into());
         }
         let Some((source, found)) = crate::plugins::ask("catalogue", serde_json::json!({"media": media, "term": term})).await else {
             return Ok(Vec::new());
