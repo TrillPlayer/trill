@@ -89,6 +89,9 @@ writes that file and caps its size. It backs up its database once a day into
   overview and in search alongside selected BBC live stations. Stream URLs can
   point to MP3 or AAC audio, `.pls`/`.m3u` playlists, or HLS (`.m3u8`, requires
   ffmpeg).
+* **Podcasts** supports subscriptions by RSS feed URL under Radio → Podcasts.
+  Subscriptions and progress follow the listener. Apple Podcasts discovery is
+  optional.
 * **Audiobooks** as a separate library (never mixed into music), grouped into
   series (from the files' own series tags) and authors, with synopses,
   narrators and author bios. Each person's place in every book is kept, and

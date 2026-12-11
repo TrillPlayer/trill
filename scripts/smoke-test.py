@@ -106,8 +106,8 @@ def verify_queues(by):
     for player in (K, B):
         rpc(player, ["stop"]); rpc(player, ["playlist", "clear"])
 
-def verify_internet_radio(music):
-    print("internet radio")
+def verify_native_radio_and_podcasts(music):
+    print("internet radio and podcasts")
     class QuietFiles(SimpleHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -123,6 +123,13 @@ def verify_internet_radio(music):
         thread.start()
         try:
             source = f"http://127.0.0.1:{media.server_port}/Aurora%20Lane/Second%20Wind/01.mp3"
+            feed_url = f"http://127.0.0.1:{media.server_port}/test-feed.xml"
+            with open(os.path.join(music, "test-feed.xml"), "w") as feed:
+                feed.write(f'<rss version="2.0"><channel><title>Smoke Podcast</title><item><title>Episode one</title><enclosure url="{source}" type="audio/mpeg" /></item></channel></rss>')
+            subscribed = res(K, ["podcasts", "subscribe", f"url:{feed_url}"])
+            show = res(K, ["podcasts", "episodes", f"id:{subscribed.get('key')}"])
+            check("native RSS subscription and episode list", show.get("show", {}).get("title") == "Smoke Podcast" and show.get("count") == 1)
+
             settings = "/api/internet-radio"
             stations = lambda: res(K, ["internet-radio", "stations"])
             check("built-in radio starts disabled", stations().get("enabled") is False)
@@ -244,7 +251,7 @@ def main():
         rpc(K, ["mixer", "volume", "55"]); check("volume", res(K, ["mixer", "volume", "?"])["_volume"] == 55)
 
         verify_queues(by)
-        verify_internet_radio(music)
+        verify_native_radio_and_podcasts(music)
 
         print("sync")
         rpc(K, ["stop"])

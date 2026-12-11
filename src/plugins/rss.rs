@@ -1,4 +1,4 @@
-//! Host-side RSS subscriptions, progress, and playback for the Apple catalogue.
+//! Native RSS subscriptions, progress, and playback, with optional Apple discovery.
 use super::{APPLE_PODCASTS, Plugin};
 use crate::{commands::Args, parental::Profile, podcasts as pc, queue::Item, server::Server};
 use serde_json::{Value, json};
@@ -114,11 +114,8 @@ pub(crate) async fn dispatch(
     rules: &[Profile],
     a: &Args,
 ) -> Result<Value, String> {
-    let provider = server
-        .plugins
-        .get(APPLE_PODCASTS)
-        .ok_or("Apple Podcasts is unavailable")?;
-    if !provider.active() {
+    let apple = server.plugins.get(APPLE_PODCASTS).filter(|provider| provider.active());
+    if a.p(0) == APPLE_PODCASTS && apple.is_none() {
         if matches!(
             a.p(1),
             "play" | "played" | "open" | "subscribe" | "unsubscribe"
@@ -129,6 +126,7 @@ pub(crate) async fn dispatch(
             json!({"count":0,"shows":[],"episodes":[],"results":[],"blocked":"Apple Podcasts is disabled."}),
         );
     }
+    let provider = || apple.as_ref().ok_or("Apple Podcasts discovery is disabled");
     if rules.iter().any(|p| !p.allows_podcasts()) {
         if matches!(
             a.p(1),
@@ -164,7 +162,7 @@ pub(crate) async fn dispatch(
             return Ok::<i64, String>(id);
         }
         if let Some(apple) = key.strip_prefix("id").and_then(pc::apple_id) {
-            let show = provider.call(json!({"operation":"lookup","id":apple,"country":server.cfg.podcasts.country})).await?;
+            let show = provider()?.call(json!({"operation":"lookup","id":apple,"country":server.cfg.podcasts.country})).await?;
             if hide && show["explicit"] == true {
                 return Err("Explicit podcasts aren't allowed on this player.".into());
             }
@@ -178,14 +176,18 @@ pub(crate) async fn dispatch(
         Err("Unknown podcast".into())
     };
     let keyed = |id: i64| json!({"id": id, "key": pc::show_key(lib, id)});
-    backfill_apple_ids(server, provider);
+    if let Some(apple) = &apple {
+        backfill_apple_ids(server, apple);
+    }
     match a.p(1) {
-        "genres" => Ok(json!({"genres": provider.call(json!({"operation":"genres"})).await?})),
+        "genres" => Ok(json!({"genres": provider()?.call(json!({"operation":"genres"})).await?})),
         "chart" => {
+            let provider = provider()?;
             let rows = provider.call(json!({"operation":"chart","country":server.cfg.podcasts.country,"genre":a.tag_u32("genre")})).await?;
             Ok(directory_results(provider, rows, hide))
         }
         "search" => {
+            let provider = provider()?;
             let rows = provider
                 .call(
                     json!({"operation":"search","country":server.cfg.podcasts.country,
@@ -228,7 +230,7 @@ pub(crate) async fn dispatch(
             let (url, explicit) = match (a.tag("url"), a.tag("apple_id")) {
                 (Some(u), _) => (u.to_string(), a.tag("explicit") == Some("1")),
                 (None, Some(id)) => {
-                    let show = provider.call(json!({"operation":"lookup","id":id,"country":server.cfg.podcasts.country})).await?;
+                    let show = provider()?.call(json!({"operation":"lookup","id":id,"country":server.cfg.podcasts.country})).await?;
                     let url = show["feed_url"].as_str().ok_or("Couldn't find that show")?;
                     (url.to_owned(), show["explicit"] == true)
                 }
@@ -254,7 +256,7 @@ pub(crate) async fn dispatch(
         }
         // Menus for Squeezebox apps and controllers.
         "items" if a.tag("mode") == Some("genres") => {
-            let genres = provider.call(json!({"operation":"genres"})).await?;
+            let genres = provider()?.call(json!({"operation":"genres"})).await?;
             let rows = genres.as_array().into_iter().flatten().map(|genre| json!({
                 "text":genre["name"], "actions":{"go":{"cmd":[APPLE_PODCASTS,"items"],
                     "params":{"menu":1,"mode":"browse","genre":genre["id"]}}}
@@ -262,6 +264,7 @@ pub(crate) async fn dispatch(
             Ok(super::radio::menu_page("Podcast categories", rows, a))
         }
         "items" if matches!(a.tag("mode"), Some("search" | "browse")) => {
+            let provider = provider()?;
             let input = if a.tag("mode") == Some("search") {
                 json!({"operation":"search","country":server.cfg.podcasts.country,
                     "term":a.tag("search").unwrap_or_default(),"hide_explicit":hide})
@@ -280,7 +283,7 @@ pub(crate) async fn dispatch(
                 Some("inprogress") => (pc::in_progress(lib, &player, hide).iter().map(|e| episode_item(e, true)).collect(), "Continue listening".into()),
                 Some("episodes" | "feed") => {
                     let id = if a.tag("mode") == Some("feed") {
-                        let show = provider.call(json!({"operation":"lookup","id":a.tag("apple_id").ok_or("Missing show")?,
+                        let show = provider()?.call(json!({"operation":"lookup","id":a.tag("apple_id").ok_or("Missing show")?,
                             "country":server.cfg.podcasts.country})).await?;
                         if hide && show["explicit"] == true {
                             return err("Explicit podcasts aren't allowed on this player.");

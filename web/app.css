@@ -175,9 +175,10 @@ svg { flex: none; }
 .radio-more { display: flex; justify-content: center; margin-top: 18px; }
 .radio-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: var(--r-s); background: var(--alloy); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .st-art .radio-art { height: 100%; }
-.tile .radio-art img, .st-art .radio-art img { width: 62%; height: 62%; aspect-ratio: auto; object-fit: contain; background: #fff; border-radius: 14%; padding: 6%; box-sizing: border-box; box-shadow: 0 1px 4px rgba(15, 21, 32, .18); }
-.radio-mono { display: grid; place-items: center; width: 62%; aspect-ratio: 1; border-radius: 14%; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 26px; font-weight: 650; letter-spacing: .03em; }
-.st-art .radio-mono { font-size: 22px; }
+.tile .radio-art img, .st-art .radio-art img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; border-radius: 0; padding: 0; background: #fff; box-shadow: none; }
+.radio-art img.fit { object-fit: contain; }
+.radio-mono { display: grid; place-items: center; width: 100%; height: 100%; aspect-ratio: 1; border-radius: 0; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 34px; font-weight: 650; letter-spacing: .03em; }
+.st-art .radio-mono { font-size: 30px; }
 .internet-radio .station { padding-right: 84px; }
 .radio-stream-dialog { width: min(460px, calc(100vw - 32px)); }
 .radio-stream-fields { display: grid; gap: 12px; padding-block: 16px; }
@@ -192,7 +193,7 @@ svg { flex: none; }
   .radio-results { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 18px 14px; }
   .chips.radio-genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding-inline: 16px; }
   .radio-genres .chip { white-space: nowrap; flex: none; }
-  .radio-mono { font-size: 22px; }
+  .radio-mono { font-size: 28px; }
 }
 .empty { padding: 34px 20px; text-align: center; color: var(--ink-2); background: var(--panel); border: 1px dashed var(--line); border-radius: var(--r-l); }
 .empty strong { display: block; color: var(--ink); font-size: 17px; margin-bottom: 4px; }

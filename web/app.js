@@ -1083,6 +1083,7 @@ function providerForUrl(url) {
 const providerPath = (id) => `#/radio/provider/${enc(id)}`;
 const APPLE_PODCASTS = "apple-podcasts";
 const INTERNET_RADIO = { id: "internet-radio", navigation: { live: true, label: "Internet Radio" } };
+const PODCASTS = { id: "podcasts", navigation: { recorded: true, rss: true, label: "Podcasts" } };
 async function refreshPluginNavigation() {
   refreshTourNavigation();
   const response = await api("GET", "/api/plugins/navigation").catch(() => null);
@@ -3123,7 +3124,7 @@ async function radioView(providerId, arg, detail) {
   const radio = await rpc(S.pid, [INTERNET_RADIO.id, "stations"]).catch(() => ({}));
   // Internet Radio follows the live providers, before podcasts.
   const live = providers.filter(({ navigation }) => !navigation.rss);
-  const tabs = [...live, ...(S.admin || radio.enabled ? [INTERNET_RADIO] : []), ...providers.filter((p) => !live.includes(p))];
+  const tabs = [...live, ...(S.admin || radio.enabled ? [INTERNET_RADIO] : []), ...providers.filter((p) => !live.includes(p)), PODCASTS];
   const provider = tabs.find(({ id }) => id === providerId);
   const head = h("div", { class: "head radio-head" }, h("h1", {}, "Radio"),
     h("nav", { class: "seg radio-tabs", "aria-label": "Radio" },
@@ -3131,6 +3132,7 @@ async function radioView(providerId, arg, detail) {
       tabs.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
   if (!providerId) return h("div", {}, head, await radioOverview(providers, radio));
   if (provider === INTERNET_RADIO) return h("div", {}, head, await internetRadioView(radio));
+  if (provider === PODCASTS) return h("div", {}, head, arg ? await podcastShowView(arg) : await subscribedPodcastsView());
   if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
     S.admin ? "Enable a provider in Settings → Plugins." : ""));
   const { id, navigation } = provider;
@@ -3177,7 +3179,7 @@ async function radioOverview(providers, radio) {
   const load = (provider, action) => rpc(player, [provider.id, action]).catch(() => null);
   const [saved, ...sections] = await Promise.all([
     savedFavourites(player),
-    ...providers.map(async (provider) => {
+    ...[PODCASTS, ...providers.filter(({ navigation }) => !navigation.rss)].map(async (provider) => {
     const { navigation } = provider;
     const [live, progress, subscriptions] = await Promise.all([
       navigation.live ? load(provider, "stations") : null,
@@ -3233,6 +3235,12 @@ function radioLogo(st) {
     st.title.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "♪");
   const art = h("span", { class: "radio-art", "aria-hidden": "true" });
   art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+    onload: (e) => {
+      const img = e.currentTarget;
+      if (img.naturalWidth < 16 || img.naturalHeight < 16) { img.replaceWith(initials()); return; }
+      const r = img.naturalWidth / img.naturalHeight;
+      if (r > 1.25 || r < 0.8) img.classList.add("fit");
+    },
     onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
   return art;
 }
@@ -3668,13 +3676,13 @@ async function stationChooser(provider, personal = false) {
 // signed-in browser's person), like audiobook places; the player only plays.
 const epPlay = (e, mode = "play", restart) => act(async () => {
   if (!S.pid) throw new Error("Choose a player first");
-  const r = await rpc(S.pid, [APPLE_PODCASTS, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
+  const r = await rpc(S.pid, [PODCASTS.id, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
   toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
   refreshStatus();
 })();
 function episodeRow(e, opts = {}) {
   const remote = !!e.url;
-  const provider = opts.provider?.id || APPLE_PODCASTS;
+  const provider = opts.provider?.id || PODCASTS.id;
   const started = e.position_ms && !e.finished;
   const pct = started && e.duration_ms ? Math.min(100, (100 * e.position_ms) / e.duration_ms) : 0;
   const when = typeof e.published === "number" && e.published ? new Date(e.published * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })
@@ -3731,12 +3739,36 @@ function showTile(f) {
     h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: "Subscribe", "aria-label": `Subscribe to ${f.title}`, onclick: sub }, svgIcon("add"))));
 }
 // A show's page, by its lasting key (Apple's id or the feed address).
-const podcastPath = (key) => `${providerPath(APPLE_PODCASTS)}/${enc(key)}`;
+const podcastPath = (key) => `${providerPath(PODCASTS.id)}/${enc(key)}`;
 function podcastSubscriptionTile(show) {
   return h("a", { class: "tile", href: podcastPath(show.key || show.id) },
     h("span", { class: "art" }, h("img", { src: show.image || "/imageproxy/none", alt: "", loading: "lazy" }),
       show.new_episodes ? h("span", { class: "badge", title: `${show.new_episodes} new` }, String(show.new_episodes)) : null),
     h("b", {}, show.explicit ? [explicitMark(), " "] : null, show.title), h("small", {}, show.latest ? `Latest ${ago(show.latest)}` : show.author));
+}
+function addPodcastFeed(player) {
+  return h("form", { class: "bar-row", onsubmit: act(async (event) => {
+    event.preventDefault();
+    const url = event.currentTarget.elements.url.value.trim();
+    const result = await rpc(player, [PODCASTS.id, "subscribe", `url:${url}`]);
+    location.hash = podcastPath(result.key || result.id);
+  }) }, h("label", { class: "field" }, "RSS feed URL",
+    h("input", { name: "url", class: "inp", type: "url", placeholder: "https://example.com/feed.xml", required: true })),
+    h("button", { class: "btn" }, "Subscribe"));
+}
+async function subscribedPodcastsView() {
+  const player = S.pid;
+  const [subscriptions, progress, saved] = await Promise.all([
+    rpc(player, [PODCASTS.id, "shows"]), rpc(player, [PODCASTS.id, "inprogress"]), savedFavourites(player),
+  ]);
+  if (subscriptions.blocked) return empty(subscriptions.blocked, "");
+  return h("div", { class: "radio-overview" },
+    h("section", {}, h("h2", {}, "Add a podcast by RSS"), addPodcastFeed(player)),
+    progress.episodes?.length ? h("section", {}, h("h2", {}, "Continue listening"),
+      h("ol", { class: "list eps" }, progress.episodes.map((episode) => episodeRow(episode, { art: true, saved })))) : null,
+    h("section", {}, h("h2", {}, "Subscribed podcasts"),
+      (subscriptions.shows || []).length ? h("div", { class: "grid" }, subscriptions.shows.map(podcastSubscriptionTile))
+        : h("p", { class: "muted" }, "No podcast subscriptions yet.")));
 }
 async function podcastsView(arg, sub) {
   const player = S.pid;
@@ -3775,18 +3807,11 @@ async function podcastsView(arg, sub) {
     categories.length ? h("section", {}, h("h2", {}, "Browse by category"), categoryLinks) : null,
     featured,
     !arg ? h("details", { class: "local-st" }, h("summary", {}, "Add a podcast by RSS address"),
-      h("form", { class: "bar-row", onsubmit: act(async (e) => {
-        e.preventDefault();
-        const url = e.target.url.value.trim();
-        if (!url) return;
-        const res = await rpc(player, [APPLE_PODCASTS, "subscribe", `url:${url}`]);
-        location.hash = podcastPath(res.key || res.id);
-      }) }, h("input", { name: "url", type: "url", class: "inp", placeholder: "https://example.com/feed.xml", "aria-label": "RSS feed address", required: true }),
-      h("button", { class: "btn quiet" }, "Subscribe"))) : null);
+      addPodcastFeed(player)) : null);
 }
 async function podcastShowView(id) {
   const P = S.pid;
-  const [r, saved] = await Promise.all([rpc(P, [APPLE_PODCASTS, "episodes", `id:${id}`]), savedFavourites(P)]);
+  const [r, saved] = await Promise.all([rpc(P, [PODCASTS.id, "episodes", `id:${id}`]), savedFavourites(P)]);
   if (r.blocked) return empty(r.blocked, "");
   const sh = r.show;
   // Old links by local number move to the lasting key, so copied links last.
@@ -3804,7 +3829,7 @@ async function podcastShowView(id) {
             saved: saved?.has(`podcast:show:${id}`) ?? null }),
           h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
             onclick: act(async () => {
-              await rpc(P, [APPLE_PODCASTS, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
+              await rpc(P, [PODCASTS.id, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
               toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
             }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
     r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved, art: true, onShow: true }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));

@@ -44,12 +44,7 @@ pub fn denied_source(
             url.strip_prefix("podcast:show:")
                 .map(|key| crate::podcasts::find_show(lib, key).and_then(|id| crate::podcasts::show_title(lib, id)).is_none_or(|s| s.1))
         });
-    if podcast.is_some()
-        && catalogue
-            .get(super::APPLE_PODCASTS)
-            .is_none_or(|p| !p.active())
-        || super::is_source(url) && provider.is_none_or(|p| !p.active())
-    {
+    if super::is_source(url) && provider.is_none_or(|p| !p.active()) {
         return Some(Denied::Plugin);
     }
     if podcast.is_some() || provider.is_some_and(|p| p.recorded_source(url)) {
