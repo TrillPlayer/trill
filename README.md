@@ -78,7 +78,8 @@ writes that file and caps its size. It backs up its database once a day into
   override the player default. Baby Mode removes explicit songs from the
   current queue when enabled, keeps them out of automatic selections, and
   skips any that are queued anyway.
-* **Play counts and ratings** stored by path, so they survive rescans.
+* **Play counts and ratings** stored by path, so they survive rescans. The
+  household's **Recently played** albums appear below Random picks in My Music.
 * **Favourites**, including internet radio (playlists `.pls`/`.m3u` resolved).
 * **Internet radio** from the [Radio Browser](https://www.radio-browser.info/)
   directory, turned on by an admin under Radio → Internet Radio. Anyone allowed

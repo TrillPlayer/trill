@@ -36,6 +36,10 @@ sidebarToggle.addEventListener("click", () => {
   setSidebar(collapsed);
 });
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
+// Tile artwork at 1x and 2x, so HiDPI screens get a sharp cover. Only two sizes
+// per tile keep the server's resized-cover cache small.
+const coverSrcset = (id, base = 300) => (id != null ? `${cover(id, base)} ${base}w, ${cover(id, base * 2)} ${base * 2}w` : null);
+const TILE_SIZES = "auto, (max-width: 600px) 45vw, 260px";
 // Artwork for a queue item: library cover, or the radio programme/song image.
 // With nothing playing, the pale wren stands in for the cover.
 const NOTHING_PLAYING = "/ui/trill-nothing-playing.svg";
@@ -46,9 +50,9 @@ const enc = encodeURIComponent;
 
 const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
 
-async function rpc(player, cmd, retried) {
+async function rpc(player, cmd, { signal } = {}) {
   const headers = { "content-type": "application/json" };
-  const r = await webFetch("/jsonrpc.js", { method: "POST", headers, body: JSON.stringify({ id: 1, method: "slim.request", params: [player || "", cmd] }) });
+  const r = await webFetch("/jsonrpc.js", { method: "POST", headers, signal, body: JSON.stringify({ id: 1, method: "slim.request", params: [player || "", cmd] }) });
   const j = await r.json();
   if (j.error) throw new Error(j.error);
   return j.result || {};
@@ -1065,7 +1069,67 @@ function restoreScroll(pos) {
   restoreStop = stop;
 }
 
+const RANDOM_GRID_HASH = "#/random-grid";
+const randomGridEntries = new Map();
+let randomGrid;
+let focusGridLauncher = false;
+
+function openRandomGrid(entry) {
+  saveScroll();
+  const key = randomId();
+  randomGridEntries.set(key, entry);
+  if (randomGridEntries.size > 4) randomGridEntries.delete(randomGridEntries.keys().next().value);
+  history.pushState({ k: key, randomGridFromRail: true }, "", RANDOM_GRID_HASH);
+  lastHash = location.hash;
+  route();
+}
+
+function closeRandomGrid() {
+  if (history.state?.randomGridFromRail) history.back();
+  else location.replace("#/music");
+}
+
+async function showRandomGrid() {
+  const key = entryKey();
+  const isOpen = () => randomGrid?.key === key && document.querySelector(".random-grid-dialog[open]");
+  if (isOpen()) return;
+  const { mountRandomGrid, randomGridSession } = await import("/ui/random-grid.js");
+  if (location.hash !== RANDOM_GRID_HASH || history.state?.k !== key || isOpen()) return;
+  randomGrid?.unmount();
+  randomGrid = null;
+  let entry = randomGridEntries.get(key);
+  if (!entry) {
+    entry = { player: S.pid };
+    randomGridEntries.set(key, entry);
+    if (randomGridEntries.size > 4) randomGridEntries.delete(randomGridEntries.keys().next().value);
+  }
+  entry.session ??= randomGridSession(entry);
+  const unmount = mountRandomGrid(entry.session, {
+    make: h,
+    closeIcon: svgIcon("close"),
+    cover: (album, size) => album.artwork_track_id == null ? "" : cover(album.artwork_track_id, size),
+    load: (offset, batch, seed, signal) => rpc(entry.player, [
+      "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`,
+    ], { signal }),
+    close: closeRandomGrid,
+    fullscreen: mobile?.setGridFullscreen,
+    open: (album) => { location.hash = `#/album/${enc(album.id)}`; },
+  });
+  randomGrid = { key, unmount };
+}
+
 async function route() {
+  if (location.hash === RANDOM_GRID_HASH && (!mobile || mobile.online)) {
+    try { await showRandomGrid(); } catch (error) {
+      if (location.hash === RANDOM_GRID_HASH) {
+        toast(error.message || "Couldn't open the album grid", true);
+        closeRandomGrid();
+      }
+    }
+    return;
+  }
+  randomGrid?.unmount();
+  randomGrid = null;
   routing = true;
   try { await routeNow(); } finally {
     routing = false;
@@ -1074,6 +1138,10 @@ async function route() {
     restoreScroll(saved || { view: 0 });
     const [, page, , section] = location.hash.split("/");
     if (!saved && page === "search" && section) jumpToSearchSection(section);
+    if (focusGridLauncher) {
+      focusGridLauncher = false;
+      view.querySelector(".random-grid-launch")?.focus({ preventScroll: true });
+    }
   }
 }
 function providerForUrl(url) {
@@ -1189,7 +1257,8 @@ document.addEventListener("visibilitychange", refreshBedtimeBanner);
 // address goes back to where you were.
 let lastHash = location.hash;
 window.addEventListener("hashchange", () => {
-  const open = [...document.querySelectorAll("dialog[open]")];
+  const open = [...document.querySelectorAll("dialog[open]")].filter((dialog) =>
+    location.hash !== RANDOM_GRID_HASH || !dialog.classList.contains("random-grid-dialog"));
   if (open.some((d) => d.dataset.dirty) && !confirm("You have unsaved changes. Leave without saving them?")) {
     history.pushState(null, "", lastHash || "#/music");
     return;
@@ -1203,6 +1272,7 @@ window.addEventListener("hashchange", () => {
     // Only go Back when this entry was opened from another page in the app.
     history.replaceState({ ...history.state, k: randomId(), nowHasBack, albumHasBack }, "");
   }
+  focusGridLauncher = lastHash === RANDOM_GRID_HASH && (!location.hash || page === "music");
   lastHash = location.hash;
   route();
 });
@@ -1243,6 +1313,7 @@ const ICONS = {
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
+  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
   move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
@@ -1265,7 +1336,7 @@ function tileActions(params, title, resumeLabel) {
 function albumTile(a, href) {
   return h("div", { class: "tile" },
     h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}` },
-      h("span", { class: "art" }, h("img", { src: cover(a.artwork_track_id), alt: "", loading: "lazy" })),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
       h("b", {}, a.album)),
     h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
       a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
@@ -1279,7 +1350,7 @@ function seriesTile(se, prog) {
   const note = p ? `${cur.part ? `Book ${cur.part}` : cur.title} under way` : `${se.count} ${se.count === 1 ? "book" : "books"}`;
   return h("div", { class: "tile series-tile" },
     h("a", { class: "tile-link", href: `#/series/${enc(se.name)}` },
-      h("span", { class: "art" }, h("img", { src: cover(artwork), alt: "", loading: "lazy" }),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(artwork), srcset: coverSrcset(artwork), sizes: TILE_SIZES }),
         p ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
       h("b", {}, se.name), h("small", {}, note)),
     tileActions([`album_id:${cur.album_id}`], cur.title, p ? "Continue" : "Play"));
@@ -1493,7 +1564,7 @@ function bookTile(b) {
   const pct = b.duration_ms ? Math.min(100, (100 * (b.position_ms || 0)) / b.duration_ms) : 0;
   return h("div", { class: "tile" },
     h("a", { class: "tile-link", href: `#/book/${id}` },
-      h("span", { class: "art" }, h("img", { src: cover(b.artwork_track_id), alt: "", loading: "lazy" }),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id), srcset: coverSrcset(b.artwork_track_id), sizes: TILE_SIZES }),
         started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
       h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
     tileActions([`album_id:${id}`], b.title || b.album, started ? "Continue" : "Play"));
@@ -1935,13 +2006,15 @@ async function featuredBody() {
     return { items, more: data.has_more ?? (start + items.length < data.count) };
   };
   const similarTags = [`shuffle_seed:${shuffleSeed()}`];
-  let randomTags = [`shuffle_seed:${shuffleSeed()}`];
-  const [books, fresh, favs, similar, random, tours] = await Promise.all([
+  const randomSeed = shuffleSeed();
+  const randomTags = [`shuffle_seed:${randomSeed}`];
+  const [books, fresh, favs, similar, random, recent, tours] = await Promise.all([
     inProgress().catch(() => ({})),
     albums("new"),
     rpc(P, ["favorites", "items", 0, 12]).catch(() => ({ loop_loop: [] })),
     albums("similar", 0, similarTags).catch(() => ({})),
     albums("random", 0, randomTags).catch(() => ({})),
+    albums("recentlyplayed").catch(() => ({})),
     refreshTourNavigation().catch(() => null),
   ]);
   const albumRail = (title, initial, sort, tags) => musicRail(title, asPage(initial, "albums_loop"), (a) => albumTile(a),
@@ -1949,25 +2022,19 @@ async function featuredBody() {
   const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
   if (similar.recent_albums?.length) similarTags.push(`recent_albums:${similar.recent_albums.join(",")}`);
   const randomRail = random.albums_loop?.length ? albumRail("Random picks", random, "random", () => randomTags) : null;
-  const reshuffle = act(async () => {
-    shuffleButton.disabled = true;
-    const tags = [`shuffle_seed:${shuffleSeed()}`];
-    try {
-      const r = await albums("random", 0, tags);
-      randomTags = tags;
-      randomRail.reset(asPage(r, "albums_loop"));
-    } finally {
-      shuffleButton.disabled = false;
-    }
-  });
-  const shuffleButton = h("button", { class: "btn quiet", onclick: reshuffle }, "Shuffle again");
+  const gridButton = h("button", {
+    type: "button", class: "btn quiet random-grid-launch", title: "Random album grid",
+    "aria-label": "Random album grid", "aria-haspopup": "dialog",
+    onclick: () => openRandomGrid({ player: P, initial: random.albums_loop, seed: randomSeed, count: random.count }),
+  }, svgIcon("grid"));
   return h("div", { class: "music-featured" },
     books.books_loop?.length ? [h("h2", {}, "Continue listening"), musicRail("Continue listening", asPage(books, "books_loop"), (b) => bookTile(b),
       async (start) => asPage(await inProgress(start), "books_loop", start)).rail] : null,
     similar.albums_loop?.length ? [h("h2", {}, similarTitle), albumRail(similarTitle, similar, "similar", () => similarTags).rail] : null,
     h("h2", {}, "Recently added"), fresh.albums_loop?.length ? albumRail("Recently added", fresh, "new", () => []).rail
       : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
-    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), shuffleButton), randomRail.rail] : null,
+    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), gridButton), randomRail.rail] : null,
+    recent.albums_loop?.length ? [h("h2", {}, "Recently played"), albumRail("Recently played", recent, "recentlyplayed", () => []).rail] : null,
     tours?.enabled && tours.tours.length ? [h("div", { class: "head" }, h("h2", {}, "Tours"), h("a", { class: "btn quiet", href: "#/tours" }, "All tours")),
       musicRail("Tours", { items: tours.tours, more: false }, tourTile, async () => ({ items: [], more: false })).rail] : null,
     P || S.me ? [h("div", { class: "head" }, h("h2", {}, "Favourites"), h("a", { class: "btn quiet", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
@@ -3009,7 +3076,7 @@ function authorTile(au, prog) {
   const covers = au.books.slice(0, 4);
   return h("div", { class: "tile author-tile" },
     h("a", { class: "tile-link", href: `#/books/${au.id}` },
-      h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { src: cover(b.artwork_track_id, 150), alt: "", loading: "lazy" }))),
+      h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id, 150), srcset: coverSrcset(b.artwork_track_id, 150), sizes: "auto, 130px" }))),
       h("b", {}, au.name), h("small", {}, cur ? `${cur.title} under way` : `${au.books.length} books`)));
 }
 // When a listening session was: "This morning, 08:12", "Last night, 20:14",

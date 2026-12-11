@@ -244,6 +244,8 @@ def main():
         rpc(K, ["time", "10"])
         wait_for(lambda: res(K, ["status"])["playlist_cur_index"] == "1", timeout=6)
         st = res(K, ["status"]); check("seek + gapless into next track", st["playlist_cur_index"] == "1" and st["time"] < 3, (st["playlist_cur_index"], st["time"]))
+        recent = res(K, ["albums", 0, 10, "sort:recentlyplayed"])
+        check("recently played groups multiple tracks into one album", [a["album"] for a in recent.get("albums_loop", [])] == ["Northern Lights"])
         rpc(K, ["pause", "1"]); time.sleep(1.2); t1 = res(K, ["status"])["time"]; time.sleep(1); t2 = res(K, ["status"])
         check("pause holds position", t2["mode"] == "pause" and abs(t2["time"] - t1) < 0.05)
         rpc(K, ["pause", "0"])

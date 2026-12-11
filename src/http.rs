@@ -1160,13 +1160,14 @@ fn build_id() -> &'static str {
     ID.get_or_init(|| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (env!("CARGO_PKG_VERSION"), INDEX_HTML, APP_JS, APP_CSS).hash(&mut h);
+        (env!("CARGO_PKG_VERSION"), INDEX_HTML, APP_JS, APP_CSS, RANDOM_GRID_JS).hash(&mut h);
         std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).ok().hash(&mut h);
         format!("{:016x}", h.finish())
     })
 }
 const APP_JS: &str = include_str!("../web/app.js");
 const APP_CSS: &str = include_str!("../web/app.css");
+const RANDOM_GRID_JS: &str = include_str!("../web/random-grid.js");
 
 /// Menu icons for Squeezebox apps and controllers (the Jive menus).
 const ICONS: &[(&str, &[u8])] = &[
@@ -1226,6 +1227,7 @@ async fn ui_asset(State(server): S, headers: HeaderMap, Path(file): Path<String>
     let (content_type, bytes): (&str, &[u8]) = match file.as_str() {
         "app.js" => return ui_file(&server, &headers, "app.js", "text/javascript; charset=utf-8", APP_JS).await,
         "app.css" => return ui_file(&server, &headers, "app.css", "text/css; charset=utf-8", APP_CSS).await,
+        "random-grid.js" => return ui_file(&server, &headers, "random-grid.js", "text/javascript; charset=utf-8", RANDOM_GRID_JS).await,
         "fonts.css" => ("text/css; charset=utf-8", include_bytes!("../branding/fonts/fonts.css")),
         "Nunito.ttf" => ("font/ttf", include_bytes!("../branding/fonts/Nunito.ttf")),
         "OFL.txt" => ("text/plain; charset=utf-8", include_bytes!("../branding/fonts/OFL.txt")),

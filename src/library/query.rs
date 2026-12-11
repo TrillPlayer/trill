@@ -154,6 +154,7 @@ pub enum AlbumSort {
     Artist,
     Year,
     New,
+    RecentlyPlayed,
     Random,
     SeededRandom(u32),
 }
@@ -264,12 +265,24 @@ impl Library {
             search.add_filter(&self.db, &mut w, "al.id", 'a');
         }
         w.view(view, "al.id", "a");
+        let recent_from;
+        let from = if q.sort == AlbumSort::RecentlyPlayed {
+            recent_from = format!(
+                "{ALBUM_FROM} JOIN (SELECT t.album_id, MAX(s.last_played) AS last_played
+                 FROM stats s {STATS_TRACK} WHERE s.last_played > 0 AND t.album_id IS NOT NULL
+                 GROUP BY t.album_id) recent ON recent.album_id = al.id"
+            );
+            &recent_from
+        } else {
+            ALBUM_FROM
+        };
         let shuffled;
         let order = match q.sort {
             AlbumSort::Title => "al.sort, al.year",
             AlbumSort::Artist => "a.sort, al.year, al.sort",
             AlbumSort::Year => "al.year, al.sort",
             AlbumSort::New => "al.added DESC, al.sort, al.id",
+            AlbumSort::RecentlyPlayed => "recent.last_played DESC, al.id",
             AlbumSort::Random => "random()",
             AlbumSort::SeededRandom(seed) => {
                 shuffled = album_shuffle_order(seed);
@@ -280,7 +293,7 @@ impl Library {
             let order = search.exact_first("al.id", 'a', "al.sort, al.year, al.id");
             return self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (&order, &[Value::Text(search.exact)]), start, count, album_from_row);
         }
-        self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (order, &[]), start, count, album_from_row)
+        self.count_and(ALBUM_COLS, from, &w, (order, &[]), start, count, album_from_row)
     }
 
     pub fn artists(&self, view: Option<&View>, q: &ArtistQuery, start: usize, count: usize) -> (usize, Vec<ArtistRow>) {
