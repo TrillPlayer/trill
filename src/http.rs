@@ -367,7 +367,9 @@ async fn api_genres_apply(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         {
             server.audit("genres.write", me.user.as_ref(), None, format!("Genres written to {} files in {} albums", done.files, done.albums));
             crate::genres::write_rescanning();
-            rescan_and_wait(&server).await;
+            let host = server.clone();
+            let paths = done.paths.clone();
+            let _ = tokio::task::spawn_blocking(move || host.refresh_files(&paths)).await;
         }
         crate::genres::write_finished();
         done
@@ -424,7 +426,10 @@ async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
         let result = tokio::task::spawn_blocking(move || crate::medic::fix(&host, &a)).await.unwrap_or_else(|e| Err(e.to_string()));
         if let Ok(done) = &result {
             server.audit("medic.fix", me.user.as_ref(), None, format!("{action}: {done}"));
-            rescan_and_wait(&server).await;
+            // Tag fixes update the library themselves; moves need a scan.
+            if action != "number_discs" {
+                rescan_and_wait(&server).await;
+            }
             crate::medic::check(server.clone());
         }
         result
@@ -713,17 +718,20 @@ async fn rescan_and_wait(server: &Arc<Server>) {
     }
 }
 
-/// Write edited tags into the album's files, rescan, and return the album's
-/// (possibly new) id.
+/// Write edited tags into the album's files, update the library from just
+/// those files, and return the album's (possibly new) id.
 async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(e): axum::Json<AlbumEdit>) -> Response {
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
     }
-    let lib = server.lib.clone();
+    let host = server.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<(usize, u32), String> {
+        let lib = &host.lib;
         let ids = lib.album_track_ids(id);
         let first = *ids.first().ok_or("unknown album")?;
-        let mut written = 0;
+        let mut written = Vec::new();
+        // Files written before a failure still reach the library.
+        let result = (|| -> Result<(), String> {
         for t in &ids {
             let path = lib.track_path(*t).ok_or("track missing")?;
             let mut c = e.album.clone();
@@ -735,16 +743,19 @@ async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
                 c.disc = tc.disc.or(c.disc);
             }
             // Album-wide title changes go to the album field, not track titles.
-            crate::library::tagedit::write_tags(&path, &c)?;
-            written += 1;
+            if crate::library::tagedit::write_tags(&path, &c)? {
+                written.push(path);
+            }
         }
-        Ok((written, first))
+        Ok(())
+        })();
+        host.refresh_files(&written);
+        result.map(|()| (written.len(), first))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok((n, first)) => {
-            rescan_and_wait(&server).await;
             let album = server.lib.track(first).and_then(|t| t.album_id);
             axum::Json(json!({"ok": true, "files": n, "album_id": album})).into_response()
         }
@@ -778,7 +789,8 @@ fn clear_art_cache(cache: &std::path::Path, id: u32) {
 /// Save a cover: cover.jpg in the album's folder (the old one kept as
 /// cover.previous.jpg), or inside each file when the folder holds other
 /// albums too.
-fn save_cover(lib: &crate::library::Library, cache: &std::path::Path, id: u32, bytes: &[u8]) -> Result<&'static str, String> {
+fn save_cover(server: &Server, cache: &std::path::Path, id: u32, bytes: &[u8]) -> Result<&'static str, String> {
+    let lib = &server.lib;
     let jpeg = crate::library::tagedit::to_jpeg(bytes)?;
     let ids = lib.album_track_ids(id);
     if ids.is_empty() {
@@ -786,9 +798,21 @@ fn save_cover(lib: &crate::library::Library, cache: &std::path::Path, id: u32, b
     }
     let how = match album_cover_path(lib, id) {
         None => {
+            let mut written = Vec::new();
+            let mut result = Ok(());
             for t in &ids {
-                crate::library::tagedit::embed_cover(&lib.track_path(*t).ok_or("track missing")?, &jpeg)?;
+                let Some(path) = lib.track_path(*t) else { result = Err("track missing".to_string()); break };
+                match crate::library::tagedit::embed_cover(&path, &jpeg) {
+                    Ok(true) => written.push(path),
+                    Ok(false) => {}
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
             }
+            server.refresh_files(&written);
+            result?;
             "embedded"
         }
         Some(cover) => {
@@ -829,13 +853,10 @@ async fn api_album_cover(State(server): S, ConnectInfo(addr): ConnectInfo<Socket
     } else {
         body
     };
-    let (lib, cache) = (server.lib.clone(), server.cfg.artwork_cache());
-    let res = tokio::task::spawn_blocking(move || save_cover(&lib, &cache, id, &bytes)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let (host, cache) = (server.clone(), server.cfg.artwork_cache());
+    let res = tokio::task::spawn_blocking(move || save_cover(&host, &cache, id, &bytes)).await.unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok(how) => {
-            if how == "embedded" {
-                rescan_and_wait(&server).await;
-            }
             axum::Json(json!({"ok": true, "saved": how})).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),

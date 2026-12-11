@@ -1,6 +1,13 @@
 //! Editing tags in the music files themselves (album details, track titles
-//! and artists, cover art). The library is updated by the rescan that
-//! follows, so the files stay the single source of truth.
+//! and artists, cover art). The files stay the single source of truth: the
+//! caller re-reads just the files written (`Server::refresh_files`) instead
+//! of rescanning the library.
+//!
+//! A file is only written when its tags actually change, and then into a
+//! hidden temporary file beside it that is synced and renamed over the
+//! original, so a crash never leaves a half-written song. Each write is
+//! remembered (size and modified time) so the folder watcher can tell
+//! Trill's own writes from changes made by something else.
 
 use super::*;
 use lofty::config::WriteOptions;
@@ -144,14 +151,16 @@ fn ape_miscount(path: &Path, fix: bool) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Write `c` into the file at `path`.
-pub fn write_tags(path: &Path, c: &TagChanges) -> Result<(), String> {
+/// Write `c` into the file at `path`. False when the file already said all
+/// that, and was left alone.
+pub fn write_tags(path: &Path, c: &TagChanges) -> Result<bool, String> {
     let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
         tf.insert_tag(Tag::new(tt));
     }
     let tag = tf.primary_tag_mut().ok_or("this file can't hold tags")?;
+    let before = Snapshot::of(tag);
     if let Some(v) = &c.title {
         set_text(tag, ItemKey::TrackTitle, v);
     }
@@ -212,21 +221,123 @@ pub fn write_tags(path: &Path, c: &TagChanges) -> Result<(), String> {
             tag.remove_key(&ItemKey::FlagCompilation);
         }
     }
-    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("{}: it couldn't be saved ({e})", name(path)))
+    if !differs(&before, tag) {
+        return Ok(false);
+    }
+    save(&tf, path).map(|()| true)
+}
+
+/// A tag's contents, to tell whether an edit changed anything.
+struct Snapshot {
+    items: Vec<lofty::tag::TagItem>,
+    pictures: Vec<Picture>,
+}
+
+impl Snapshot {
+    fn of(tag: &Tag) -> Self {
+        Snapshot { items: tag.items().cloned().collect(), pictures: tag.pictures().to_vec() }
+    }
+}
+
+/// Did the tag change? (The order items are kept in doesn't count.)
+fn differs(before: &Snapshot, tag: &Tag) -> bool {
+    let items: Vec<&lofty::tag::TagItem> = tag.items().collect();
+    items.len() != before.items.len()
+        || !items.iter().all(|i| before.items.contains(i))
+        || !before.items.iter().all(|i| items.contains(&i))
+        || tag.pictures() != before.pictures.as_slice()
+}
+
+/// The hidden file a write goes to before it replaces `path` (the scanner
+/// and the watcher skip names starting with a dot).
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".{}.trill-tmp", name(path)))
+}
+
+/// Write the tagged file: read it once, change it in memory, write it to a
+/// temporary file beside it with the same permissions and owner, sync, and
+/// rename it into place.
+fn save(tf: &lofty::file::TaggedFile, path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let fail = |e: &dyn std::fmt::Display| format!("{}: it couldn't be saved ({e})", name(path));
+    let md = std::fs::metadata(path).map_err(|e| fail(&e))?;
+    let mut buf = std::io::Cursor::new(std::fs::read(path).map_err(|e| fail(&e))?);
+    tf.save_to(&mut buf, WriteOptions::default()).map_err(|e| fail(&e))?;
+    let bytes = buf.into_inner();
+    let tmp = temp_path(path);
+    let _ = std::fs::remove_file(&tmp);
+    let written = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.set_permissions(md.permissions())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // Only root can give a file away; keeping the group is enough otherwise.
+            if std::os::unix::fs::fchown(&f, Some(md.uid()), Some(md.gid())).is_err() {
+                let _ = std::os::unix::fs::fchown(&f, None, Some(md.gid()));
+            }
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        if let Some(dir) = path.parent()
+            && let Ok(d) = std::fs::File::open(dir)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail(&explain(&e.to_string())));
+    }
+    remember_write(path);
+    Ok(())
+}
+
+/// How long a write is remembered for the watcher.
+const REMEMBER: std::time::Duration = std::time::Duration::from_secs(600);
+
+struct Written {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    at: std::time::Instant,
+}
+
+static WRITES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, Written>>> = std::sync::LazyLock::new(Default::default);
+
+fn remember_write(path: &Path) {
+    let Ok(md) = std::fs::metadata(path) else { return };
+    let mut w = WRITES.lock();
+    w.retain(|_, v| v.at.elapsed() < REMEMBER);
+    w.insert(path.to_path_buf(), Written { size: md.len(), modified: md.modified().ok(), at: std::time::Instant::now() });
+}
+
+/// Is the file at `path` exactly as Trill last wrote it (recently)? Then a
+/// change seen there was Trill's own, and the library already knows it.
+pub fn is_own_write(path: &Path) -> bool {
+    let w = WRITES.lock();
+    let Some(v) = w.get(path) else { return false };
+    v.at.elapsed() < REMEMBER
+        && std::fs::metadata(path).is_ok_and(|md| md.len() == v.size && md.modified().ok() == v.modified)
 }
 
 /// Put cover art inside a file (for folders shared by several albums,
 /// where a cover.jpg would belong to all of them).
-pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<(), String> {
+pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<bool, String> {
     let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
         tf.insert_tag(Tag::new(tt));
     }
     let tag = tf.primary_tag_mut().ok_or("this file can't hold artwork")?;
+    let before = Snapshot::of(tag);
     tag.remove_picture_type(PictureType::CoverFront);
     tag.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, jpeg.to_vec()));
-    tf.save_to_path(path, WriteOptions::default()).map_err(|e| format!("{}: it couldn't be saved ({e})", name(path)))
+    if !differs(&before, tag) {
+        return Ok(false);
+    }
+    save(&tf, path).map(|()| true)
 }
 
 /// An image as JPEG (covers are saved as JPEG whatever was uploaded).
@@ -258,3 +369,52 @@ impl Library {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tiny FLAC: the marker, STREAMINFO, padding and some bytes standing
+    /// in for audio.
+    fn tiny_flac(path: &Path) {
+        let mut b = b"fLaC".to_vec();
+        b.extend_from_slice(&[0x00, 0, 0, 34]);
+        let mut info = [0u8; 34];
+        info[0..2].copy_from_slice(&4096u16.to_be_bytes());
+        info[2..4].copy_from_slice(&4096u16.to_be_bytes());
+        // 44100 Hz, 2 channels, 16 bits, no samples counted.
+        let packed: u64 = (44100u64 << 44) | (1u64 << 41) | (15u64 << 36);
+        info[10..18].copy_from_slice(&packed.to_be_bytes());
+        b.extend_from_slice(&info);
+        // A last PADDING block, as encoders leave.
+        b.extend_from_slice(&[0x81, 0, 0, 16]);
+        b.extend_from_slice(&[0u8; 16]);
+        b.extend_from_slice(&[0xFF, 0xF8, 1, 2, 3, 4, 5, 6, 7, 8]);
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn writes_by_rename_and_skips_files_already_right() {
+        let dir = std::env::temp_dir().join(format!("trill-tagedit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("01 Song.flac");
+        tiny_flac(&path);
+        let change = TagChanges { title: Some("New Title".into()), genre: Some("Jazz".into()), ..Default::default() };
+        assert_eq!(write_tags(&path, &change), Ok(true));
+        assert!(!temp_path(&path).exists());
+        assert!(is_own_write(&path));
+        let tf = lofty::read_from_path(&path).unwrap();
+        assert_eq!(tf.primary_tag().and_then(|t| t.title()).as_deref(), Some("New Title"));
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.ends_with(&[0xFF, 0xF8, 1, 2, 3, 4, 5, 6, 7, 8]), "the audio is kept");
+        // The same change again leaves the file alone.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(write_tags(&path, &change), Ok(false));
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        // Something else changing the file makes it not ours any more.
+        std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, b"x")).unwrap();
+        assert!(!is_own_write(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

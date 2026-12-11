@@ -3,7 +3,12 @@
 Trill is a self-hosted music server written in Rust. It serves local music
 and audiobooks to compatible Squeezebox players, browsers, and Trill clients.
 The library, user settings, and listening progress are stored in SQLite.
-Trill watches library folders and scans changed files incrementally.
+Trill watches library folders and rescans only the folders that changed
+(covers, NFOs and hidden files don't count; lost events fall back to a whole
+rescan). When Trill writes tags itself it skips files whose tags are already
+right, writes each file to a hidden temporary file that is synced and renamed
+into place, updates the library from just those files, and the watcher
+ignores those writes.
 
 - [Web app](web/README.md)
 - [Android](android/README.md)
@@ -218,7 +223,7 @@ src/
   webplayer.rs  "play in this browser": a tab presented to the core as a player
   board.rs      the /board feed for little displays
   activity.rs   what the server is busy with (the web app's sidebar)
-  watch.rs      folder watching and debounced rescans
+  watch.rs      folder watching; debounced rescans of changed folders
   queue.rs      play queue with LMS shuffle semantics
   fields.rs     LMS `tags:` field rendering
   state.rs      player settings, rule sets, favourites (saved to the database)

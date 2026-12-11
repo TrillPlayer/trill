@@ -152,7 +152,7 @@ fn run(server: &Server) -> Report {
     add("Track numbers are in order", track_numbers(lib, &handled));
     add("Every audiobook has a year", books_without_year(lib));
     let roots = roots(server);
-    let walk = walk(&roots, &skip_dirs(&roots));
+    let walk = folders(&roots);
     add("No bins inside the library", bins(&roots));
     add("No empty folders", empty_folders(&walk));
     add("No lyrics files without songs", orphan_lyrics(&walk));
@@ -560,6 +560,34 @@ fn books_without_year(lib: &Library) -> Option<Finding> {
     })
 }
 
+/// Set when the folders may have changed in ways the Medic's walk would
+/// see (any scan, which Trill's own tag writes don't start).
+static FOLDERS_CHANGED: AtomicBool = AtomicBool::new(true);
+static LAST_WALK: Mutex<Option<(std::time::Instant, Walk)>> = Mutex::new(None);
+
+/// The folders may have changed: walk them again next check.
+pub fn folders_changed() {
+    FOLDERS_CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// The walk of the library folders, reused when nothing but Trill's own tag
+/// writes happened since (they can't empty a folder or orphan a lyrics
+/// file), and done afresh at least once a day.
+fn folders(roots: &[(PathBuf, Kind)]) -> Walk {
+    let mut last = LAST_WALK.lock();
+    let changed = FOLDERS_CHANGED.swap(false, Ordering::SeqCst);
+    if let Some((at, w)) = last.as_ref()
+        && !changed
+        && at.elapsed().as_secs() < 86400
+    {
+        return w.clone();
+    }
+    let w = walk(roots, &skip_dirs(roots));
+    *last = Some((std::time::Instant::now(), w.clone()));
+    w
+}
+
+#[derive(Clone)]
 struct Walk {
     /// Folders with nothing in them.
     empty: Vec<PathBuf>,
@@ -816,15 +844,21 @@ pub fn fix(server: &Server, action: &str) -> Result<String, String> {
         "number_discs" => {
             let songs = album_songs(&server.lib);
             let (mut written, mut failed) = (0, 0);
+            let mut paths = Vec::new();
             for (_, files) in album_discs(&songs) {
                 for (path, disc) in files {
                     let change = crate::library::tagedit::TagChanges { disc: Some(disc), ..Default::default() };
                     match crate::library::tagedit::write_tags(&path, &change) {
-                        Ok(()) => written += 1,
+                        Ok(true) => {
+                            written += 1;
+                            paths.push(path);
+                        }
+                        Ok(false) => written += 1,
                         Err(_) => failed += 1,
                     }
                 }
             }
+            server.refresh_files(&paths);
             Ok(if failed > 0 { format!("Numbered the discs in {written} files; {failed} couldn't be changed") } else { format!("Numbered the discs in {written} files") })
         }
         _ => Err("Unknown fix".into()),

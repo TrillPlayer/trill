@@ -212,6 +212,10 @@ pub struct Written {
     pub albums: usize,
     /// Albums with files that couldn't be changed, and why.
     pub failed: Vec<Failure>,
+    /// Files actually rewritten (the rest already had the genre), for the
+    /// library to re-read.
+    #[serde(skip)]
+    pub paths: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -281,7 +285,11 @@ pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
         for t in tracks {
             let Some(path) = lib.track_path(t) else { continue };
             match crate::library::tagedit::write_tags(&path, &changes) {
-                Ok(()) => done += 1,
+                Ok(true) => {
+                    done += 1;
+                    out.paths.push(path);
+                }
+                Ok(false) => done += 1,
                 Err(e) => problems.push(e),
             }
             PROGRESS.lock().files_done += 1;
