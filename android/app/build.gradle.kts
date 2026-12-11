@@ -55,7 +55,7 @@ val webAssets = layout.buildDirectory.dir("generated/trillWeb")
 val syncWeb by tasks.registering(Sync::class) {
     into(webAssets)
     from(rootProject.file("../web")) {
-        include("index.html", "app.js", "app.css")
+        include("index.html", "app.js", "app.css", "random-grid.js")
         eachFile { if (name != "index.html") path = "ui/$name" }
         filesMatching("index.html") {
             filter { line: String ->
