@@ -2,7 +2,7 @@
 // Trill web UI. Uses the same JSON-RPC API as Squeezebox apps, plus
 // /api/* for household settings. Hash routes: #/home, #/music/<tab>,
 // #/album/<id>, #/artist/<id>, #/books[/<author>], #/book/<id>, #/radio,
-// #/now, #/settings/<tab>, #/settings/players/<id>, #/search/<term>.
+// #/now, #/settings/<tab>, #/settings/devices/<id>, #/search/<term>.
 
 const mobile = window.TrillAndroid;
 const webFetch = (...args) => mobile ? mobile.request(...args) : fetch(...args);
@@ -652,7 +652,11 @@ function connectEvents() {
   es.addEventListener("players", (e) => {
     if (events !== es) return;
     const d = JSON.parse(e.data);
+    const before = S.players.map((p) => p.playerid).join(",");
     if (receivePlayers(d.players, d.states, d.local_player)) connectEvents();
+    if (before !== S.players.map((p) => p.playerid).join(",") && devicesOverview()) {
+      whenIdle("devices", () => { if (devicesOverview()) route(); });
+    }
   });
 }
 // Pages that show the library, redrawn when it changes (an import, a scan).
@@ -1197,10 +1201,10 @@ async function routeNow() {
       case "tours": content = await toursView(); break;
       case "tour": content = await tourView(decodeURIComponent(arg || "")); break;
       case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
-      case "players": location.replace("#/settings/players"); return;
-      case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/players"); return;
+      case "players": location.replace("#/settings/devices"); return;
+      case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
-      case "settings": content = await settingsView(arg || "players", arg === "players" && b ? decodeURIComponent(b) : null); break;
+      case "settings": content = await settingsView(arg === "players" || !arg ? "devices" : arg, ["players", "devices"].includes(arg) && b ? decodeURIComponent(b) : null); break;
       default: content = await musicView("featured");
     }
     const bedtime = top === "music" || (top === "books" && !arg);
@@ -4594,7 +4598,7 @@ function tickLyrics(t, force) {
 }
 
 // ---------------------------------------------------------------- players & groups
-const playerSettingsUrl = (id) => `#/settings/players/${enc(id)}`;
+const playerSettingsUrl = (id) => `#/settings/devices/${enc(id)}`;
 function roomNetworkText(network) {
   if (!network) return "";
   const parts = [
@@ -4617,8 +4621,12 @@ function roomNetworkStatus(id, data) {
 }
 const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S.me?.role !== "child" && !pstate[id]?.settings_locked);
 
-async function playersView() {
+const devicesOverview = () => ["#/settings/devices", "#/settings/players", "#/settings"].includes(location.hash);
+
+async function playersView(remembered) {
   const players = [...S.players];
+  const connected = new Set(players.map((p) => p.playerid));
+  players.push(...remembered.filter((p) => !connected.has(p.playerid)));
   const selected = S.pid;
   if (mobile?.phoneId && !players.some((p) => mobile.isPhone(p.playerid))) {
     players.push({ playerid: mobile.phoneId, name: "This phone", connected: 0, power: 0, modelname: "Trill Android", dormant: true });
@@ -4628,7 +4636,7 @@ async function playersView() {
     Promise.all(players.map((p) => p.connected === 0 ? {} : rpc(p.playerid, ["status", "-", 1, "tags:a"]).catch(() => ({})))),
   ]);
   const byId = new Map(players.map((p, index) => [p.playerid, { ...p, st: statuses[index] }]));
-  const grouped = new Set();
+  const groups = new Map((sync.groups || []).flatMap((group) => group.members.map((p) => [p.id, group])));
   const canGroup = (id) => S.admin || !pstate[id]?.settings_locked;
   function roomRow(p, group) {
     const id = p.playerid, active = id === selected, info = p.st || {}, state = pstate[id] || {};
@@ -4657,11 +4665,12 @@ async function playersView() {
       } finally { button.disabled = false; }
     }), { "aria-pressed": String(!!p.power), disabled: !p.power && !!state.power_blocked });
     if (power.disabled) power.title = state.power_blocked;
-    return h("li", { class: `room-row${active ? " current" : ""}` },
+    return h("li", { class: `room-row${active ? " current" : ""}${p.connected === 0 && !p.dormant ? " disconnected" : ""}` },
       h("div", { class: "room-icon" }, song ? h("img", { src: artOf(song, 100), alt: "" }) : svgIcon("speaker")),
       h("div", { class: "room-name" },
-        h("div", {}, h("b", {}, name), active && group ? h("span", { class: "room-current" }, "Selected") : null),
+        h("div", {}, h("b", {}, name), active ? h("span", { class: "room-current" }, "Selected") : null),
         h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : p.modelname || p.model || ""),
+        group && p.connected !== 0 ? h("small", {}, `Synced with ${group.members.filter((member) => member.id !== id).map((member) => member.name).join(", ")}`) : null,
         roomNetworkStatus(id, p.network)),
       h("div", { class: "room-status" }, h("span", { class: mode === "play" && p.power && p.connected !== 0 ? "playing" : null }, status),
         state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
@@ -4675,47 +4684,130 @@ async function playersView() {
         }) }, "Connect")
           : !active && p.connected !== 0 ? h("button", { type: "button", class: "btn quiet", onclick: () => choosePlayer(id) }, "Select") : null,
         p.connected !== 0 ? power : null,
-        canEditPlayer(id) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
+        canEditPlayer(id) && (S.admin || !p.settings_locked) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
+        group?.master === id && p.connected !== 0 && group.members.every((member) => canGroup(member.id))
+          ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+              for (const member of group.members) if (member.id !== group.master) await rpc(member.id, ["sync", "-"]);
+              await refreshPlayers();
+              route();
+            }) }, "Ungroup") : null,
         canLink ? nowButton("link", linked ? `Take ${name} out of the group` : `Play ${name} together with ${playerName(selected)}`, act(async () => {
           await rpc(id, ["sync", linked ? "-" : selected]);
           await refreshPlayers();
           route();
         }), { "aria-pressed": String(linked) }) : null));
   }
-  const groups = (sync.groups || []).map((group) => {
-    const members = group.members.map((p) => byId.get(p.id) || { playerid: p.id, name: p.name, modelname: p.model, connected: Number(p.connected), power: p.power });
-    for (const p of members) grouped.add(p.playerid);
-    members.sort((a, b) => Number(b.playerid === selected) - Number(a.playerid === selected));
-    const current = members[0]?.playerid === selected;
-    const track = byId.get(group.master)?.st?.playlist_loop?.[0];
-    const errors = group.members.filter((p) => p.error_ms != null).map((p) => Math.abs(p.error_ms));
-    const timing = group.playing ? (errors.length ? `In sync within ${Math.max(...errors, 1)} ms` : "Getting in sync") : null;
-    return { current, element: h("section", { class: `room-group${current ? " current" : ""}` },
-      h("div", { class: "room-group-head" }, svgIcon("link"),
-        h("div", {}, h("h3", {}, group.members.map((p) => byId.get(p.id)?.name || p.name).join(" + ")),
-          timing || (group.playing && track?.title) ? h("small", {}, [group.playing && track?.title, timing].filter(Boolean).join(" · ")) : null),
-        group.members.every((p) => canGroup(p.id)) ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
-          for (const p of group.members) if (p.id !== group.master) await rpc(p.id, ["sync", "-"]);
-          await refreshPlayers();
-          route();
-        }) }, "Ungroup") : null),
-      h("ul", { class: "room-list" }, members.map((p) => roomRow(p, group)))) };
-  });
-  const currentGroup = groups.find((g) => g.current);
-  const current = !currentGroup && byId.get(selected);
-  const solo = [...byId.values()].filter((p) => !grouped.has(p.playerid) && p !== current).sort((a, b) => a.name.localeCompare(b.name));
-  const otherGroups = groups.filter((g) => !g.current);
+  const ordered = [...byId.values()].sort((a, b) =>
+    Number(a.connected === 0) - Number(b.connected === 0)
+    || Number(b.playerid === selected) - Number(a.playerid === selected)
+    || (a.name || a.playerid).localeCompare(b.name || b.playerid));
   const board = h("div", { class: "rooms" },
     h("div", { class: "head" }, h("h2", {}, "Players"),
       players.length ? h("span", { class: "muted" }, `${players.filter((p) => p.connected !== 0).length} connected`) : null),
-    currentGroup || current ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Current player"),
-      currentGroup?.element || h("ul", { class: "room-list" }, roomRow(current))) : null,
-    otherGroups.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Sync groups"), otherGroups.map((g) => g.element)) : null,
-    solo.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, current || currentGroup ? "Other players" : "Available players"),
-      h("ul", { class: "room-list" }, solo.map((p) => roomRow(p)))) : null,
-    !players.length && !groups.length ? empty("No players connected", "Switch on a player or start Trill on another device to connect it.") : null);
+    ordered.length ? h("ul", { class: "room-list" }, ordered.map((p) => roomRow(p, groups.get(p.playerid))))
+      : empty("No players connected", "Switch on a player or start Trill on another device to connect it."));
   updatePickerTimers(board);
   return board;
+}
+
+async function songboardsView(players) {
+  const section = h("section", { class: "card songboards" },
+    h("h2", {}, "Songboards"));
+  const result = await api("GET", "/api/songboards").catch((error) => ({ error: error.message }));
+  if (result.error) {
+    section.append(h("p", { role: "status" }, result.error));
+    return section;
+  }
+
+  const playerOptions = (selected, placeholder) => [
+    h("option", { value: "", selected: !selected }, placeholder),
+    ...players.map((p) => h("option", { value: p.playerid, selected: selected === p.playerid }, p.name || p.playerid)),
+  ];
+  const check = (result) => {
+    if (result.error) throw new Error(result.error);
+  };
+
+  for (const board of result.boards) {
+    const path = `/api/songboards/${enc(board.address)}`;
+    const linked = board.player_name || players.find((p) => p.playerid === board.player)?.name || board.player;
+    const micropython = Array.isArray(board.micropython) ? `MicroPython ${board.micropython.join(".")}` : null;
+    const changing = board.status === "pending" || board.status === "applying";
+    const availability = changing ? "Updating" : !board.online ? "Offline" : board.status === "rolled_back" ? "Update rolled back" : "Online";
+    const controls = h("fieldset", { class: "songboard-controls", disabled: changing });
+    const run = (status, success, work) => act(async () => {
+      controls.disabled = true;
+      feedback.textContent = status;
+      try {
+        check(await work());
+        toast(success);
+        await route();
+      } finally {
+        controls.disabled = false;
+        feedback.textContent = "";
+      }
+    });
+    const feedback = h("small", { class: "muted", role: "status" });
+    if (board.reported_player && players.length) {
+      const select = h("select", {}, playerOptions(board.player, linked));
+      const save = h("button", { class: "btn", disabled: true, type: "button",
+        onclick: run("Changing player and waiting for Songboard to restart…", "Linked player updated",
+          () => api("POST", `${path}/player`, { player: select.value })) }, "Apply");
+      select.onchange = () => { save.disabled = !select.value || select.value === board.player; };
+      controls.append(h("div", { class: "field" }, h("label", {}, "Linked player ", select), save));
+    }
+    const reboot = h("button", { class: "btn quiet", type: "button",
+      onclick: run("Restarting…", "Songboard restart requested", () => api("POST", `${path}/reboot`)) }, "Restart");
+    const filePicker = h("input", { type: "file", accept: ".mpy", hidden: true, onchange: (event) => {
+      const file = event.currentTarget.files[0];
+      event.currentTarget.value = "";
+      if (!file) return;
+      if (!["app.mpy", "ota.mpy"].includes(file.name)) {
+        toast("Choose an app.mpy or ota.mpy file for this board.", true);
+        return;
+      }
+      if (!confirm(`Install ${file.name} on ${board.name}?`)) return;
+      run("Installing update and waiting for confirmation…", "Songboard confirmed the update", async () => {
+        const reply = await webFetch(`${path}/${file.name}`, {
+          method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
+        });
+        return reply.json().catch(() => ({ error: `Firmware upload failed (HTTP ${reply.status}).` }));
+      })();
+    } });
+    const update = h("button", { class: "btn quiet", type: "button", onclick: () => filePicker.click() }, "Install update");
+    const remove = h("button", { class: "btn quiet", type: "button", onclick: () => {
+      if (confirm(`Forget ${board.name}?`)) run("Removing Songboard…", "Songboard removed", () => api("DELETE", path))();
+    } }, "Forget");
+    controls.append(h("div", { class: "form-actions" }, board.online ? [reboot, update, filePicker] : null, remove), feedback);
+    section.append(h("article", { class: "songboard" },
+      h("div", { class: "head" }, h("h3", {}, board.name), h("small", { class: "muted" }, availability)),
+      h("div", {}, "Linked to ", h("strong", {}, linked)),
+      h("small", { class: "muted" }, [board.address, micropython].filter(Boolean).join(" · ")), controls));
+  }
+
+  if (!result.boards.length) section.append(h("p", { class: "muted" }, "No Songboards added."));
+  const name = h("input", { required: true, maxlength: 80, autocomplete: "off" });
+  const address = h("input", { required: true, inputmode: "decimal", autocomplete: "off", placeholder: "192.168.1.40" });
+  const key = h("input", { required: true, type: "password", autocomplete: "new-password" });
+  const player = h("select", {}, playerOptions(null, "Read from Songboard"));
+  const submit = h("button", { class: "btn", type: "submit" }, "Add Songboard");
+  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a Songboard"),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        check(await api("POST", "/api/songboards", {
+          name: name.value, address: address.value.trim(), key: key.value.trim(), player: player.value || null,
+        }));
+        toast("Songboard added");
+        await route();
+      } finally { submit.disabled = false; }
+    }) },
+    h("label", { class: "field" }, h("span", {}, "Name"), name),
+    h("label", { class: "field" }, h("span", {}, "IP address"), address),
+    h("label", { class: "field" }, h("span", {}, "OTA key"), key),
+    h("label", { class: "field" }, h("span", {}, "Linked player", h("small", {}, "For older firmware, choose the player already set on the board.")), player),
+    submit)));
+  return section;
 }
 
 // ---------------------------------------------------------------- player settings
@@ -4728,23 +4820,25 @@ async function playerView(id) {
   const p = S.players.find((x) => x.playerid === id) || house?.players?.find((x) => x.id === id) || {};
   const network = p.network;
   const name = p.name || pr.name || id;
-  const st = await rpc(id, ["status", "-", 1]).catch(() => ({}));
+  const offline = !p.connected;
+  const st = offline ? {} : await rpc(id, ["status", "-", 1]).catch(() => ({}));
   const save = (patch, msg = "Saved") => act(async () => {
     const result = await api("PUT", prefsUrl, patch);
     if (result.error) throw new Error(result.error);
     toast(msg);
   })();
   return h("div", {},
-    h("p", { class: "crumb" }, h("a", { href: "#/settings/players" }, "All players")),
+    h("p", { class: "crumb" }, h("a", { href: "#/settings/devices" }, "All devices")),
     h("h2", {}, name),
-    h("section", { class: "card" }, h("p", {}, [p.modelname || p.model, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
-      h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); })() })),
-      h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
+    h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
+      h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { if (offline) { await save({ name: e.target.value }, "Renamed"); route(); }
+        else { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); } })() })),
+      offline ? null : h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
       h("label", { class: "field" }, h("span", {}, "Sync delay", h("small", {}, "Milliseconds this player's speakers lag, e.g. Bluetooth.")), h("input", { type: "number", value: pr.sync_delay_ms ?? 0, step: 10, onchange: (e) => save({ sync_delay_ms: Number(e.target.value) }) })),
       h("label", { class: "field" }, h("span", {}, "Volume levelling"), h("select", { onchange: (e) => save({ replay_gain: Number(e.target.value) }) }, ["Off", "Per track", "Per album", "Smart"].map((n, i) => h("option", { value: i, selected: (pr.replay_gain ?? 3) === i ? true : null }, n)))),
       h("label", { class: "field" }, h("span", {}, "Crossfade"), h("select", { onchange: (e) => save({ crossfade_secs: Number(e.target.value) }) }, [0, 2, 4, 6, 8, 10].map((s) => h("option", { value: s, selected: (pr.crossfade_secs ?? 0) === s ? true : null }, s ? `${s} seconds` : "Off")))),
       h("div", { class: "field" }, h("span", {}, "When the queue ends"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr.dstm ? true : null, onchange: (e) => save({ dstm: e.target.checked }) }), "Keep playing similar music")),
-      h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
+      offline ? null : h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
     network?.native || network?.can_lower_bandwidth ? h("section", { class: "card" },
       h("h2", {}, "Network playback"),
       roomNetworkStatus(id, network),
@@ -4788,7 +4882,7 @@ async function playerView(id) {
       stopTimer(pr, id),
       h("div", { class: "field" }, h("span", {}), h("a", { href: "#/settings/parental" }, "Edit rule sets in Settings"))) : null,
     house ? h("section", { class: "card" }, h("h2", {}, "Remove this player"), h("p", {}, "Blocking disconnects it and stops it joining again until you unblock it in Settings, Security."),
-      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/players"; }) }, "Block this player")) : null);
+      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player")) : null);
 }
 
 // ---------------------------------------------------------------- settings
@@ -4801,17 +4895,25 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"], ["medic", "Medic"], ["intake", "Imports"]];
 async function settingsView(tab, player) {
   // Artwork and genres now live in the Medic.
   if (tab === "artwork" || tab === "genres") tab = "medic";
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "players";
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "devices";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
-  const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
+  const house = ["devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
-  if (tab === "players") body = player ? await playerView(player) : await playersView();
+  if (tab === "devices") {
+    if (player) body = await playerView(player);
+    else {
+      const { players: remembered = [] } = await api("GET", "/api/players/remembered");
+      const known = new Map([...remembered, ...S.players].map((p) => [p.playerid, p]));
+      const [players, boards] = await Promise.all([playersView(remembered), S.admin ? songboardsView([...known.values()]) : null]);
+      body = h("div", {}, players, boards);
+    }
+  }
   else if (tab === "parental") body = parentalTab(house);
   else if (tab === "security" || tab === "people") {
     // People and parental rule sets live under Security.
@@ -6004,7 +6106,7 @@ function profileEditor(house, name) {
   setInterval(() => {
     if (document.hidden || (mobile && !mobile.online)) return;
     if (!S.live) refreshStatus();
-    if (!S.live || location.hash.startsWith("#/settings/players")) refreshPlayers();
+    if (!S.live || /^#\/settings\/(devices|players)(\/|$)/.test(location.hash)) refreshPlayers();
   }, 3000);
   // Back from the background: one catch-up, and reconnect the live channel.
   document.addEventListener("visibilitychange", () => {

@@ -38,6 +38,7 @@ pub struct Server {
     rescan_pending: Mutex<Option<bool>>,
     /// Recently seen API/CLI clients, for the household settings page.
     pub callers: Mutex<VecDeque<crate::access::Seen>>,
+    pub songboard_write: tokio::sync::Mutex<()>,
     /// Songs just added to a queue that need lyrics looked up (see `prepare_lyrics`).
     lyrics_prep: mpsc::UnboundedSender<TrackId>,
     lyrics_prep_rx: Mutex<Option<mpsc::UnboundedReceiver<TrackId>>>,
@@ -76,6 +77,7 @@ impl Server {
             start: Instant::now(),
             rescan_pending: Mutex::new(None),
             callers: Mutex::new(VecDeque::new()),
+            songboard_write: tokio::sync::Mutex::new(()),
             lyrics_prep,
             lyrics_prep_rx: Mutex::new(Some(lyrics_prep_rx)),
         });

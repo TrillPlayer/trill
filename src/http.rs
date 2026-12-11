@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod mobile;
+mod songboards;
 
 type S = State<Arc<Server>>;
 
@@ -37,6 +38,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/state", get(api_state))
         .route("/api/internet-radio", get(api_internet_radio).put(api_edit_internet_radio))
         .route("/api/profiles/{name}", put(api_put_profile).delete(api_delete_profile))
+        .route("/api/players/remembered", get(api_remembered_players))
         .route("/api/players/{id}/prefs", get(api_get_player_prefs).put(api_player_prefs))
         .route("/api/players/{id}/timer", post(api_player_timer))
         .route("/api/scan", get(api_scan).post(api_rescan))
@@ -98,6 +100,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
+        .merge(songboards::routes())
         .merge(crate::assistant::routes())
         .merge(crate::tours::routes())
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
@@ -2131,7 +2134,8 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             let active = v.stop_at.is_some() && v.resume_at.map(|r| r > now).unwrap_or(true);
             (
                 k.clone(),
-                json!({"profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
+                json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model,
+                       "profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
                        "bedtime_recap_min": v.bedtime_recap_min, "bedtime_new_min": v.bedtime_new_min,
                        "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue,
                        "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
@@ -2254,8 +2258,26 @@ async fn reapply_all(server: &Arc<Server>) {
         .await;
 }
 
+async fn api_remembered_players(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let connected = server.call(|c| c.connected_ids()).await;
+    let st = server.state.lock();
+    let players: Vec<Value> = st.players.iter().filter(|(id, prefs)| {
+        caller.may_control(id) && !connected.contains(id) && !st.security.blocked_players.contains(id)
+            && (prefs.last_model.is_some() || !id.starts_with("02:eb:"))
+    }).map(|(id, prefs)| json!({
+        "playerid": id,
+        "name": prefs.name.as_ref().or(prefs.last_name.as_ref()).unwrap_or(id),
+        "modelname": prefs.last_model,
+        "connected": 0,
+        "settings_locked": prefs.profile.as_ref().and_then(|name| st.profiles.get(name)).is_some_and(|profile| profile.lock_settings),
+    })).collect();
+    axum::Json(json!({"players": players})).into_response()
+}
+
 #[derive(Deserialize)]
 struct PrefsPatch {
+    name: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     profile: Option<Option<String>>,
     sync_delay_ms: Option<i32>,
@@ -2291,7 +2313,7 @@ async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<S
         return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Unknown player"}))).into_response();
     };
     axum::Json(json!({
-        "name": p.name, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
+        "name": p.name.or(p.last_name), "modelname": p.last_model, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
         "bedtime_recap_min": p.bedtime_recap_min, "bedtime_new_min": p.bedtime_new_min,
         "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue,
         "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
@@ -2311,6 +2333,13 @@ async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     {
         let mut st = server.state.lock();
         let e = st.players.entry(id.clone()).or_default();
+        if let Some(name) = p.name {
+            let name = name.trim();
+            if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Enter a player name of up to 80 bytes."}))).into_response();
+            }
+            e.name = Some(name.into());
+        }
         if let Some(pr) = p.profile {
             e.profile = pr.filter(|s| !s.is_empty());
         }

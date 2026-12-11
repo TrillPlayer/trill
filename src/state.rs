@@ -65,6 +65,10 @@ pub struct Resume {
 #[serde(default)]
 pub struct PlayerPrefs {
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_model: Option<String>,
     pub volume: u8,
     pub muted: bool,
     pub power: bool,
@@ -169,6 +173,8 @@ impl Default for PlayerPrefs {
             queue_history: Vec::new(),
             borrowed_queue: false,
             name: None,
+            last_name: None,
+            last_model: None,
             volume: 40,
             muted: false,
             power: true,

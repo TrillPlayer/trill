@@ -714,6 +714,18 @@ a.chip { text-decoration: none; }
 .room-list, .saved-playlists { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-l); overflow: hidden; }
 .room-list > li + li, .saved-playlists > li + li { border-top: 1px solid var(--line-2); }
 .room-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) minmax(100px, 14%) 115px 260px; grid-template-areas: "icon name status volume actions"; align-items: center; gap: 10px 14px; min-height: 72px; padding: 12px 16px; }
+.room-row.disconnected .room-icon { opacity: .45; }
+.room-row.disconnected :is(.room-name b, .room-status) { color: var(--ink-2); }
+.room-row.disconnected { background: color-mix(in srgb, var(--ink-2) 4%, var(--panel)); }
+.songboards { margin-top: 24px; }
+.songboard { padding: 16px 0; border-bottom: 1px solid var(--line-2); }
+.songboard .head { margin-bottom: 4px; }
+.songboard .head h3 { margin: 0; }
+.songboard-controls { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.songboard-controls .form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.songboard-add { margin-top: 16px; }
+.songboard-add summary { cursor: pointer; }
+.songboard-add form { margin-top: 12px; }
 .room-row.current { background: color-mix(in srgb, var(--brand-gold) 9%, var(--panel)); box-shadow: inset 3px 0 var(--brand-gold); }
 .room-icon { grid-area: icon; display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-s); overflow: hidden; background: var(--alloy); color: var(--ink); }
 .room-icon img { width: 100%; height: 100%; object-fit: cover; }

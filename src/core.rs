@@ -566,12 +566,16 @@ impl Core {
         p.model_name = model_name;
         p.firmware = firmware;
         p.caps = caps;
+        let remember = p.model != crate::webplayer::MODEL;
         if resume {
             p.tr.network.disconnected = None;
         } else {
             let clock_drift_ppm = p.tr.sync.clock_drift_ppm;
             p.tr = Transport::new();
             p.tr.sync.clock_drift_ppm = clock_drift_ppm;
+        }
+        if remember {
+            self.mark(&mac);
         }
         if let Err(msg) = self.check_power_on(&mac) {
             let p = self.players.get_mut(&mac).unwrap();
@@ -1955,6 +1959,10 @@ impl Core {
                 p.prefs.assumed_user = saved.assumed_user;
                 p.prefs.listener = saved.listener;
             }
+            if p.model != crate::webplayer::MODEL {
+                p.prefs.last_name = Some(p.name.clone());
+                p.prefs.last_model = Some(p.model_name.clone());
+            }
             p.prefs.volume = p.volume;
             p.prefs.muted = p.muted;
             p.prefs.power = p.power;
@@ -2006,7 +2014,13 @@ impl Core {
         let mut dj_change = false;
         let mut baby_change = None;
         let mut sync_delay_changed = false;
+        let mut renamed = None;
         if let (Some(p), Some(pr)) = (self.players.get_mut(id), prefs) {
+            if let Some(name) = pr.name.filter(|name| *name != p.name) {
+                p.name = name.clone();
+                p.prefs.name = Some(name.clone());
+                renamed = Some(name);
+            }
             p.prefs.profile = pr.profile;
             sync_delay_changed = p.prefs.sync_delay_ms != pr.sync_delay_ms;
             p.prefs.sync_delay_ms = pr.sync_delay_ms;
@@ -2032,6 +2046,11 @@ impl Core {
             p.prefs.network_buffer_secs = pr.network_buffer_secs;
             p.prefs.stop_at = pr.stop_at;
             p.prefs.resume_at = pr.resume_at;
+        }
+        if let Some(name) = renamed {
+            self.mark(id);
+            self.send(id, slimproto::setd_name(&name));
+            self.notify(id, &["client", "name"]);
         }
         self.send_network_settings(id, false);
         if sync_delay_changed {
