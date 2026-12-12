@@ -151,6 +151,11 @@ svg { flex: none; }
 .seg { display: flex; flex-wrap: wrap; gap: 4px; }
 .seg button { border: 0; background: transparent; color: var(--ink-2); border-radius: 999px; padding: 6px 14px; font-weight: 600; }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+/* Settings: the section tabs, then a right-aligned link for reporting issues */
+.settings-tabs { flex: 1 1 auto; align-items: center; flex-wrap: nowrap; }
+.settings-tabs > .seg { flex: none; flex-wrap: nowrap; overflow: visible; max-width: none; }
+.issue-link { margin-inline-start: auto; padding: 6px 14px; border-radius: 999px; color: var(--ink-2); font-weight: 600; text-decoration: none; white-space: nowrap; }
+.issue-link:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .radio-tabs a, .subtabs a { padding: 6px 14px; border-radius: 999px; color: var(--ink-2); font-weight: 600; text-decoration: none; }
 .radio-tabs a:hover, .subtabs a:hover { background: var(--alloy); }
 .radio-tabs a[aria-current="page"] { background: var(--ink); color: var(--panel); }

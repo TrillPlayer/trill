@@ -4927,7 +4927,9 @@ async function settingsView(tab, player) {
   else body = await libraryTab(house);
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, "Settings"),
-      S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === (libraryPage ? "library" : tab)), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null),
+      h("div", { class: "seg settings-tabs" },
+        S.admin ? h("div", { class: "seg", role: "tablist" }, SETTINGS_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === (libraryPage ? "library" : tab)), onclick: () => (location.hash = `#/settings/${k}`) }, l))) : null,
+        h("a", { class: "issue-link", href: "https://github.com/TrillPlayer/trill/issues/new", target: "_blank", rel: "noopener", title: "Opens GitHub in a new tab" }, "Report an issue", h("span", { "aria-hidden": "true" }, " ↗")))),
     libraryPage ? h("nav", { class: "seg subtabs", "aria-label": "Library" }, LIBRARY_TABS.map(([k, l]) =>
       h("a", { href: `#/settings/${k}`, "aria-current": k === libraryPage ? "page" : null }, l))) : null,
     body);
