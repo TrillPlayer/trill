@@ -57,6 +57,20 @@ All test servers used temporary stores and spare loopback ports. No household pl
 * `python3 scripts/smoke-test.py target/debug/trill` passed 55 checks with two simulated players. These include playback, sync, CLI, CometD, parental controls, a trusted local station and rejection of a different private port.
 * Both Android debug APKs built offline after dependency resolution. Gradle warned about SDK XML version skew. The website production build, `node --check web/app.js` and `git diff --check` passed. Server tests used debug builds. Release behavior, the external transport and actual hardware remain to be verified.
 
+## Follow-up on malformed inputs and fuzzing
+
+The Trill server sets `panic = "abort"` for release builds. A panic in a parser can [terminate the process](https://doc.rust-lang.org/book/ch09-01-unrecoverable-errors-with-panic.html). Rust's memory safety does not enforce authorization, work limits or correct handling of malformed data.
+
+In a follow-up review, two new tests reproduced debug arithmetic panics in `src/shared.rs::segment_time_ms` from an extreme duration and a maximum sequence number. Ordinary optimized arithmetic can wrap silently in these cases. This finding establishes invalid timestamp handling, not a demonstrated release crash. The parser now returns no timestamp when sequence or date arithmetic overflows, or when an invalid elapsed duration would affect the result. The existing playback fallback then applies. All 75 server tests passed, with three ignored. A temporary standalone driver ran the same 100,000 generated playlists through the extracted function with overflow checks enabled and disabled. Both runs passed with 24,421 timestamps each. This was a narrow generated-input check. The two regressions are in the suite.
+
+Suggested order for extended testing
+
+1. **Media isolation and egress.** Test the entire fetch and FFmpeg path in a disposable network namespace. Use fake DNS, controlled HTTP redirects, nested HLS playlists, keys and segments, and a private canary listener. Fail on any unauthorized connection or file access. Enforce explicit budgets for CPU time, memory, file descriptors, output and temporary storage. Fuzz feeds, tags, artwork and playlists separately to make failures reproducible.
+2. **Relay and authorization state.** Generate sequences of pairing, simultaneous reconnects, proof replay, control replacement, token rotation, revocation and disconnect. Interleave operations and vary packet boundaries. Check that stale control messages cannot restore a door, a revoked tunnel stops forwarding, a remote address never gains local privileges, and abandoned reservations expire. Test forwarded headers, origins and permissions across HTTP, CLI, JSON-RPC and CometD with a shared role matrix.
+3. **Wire parsers in both directions.** Use [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) on SlimProto, discovery, Cast protobuf, player frame assembly and streaming bodies. Start with valid packet captures made from synthetic fixtures. Mutate lengths, varints, Unicode and truncation points. Compare fragmented and whole-frame decoding. Treat hangs, excessive allocation, inconsistent results and panics as failures.
+
+Run short seeded jobs on changes and longer coverage-guided jobs on an isolated runner. Keep minimized inputs as regression tests. Use empty temporary stores and synthetic credentials. Avoid household logs, credentials and live endpoints.
+
 ## Rollout after the overnight hold
 
 1. Review network filters, approved players, DNS aliases and any private feeds. Prepare a protected relay route and confirm its peer identity. Secure old logs, copies and backups before wider access. Take a private pre-upgrade backup. The older binary cannot read the new PIN format or session keys.

@@ -89,28 +89,32 @@ pub fn origin_ms(key: &str) -> Option<i64> {
 /// Stream timestamp (unix ms) at the start of segment `seq` in an HLS media
 /// playlist, from its EXT-X-PROGRAM-DATE-TIME and segment durations.
 pub fn segment_time_ms(playlist: &str, seq: u64) -> Option<i64> {
-    let mut first: Option<u64> = None;
     let mut pdt: Option<i64> = None;
     let mut cur_seq = 0u64;
     let mut t = 0f64;
     for line in playlist.lines() {
         let line = line.trim();
         if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
-            first = v.trim().parse().ok();
-            cur_seq = first?;
+            cur_seq = v.trim().parse().ok()?;
         } else if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
             if pdt.is_none() {
                 pdt = chrono::DateTime::parse_from_rfc3339(v.trim()).ok().map(|d| d.timestamp_millis());
             }
         } else if let Some(v) = line.strip_prefix("#EXTINF:") {
             if cur_seq == seq {
-                return pdt.map(|p| p + (t * 1000.0) as i64);
+                let ms = pdt?.checked_add((t * 1000.0) as i64)?;
+                // Discard dates outside the calendar range before playback adds elapsed time.
+                chrono::DateTime::from_timestamp_millis(ms)?;
+                return Some(ms);
             }
-            t += v.split(',').next()?.trim().parse::<f64>().ok()?;
-            cur_seq += 1;
+            let duration = v.split(',').next()?.trim().parse::<f64>().ok()?;
+            if !duration.is_finite() || duration < 0.0 {
+                return None;
+            }
+            t += duration;
+            cur_seq = cur_seq.checked_add(1)?;
         }
     }
-    let _ = first;
     None
 }
 
@@ -332,6 +336,21 @@ mod tests {
 #[cfg(test)]
 mod hls_tests {
     use super::*;
+    #[test]
+    fn rejects_wrapped_segment_numbers() {
+        let playlist = format!("#EXT-X-MEDIA-SEQUENCE:{}\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts", u64::MAX);
+        assert!(segment_time_ms(&playlist, u64::MAX).is_some());
+        assert_eq!(segment_time_ms(&playlist, 0), None);
+    }
+
+    #[test]
+    fn rejects_invalid_segment_times() {
+        for duration in ["1e300", "1e16", "1e15", "9223372036854775", "NaN", "-1", "inf"] {
+            let playlist = format!("#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:{duration},\na.ts\n#EXTINF:1,\nb.ts");
+            assert_eq!(segment_time_ms(&playlist, 1), None, "{duration}");
+        }
+    }
+
     #[test]
     fn dates_segments() {
         let p = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-PROGRAM-DATE-TIME:2026-12-01T13:55:05.600000Z\n#EXTINF:6.4, no desc\na-100.ts\n#EXTINF:6.4, no desc\na-101.ts\n#EXTINF:6.4, no desc\na-102.ts\n";
