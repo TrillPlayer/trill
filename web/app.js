@@ -6285,6 +6285,13 @@ function profileEditor(house, name) {
       await route();
       return;
     }
+    // A new install: the setup wizard first (web/setup.js).
+    if (!mobile) {
+      const setupInfo = () => fetch("/api/setup", { cache: "no-store" }).then((x) => x.json()).catch(() => null);
+      let setup = await setupInfo();
+      if (setup?.needed && !setup.name) { await whoIsListening(); setup = await setupInfo(); }
+      if (setup?.needed && setup.name) await (await import("/ui/setup.js")).runSetup(setup);
+    }
     // Everything the first page needs, at once rather than one after another.
     const players = refreshPlayers();
     const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players]);

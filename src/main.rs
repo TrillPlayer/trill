@@ -36,6 +36,7 @@ mod intake;
 mod jive;
 mod library;
 mod logfile;
+mod lyrion;
 mod parental;
 mod podcasts;
 mod radio;
