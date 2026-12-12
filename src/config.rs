@@ -103,6 +103,7 @@ pub struct Config {
     pub podcasts: PodcastsConfig,
     pub radio: RadioConfig,
     pub sync: SyncConfig,
+    pub players: PlayersConfig,
     pub cast: CastConfig,
     pub log: LogConfig,
     pub backup: BackupConfig,
@@ -271,6 +272,24 @@ impl Default for SyncConfig {
     }
 }
 
+/// Forgetting players that have gone away.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct PlayersConfig {
+    /// Forget a player that hasn't connected for this many days; 0 never.
+    pub forget_after_days: u32,
+    /// The same for players with settings someone chose in Trill: a name,
+    /// a usual listener, a group or their own favourites; 0 never. Players
+    /// with parental controls are never forgotten automatically.
+    pub forget_customised_after_days: u32,
+}
+
+impl Default for PlayersConfig {
+    fn default() -> Self {
+        PlayersConfig { forget_after_days: 30, forget_customised_after_days: 180 }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct CastConfig {
@@ -328,6 +347,7 @@ impl Default for Config {
             podcasts: PodcastsConfig::default(),
             radio: RadioConfig::default(),
             sync: SyncConfig::default(),
+            players: PlayersConfig::default(),
             cast: CastConfig::default(),
             log: LogConfig::default(),
             backup: BackupConfig::default(),

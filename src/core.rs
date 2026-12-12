@@ -51,6 +51,7 @@ pub struct Conn {
 
 pub(crate) mod books;
 mod display;
+mod forget;
 mod history;
 mod network;
 mod sync;
@@ -682,6 +683,9 @@ impl Core {
         tracing::info!("player {mac} disconnected");
         self.server.audit("player.disconnected", None, Some(mac), format!("{}: {reason}", p.name));
         p.conn = None;
+        p.prefs.last_seen = Some(chrono::Utc::now().timestamp());
+        self.dirty.insert(mac.to_string());
+        let p = self.players.get_mut(mac).unwrap();
         if keep {
             p.tr.network.disconnected = Some(Instant::now());
             self.notify(mac, &["client", "disconnect"]);
@@ -1789,6 +1793,11 @@ impl Core {
         for id in &ids {
             self.paint_display(id);
         }
+        // Players gone too long are forgotten hourly, starting a few
+        // minutes after startup once players have reconnected.
+        if n % 14_400 == 1_200 {
+            self.forget_gone_players();
+        }
         if n.is_multiple_of(8) {
             self.server.save_state_if_dirty();
         }
@@ -1969,6 +1978,9 @@ impl Core {
             if p.model != crate::webplayer::MODEL {
                 p.prefs.last_name = Some(p.name.clone());
                 p.prefs.last_model = Some(p.model_name.clone());
+            }
+            if p.conn.is_some() {
+                p.prefs.last_seen = Some(chrono::Utc::now().timestamp());
             }
             p.prefs.volume = p.volume;
             p.prefs.muted = p.muted;

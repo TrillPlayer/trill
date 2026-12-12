@@ -161,6 +161,18 @@
 #threshold_ms = 10
 
 
+[players]
+# Players that stop connecting (old browsers, test players, a speaker that
+# was given away) are forgotten after this many days, so they drop out of
+# the players list. One that comes back starts again with fresh settings.
+# 0 keeps them until they're forgotten by hand.
+#forget_after_days = 30
+# Players with settings someone chose in Trill (a name, a usual listener,
+# a group or their own favourites) are kept longer. Players with parental
+# controls are never forgotten automatically, so a child's player can't come
+# back unrestricted. 0 keeps customised players until forgotten by hand.
+#forget_customised_after_days = 180
+
 [cast]
 # Offer Chromecast and other Google Cast devices on the network as players.
 #enabled = true

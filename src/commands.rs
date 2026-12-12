@@ -1653,9 +1653,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             need_admin(server, caller, &pid)?;
             server
                 .call(move |c| {
-                    if !c.connected(&pid) {
-                        c.players.remove(&pid);
-                    }
+                    c.forget_player(&pid);
                 })
                 .await;
             Ok(json!({}))

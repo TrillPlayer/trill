@@ -22,3 +22,14 @@ trill-player --name Study --pulse
 
 Discovery searches the LAN. Pass `--server 192.168.1.10:3483` before
 `--pulse` for a specific server. If two systems answer, pin the one you want.
+
+## Players that have gone away
+
+Players that stop connecting, such as an old browser or a speaker you gave
+away, are forgotten after 30 days so they leave the players list. A player
+you customised in Trill, by naming it, choosing its usual listener, grouping
+it or giving it its own favourites, is kept for 180 days. A player with
+parental controls is never forgotten automatically, so a child's player can't
+come back without its restrictions. A forgotten player that reconnects starts
+with fresh settings; its audiobook places are kept. Change the periods in the
+`[players]` section of `trill.toml`.

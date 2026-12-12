@@ -162,6 +162,10 @@ pub struct PlayerPrefs {
     /// this player's own queue comes back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub borrowed_queue: bool,
+    /// When the player was last connected (unix seconds), so players that
+    /// have gone away can be forgotten. `None` until first worked out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
 }
 
 impl Default for PlayerPrefs {
@@ -172,6 +176,7 @@ impl Default for PlayerPrefs {
             bedtime_volume_on: false,
             queue_history: Vec::new(),
             borrowed_queue: false,
+            last_seen: None,
             name: None,
             last_name: None,
             last_model: None,

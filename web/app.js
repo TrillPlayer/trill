@@ -4938,7 +4938,7 @@ async function settingsView(tab, player) {
 const ACTIVITY_KINDS = [
   ["", "All events"],
   ["player.command", "Playback"],
-  ["player.connected,player.disconnected", "Connections"],
+  ["player.connected,player.disconnected,player.forgotten", "Connections"],
   ["album.removed,album.remove_failed,album.restored", "Library"],
 ];
 const ACTIVITY_RANGES = [["1h", "Hour", 3600e3], ["24h", "24 hours", 86400e3], ["7d", "7 days", 7 * 86400e3],
@@ -4952,13 +4952,13 @@ const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or 
   "playlist clear": "Cleared the queue", "playlist move": "Moved a song in the queue", "playlist shuffle": "Changed shuffle",
   "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
 const ACTIVITY_EVENT = { "player.command": ["Playback", "play"], "player.connected": ["Connected", "good"],
-  "player.disconnected": ["Disconnected", "quiet"], "album.removed": ["Album removed", "library"],
+  "player.disconnected": ["Disconnected", "quiet"], "player.forgotten": ["Forgotten", "quiet"], "album.removed": ["Album removed", "library"],
   "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
 
 function activityWhat(event) {
   switch (event.kind) {
     case "player.connected": return event.detail.match(/\(([^)]*)\)\s*$/)?.[1] ? `from ${event.detail.match(/\(([^)]*)\)\s*$/)[1]}` : "";
-    case "player.disconnected": return event.detail.replace(/^[^:]*:\s*/, "");
+    case "player.disconnected": case "player.forgotten": return event.detail.replace(/^[^:]*:\s*/, "");
     case "player.command": return ACTIVITY_OLD[event.detail] || event.detail;
     default: return event.detail;
   }
