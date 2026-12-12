@@ -156,6 +156,17 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             })
             .await;
     }
+    // A Radio/Touch refreshes volume and power together on reconnect.
+    // Echo its sequence number above even when retaining the saved off state.
+    let volume = a.p(0) == "mixer" && a.p(1) == "volume" && a.p(2).parse::<u8>().is_ok();
+    if (volume || a.p(0) == "power" && matches!(a.p(1), "0" | "1"))
+        && let (Some(ip), Some(id)) = (caller.ip, pid.clone())
+    {
+        let on = a.p(1) == "1";
+        if server.call(move |c| c.startup_refresh(&id, ip, volume, on)).await {
+            return Ok(json!({}));
+        }
+    }
     if starts_playback && let Some(p) = &pid {
         // Playing on a player that's off switches it on first.
         let p2 = p.clone();

@@ -20,9 +20,13 @@ pub(super) struct NativeReport {
     pub(super) flags: u8,
 }
 
+pub(super) fn native_session(helo: &Helo) -> Option<&str> {
+    helo.cap("TrillSession").filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 impl PlayerRt {
     pub(super) fn native_session(&self) -> Option<&str> {
-        self.helo.cap("TrillSession").filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        native_session(&self.helo)
     }
 
     fn hardware_network(&self) -> bool {

@@ -47,6 +47,26 @@ pub struct Conn {
     pub id: u64,
     pub tx: mpsc::Sender<Bytes>,
     pub ip: IpAddr,
+    // SqueezePlay refreshes volume then soft power when it first subscribes.
+    startup: Option<StartupRefresh>,
+}
+
+struct StartupRefresh {
+    connected: Instant,
+    volume: Option<Instant>,
+}
+
+impl StartupRefresh {
+    fn observe(&mut self, volume: bool, now: Instant) -> bool {
+        if now.duration_since(self.connected) > Duration::from_secs(10) {
+            return false;
+        }
+        if volume {
+            self.volume.get_or_insert(now);
+            return false;
+        }
+        self.volume.is_some_and(|sent| now.duration_since(sent) < Duration::from_secs(2))
+    }
 }
 
 pub(crate) mod books;
@@ -157,9 +177,6 @@ pub struct PlayerRt {
     pub cur: Option<Playing>,
     pub next: Option<Playing>,
     pub sync_wait: Option<Instant>,
-    /// The next start loads the stream without playing it (coming back
-    /// paused after a restart); play then just unpauses.
-    pub start_paused: bool,
     // per-player transport
     pub tr: Transport,
     pub plans: VecDeque<(u32, Plan)>,
@@ -493,13 +510,17 @@ impl Core {
         let lib = self.lib();
         let is_new = !self.players.contains_key(&mac);
         if is_new {
-            let prefs = self.server.state.lock().players.get(&mac).cloned().unwrap_or_default();
+            let mut prefs = self.server.state.lock().players.get(&mac).cloned().unwrap_or_default();
             let items: Vec<Item> = prefs
                 .queue
                 .iter()
                 .filter_map(|s| s.to_item(&lib))
                 .collect();
             let complete = items.len() == prefs.queue.len();
+            // A missing file shifts queue indices. Never resume a different item.
+            if !complete {
+                prefs.resume = None;
+            }
             let queue = if complete {
                 Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0)
             } else {
@@ -534,7 +555,6 @@ impl Core {
                 cur: None,
                 next: None,
                 sync_wait: None,
-                start_paused: false,
                 tr: Transport::new(),
                 plans: VecDeque::new(),
                 sleep_at,
@@ -558,9 +578,20 @@ impl Core {
             }
             self.players.insert(mac.clone(), p);
         }
-        let resume = self.can_resume_native(&mac, &helo);
+        let resume = self.can_resume_native(&mac, &helo) && self.check_power_on(&mac).is_ok();
+        // A replacement process has no decoder buffer. Capture the old clock
+        // before replacing its transport, even if its socket is still open.
+        let restart = if !resume && !is_new && model == "trill-player"
+            && network::native_session(&helo).is_some() && self.native_restartable(&mac)
+        {
+            self.playback_place(&mac)
+        } else {
+            None
+        };
         let p = self.players.get_mut(&mac).unwrap();
-        p.conn = Some(Conn { id: conn_id, tx, ip });
+        let startup = (!p.power && (helo.device_id == 9 || matches!(model.as_str(), "baby" | "fab4" | "touch" | "radio")))
+            .then(|| StartupRefresh { connected: Instant::now(), volume: None });
+        p.conn = Some(Conn { id: conn_id, tx, ip, startup });
         p.display = display::LegacyDisplay::for_device(helo.device_id);
         p.helo = helo;
         p.model = model;
@@ -590,22 +621,31 @@ impl Core {
         // Initial handshake.
         self.send(&mac, slimproto::vers(crate::LMS_VERSION));
         if !resume {
-            if !is_new && self.master_of(&mac) == mac && self.group(&mac).len() == 1
+            if restart.is_some() {
+                let p = self.players.get_mut(&mac).unwrap();
+                p.mode = Mode::Stop;
+                p.cur = None;
+                p.next = None;
+                p.sync_wait = None;
+            } else if !is_new && self.master_of(&mac) == mac && self.group(&mac).len() == 1
                 && self.players[&mac].cur.is_some()
             {
                 self.stop_group(&mac);
-            } else {
+            } else if power {
                 self.send(&mac, Strm::simple(b'q', 0).encode());
             }
         }
-        self.send(&mac, slimproto::setd_query(0));
+        if name.is_none() {
+            self.send(&mac, slimproto::setd_query(0));
+        }
         // Switching the outputs on again makes some players' amplifiers pop:
         // a player that only lost its connection still has them on.
         if !(power && self.players[&mac].helo.reconnect) {
             self.send(&mac, slimproto::aude(power));
         }
         self.send(&mac, slimproto::audg(vol, true));
-        if let Some(name) = name {
+        // A saved name is authoritative. Don't rewrite device settings in standby.
+        if power && let Some(name) = name {
             self.send(&mac, slimproto::setd_name(&name));
         }
         self.send(&mac, Strm::simple(b't', server_ms32(&self.server, Instant::now())).encode());
@@ -615,24 +655,65 @@ impl Core {
         self.server.audit("player.connected", None, Some(&mac), format!("{} ({ip})", self.players[&mac].name));
         // If this player belongs to a playing group, the sync tick re-joins it.
         if is_new {
-            self.resume_after_restart(&mac);
+            if let Some(place) = self.players.get_mut(&mac).unwrap().prefs.resume.take() {
+                self.mark(&mac);
+                self.resume_after_restart(&mac, place);
+            }
+        } else if let Some(place) = restart {
+            self.resume_after_restart(&mac, place);
         }
+    }
+
+    // Ignore only the initial volume/power echo from the radio itself.
+    // A remote controller or a later button press can still turn it on.
+    pub fn startup_refresh(&mut self, id: &str, ip: IpAddr, volume: bool, on: bool) -> bool {
+        let Some(p) = self.players.get_mut(id) else { return false };
+        let Some(conn) = p.conn.as_mut().filter(|c| c.ip == ip) else { return false };
+        let Some(refresh) = conn.startup.as_mut() else { return false };
+        let paired = refresh.observe(volume, Instant::now());
+        if !volume {
+            conn.startup = None;
+        }
+        if paired && on && !p.power {
+            tracing::info!("{id}: keeping player off during startup power refresh");
+            self.send(id, slimproto::aude(false));
+            self.notify(id, &["power", "0"]);
+            return true;
+        }
+        false
+    }
+
+    fn native_restartable(&self, id: &str) -> bool {
+        let Some(p) = self.players.get(id) else { return false };
+        p.model == "trill-player" && p.native_session().is_some() && p.power && !p.tr.network.ending
+            && p.master.is_none() && self.group(id).len() == 1
+            && p.tr.network.disconnected.is_none_or(|t| t.elapsed() < Duration::from_secs(60))
+            && p.cur.as_ref().is_some_and(|cur| p.queue.get(cur.pos) == Some(&cur.item))
+            && p.mode != Mode::Stop
+    }
+
+    fn playback_place(&self, id: &str) -> Option<crate::state::Resume> {
+        let p = &self.players[id];
+        let cur = p.cur.as_ref()?;
+        if !p.power || p.master.is_some() || p.mode == Mode::Stop || p.tr.network.ending
+            || p.conn.is_none() && self.group(id).len() == 1 && !self.native_restartable(id)
+            || p.queue.get(cur.pos) != Some(&cur.item) {
+            return None;
+        }
+        Some(crate::state::Resume {
+            index: cur.pos, ms: self.elapsed_ms(id), paused: p.mode == Mode::Pause,
+            at: chrono::Utc::now().timestamp_millis(),
+        })
     }
 
     /// Before the server stops: remember where each playing group is, so it
     /// carries on when its player reconnects.
     pub fn note_resume(&mut self) {
-        let now = chrono::Utc::now().timestamp_millis();
         let ids: Vec<String> = self.players.keys().cloned().collect();
         let playing: Vec<&String> = ids.iter().filter(|id| self.players[*id].mode == Mode::Play).collect();
         tracing::info!("noting where players are before stopping: playing {playing:?}");
         for id in ids {
-            let mode = self.players[&id].mode;
-            let place = (self.master_of(&id) == id && mode != Mode::Stop).then(|| {
-                let p = &self.players[&id];
-                crate::state::Resume { index: p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index), ms: self.elapsed_ms(&id), at: now,
-                    paused: mode == Mode::Pause }
-            });
+            let place = self.playback_place(&id);
             if let Some(place) = &place {
                 tracing::info!("{id}: will carry on from item {} at {} ms{}", place.index, place.ms, if place.paused { ", paused" } else { "" });
             }
@@ -647,35 +728,27 @@ impl Core {
     /// Carry on from where the player was when the server stopped, if that
     /// was in the last ten minutes (starting from the player's own place
     /// directly, so bedtime timers and the rest carry over untouched).
-    fn resume_after_restart(&mut self, mac: &str) {
-        let Some(place) = self.players.get_mut(mac).and_then(|p| p.prefs.resume.take()) else {
-            tracing::debug!("{mac}: nothing to carry on from after a restart");
-            return;
-        };
-        self.mark(mac);
-        let fresh = chrono::Utc::now().timestamp_millis() - place.at < 10 * 60 * 1000;
+    fn resume_after_restart(&mut self, mac: &str, place: crate::state::Resume) {
+        let age = chrono::Utc::now().timestamp_millis().saturating_sub(place.at);
         let p = &self.players[mac];
-        if !fresh || !p.power || self.master_of(mac) != mac || place.index >= p.queue.len() {
-            tracing::info!("{mac}: not carrying on after the restart (fresh {fresh}, power {}, leads its group {}, item {} of {})",
-                p.power, self.master_of(mac) == mac, place.index, p.queue.len());
+        let now = Instant::now();
+        if !(0..600_000).contains(&age) || !p.power || p.master.is_some()
+            || p.sleep_at.is_some_and(|t| t <= now) || p.bedtime_end.is_some_and(|t| t <= now)
+            || self.find_allowed(mac, place.index, false) != Ok(place.index) {
+            tracing::info!("{mac}: skipping expired or ineligible restart");
             return;
         }
-        tracing::info!("{mac}: carrying on after a restart from item {} at {} ms", place.index, place.ms);
-        if let Some(p) = self.players.get_mut(mac) {
-            p.start_paused = place.paused;
-        }
-        if let Err(e) = self.start_item(mac, place.index, place.ms) {
+        tracing::info!("{mac}: restoring item {} at {} ms (paused {})", place.index, place.ms, place.paused);
+        if let Err(e) = self.start_item_in_mode(mac, place.index, place.ms, place.paused) {
             tracing::warn!("{mac}: couldn't carry on after a restart: {e}");
-        }
-        if let Some(p) = self.players.get_mut(mac) {
-            p.start_paused = false;
         }
     }
 
     fn on_disconnect(&mut self, mac: &str, conn_id: u64, reason: &str) {
-        let keep = self.native_buffer_seconds(mac) > 0 && self.players.get(mac).is_some_and(|p| {
-            p.mode == Mode::Play && !p.tr.network.ending && p.tr.sent.back().is_some()
-        });
+        let keep = self.native_restartable(mac) || self.native_buffer_seconds(mac) > 0
+            && self.players.get(mac).is_some_and(|p| {
+                p.mode == Mode::Play && !p.tr.network.ending && p.tr.sent.back().is_some()
+            });
         let Some(p) = self.players.get_mut(mac) else { return };
         if p.conn.as_ref().map(|c| c.id) != Some(conn_id) {
             return;
@@ -1161,6 +1234,10 @@ impl Core {
 
     /// Start playing queue position `pos` at `seek_ms` on the whole group.
     pub fn start_item(&mut self, id: &str, pos: usize, seek_ms: u32) -> Result<(), String> {
+        self.start_item_in_mode(id, pos, seek_ms, false)
+    }
+
+    fn start_item_in_mode(&mut self, id: &str, pos: usize, seek_ms: u32, paused: bool) -> Result<(), String> {
         let m = self.master_of(id);
         if self.players.get(&m).map(|p| p.mode == Mode::Play).unwrap_or(false) {
             self.book_save(&m);
@@ -1216,7 +1293,7 @@ impl Core {
         {
             let mp = self.players.get_mut(&m).unwrap();
             mp.index = pos;
-            mp.mode = Mode::Play;
+            mp.mode = if paused { Mode::Pause } else { Mode::Play };
             mp.next = None;
             mp.cur = Some(playing.clone());
             mp.sync_wait = None;
@@ -1246,7 +1323,9 @@ impl Core {
                 }
             }
         }
-        let paused = std::mem::take(&mut self.players.get_mut(m).unwrap().start_paused);
+        // Remote resolution is asynchronous. Keep the requested mode on the
+        // current item until launch, including any intervening pause command.
+        let paused = self.players[m].mode == Mode::Pause;
         let mut ok = false;
         for id in &members {
             ok |= self.send_stream(id, playing, if sync || paused { b'0' } else { b'1' });
@@ -1255,7 +1334,7 @@ impl Core {
             // Unplayable on everyone: skip ahead.
             let pos = playing.pos;
             tracing::warn!("{m}: item at {pos} unplayable, skipping");
-            if pos + 1 < self.players[m].queue.len() {
+            if !paused && pos + 1 < self.players[m].queue.len() {
                 let _ = self.start_item(m, pos + 1, 0);
             } else {
                 self.stop_group(m);
@@ -1267,7 +1346,6 @@ impl Core {
             for id in &members {
                 self.players.get_mut(id).unwrap().tr.paused = true;
             }
-            self.players.get_mut(m).unwrap().mode = Mode::Pause;
             for id in self.group(m) {
                 self.notify(&id, &["playlist", "pause", "1"]);
             }
@@ -1713,7 +1791,8 @@ impl Core {
             let p = &self.players[id];
             if p.conn.is_none() {
                 if p.tr.network.disconnected.is_some_and(|t| t.elapsed() > Duration::from_secs(315))
-                    || p.tr.network.disconnected.is_some() && self.native_buffer_seconds(id) == 0
+                    || p.tr.network.disconnected.is_some() && !self.native_restartable(id)
+                        && (self.native_buffer_seconds(id) == 0 || p.mode != Mode::Play)
                 {
                     self.stop_group(id);
                     self.players.get_mut(id).unwrap().tr.network.disconnected = None;
@@ -2663,6 +2742,9 @@ impl Core {
             return;
         }
         p.power = on;
+        if let Some(conn) = &mut p.conn {
+            conn.startup = None;
+        }
         self.send(id, slimproto::aude(on));
         let m = self.master_of(id);
         if !on {

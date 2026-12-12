@@ -226,6 +226,8 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         });
     }
 
+    // A player may reconnect immediately, before the startup scan finishes.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     let spawn_net = |name: &'static str, fut: std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>| {
         tokio::spawn(async move {
             if let Err(e) = fut.await {
@@ -272,7 +274,6 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     }
     backup::start(server.clone());
 
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     let restarting = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,
         _ = term.recv() => false,
