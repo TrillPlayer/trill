@@ -9,7 +9,8 @@ and the lyrics; in a Browse sub-menu it goes up a level first. Browse mirrors th
 Audiobooks, Favorites and everything below them), starting in My Music. Voice search uses the TV's installed speech recognizer, with a
 keyboard option in the same pane. The lava lamp left of the playback controls turns on MilkDrop
 visualisations of what the TV is playing, behind the player; it fades away
-after ten seconds without a key press, and any key brings it back. Press Rewind or Fast Forward to
+after ten seconds without a key press, leaving a compact track card and, when available,
+four fixed-size lyric rows that slide up as the current lyric changes, highlighted in gold. Press a direction key to bring the controls back. Press Rewind or Fast Forward to
 skip tracks. Hold either button to scrub within seekable audio, then release
 it to seek to the displayed time.
 

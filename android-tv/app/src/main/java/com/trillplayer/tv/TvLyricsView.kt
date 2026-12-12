@@ -22,7 +22,9 @@ internal class TvLyricsView(
     private val muted: Int,
     private val accent: Int,
 ) : ScrollView(context) {
-    private data class Line(val startMs: Long, val text: String)
+    data class Line(val startMs: Long, val text: String)
+    var timed = emptyList<Line>()
+        private set
 
     private val lines = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var timestamps = emptyList<Long>()
@@ -46,18 +48,19 @@ internal class TvLyricsView(
 
     fun show(data: JSONObject?) {
         val synced = data?.optJSONArray("synced")
-        val timed = (0 until (synced?.length() ?: 0)).mapNotNull { index ->
+        val parsed = (0 until (synced?.length() ?: 0)).mapNotNull { index ->
             val line = synced?.optJSONObject(index) ?: return@mapNotNull null
             val at = line.optLong("ms", -1)
             if (at < 0) null else Line(at, line.optString("text").ifBlank { "♪" })
         }.sortedBy { it.startMs }
         val plain = data?.optString("plain").orEmpty().trim()
-        if (timed.isEmpty() && plain.isEmpty()) {
+        if (parsed.isEmpty() && plain.isEmpty()) {
             message("No lyrics available")
             return
         }
         clear()
         visibility = View.VISIBLE
+        timed = parsed
         if (timed.isEmpty()) {
             isFocusable = true
             isVerticalScrollBarEnabled = true
@@ -188,6 +191,7 @@ internal class TvLyricsView(
     }
 
     private fun clear() {
+        timed = emptyList()
         touring = false
         timestamps = emptyList()
         active = -1

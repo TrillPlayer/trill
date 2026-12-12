@@ -148,7 +148,9 @@ class TvActivity : ComponentActivity() {
     private var browseArtJob: Job? = null
     /** The list row the play key went down on, until it comes up. */
     private var playKeyRow: View? = null
-    private var nowCard: LinearLayout? = null
+    private lateinit var nowOverlay: LinearLayout
+    private lateinit var visualLyrics: VisualLyricsView
+    private lateinit var nowYear: TextView
     private var nowCardArt: ImageView? = null
     private var nowCardTitle: TextView? = null
     private var nowCardArtist: TextView? = null
@@ -243,7 +245,7 @@ class TvActivity : ComponentActivity() {
         })
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         setContentView(stage)
-        nowPlayingCard()
+        createNowOverlay()
         if (connection.account == null) setupScreen() else playerScreen()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -324,7 +326,7 @@ class TvActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 root.animate().cancel()
                 root.alpha = 1f
-                showNowCard(false)
+                showNowOverlay(false)
                 swallowKeyUp = event.keyCode
             }
             return true
@@ -443,7 +445,7 @@ class TvActivity : ComponentActivity() {
         lamp?.contentDescription = if (visualOn) "Visualiser on. Turn off" else "Visualiser off. Turn on"
         root.background = rootBackground()
         root.alpha = 1f
-        showNowCard(false)
+        showNowOverlay(false)
     }
 
     private fun startVisualiser() {
@@ -459,7 +461,7 @@ class TvActivity : ComponentActivity() {
         stage.removeView(view)
         root.animate().cancel()
         root.alpha = 1f
-        showNowCard(false)
+        showNowOverlay(false)
     }
 
     /** With the visualiser on, the player fades away after a while without a key press. */
@@ -467,7 +469,7 @@ class TvActivity : ComponentActivity() {
         if (visualiser == null || root.alpha < 1f || albumGrid?.visibility == View.VISIBLE) return
         if (SystemClock.uptimeMillis() - lastKey > 10_000) {
             root.animate().alpha(0f).setDuration(900).start()
-            showNowCard(true)
+            showNowOverlay(true)
         }
     }
 
@@ -548,17 +550,21 @@ class TvActivity : ComponentActivity() {
         }
         root.addView(notice, LinearLayout.LayoutParams(-1, -2))
         stage.addView(root, FrameLayout.LayoutParams(-1, -1))
-        nowCard?.bringToFront()
+        nowOverlay.bringToFront()
     }
 
-    /** Artwork, title and artist in the bottom-left corner, shown while the
-     *  player has faded away over the visualiser. */
-    private fun nowPlayingCard() {
-        val card = row().apply {
-            alpha = 0f
-            setPadding(dp(14), dp(14), dp(26), dp(14))
-            background = surface(Color.argb(170, 10, 19, 29), 18)
+    private fun createNowOverlay() {
+        nowOverlay = column().apply {
+            visibility = View.INVISIBLE
+            setPadding(dp(24), dp(14), dp(24), dp(20))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        stage.addView(nowOverlay, FrameLayout.LayoutParams(-1, -1))
+        visualLyrics = VisualLyricsView(this, strong, ink, gold)
+        nowOverlay.addView(visualLyrics, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(12) })
+        val card = row().apply {
+            setPadding(dp(12), dp(12), dp(20), dp(12))
+            background = surface(Color.argb(170, 10, 19, 29), 16)
         }
         val cover = ImageView(this).apply {
             setImageResource(R.drawable.trill_tv_wren)
@@ -566,30 +572,35 @@ class TvActivity : ComponentActivity() {
             clipToOutline = true
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
-        card.addView(cover, LinearLayout.LayoutParams(dp(112), dp(112)))
         val words = column().apply { setPadding(dp(18), 0, 0, 0) }
         val heading = text("", 28, ink, true).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END }
         val credits = text("", 20, muted).apply { setSingleLine(true); ellipsize = TextUtils.TruncateAt.END }
         words.addView(heading, LinearLayout.LayoutParams(-2, -2))
-        words.addView(credits, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        nowYear = text("", 20, muted)
+        val details = row().apply {
+            addView(credits, LinearLayout.LayoutParams(-2, -2, 1f))
+            addView(nowYear)
+        }
+        words.addView(details, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        val side = heading.lineHeight + credits.lineHeight + dp(4)
+        card.addView(cover, LinearLayout.LayoutParams(side, side))
         card.addView(words, LinearLayout.LayoutParams(-2, -2))
-        stage.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-            leftMargin = dp(48)
-            bottomMargin = dp(40)
-        })
-        words.layoutParams = (words.layoutParams as LinearLayout.LayoutParams).apply { width = -2 }
+        nowOverlay.addView(card, LinearLayout.LayoutParams(-2, -2))
         heading.maxWidth = dp(620)
-        credits.maxWidth = dp(620)
-        nowCard = card
+        credits.maxWidth = dp(540)
         nowCardArt = cover
         nowCardTitle = heading
         nowCardArtist = credits
     }
 
-    private fun showNowCard(visible: Boolean) {
-        val card = nowCard ?: return
-        card.animate().cancel()
-        if (visible) card.animate().alpha(1f).setDuration(900).start() else card.alpha = 0f
+    private fun showNowOverlay(visible: Boolean) {
+        nowOverlay.animate().cancel()
+        nowOverlay.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (visible) {
+            paintPosition()
+            nowOverlay.alpha = 0f
+            nowOverlay.animate().alpha(1f).setDuration(900).start()
+        }
     }
 
     private fun playerScreen(initial: Pane = Pane.LYRICS) {
@@ -796,6 +807,8 @@ class TvActivity : ComponentActivity() {
         if (nowCardTitle?.text?.contentEquals(heading) != true) nowCardTitle?.text = heading
         val cardCredits = if (track == null) "" else listOf(artistName, secondary).filter(String::isNotBlank).distinct().joinToString(" · ")
         if (nowCardArtist?.text?.contentEquals(cardCredits) != true) nowCardArtist?.text = cardCredits
+        val yearLabel = if (year.isEmpty() || cardCredits.isEmpty()) year else " · $year"
+        if (nowYear.text != yearLabel) nowYear.text = yearLabel
         paintDj()
         val playing = status?.optString("mode") == "play"
         toggle?.setImageResource(if (playing) R.drawable.trill_tv_pause else R.drawable.trill_tv_play)
@@ -891,9 +904,9 @@ class TvActivity : ComponentActivity() {
             if (times?.text != label) times?.text = label
         }
         val songStart = current?.optJSONArray("playlist_loop")?.optJSONObject(0)?.optLong("song_start_ms", 0) ?: 0
-        if (pane == Pane.LYRICS) {
-            lyrics?.follow(if (songStart > 0) System.currentTimeMillis() - songStart else (position * 1000).toLong(), (duration * 1000).toLong())
-        }
+        val elapsed = if (songStart > 0) System.currentTimeMillis() - songStart else (position * 1000).toLong()
+        if (pane == Pane.LYRICS) lyrics?.follow(elapsed, (duration * 1000).toLong())
+        if (nowOverlay.visibility == View.VISIBLE) visualLyrics.follow(lyrics?.timed.orEmpty(), elapsed)
     }
 
     private fun playbackPosition(current: JSONObject?, duration: Double): Double {
@@ -1243,7 +1256,7 @@ class TvActivity : ComponentActivity() {
         try {
             root.animate().cancel()
             root.alpha = 1f
-            showNowCard(false)
+            showNowOverlay(false)
             grid.visibility = View.VISIBLE
             grid.requestFocus()
             root.visibility = View.INVISIBLE
