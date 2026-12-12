@@ -4,9 +4,21 @@
 
 Trill can send a file directly to the player, decode it inside the server using Symphonia, or start an external FFmpeg process. The Rust SlimProto player also uses Symphonia. A separate process shares the server account's permissions unless further restricted.
 
-Trill normally sends compatible FLAC, MP3, Ogg Vorbis and Opus files directly. Its built-in decoder supports FLAC, MP3, AAC, ALAC, Vorbis, WAV and AIFF. It can seek, resample and send PCM. FFmpeg can also handle a file when the built-in decoder fails before producing audio.
+Trill normally sends compatible FLAC, MP3, Ogg Vorbis and Opus files directly. Its built-in decoder supports FLAC, MP3, AAC-LC, ALAC, Vorbis, mono/stereo Opus, WAV and AIFF. It can seek, resample and send PCM. FFmpeg can also handle a file when the built-in decoder fails before producing audio.
 
-Keep FFmpeg installed for browser playback, HLS including BBC live radio, synchronised internet streams, podcast seeking, speech filters, bandwidth-saving MP3 and AAC, saving plugin tracks, WavPack, APE and Opus for players without native support. It also handles some jobs without decoding, including unwrapping MP4 audio and copying MP3 from a seek point. Without FFmpeg, basic compatible radio streams can still pass through, and local playback can use the other paths. Check the decisions in [the planner](../src/stream.rs) and [the player controller](../src/core.rs).
+Keep FFmpeg installed for broad radio and podcast support, remote seeking, speech filters, bandwidth-saving MP3 and AAC, library conversions, saving plugin tracks, WavPack and APE. It also handles some jobs without decoding, including unwrapping MP4 audio and copying MP3 from a seek point. Without FFmpeg, basic compatible radio streams can still pass through, and local playback can use the other paths. Check the decisions in [the planner](../src/stream.rs) and [the player controller](../src/core.rs).
+
+## Experimental playback without FFmpeg
+
+Set `disable_ffmpeg = true` above all sections in a test configuration. This overrides even an explicit FFmpeg path. When FFmpeg is absent or disabled, browser playback uses `/usr/bin/lame` (Debian package `lame`) to encode a continuous 256 kbps MP3 stream from 44.1 kHz stereo PCM. The server keeps local files seekable. The [Symphonia adapter](https://github.com/aschey/symphonia-adapters) bundles the C libopus decoder through opusic-sys. Install CMake for builds and review the bundled source on upgrades.
+
+For native network playback Trill parses bounded manifests in the server and fetches each resource via its restricted media HTTP client. A separate pipe worker running the Trill executable handles TS demultiplexing and audio decoding. The worker receives no URLs. Manifest references must stay on the same origin, with no nested redirects. Each manifest is limited to 512 KiB, each segment to 8 MiB. The shared player buffer limits read-ahead.
+
+- HLS supports clear audio playlists with the `.m3u8` suffix, master selection, live refresh, AAC in MPEG-TS and fragmented MP4. Discontinuities, encryption, byte ranges and rendition switching are unsupported.
+- DASH supports static, single-period `.mpd` presentations using an audio SegmentTemplate and finite SegmentTimeline. Dynamic manifests, BaseURL, DRM and range requests are unsupported.
+- Plain browser radio can use streamable formats. MP4 with metadata at the end may require a seekable source. HE-AAC and individual commercial stations have not been verified.
+
+Run `python3 scripts/test-native-audio.py target/debug/trill` on a Linux host with LAME, Bubblewrap and user namespaces. FFmpeg generates fixtures and checks the returned pitch independently. The temporary server has FFmpeg disabled, a private data directory and only loopback listeners. The release image keeps FFmpeg by default.
 
 ## Linux worker isolation
 
@@ -18,14 +30,15 @@ Trill probes the configured binary at startup through [Bubblewrap](https://githu
 require_ffmpeg_sandbox = true
 ```
 
-With this setting, if FFmpeg is configured or detected and the sandbox probe fails, Trill refuses to start. FFmpeg itself remains optional. The compatibility default is false. If the probe fails in that mode, Trill logs a warning and uses the ordinary process launcher. Verify the startup message `FFmpeg sandbox active`. Trill never retries an individual failed media job outside the selected policy.
+With this setting, if the media sandbox probe fails, Trill refuses to start. FFmpeg itself remains optional. The compatibility default is false. If the probe fails in that mode, Trill logs a warning and uses the ordinary process launcher. Verify the startup message `Media sandbox active`. Trill never retries an individual failed media job outside the selected policy.
 
 | Job | Access inside successful sandbox |
 |---|---|
 | Local file, seek, transcode or decoder fallback | Read-only access to the selected file. Separate network namespace. |
-| Browser bridge | Trill retrieves its own stream with redirects and proxies disabled. Both worker processes use pipes and separate network namespaces. |
+| Browser bridge | Trill retrieves its own stream with redirects and proxies disabled. External workers use pipes and separate network namespaces. |
 | Keep a plugin song | Read-only audio and optional artwork plus one pre-created writable output file. Separate network namespace. Exclusive publication of the finished file. |
-| Internet radio, HLS and recorded internet media | Host network plus resolver and certificate files. No library, home or Trill data directories mounted. |
+| Native internet decoder and LAME | Only pipes and the runtime libraries. Separate network namespace. |
+| FFmpeg internet radio, HLS and recorded internet media | Host network plus resolver and certificate files. No library, home or Trill data directories mounted. |
 
 Workers have read-only access to FFmpeg, library directories, the dynamic loader cache, null and random devices. Trill clears the inherited environment and supplies a minimal PATH and locale. In the sandbox, each job has 1 GiB of virtual address space, 128 descriptors, no core dumps, 1 GiB per regular output file and two hours of CPU time. Long, CPU-intensive sessions can reach that cumulative limit. FFmpeg receives a 64 MiB single-allocation ceiling and thread settings. These are per-job limits. They do not impose an aggregate CPU, disk, network or memory budget. A plugin save times out after three minutes.
 

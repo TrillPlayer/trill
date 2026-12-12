@@ -1,6 +1,6 @@
 //! Shared buffering for internet sources (radio, podcasts, BBC live).
 //!
-//! A group fetches each remote stream exactly once. ffmpeg turns it into
+//! A group fetches each remote stream exactly once. A pipe worker turns it into
 //! fixed-rate PCM (44.1 kHz, 16-bit, stereo) written into a ring buffer;
 //! every member reads from the same buffer, starting at the same byte, so
 //! the players hear identical audio. Because the rate is fixed, a byte offset
@@ -141,7 +141,7 @@ fn reap() {
 }
 
 /// Get the shared stream `key` (created on first use), reading from `url`.
-fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> Arc<Tee> {
+fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> Arc<Tee> {
     reap();
     if let Some(t) = TEES.lock().get(key) {
         return t.clone();
@@ -158,33 +158,46 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
     let url = url.to_string();
     let key = key.to_string();
     tokio::spawn(async move {
-        let Ok(mut cmd) = crate::media_worker::internet(&ffmpeg, &url) else {
-            if let Some(t) = weak.upgrade() { t.finish(); }
-            return;
+        // A native file or static playlist can arrive much faster than playback.
+        let pace = on_demand || ffmpeg.is_none();
+        let mut cmd = if let Some(ffmpeg) = ffmpeg {
+            let Ok(mut cmd) = crate::media_worker::internet(&ffmpeg, &url) else {
+                if let Some(t) = weak.upgrade() { t.finish(); }
+                return;
+            };
+            // HLS: verbose logging says which segment playback starts from, which
+            // dates the audio exactly (see `origin_ms`).
+            let hls = url.contains(".m3u8");
+            cmd.args(["-hide_banner", "-loglevel", if hls { "verbose" } else { "error" }, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
+            if hls {
+                cmd.stderr(std::process::Stdio::piped());
+            }
+            if from_ms > 0 {
+                // Seek in the remote file (HTTP range requests), not by decoding up to it.
+                cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
+            }
+            cmd.args(crate::stream::INTERNET_PROTOCOLS).arg("-i").arg(&url);
+            match carry {
+                Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
+                None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
+            };
+            cmd.stdout(std::process::Stdio::piped())
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            cmd
+        } else {
+            let Ok(mut cmd) = std::env::current_exe().and_then(|exe| crate::media_worker::pipe(&exe)) else {
+                if let Some(t) = weak.upgrade() { t.finish(); }
+                return;
+            };
+            cmd.arg(if crate::adaptive::is_manifest(&url) { "--decode-segments" } else { "--decode-pipe" }).stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()).kill_on_drop(true);
+            cmd
         };
-        // HLS: verbose logging says which segment playback starts from, which
-        // dates the audio exactly (see `origin_ms`).
-        let hls = url.contains(".m3u8");
-        cmd.args(["-hide_banner", "-loglevel", if hls { "verbose" } else { "error" }, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
-        if hls {
-            cmd.stderr(std::process::Stdio::piped());
-        }
-        if from_ms > 0 {
-            // Seek in the remote file (HTTP range requests), not by decoding up to it.
-            cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
-        }
-        cmd.args(crate::stream::INTERNET_PROTOCOLS).arg("-i").arg(&url);
-        match carry {
-            Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
-            None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
-        };
-        cmd.stdout(std::process::Stdio::piped())
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!("shared stream {key}: ffmpeg failed to start: {e}");
+                tracing::warn!("shared stream {key}: decoder failed to start: {e}");
                 if let Some(t) = weak.upgrade() { t.finish(); }
                 return;
             }
@@ -219,10 +232,19 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             });
         }
         let mut out = child.stdout.take().unwrap();
+        let input = child.stdin.take();
+        let mut feeding = input.is_some();
+        let feed = async {
+            if let Some(mut input) = input
+                && let Err(e) = crate::adaptive::feed(&url, &mut input).await {
+                tracing::warn!("shared stream {key}: {e}");
+            }
+        };
+        tokio::pin!(feed);
         loop {
             // A whole episode can decode in seconds. Leave half the ring
             // available behind the readers instead of overwriting unread audio.
-            if on_demand && let Some(t) = weak.upgrade()
+            if pace && let Some(t) = weak.upgrade()
                 && t.inner.lock().end >= t.delivered.load(Ordering::Relaxed) + KEEP / 2
             {
                 if t.idle_since.lock().is_some_and(|i| i.elapsed() >= Duration::from_secs(20)) {
@@ -238,6 +260,7 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             let mut buf = bytes::BytesMut::with_capacity(CHUNK);
             let n = tokio::select! {
                 _ = cancel.notified() => break,
+                _ = &mut feed, if feeding => { feeding = false; continue; }
                 read = out.read_buf(&mut buf) => read.unwrap_or(0),
             };
             let Some(t) = weak.upgrade() else { break };
@@ -277,7 +300,7 @@ impl Drop for ReaderGuard {
 }
 
 /// Open a reader on shared stream `key` from byte `start`.
-pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
     let tee = get_or_start(key, url, from_ms, on_demand, carry, ffmpeg);
     read(tee, start)
 }

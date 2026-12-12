@@ -6,8 +6,7 @@
 //!    and no seek is needed (zero CPU, zero copies beyond the socket).
 //! 2. **PCM**: decode in-process with symphonia (seeks, AAC/ALAC/WAV/AIFF,
 //!    hi-res downsampling for older hardware via rubato).
-//! 3. **ffmpeg**: for codecs symphonia lacks (WavPack, APE, Opus without
-//!    player support) if ffmpeg is installed.
+//! 3. **ffmpeg**: for codecs symphonia lacks (WavPack, APE) if ffmpeg is installed.
 
 use crate::library::Format;
 use crate::slimproto::StrmFormat;
@@ -65,8 +64,6 @@ pub enum Plan {
     /// Lossless audio as AAC, for a player reached through the relay.
     Aac { path: PathBuf, seek_ms: u32, filter: Option<String> },
     Remote { url: String },
-    /// HLS (e.g. BBC live radio), converted by ffmpeg to FLAC or raw PCM.
-    Hls { url: String, pcm: bool },
     /// An internet source fetched once per group into a shared buffer: PCM,
     /// or compressed (`carry`) for a lone player that decodes it itself.
     Shared { key: String, url: String, start: u64, from_ms: u32, on_demand: bool, carry: Option<Carry> },
@@ -156,7 +153,7 @@ fn best_rate(src: u32, max: u32) -> u32 {
 }
 
 fn symphonia_decodes(f: Format) -> bool {
-    matches!(f, Format::Flac | Format::Mp3 | Format::Aac | Format::Alac | Format::Vorbis | Format::Wav | Format::Aiff)
+    matches!(f, Format::Flac | Format::Mp3 | Format::Aac | Format::Alac | Format::Vorbis | Format::Opus | Format::Wav | Format::Aiff)
 }
 
 /// A player's sound settings as an ffmpeg filter chain, for speech.
@@ -219,7 +216,6 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::Ffmpeg { filter: Some(_), .. } => ("converted", Some("of this player's sound settings".into())),
         Plan::LowBandwidth { .. } => ("converted", Some("this player is using low-bandwidth audio".into())),
         Plan::Aac { .. } => ("converted", Some("the player is away from home, so it gets compressed audio".into())),
-        Plan::Hls { .. } => ("converted", Some("live radio comes in pieces the player can't join up".into())),
         Plan::Passthrough { input: Input::File(_), .. } => ("direct", None),
         Plan::Shared { carry: Some(Carry::Aac), .. } | Plan::Passthrough { carry: Carry::Aac, .. } =>
             ("converted", Some("the player can't decode this source's own audio".into())),
@@ -473,7 +469,6 @@ pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
         Plan::Pcm { out_rate, bits, channels, .. } => Some((*out_rate, *bits, *channels)),
         Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         Plan::Ffmpeg { pcm: true, out_rate, .. } => Some((out_rate.unwrap_or(44100), 16, 2)),
-        Plan::Hls { pcm: true, .. } => Some((44100, 16, 2)),
         _ => None,
     }
 }
@@ -746,9 +741,8 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             Ok((if pcm { "audio/L16".into() } else { "audio/flac".into() }, None, rx))
         }
         Plan::Shared { key, url, start, from_ms, on_demand, carry } => {
-            let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg is needed for shared streams"))?;
             drop(tx);
-            let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry, bin);
+            let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry, ffmpeg);
             Ok((carry.map_or("audio/L16;rate=44100;channels=2", Carry::mime).into(), None, rx))
         }
         Plan::Passthrough { input, seek_ms, carry } => {
@@ -780,35 +774,6 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
                 }
             });
             Ok((carry.mime().into(), None, rx))
-        }
-        Plan::Hls { url, pcm } => {
-            use tokio::io::AsyncReadExt;
-            let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg is needed for this station"))?;
-            let mut cmd = crate::media_worker::internet(&bin, &url)?;
-            cmd.args(INTERNET_PROTOCOLS).args(["-hide_banner", "-loglevel", "error", "-reconnect", "1", "-reconnect_streamed", "1", "-i"]).arg(&url).args(["-vn", "-ac", "2"]);
-            if pcm {
-                cmd.args(["-ar", "44100", "-f", "s16le", "-acodec", "pcm_s16le", "-"]);
-            } else {
-                cmd.args(["-sample_fmt", "s16", "-f", "flac", "-compression_level", "0", "-"]);
-            }
-            cmd.stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true);
-            let mut child = cmd.spawn()?;
-            let mut out = child.stdout.take().unwrap();
-            tokio::spawn(async move {
-                loop {
-                    let mut buf = bytes::BytesMut::with_capacity(CHUNK);
-                    match out.read_buf(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            if tx.send(Ok(buf.freeze())).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let _ = child.kill().await;
-            });
-            Ok((if pcm { "audio/L16".into() } else { "audio/flac".into() }, None, rx))
         }
         Plan::Remote { url } => {
             let client = crate::outbound::client()
@@ -917,6 +882,39 @@ pub fn decode_pcm(
     tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
     sent: &std::sync::atomic::AtomicBool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let file = std::fs::File::open(path)?;
+    decode_source(Box::new(file), Some(path), seek_ms, out_rate, bits, channels, tx, sent)
+}
+
+// The network worker reads only a pipe. Keep URL handling in the parent.
+pub fn decode_pipe(segmented: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let (tx, mut rx) = mpsc::channel(2);
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut out = std::io::stdout().lock();
+        while let Some(bytes) = rx.blocking_recv() {
+            let bytes: Result<Bytes, std::io::Error> = bytes;
+            out.write_all(&bytes?)?;
+        }
+        out.flush()
+    });
+    let input: Box<dyn std::io::Read + Send + Sync> = if segmented {
+        Box::new(crate::adaptive::Segments::new(std::io::stdin()))
+    } else { Box::new(std::io::stdin()) };
+    let src = symphonia::core::io::ReadOnlySource::new(input);
+    let result = decode_source(Box::new(src), None, 0, 44100, 16, 2, &tx, &Default::default());
+    drop(tx);
+    writer.join().map_err(|_| std::io::Error::other("PCM pipe closed"))??;
+    result.map_err(std::io::Error::other)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_source(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    path: Option<&Path>, seek_ms: u32, out_rate: u32, bits: u8, channels: u8,
+    tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+    sent: &std::sync::atomic::AtomicBool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::DecoderOptions;
     use symphonia::core::errors::Error as SErr;
@@ -926,10 +924,9 @@ pub fn decode_pcm(
     use symphonia::core::probe::Hint;
     use symphonia::core::units::Time;
 
-    let file = std::fs::File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(ext) = path.and_then(Path::extension).and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe().format(
@@ -950,7 +947,13 @@ pub fn decode_pcm(
         || !(1000..=768000).contains(&src_rate) {
         return Err("unsupported audio format".into());
     }
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    static CODECS: std::sync::LazyLock<symphonia::core::codecs::CodecRegistry> = std::sync::LazyLock::new(|| {
+        let mut registry = symphonia::core::codecs::CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_all::<symphonia_adapter_libopus::OpusDecoder>();
+        registry
+    });
+    let mut decoder = CODECS.make(&track.codec_params, &DecoderOptions::default())?;
     if seek_ms > 0 {
         format.seek(
             SeekMode::Accurate,
@@ -1104,6 +1107,9 @@ mod tests {
         let hires = SourceInfo { format: Format::Flac, sample_rate: 96000, bits: 24, channels: 2 };
         let (pl, _) = plan(p, hires, &caps(&["flc", "pcm"], 48000), 0, false).unwrap();
         assert!(matches!(pl, Plan::Pcm { out_rate: 48000, bits: 24, .. }));
+        let opus = SourceInfo { format: Format::Opus, sample_rate: 48000, bits: 16, channels: 2 };
+        assert!(matches!(plan(p, opus, &caps(&["ops"], 48000), 0, false).unwrap().0, Plan::Direct { .. }));
+        assert!(matches!(plan(p, opus, &caps(&["pcm"], 44100), 1200, false).unwrap().0, Plan::Pcm { out_rate: 44100, .. }));
         let wv = SourceInfo { format: Format::WavPack, sample_rate: 44100, bits: 16, channels: 2 };
         assert!(plan(p, wv, &caps(&["flc", "pcm"], 48000), 0, false).is_none());
         assert!(matches!(plan(p, wv, &caps(&["flc", "pcm"], 48000), 0, true).unwrap().0, Plan::Ffmpeg { pcm: false, .. }));

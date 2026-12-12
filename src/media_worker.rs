@@ -1,4 +1,4 @@
-//! One launch policy for FFmpeg, including the synchronous PCM fallback.
+//! One launch policy for media workers, including the synchronous PCM fallback.
 //! Select it once, before accepting requests. Never retry a failed job outside
 //! its sandbox. Network jobs still need a host egress policy for nested URLs.
 use std::io;
@@ -6,28 +6,35 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+pub const LAME: &str = "/usr/bin/lame";
 const BWRAP: &str = "/usr/bin/bwrap";
 const PRLIMIT: &str = "/usr/bin/prlimit";
 static SANDBOX: OnceLock<bool> = OnceLock::new();
 
+#[cfg(test)]
 pub fn configure(bin: &Path, required: bool) -> io::Result<()> {
+    configure_workers(Some(bin), required)
+}
+
+pub fn configure_workers(ffmpeg: Option<&Path>, required: bool) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
     let available = cfg!(target_os = "linux")
         && Path::new(BWRAP).is_file()
         && Path::new(PRLIMIT).is_file()
-        && build(bin, false, &[], true)?
-            .arg("-version")
-            .status()
-            .is_ok_and(|status| status.success());
+        && match ffmpeg {
+            Some(bin) => build(bin, false, &[], true)?.arg("-version").status(),
+            None => worker(&exe, false, &[], true)?.arg("--version").status(),
+        }.is_ok_and(|status| status.success());
     if !available && required {
         return Err(io::Error::other(
-            "FFmpeg sandbox required but unavailable. Check bwrap, prlimit and user namespaces",
+            "Media sandbox required but unavailable. Check bwrap, prlimit and user namespaces",
         ));
     }
     if available {
-        tracing::info!("FFmpeg sandbox active. Internet streams retain network access");
+        tracing::info!("Media sandbox active (FFmpeg enabled: {})", ffmpeg.is_some());
     } else {
         tracing::warn!(
-            "FFmpeg sandbox unavailable. Media workers will run with the server account's access"
+            "Media sandbox unavailable. Media workers will run with the server account's access"
         );
     }
     SANDBOX
@@ -57,7 +64,7 @@ impl Binding<'_> {
     }
 }
 
-fn build(bin: &Path, network: bool, files: &[Binding<'_>], isolate: bool) -> io::Result<Command> {
+fn worker(bin: &Path, network: bool, files: &[Binding<'_>], isolate: bool) -> io::Result<Command> {
     let mut cmd = if isolate {
         let mut c = Command::new(PRLIMIT);
         c.args([
@@ -134,8 +141,17 @@ fn build(bin: &Path, network: bool, files: &[Binding<'_>], isolate: bool) -> io:
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .args([
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
+pub fn pipe(bin: &Path) -> io::Result<tokio::process::Command> {
+    Ok(worker(bin, false, &[], sandboxed())?.into())
+}
+
+fn build(bin: &Path, network: bool, files: &[Binding<'_>], isolate: bool) -> io::Result<Command> {
+    let mut cmd = worker(bin, network, files, isolate)?;
+    cmd.args([
             "-nostdin",
             "-max_alloc",
             "67108864",

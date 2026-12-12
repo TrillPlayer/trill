@@ -44,6 +44,7 @@ mod remote;
 mod security;
 mod server;
 mod shared;
+mod adaptive;
 mod similar;
 mod slimproto;
 mod state;
@@ -91,6 +92,11 @@ pub const PRODUCT_NAME: &str = "Trill";
 pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)");
 
 fn main() {
+    let mode = std::env::args_os().nth(1);
+    if let Some(mode @ ("--decode-pipe" | "--decode-segments")) = mode.as_deref().and_then(|v| v.to_str()) {
+        if stream::decode_pipe(mode == "--decode-segments").is_err() { std::process::exit(1); }
+        return;
+    }
     mem::init();
     // SQLite keeps memory statistics (which Trill never reads) under one
     // global lock taken on every allocation: with it, four searches at
@@ -148,8 +154,7 @@ fn main() {
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
     }
-    if let Some(bin) = &cfg.ffmpeg
-        && let Err(e) = media_worker::configure(bin, cfg.require_ffmpeg_sandbox)
+    if let Err(e) = media_worker::configure_workers(cfg.ffmpeg.as_deref(), cfg.require_ffmpeg_sandbox)
     {
         tracing::error!("{e}");
         std::process::exit(1);

@@ -94,6 +94,8 @@ pub struct Config {
     pub uuid: Option<String>,
     pub data_dir: PathBuf,
     pub ffmpeg: Option<PathBuf>,
+    /// Experimental native audio path. Skip FFmpeg discovery and use standalone LAME.
+    pub disable_ffmpeg: bool,
     pub require_ffmpeg_sandbox: bool,
     pub library: LibraryConfig,
     pub network: NetworkConfig,
@@ -318,6 +320,7 @@ impl Default for Config {
             uuid: None,
             data_dir: default_data_dir(),
             ffmpeg: None,
+            disable_ffmpeg: false,
             require_ffmpeg_sandbox: false,
             library: LibraryConfig::default(),
             network: NetworkConfig::default(),
@@ -564,7 +567,9 @@ impl Config {
             cfg.network.bind = b;
             cfg.overridden.push("network.bind");
         }
-        if cfg.ffmpeg.is_none() {
+        if cfg.disable_ffmpeg {
+            cfg.ffmpeg = None;
+        } else if cfg.ffmpeg.is_none() {
             cfg.ffmpeg = which("ffmpeg");
         }
         Ok((cfg, file))

@@ -3,7 +3,7 @@
 //! A browser tab can't speak SlimProto, so each browser gets a small bridge
 //! that presents it to the core as an ordinary player (like the Chromecast
 //! bridge does). The core sends it streams one track at a time, as it would
-//! a Squeezebox; the bridge decodes each with ffmpeg and joins them into one
+//! a Squeezebox; the bridge joins decoded PCM into one
 //! continuous MP3 stream (`/webplayer/<id>/stream.mp3`), paced to real time
 //! with a couple of seconds' lead. So the tab plays a single endless
 //! `<audio>` stream and track changes are gapless.
@@ -100,8 +100,8 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
     if device.len() < 8 || device.len() > 100 || tab.is_empty() || tab.len() > 100 {
         return Err("bad device".into());
     }
-    if server.ffmpeg().is_none() {
-        return Err("Playing in the browser needs ffmpeg, which isn't installed".into());
+    if server.ffmpeg().is_none() && !std::path::Path::new(crate::media_worker::LAME).is_file() {
+        return Err("Browser playback needs standalone LAME or FFmpeg".into());
     }
     let mac = mac_for(device);
     if server.state.lock().security.blocked_players.iter().any(|m| *m == mac) {
@@ -275,10 +275,18 @@ impl Bridge {
     }
 
     fn start_encoder(&mut self) -> Result<(), String> {
-        let bin = self.server.ffmpeg().ok_or("ffmpeg isn't installed")?;
-        let mut child = crate::media_worker::files(&bin, &[]).map_err(|e| e.to_string())?
-            .args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"])
-            .args(["-c:a", "libmp3lame", "-b:a", "256k", "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"])
+        let mut cmd = if let Some(bin) = self.server.ffmpeg() {
+            let mut cmd = crate::media_worker::files(&bin, &[]).map_err(|e| e.to_string())?;
+            cmd.args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"])
+                .args(["-c:a", "libmp3lame", "-b:a", "256k", "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"]);
+            cmd
+        } else {
+            let mut cmd = crate::media_worker::pipe(std::path::Path::new(crate::media_worker::LAME)).map_err(|e| e.to_string())?;
+            cmd.args(["--silent", "--flush", "-r", "-s", "44.1", "--bitwidth", "16", "--signed",
+                "--little-endian", "-m", "j", "-b", "256", "-t", "-", "-"]);
+            cmd
+        };
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -307,7 +315,7 @@ impl Bridge {
     }
 
     fn start_decoder(&mut self, seq: u32, url: String) {
-        let Some(bin) = self.server.ffmpeg() else { return };
+        let ffmpeg = self.server.ffmpeg();
         let (tx, rx) = mpsc::channel::<Bytes>(4);
         let task = tokio::spawn(async move {
             // Fetch Trill's own stream here. FFmpeg gets a pipe, no URL or network.
@@ -315,6 +323,19 @@ impl Bridge {
                 .redirect(reqwest::redirect::Policy::none()).build() else { return };
             let Ok(mut response) = client.get(url).send().await else { return };
             if !response.status().is_success() { return; }
+            let Some(bin) = ffmpeg else {
+                // The native path negotiates exactly the encoder's raw PCM format.
+                if response.headers().get("content-type").and_then(|v| v.to_str().ok()) != Some("audio/L16;rate=44100;channels=2") {
+                    tracing::warn!("unexpected native browser audio format");
+                    return;
+                }
+                while let Ok(Some(bytes)) = response.chunk().await {
+                    for piece in bytes.chunks(17640) {
+                        if tx.send(Bytes::copy_from_slice(piece)).await.is_err() { return; }
+                    }
+                }
+                return;
+            };
             let Ok(mut cmd) = crate::media_worker::files(&bin, &[]) else { return };
             let child = cmd
                 .args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-vn", "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"])
@@ -392,7 +413,7 @@ impl Bridge {
                         if !path.starts_with('/') { return; }
                         let seq: u32 = path.split("seq=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap_or(0);
                         // Raw PCM has no header: ask for WAV so ffmpeg knows the format.
-                        let extra = if fmt == b'p' { "&wav=1" } else { "" };
+                        let extra = if fmt == b'p' && self.server.cfg.ffmpeg.is_some() { "&wav=1" } else { "" };
                         let url = format!("{}{path}{extra}", self.base);
                         if self.enc.is_none() {
                             if let Err(e) = self.start_encoder() {

@@ -15,6 +15,18 @@ Use three independently released images. Each Compose project runs on the machin
 | `trill-relay` | Slim glibc Linux, `/usr/bin/trill-relay` | Dedicated read-only registration directory, TCP 7443 |
 | `trill-player` | Slim glibc Linux, `/usr/bin/trill-player`, libpulse, libasound and ALSA configuration | One shared audio socket **or** a dedicated playback device. No incoming ports or media mounts |
 
+## Try the smaller server image
+
+From the repository root, build the **current checkout** with `packaging/build-debs.sh` after fetching the locked inputs. Then run
+
+```sh
+stage=$(mktemp -d)
+dpkg-deb -x "packaging/out/trill_$(python3 packaging/version.py)_$(dpkg --print-architecture).deb" "$stage"
+docker build --target trill-native -f packaging/docker/Dockerfile -t trillplayer/trill:native "$stage"
+```
+
+Use a separate test config and state directory. Replace the `ffmpeg = ...` line in the example configuration with `disable_ffmpeg = true`. Keep `require_ffmpeg_sandbox = true`. The smaller target installs standalone LAME and still requires nested user namespaces for isolated playback. See [supported formats and limitations](../../docs/media-security.md#experimental-playback-without-ffmpeg). The tagged release workflow continues to build the full image.
+
 ## Keeping personal files private
 
 Keep the originals under their current owner. Grant a dedicated Trill identity access to just the selected trees, then bind-mount those trees read-only. This limits both accidental changes and the files a compromised service could read. Anything inside the selected trees remains readable, including hidden files. Exclude unrelated files and nested mounts. If even read access to originals is unacceptable, publish a separate curated copy or filesystem snapshot.

@@ -1037,7 +1037,8 @@ impl Core {
                 {
                     (Plan::Ffmpeg { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
                         StrmFormat::pcm(44100, 16, 2), 0)
-                } else if self.server.cfg.ffmpeg.is_some() {
+                } else if self.server.cfg.ffmpeg.is_some() || p.model == crate::webplayer::MODEL
+                    || crate::adaptive::is_manifest(url) {
                     // One fetch per group; every member reads the same buffer.
                     let key = format!("{}/{}", self.master_of(id), playing.seq);
                     let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
@@ -1047,18 +1048,20 @@ impl Core {
                         Some(carry) => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: Some(carry) }, carry.strm(), 0),
                         None => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: None }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0),
                     }
-                } else if url.contains(".m3u8") {
-                    if self.server.cfg.ffmpeg.is_none() {
-                        tracing::warn!("{id}: HLS stream needs ffmpeg");
-                        return false;
-                    }
-                    let pcm = !p.caps.has("flc");
-                    let fmt = if pcm { StrmFormat::pcm(44100, 16, 2) } else { StrmFormat::auto(b'f') };
-                    (Plan::Hls { url: url.clone(), pcm }, fmt, 0)
                 } else {
                     (Plan::Remote { url: url.clone() }, *fmt, 0)
                 }
             }
+        };
+        // The lightweight browser encoder accepts only 44.1 kHz stereo s16le.
+        let (plan, fmt) = match plan {
+            Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Pcm { path, .. }
+                if p.model == crate::webplayer::MODEL && self.server.cfg.ffmpeg.is_none() =>
+            {
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2 },
+                    StrmFormat::pcm(44100, 16, 2))
+            }
+            plan => (plan, fmt),
         };
         // Away from home (through the relay), lossless audio goes as AAC.
         let (plan, fmt) = match plan {
@@ -1085,7 +1088,7 @@ impl Core {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. }) { 64 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Shared { .. }) { 64 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -3208,7 +3211,7 @@ async fn resolve_remote_url(url: &str, restricted: Option<(&reqwest::Client, &cr
         let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
         let final_url = resp.url().clone();
         let lower = final_url.path().to_ascii_lowercase();
-        if lower.ends_with(".m3u8") {
+        if lower.ends_with(".m3u8") || lower.ends_with(".mpd") {
             return Ok((final_url.into(), StrmFormat::auto(b'f')));
         }
         if !(ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u")) {

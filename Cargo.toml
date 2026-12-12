@@ -14,6 +14,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 lofty = "0.22"
 symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "vorbis", "ogg", "wav", "aiff", "pcm"] }
+symphonia-adapter-libopus = "0.2"
+m3u8-rs = "6"
+mpeg2ts = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 parking_lot = "0.12"
