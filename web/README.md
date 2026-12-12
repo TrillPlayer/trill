@@ -45,4 +45,4 @@ covers on screen would not fit it, they are decoded a step smaller.
 Use the [Trill branding guide](../branding/README.md) for the light and dark
 palettes, typography, and artwork.
 
-The [project website source](../website/README.md) is in `website/`.
+The public website is maintained separately from the embedded web app.
