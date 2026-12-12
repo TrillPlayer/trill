@@ -112,6 +112,10 @@ fn decode(codec: Codec, reader: PipeReader, send: &SyncSender<Part>) -> io::Resu
             let _ = send.send(Part::Format(format));
             (spec.rate, channels.min(2))
         });
+        if channels < kept || !(1000..=768000).contains(&spec.rate)
+            || audio.capacity() > (4 << 20) / channels || audio.frames() > audio.capacity() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid decoded audio buffer"));
+        }
         if rate != spec.rate {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "the sample rate changed part-way through"));
         }

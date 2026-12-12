@@ -194,6 +194,7 @@ def verify_protocols(album_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-sandbox", action="store_true", help="require FFmpeg isolation on Linux")
     parser.add_argument("--quick", action="store_true", help="check library and protocols without timing audio")
     parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
     args = parser.parse_args()
@@ -209,6 +210,8 @@ def main():
         reserved.bind(("127.0.0.1", 0))
         media_port = reserved.getsockname()[1]
     with open(config, "w") as settings:
+        if args.require_sandbox:
+            settings.write("require_ffmpeg_sandbox = true\n")
         settings.write(f'[network]\nprivate_media = ["127.0.0.1:{media_port}"]\n')
         settings.write("[cast]\nenabled = false\n")
     procs = []
@@ -260,6 +263,16 @@ def main():
 
         verify_queues(by)
         verify_native_radio_and_podcasts(music, media_port)
+
+        web = api("POST", "/api/webplayer/claim", {"device": "test-browser", "tab": "1"})
+        rpc(web["player"], ["playlistcontrol", "cmd:load", f"album_id:{by['Northern Lights']}"])
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{HTTP}" + web["stream"], timeout=10) as audio:
+                data = audio.read(8192)
+                check("browser player decodes and encodes over pipes",
+                      audio.headers.get_content_type() == "audio/mpeg" and len(data) == 8192 and data[:1] == b"\xff")
+        finally:
+            rpc(web["player"], ["stop"])
 
         print("sync")
         rpc(K, ["stop"])

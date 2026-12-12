@@ -813,3 +813,24 @@ mod tests {
         assert_eq!(timeline.elapsed, 20);
     }
 }
+
+#[cfg(all(test, trill_fuzz))]
+#[path = "../../fuzz/driver.rs"]
+mod fuzz_driver;
+
+#[cfg(all(test, trill_fuzz))]
+fn exercise(data: &[u8]) {
+    let Some((&kind, bytes)) = data.split_first() else { return };
+    match kind % 3 {
+        0 => wire::exercise_frames(bytes),
+        1 => stream::exercise_http(bytes),
+        _ => {
+            let peer = "192.0.2.1:3483".parse().unwrap();
+            if let Ok(start) = wire::Start::from_payload(bytes, peer) {
+                assert_eq!(start.address.ip(), peer.ip());
+                assert!(start.format.frame_bytes() > 0);
+                assert!(!start.request.is_empty());
+            }
+        }
+    }
+}

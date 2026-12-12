@@ -371,3 +371,17 @@ mod tests {
         assert_eq!(body.read(&mut raw).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 }
+
+#[cfg(all(test, trill_fuzz))]
+pub(crate) fn exercise_http(mut bytes: &[u8]) {
+    let Ok(head) = read_head(&mut bytes) else { return };
+    let mut body = Body { input: bytes, remaining: head.length, framed: head.framed, chunk: 0 };
+    let mut buf = [0; 127];
+    let mut total = 0;
+    while let Ok(n) = body.read(&mut buf) {
+        if n == 0 { break; }
+        total += n;
+        assert!(total <= bytes.len());
+        assert!(head.length.is_none_or(|len| total as u64 <= len));
+    }
+}

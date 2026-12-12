@@ -32,6 +32,11 @@
 # feeds Chromecasts. Default: found on the PATH.
 #ffmpeg = "/usr/bin/ffmpeg"
 
+# Trill probes Bubblewrap and prlimit at startup on Linux. Set this to true
+# to refuse to start if FFmpeg is present but isolation is unavailable.
+# Internet streams still need host firewall rules. See docs/media-security.md.
+#require_ffmpeg_sandbox = false
+
 
 [library]
 # Import settled drops from an incoming/ folder at each library root.

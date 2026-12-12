@@ -342,8 +342,14 @@ pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<bool, String> {
 
 /// An image as JPEG (covers are saved as JPEG whatever was uploaded).
 pub fn to_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() > 16 << 20 {
+        return Err("Cover images must be 16 MiB or smaller".into());
+    }
+    let (w, h) = crate::artfetch::dimensions(bytes).ok_or("That isn't a supported picture")?;
+    if !crate::artfetch::safe_size(w, h) {
+        return Err("Cover images must be at most 24 megapixels and 8192 pixels per side".into());
+    }
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_dimensions().map_err(|_| "that isn't a picture".to_string())?;
         return Ok(bytes.to_vec());
     }
     let img = image::load_from_memory(bytes).map_err(|_| "that isn't a picture (use JPEG, PNG or WebP)".to_string())?;

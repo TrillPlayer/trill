@@ -43,8 +43,12 @@ effect, where it came from, and any typos or renamed settings;
 running. See [`contrib/trill.toml`](contrib/trill.toml) and the systemd unit in
 [`contrib/trill.service`](contrib/trill.service).
 
-`ffmpeg` is optional: it's needed for BBC live radio (HLS), WavPack/APE, and
-Opus on players without an Opus decoder. Everything else is decoded in-process.
+Trill can send compatible audio directly to the player or decode it with
+Symphonia. Install the external `ffmpeg` executable for browser playback,
+BBC live radio (HLS), grouped internet streams, some podcast seeks, audio
+filters, bandwidth-saving conversion, saving plugin tracks and additional
+codecs. See [media isolation and parser tests](docs/media-security.md) for
+the Linux sandbox settings and remaining network permissions.
 
 Trill logs to standard error unless `[log] file` is set, in which case it
 writes that file and caps its size. It backs up its database once a day into

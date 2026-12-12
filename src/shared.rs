@@ -158,7 +158,10 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
     let url = url.to_string();
     let key = key.to_string();
     tokio::spawn(async move {
-        let mut cmd = tokio::process::Command::new(ffmpeg);
+        let Ok(mut cmd) = crate::media_worker::internet(&ffmpeg, &url) else {
+            if let Some(t) = weak.upgrade() { t.finish(); }
+            return;
+        };
         // HLS: verbose logging says which segment playback starts from, which
         // dates the audio exactly (see `origin_ms`).
         let hls = url.contains(".m3u8");
@@ -191,12 +194,16 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             let (weak, url) = (weak.clone(), url.clone());
             tokio::spawn(async move {
                 use tokio::io::AsyncBufReadExt;
-                let mut lines = tokio::io::BufReader::new(err).lines();
+                let mut lines = tokio::io::BufReader::new(err).take(65536).lines();
                 let mut dated = false;
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if dated {
-                        continue; // keep draining so ffmpeg never blocks
+                    if lines.get_mut().limit() == 0 || dated {
+                        // Discard any further diagnostics in fixed-size chunks.
+                        let mut err = lines.into_inner().into_inner();
+                        let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
+                        break;
                     }
+                    lines.get_mut().set_limit(65536);
                     let Some(seq) = opened_segment(&line) else { continue };
                     dated = true;
                     let Ok(addr) = crate::outbound::url(&url) else { continue };

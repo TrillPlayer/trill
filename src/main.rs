@@ -1,5 +1,14 @@
 //! Trill: a fast, lean Squeezebox-compatible music server.
 
+#[cfg(all(test, trill_fuzz))]
+#[path = "../fuzz/driver.rs"]
+mod fuzz_driver;
+#[cfg(all(test, trill_fuzz))]
+#[path = "../fuzz/server.rs"]
+mod fuzz_server;
+#[cfg(all(test, trill_fuzz))]
+use fuzz_server::exercise;
+
 mod access;
 mod artfetch;
 pub use artfetch::norm as artfetch_norm;
@@ -22,6 +31,7 @@ mod http;
 mod agents;
 mod assistant;
 mod medic;
+mod media_worker;
 mod intake;
 mod jive;
 mod library;
@@ -137,6 +147,12 @@ fn main() {
     }
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
+    }
+    if let Some(bin) = &cfg.ffmpeg
+        && let Err(e) = media_worker::configure(bin, cfg.require_ffmpeg_sandbox)
+    {
+        tracing::error!("{e}");
+        std::process::exit(1);
     }
     // A small runtime is plenty; the heavy lifting (scan, decode) uses blocking threads.
     let rt = tokio::runtime::Builder::new_multi_thread()

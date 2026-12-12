@@ -67,13 +67,13 @@ fn encode(dest: &str, ns: &str, payload: &Value) -> Vec<u8> {
     framed
 }
 
-struct Msg {
+pub(crate) struct Msg {
     source: String,
     ns: String,
     payload: Value,
 }
 
-fn decode(b: &[u8]) -> Option<Msg> {
+pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
     let (mut i, mut source, mut ns, mut payload) = (0usize, String::new(), String::new(), String::new());
     let varint = |b: &[u8], i: &mut usize| -> Option<u64> {
         let mut v = 0u64;

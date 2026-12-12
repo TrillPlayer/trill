@@ -77,3 +77,6 @@ opt-level = 2
 
 [profile.test.package.trill]
 debug = "line-tables-only"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(trill_fuzz)'] }

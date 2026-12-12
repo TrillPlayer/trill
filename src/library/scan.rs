@@ -161,7 +161,9 @@ fn find_word(lower: &str, pat: &str) -> Option<usize> {
 /// The full credit stays searchable on the track.
 pub fn split_credit(credit: &str, groups: &HashSet<String>) -> Vec<String> {
     let credit = credit.trim();
-    let lower = credit.to_lowercase();
+    // The separators are ASCII. Unicode lowercasing can change byte offsets
+    // and make a match unsafe to slice out of the original credit.
+    let lower = credit.to_ascii_lowercase();
     if groups.contains(&fold(credit)) {
         return vec![credit.to_string()];
     }
@@ -178,9 +180,10 @@ pub fn split_credit(credit: &str, groups: &HashSet<String>) -> Vec<String> {
         guests = credit[i + p.len()..].trim().trim_end_matches([')', ']']).trim();
     }
     let mut out: Vec<String> = vec![];
+    let mut seen = HashSet::new();
     let mut push = |s: &str| {
         let s = s.trim().trim_matches(['(', ')', '[', ']']).trim();
-        if !s.is_empty() && !out.iter().any(|o| fold(o) == fold(s)) {
+        if !s.is_empty() && seen.insert(fold(s)) {
             out.push(s.to_string());
         }
     };
@@ -1010,6 +1013,8 @@ mod tests {
         assert_eq!(g("Simon & Garfunkel"), vec!["Simon & Garfunkel"]);
         assert_eq!(g("Earth, Wind & Fire"), vec!["Earth, Wind & Fire"]);
         assert_eq!(g("Hootie and the Blowfish"), vec!["Hootie and the Blowfish"]);
+        assert_eq!(g("İİİİİİİ feat. A"), vec!["İİİİİİİ", "A"]);
+        assert_eq!(g("K ft. Björk"), vec!["K", "Björk"]);
         assert_eq!(g("Feathers"), vec!["Feathers"]);
         assert_eq!(g("Daft Punk"), vec!["Daft Punk"]);
         assert_eq!(strip_year_prefix("2026 - A Parade of Horribles"), "A Parade of Horribles");

@@ -483,7 +483,7 @@ async fn discovery_loop(server: Arc<Server>, sock: Arc<UdpSocket>, reply: Arc<Ud
 
 /// The tags a TLV discovery request asks for. The last one may come without
 /// its length byte (Home Assistant ends with a bare `VERS`); LMS answers it.
-fn discovery_tags(body: &[u8]) -> Vec<[u8; 4]> {
+pub(crate) fn discovery_tags(body: &[u8]) -> Vec<[u8; 4]> {
     let mut tags = Vec::new();
     let mut i = 0;
     while let Some(tag) = body.get(i..i + 4) {

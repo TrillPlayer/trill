@@ -253,7 +253,7 @@ fn caps_for(helo: &Helo) -> Caps {
     if max_rate == 0 {
         max_rate = 48000;
     }
-    Caps { formats, max_rate, max_bits }
+    Caps { formats, max_rate: max_rate.clamp(8000, 768000), max_bits }
 }
 
 /// How long a player may sit on and not playing before it switches off.
@@ -1031,11 +1031,11 @@ impl Core {
                     .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id)));
                 let recorded = playing.recorded_listener.is_some() || crate::podcasts::episode_id(source).is_some();
                 if let Some(carry) = carry.filter(|_| recorded) {
-                    (Plan::Passthrough { url: url.clone(), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
+                    (Plan::Passthrough { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
                 } else if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
                     && crate::podcasts::episode_id(source).is_some()
                 {
-                    (Plan::Ffmpeg { path: url.into(), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
+                    (Plan::Ffmpeg { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
                         StrmFormat::pcm(44100, 16, 2), 0)
                 } else if self.server.cfg.ffmpeg.is_some() {
                     // One fetch per group; every member reads the same buffer.
@@ -1067,7 +1067,7 @@ impl Core {
             {
                 (Plan::Aac { path: path.clone(), seek_ms: playing.offset_ms, filter: None }, StrmFormat::auto(b'a'))
             }
-            Plan::Ffmpeg { path, seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
+            Plan::Ffmpeg { input: crate::stream::Input::File(path), seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
                 (Plan::Aac { path, seek_ms, filter }, StrmFormat::auto(b'a'))
             }
             plan => (plan, fmt),

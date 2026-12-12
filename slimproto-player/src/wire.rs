@@ -291,3 +291,23 @@ mod tests {
         assert_eq!(&encoded[..8], b"STAT\0\0\x005");
     }
 }
+
+#[cfg(all(test, trill_fuzz))]
+pub(crate) fn exercise_frames(bytes: &[u8]) {
+    let parse = |chunk| {
+        let mut reader = FrameReader::new();
+        let mut frames = Vec::new();
+        for block in bytes.chunks(chunk) {
+            reader.pending.extend_from_slice(block);
+            loop {
+                match reader.next() {
+                    Ok(Some(frame)) => frames.push(frame),
+                    Ok(None) => break,
+                    Err(_) => return (frames, None),
+                }
+            }
+        }
+        (frames, Some(reader.pending))
+    };
+    assert_eq!(parse(bytes.len().max(1)), parse(3));
+}

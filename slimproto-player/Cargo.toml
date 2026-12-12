@@ -12,3 +12,6 @@ alsa = []
 
 [dependencies]
 symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "ogg", "vorbis"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(trill_fuzz)'] }
