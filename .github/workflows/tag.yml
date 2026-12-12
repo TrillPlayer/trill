@@ -1,0 +1,128 @@
+name: Tagged builds
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+  TRILL_BUILD_KEYS: /dev/null
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Verify version and create a private draft
+        run: |
+          python3 packaging/version.py --check-tag "$TAG"
+          if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/release.json"; then
+            jq -e '.isDraft' "$RUNNER_TEMP/release.json"
+          else
+            gh release create "$TAG" --verify-tag --draft --prerelease --title "Trill $TAG" \
+              --notes "Testing build. One debug APK for Android phones and TVs. Linux downloads include Debian packages, portable archives and Docker images for amd64 and arm64. Use docker load for the images."
+          fi
+          git archive --format=tar.gz --prefix=trill/ HEAD Cargo.toml Cargo.lock build.rs src web branding plugins contrib relay android android-tv packaging scripts README.md DEVELOPING.md > "trill-$TAG-source.tar.gz"
+          git -C slimproto-player archive --format=tar.gz --prefix=trill/slimproto-player/ HEAD > "trill-$TAG-engine.tar.gz"
+          gh release upload "$TAG" --clobber *.tar.gz
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare both ARM targets
+        run: |
+          sdkmanager=$(find -L "$ANDROID_HOME/cmdline-tools" -name sdkmanager -print | sort -V | tail -1)
+          test -x "$sdkmanager"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo fetch --locked --manifest-path android/rust-player/Cargo.toml
+          android/scripts/prepare-projectm.sh
+          echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
+      - name: Build and verify the universal debug APK
+        run: |
+          android/gradlew -p android --no-daemon --max-workers=2 :app:assembleDebug
+          apk="trill-$TAG-android-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
+          android/scripts/verify-apk.sh "$apk"
+          gh release upload "$TAG" --clobber "$apk"
+
+  linux:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Fetch locked build inputs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpulse-dev libasound2-dev
+          for manifest in Cargo.toml relay/Cargo.toml slimproto-player/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
+      - name: Build Debian packages and archives
+        run: packaging/build-debs.sh
+      - name: Build and check native Docker images
+        run: packaging/linux-images.sh
+      - run: gh release upload "$TAG" --clobber packaging/out/*.deb packaging/out/*.tar.gz
+
+  docs:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          cd docs
+          npm ci --no-fund --no-audit
+          npm run build
+          tar czf "trill-$TAG-docs.tar.gz" -C dist .
+          gh release upload "$TAG" --clobber "trill-$TAG-docs.tar.gz"
+
+  publish:
+    needs: [android, linux, docs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify asset set and publish checksums
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e --arg tag "$TAG" 'first(.[] | select(.tag_name == $tag and .draft))' > assets.json
+          jq -e '[.assets[]|select(.name != "SHA256SUMS")] | length == 22 and all(.[]; .size > 0 and (.digest|startswith("sha256:")))' assets.json
+          jq -r '.assets[]|select(.name != "SHA256SUMS")|(.digest|ltrimstr("sha256:"))+"  "+.name' assets.json | sort -k2 > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false --prerelease

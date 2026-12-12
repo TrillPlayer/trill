@@ -1,6 +1,6 @@
 //! Shared buffering for internet sources (radio, podcasts, BBC live).
 //!
-//! A group fetches each remote stream exactly once. ffmpeg turns it into
+//! A group fetches each remote stream exactly once. A pipe worker turns it into
 //! fixed-rate PCM (44.1 kHz, 16-bit, stereo) written into a ring buffer;
 //! every member reads from the same buffer, starting at the same byte, so
 //! the players hear identical audio. Because the rate is fixed, a byte offset
@@ -89,28 +89,32 @@ pub fn origin_ms(key: &str) -> Option<i64> {
 /// Stream timestamp (unix ms) at the start of segment `seq` in an HLS media
 /// playlist, from its EXT-X-PROGRAM-DATE-TIME and segment durations.
 pub fn segment_time_ms(playlist: &str, seq: u64) -> Option<i64> {
-    let mut first: Option<u64> = None;
     let mut pdt: Option<i64> = None;
     let mut cur_seq = 0u64;
     let mut t = 0f64;
     for line in playlist.lines() {
         let line = line.trim();
         if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
-            first = v.trim().parse().ok();
-            cur_seq = first?;
+            cur_seq = v.trim().parse().ok()?;
         } else if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
             if pdt.is_none() {
                 pdt = chrono::DateTime::parse_from_rfc3339(v.trim()).ok().map(|d| d.timestamp_millis());
             }
         } else if let Some(v) = line.strip_prefix("#EXTINF:") {
             if cur_seq == seq {
-                return pdt.map(|p| p + (t * 1000.0) as i64);
+                let ms = pdt?.checked_add((t * 1000.0) as i64)?;
+                // Discard dates outside the calendar range before playback adds elapsed time.
+                chrono::DateTime::from_timestamp_millis(ms)?;
+                return Some(ms);
             }
-            t += v.split(',').next()?.trim().parse::<f64>().ok()?;
-            cur_seq += 1;
+            let duration = v.split(',').next()?.trim().parse::<f64>().ok()?;
+            if !duration.is_finite() || duration < 0.0 {
+                return None;
+            }
+            t += duration;
+            cur_seq = cur_seq.checked_add(1)?;
         }
     }
-    let _ = first;
     None
 }
 
@@ -137,7 +141,7 @@ fn reap() {
 }
 
 /// Get the shared stream `key` (created on first use), reading from `url`.
-fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> Arc<Tee> {
+fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> Arc<Tee> {
     reap();
     if let Some(t) = TEES.lock().get(key) {
         return t.clone();
@@ -154,51 +158,72 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
     let url = url.to_string();
     let key = key.to_string();
     tokio::spawn(async move {
-        let mut cmd = tokio::process::Command::new(ffmpeg);
-        // HLS: verbose logging says which segment playback starts from, which
-        // dates the audio exactly (see `origin_ms`).
-        let hls = url.contains(".m3u8");
-        cmd.args(["-hide_banner", "-loglevel", if hls { "verbose" } else { "error" }, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
-        if hls {
-            cmd.stderr(std::process::Stdio::piped());
-        }
-        if from_ms > 0 {
-            // Seek in the remote file (HTTP range requests), not by decoding up to it.
-            cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
-        }
-        cmd.arg("-i").arg(&url);
-        match carry {
-            Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
-            None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
+        // A native file or static playlist can arrive much faster than playback.
+        let pace = on_demand || ffmpeg.is_none();
+        let mut cmd = if let Some(ffmpeg) = ffmpeg {
+            let Ok(mut cmd) = crate::media_worker::internet(&ffmpeg, &url) else {
+                if let Some(t) = weak.upgrade() { t.finish(); }
+                return;
+            };
+            // HLS: verbose logging says which segment playback starts from, which
+            // dates the audio exactly (see `origin_ms`).
+            let hls = url.contains(".m3u8");
+            cmd.args(["-hide_banner", "-loglevel", if hls { "verbose" } else { "error" }, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
+            if hls {
+                cmd.stderr(std::process::Stdio::piped());
+            }
+            if from_ms > 0 {
+                // Seek in the remote file (HTTP range requests), not by decoding up to it.
+                cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
+            }
+            cmd.args(crate::stream::INTERNET_PROTOCOLS).arg("-i").arg(&url);
+            match carry {
+                Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
+                None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
+            };
+            cmd.stdout(std::process::Stdio::piped())
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            cmd
+        } else {
+            let Ok(mut cmd) = std::env::current_exe().and_then(|exe| crate::media_worker::pipe(&exe)) else {
+                if let Some(t) = weak.upgrade() { t.finish(); }
+                return;
+            };
+            cmd.arg(if crate::adaptive::is_manifest(&url) { "--decode-segments" } else { "--decode-pipe" }).stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped()).kill_on_drop(true);
+            cmd
         };
-        cmd.stdout(std::process::Stdio::piped())
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!("shared stream {key}: ffmpeg failed to start: {e}");
+                tracing::warn!("shared stream {key}: decoder failed to start: {e}");
                 if let Some(t) = weak.upgrade() { t.finish(); }
                 return;
             }
         };
-        tracing::info!("shared stream {key}: fetching {url}");
+        tracing::info!("shared stream {key}: fetching media");
         if let Some(err) = child.stderr.take() {
             let (weak, url) = (weak.clone(), url.clone());
             tokio::spawn(async move {
                 use tokio::io::AsyncBufReadExt;
-                let mut lines = tokio::io::BufReader::new(err).lines();
+                let mut lines = tokio::io::BufReader::new(err).take(65536).lines();
                 let mut dated = false;
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if dated {
-                        continue; // keep draining so ffmpeg never blocks
+                    if lines.get_mut().limit() == 0 || dated {
+                        // Discard any further diagnostics in fixed-size chunks.
+                        let mut err = lines.into_inner().into_inner();
+                        let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
+                        break;
                     }
+                    lines.get_mut().set_limit(65536);
                     let Some(seq) = opened_segment(&line) else { continue };
                     dated = true;
-                    let text = match reqwest::get(&url).await {
-                        Ok(r) => r.text().await.unwrap_or_default(),
-                        Err(_) => continue,
-                    };
+                    let Ok(addr) = crate::outbound::url(&url) else { continue };
+                    let Ok(client) = crate::outbound::client().timeout(std::time::Duration::from_secs(10)).build() else { continue };
+                    let Ok(r) = client.get(addr).send().await else { continue };
+                    let Ok(bytes) = crate::outbound::bounded(r, 2 << 20).await else { continue };
+                    let text = String::from_utf8_lossy(&bytes);
                     if let (Some(t), Some(ms)) = (weak.upgrade(), segment_time_ms(&text, seq)) {
                         t.origin_ms.store(ms, Ordering::Relaxed);
                         tracing::debug!("shared stream: starts at segment {seq}, stamped {ms}");
@@ -207,10 +232,19 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             });
         }
         let mut out = child.stdout.take().unwrap();
+        let input = child.stdin.take();
+        let mut feeding = input.is_some();
+        let feed = async {
+            if let Some(mut input) = input
+                && let Err(e) = crate::adaptive::feed(&url, &mut input).await {
+                tracing::warn!("shared stream {key}: {e}");
+            }
+        };
+        tokio::pin!(feed);
         loop {
             // A whole episode can decode in seconds. Leave half the ring
             // available behind the readers instead of overwriting unread audio.
-            if on_demand && let Some(t) = weak.upgrade()
+            if pace && let Some(t) = weak.upgrade()
                 && t.inner.lock().end >= t.delivered.load(Ordering::Relaxed) + KEEP / 2
             {
                 if t.idle_since.lock().is_some_and(|i| i.elapsed() >= Duration::from_secs(20)) {
@@ -226,6 +260,7 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             let mut buf = bytes::BytesMut::with_capacity(CHUNK);
             let n = tokio::select! {
                 _ = cancel.notified() => break,
+                _ = &mut feed, if feeding => { feeding = false; continue; }
                 read = out.read_buf(&mut buf) => read.unwrap_or(0),
             };
             let Some(t) = weak.upgrade() else { break };
@@ -265,7 +300,7 @@ impl Drop for ReaderGuard {
 }
 
 /// Open a reader on shared stream `key` from byte `start`.
-pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: PathBuf) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
     let tee = get_or_start(key, url, from_ms, on_demand, carry, ffmpeg);
     read(tee, start)
 }
@@ -331,6 +366,21 @@ mod tests {
 #[cfg(test)]
 mod hls_tests {
     use super::*;
+    #[test]
+    fn rejects_wrapped_segment_numbers() {
+        let playlist = format!("#EXT-X-MEDIA-SEQUENCE:{}\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts", u64::MAX);
+        assert!(segment_time_ms(&playlist, u64::MAX).is_some());
+        assert_eq!(segment_time_ms(&playlist, 0), None);
+    }
+
+    #[test]
+    fn rejects_invalid_segment_times() {
+        for duration in ["1e300", "1e16", "1e15", "9223372036854775", "NaN", "-1", "inf"] {
+            let playlist = format!("#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXTINF:{duration},\na.ts\n#EXTINF:1,\nb.ts");
+            assert_eq!(segment_time_ms(&playlist, 1), None, "{duration}");
+        }
+    }
+
     #[test]
     fn dates_segments() {
         let p = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXT-X-PROGRAM-DATE-TIME:2026-12-01T13:55:05.600000Z\n#EXTINF:6.4, no desc\na-100.ts\n#EXTINF:6.4, no desc\na-101.ts\n#EXTINF:6.4, no desc\na-102.ts\n";

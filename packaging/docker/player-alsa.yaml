@@ -1,0 +1,14 @@
+# Standalone alternative for a dedicated playback device. Do not merge with player.yaml.
+name: trill-player
+services:
+  player:
+    image: "${TRILL_PLAYER_IMAGE:?set the tested player image digest}"
+    user: "65530:65530"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    command: ["--server", "${TRILL_SERVER:?set a server address}", "--name", "${TRILL_NAME:?set a player name}", "--mac", "${TRILL_PLAYER_MAC:?set a stable unique player MAC}", "--alsa", "${TRILL_ALSA:?set the ALSA PCM name}"]
+    devices:
+      - "${TRILL_PCM_DEVICE:?set one playback PCM device}:${TRILL_PCM_DEVICE:?set one playback PCM device}:rw"

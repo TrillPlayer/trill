@@ -130,8 +130,8 @@ pub async fn fetch(plugin: &Arc<Plugin>, source: &str, data_dir: &Path, cache_mb
     let client = plugin.stream_client()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{stem}.{ext}"));
-    let part = dir.join(format!("{stem}.{ext}.part"));
-    let mut out = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+    let part = dir.join(format!("{stem}.{ext}.{}.part", crate::security::random_hex(12)));
+    let mut out = tokio::fs::File::create_new(&part).await.map_err(|e| e.to_string())?;
     let mut total = found["size"].as_u64();
     let mut at = 0u64;
     let result: Result<(), String> = async {
@@ -148,13 +148,16 @@ pub async fn fetch(plugin: &Arc<Plugin>, source: &str, data_dir: &Path, cache_mb
                     .and_then(|v| v.rsplit('/').next()?.parse().ok());
             }
             let whole = reply.status() == reqwest::StatusCode::OK;
-            let bytes = reply.bytes().await.map_err(|e| e.to_string())?;
-            out.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            at += bytes.len() as u64;
-            if at > MAX_SIZE {
-                return Err("the song is too large".into());
+            let mut reply = reply;
+            let start = at;
+            while let Some(chunk) = reply.chunk().await.map_err(|e| e.to_string())? {
+                at += chunk.len() as u64;
+                if at > MAX_SIZE || (!whole && at - start > PIECE) {
+                    return Err("the song is too large".into());
+                }
+                out.write_all(&chunk).await.map_err(|e| e.to_string())?;
             }
-            if whole || bytes.is_empty() || total.is_some_and(|t| at >= t) || (total.is_none() && (bytes.len() as u64) < PIECE) {
+            if whole || at == start || total.is_some_and(|t| at >= t) || (total.is_none() && at - start < PIECE) {
                 break;
             }
         }
@@ -238,6 +241,21 @@ fn component(s: &str) -> String {
     clean.chars().take(120).collect()
 }
 
+/// Unlink only a file we created ourselves, including on cancellation.
+struct Temporary(PathBuf);
+impl Temporary {
+    fn create(path: PathBuf, contents: &[u8]) -> Result<Self, String> {
+        use std::io::Write;
+        let mut f = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+        let guard = Self(path);
+        f.write_all(contents).map_err(|e| e.to_string())?;
+        Ok(guard)
+    }
+}
+impl Drop for Temporary {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
 /// Keep a song in the music library: the cached audio, without
 /// re-encoding, with the given tags and its cover written into the file, as
 /// `<music folder>/<album artist>/<album>/<NN> <title>.m4a`. The library
@@ -254,6 +272,9 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
     let opus = matches!(cached.extension().and_then(|e| e.to_str()), Some("webm" | "opus"));
     let ext = if opus { "opus" } else { "m4a" };
     let dir = root.join(&artist).join(&album);
+    for component in [root.join(&artist), dir.clone()] {
+        if component.is_symlink() { return Err("Refusing to keep a song through a symbolic link".into()); }
+    }
     let name = match tags.track.filter(|&n| n > 0) {
         Some(n) => format!("{n:02} {title}.{ext}"),
         None => format!("{title}.{ext}"),
@@ -270,16 +291,22 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
         None => None,
     };
     let work = cfg.data_dir.join("cache").join("plugin-tracks");
-    let cover_file = cover.as_ref().map(|bytes| {
-        let path = work.join(format!("keep-{}.jpg", std::process::id()));
-        std::fs::write(&path, bytes).ok().map(|_| path)
-    }).flatten();
-    let part = dir.join(format!(".{name}.keeping"));
-    let mut cmd = tokio::process::Command::new(ffmpeg);
-    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&cached);
-    let embed = cover_file.as_ref().filter(|_| !opus);
-    if let Some(art) = embed {
-        cmd.arg("-i").arg(art).args(["-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"]);
+    let nonce = crate::security::random_hex(12);
+    let cover_file = cover.as_ref().filter(|_| !opus)
+        .map(|bytes| Temporary::create(work.join(format!("keep-{nonce}.jpg")), bytes)).transpose()?;
+    let part = Temporary::create(dir.join(format!(".{nonce}.keeping")), &[])?;
+    use crate::media_worker::Binding;
+    let mut files = vec![
+        Binding { file: &cached, target: "/audio", writable: false },
+        Binding { file: &part.0, target: "/output", writable: true },
+    ];
+    if let Some(art) = &cover_file {
+        files.push(Binding { file: &art.0, target: "/cover.jpg", writable: false });
+    }
+    let mut cmd = crate::media_worker::files(&ffmpeg, &files).map_err(|e| e.to_string())?;
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(files[0].path());
+    if let Some(art) = files.get(2) {
+        cmd.args(["-protocol_whitelist", "file", "-i"]).arg(art.path()).args(["-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"]);
     } else {
         cmd.args(["-map", "0:a:0"]);
     }
@@ -292,25 +319,18 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
     meta("date", tags.year.map(|y| y.to_string()).unwrap_or_default());
     meta("track", tags.track.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default());
     if opus { cmd.args(["-f", "opus"]); } else { cmd.args(["-movflags", "+faststart", "-f", "mp4"]); }
-    cmd.arg(&part);
-    let out = cmd.output().await.map_err(|e| e.to_string());
-    if let Some(art) = &cover_file {
-        // A new album folder gets the cover as a file too.
-        if new_folder {
-            let _ = std::fs::copy(art, dir.join("cover.jpg"));
-        }
-        let _ = std::fs::remove_file(art);
+    cmd.arg(files[1].path()).kill_on_drop(true);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(180), cmd.status())
+        .await.map_err(|_| "Saving this song timed out")?.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("FFmpeg couldn't save this song".into());
     }
-    match out {
-        Ok(o) if o.status.success() => {}
-        Ok(o) => {
-            let _ = std::fs::remove_file(&part);
-            if new_folder { let _ = std::fs::remove_dir(&dir); }
-            return Err(format!("ffmpeg couldn't write it: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("")));
-        }
-        Err(e) => { let _ = std::fs::remove_file(&part); return Err(e); }
+    crate::intake::rename_exclusive(&part.0, &dest).map_err(|e| e.to_string())?;
+    if new_folder && let Some(bytes) = cover
+        && let Ok(mut file) = std::fs::File::create_new(dir.join("cover.jpg")) {
+        use std::io::Write;
+        let _ = file.write_all(&bytes);
     }
-    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
     tracing::info!("kept {source} as {}", dest.display());
     Ok(dest)
 }

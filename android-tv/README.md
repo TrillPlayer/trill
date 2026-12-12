@@ -1,6 +1,6 @@
 # Trill for Android TV
 
-A native remote-first player for 32-bit ARM Android TV devices running
+A native remote-first player for ARMv7 and ARM64 Android TV devices running
 Android 9 or later. The top row holds the playback controls, then Queue,
 Browse, Search and Settings. The right-hand pane follows the focused control:
 timed lyrics (when Trill has them) for the playback controls, otherwise that
@@ -36,42 +36,16 @@ spent in the TV or receiver after Android's playback timestamp.
 
 ## Build
 
-Use JDK 21, Android SDK platform 36, and NDK r27c. Set `ANDROID_HOME` and
-`ANDROID_NDK_HOME` for your installation. The TV app uses the same Rust playback engine and server connection as
-the phone app. The Gradle build writes its timestamp under **Settings**.
+Follow [the Android build instructions](../android/README.md). The Android
+Gradle project includes the TV sources and resources directly. The TV
+wrapper forwards to that project. Install `../android/app/build/outputs/apk/debug/app-debug.apk`.
+The old com.trillplayer.tv app is separate and its pairing data stays with it.
 
-```sh
-rustup target add armv7-linux-androideabi
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+## Visualisations
 
-Open **Trill** from the Android TV launcher.
-
-[Trill Server](../README.md) ·
-[Trill for Android](../android/README.md)
-
-## MilkDrop visualisations
-
-The visualiser is [projectM](https://github.com/projectM-visualizer/projectm)
-v4.1.8 (LGPL-2.1), built from source as its own shared library,
-`libprojectM-4.so`, beside Trill's JNI wrapper (`milkdrop/milkdrop.c`). It
-plays the [cream of the crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)
-preset pack. The build expects both under `.tooling/`:
-
-```sh
-git clone --depth 1 --branch v4.1.8 --recurse-submodules --shallow-submodules \
-  https://github.com/projectM-visualizer/projectm.git .tooling/projectm
-git clone --depth 1 https://github.com/projectM-visualizer/presets-cream-of-the-crop.git .tooling/presets
-```
-
-`scripts/build-milkdrop.sh` applies one change to projectM,
-`milkdrop/projectm-beat-sensitivity.patch`, which makes its beat sensitivity
-setting scale how far the beat levels swing; the TV uses 0.5, so presets that
-flash on every beat are calmer. The script then builds projectM and the
-wrapper with the NDK, and
-Gradle packs the presets as numbered assets with an index of their names.
-It leaves out presets that draw custom shapes more than 300 times a frame,
-which the TV can't run smoothly. The app times every other preset once it has
-blended in and skips, for good, any that can't hold 18 fps (logged under the
-`TrillTv` tag as `MilkDrop <fps> fps: <preset>`).
+[projectM 4.1.8](https://github.com/projectM-visualizer/projectm) uses
+LGPL-2.1 and ships as a separate shared library with its modified source.
+The beat sensitivity patch in milkdrop/ lets Trill reduce flashing.
+The default app includes three original presets. To use a local collection
+for which you have rights, set `-PtrillPresets=/absolute/path` on the Gradle
+command. The old third-party preset pack has no clear redistribution grant.

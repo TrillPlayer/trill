@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub enum CoreMsg {
-    Connect { helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr },
+    Connect { helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr },
     Disconnect { mac: String, conn_id: u64, reason: String },
     Slim { mac: String, conn_id: u64, msg: ClientMsg, at: Instant },
     Call(Box<dyn FnOnce(&mut Core) + Send>),
@@ -45,7 +45,7 @@ impl Mode {
 
 pub struct Conn {
     pub id: u64,
-    pub tx: mpsc::UnboundedSender<Bytes>,
+    pub tx: mpsc::Sender<Bytes>,
     pub ip: IpAddr,
 }
 
@@ -253,7 +253,7 @@ fn caps_for(helo: &Helo) -> Caps {
     if max_rate == 0 {
         max_rate = 48000;
     }
-    Caps { formats, max_rate, max_bits }
+    Caps { formats, max_rate: max_rate.clamp(8000, 768000), max_bits }
 }
 
 /// How long a player may sit on and not playing before it switches off.
@@ -357,7 +357,7 @@ impl Core {
 
     fn send(&self, id: &str, b: Bytes) {
         if let Some(c) = self.players.get(id).and_then(|p| p.conn.as_ref()) {
-            let _ = c.tx.send(b);
+            let _ = c.tx.try_send(b);
         }
     }
 
@@ -482,7 +482,7 @@ impl Core {
 
     // ------------------------------------------------------------ connection lifecycle
 
-    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr) {
+    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr) {
         let mac = helo.mac.clone();
         let (model, model_name) = device_model(helo.device_id);
         let model = helo.cap("Model").map(|s| s.to_string()).unwrap_or_else(|| model.to_string());
@@ -566,12 +566,16 @@ impl Core {
         p.model_name = model_name;
         p.firmware = firmware;
         p.caps = caps;
+        let remember = p.model != crate::webplayer::MODEL;
         if resume {
             p.tr.network.disconnected = None;
         } else {
             let clock_drift_ppm = p.tr.sync.clock_drift_ppm;
             p.tr = Transport::new();
             p.tr.sync.clock_drift_ppm = clock_drift_ppm;
+        }
+        if remember {
+            self.mark(&mac);
         }
         if let Err(msg) = self.check_power_on(&mac) {
             let p = self.players.get_mut(&mac).unwrap();
@@ -1027,13 +1031,14 @@ impl Core {
                     .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id)));
                 let recorded = playing.recorded_listener.is_some() || crate::podcasts::episode_id(source).is_some();
                 if let Some(carry) = carry.filter(|_| recorded) {
-                    (Plan::Passthrough { url: url.clone(), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
+                    (Plan::Passthrough { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
                 } else if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
                     && crate::podcasts::episode_id(source).is_some()
                 {
-                    (Plan::Ffmpeg { path: url.into(), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
+                    (Plan::Ffmpeg { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
                         StrmFormat::pcm(44100, 16, 2), 0)
-                } else if self.server.cfg.ffmpeg.is_some() {
+                } else if self.server.cfg.ffmpeg.is_some() || p.model == crate::webplayer::MODEL
+                    || crate::adaptive::is_manifest(url) {
                     // One fetch per group; every member reads the same buffer.
                     let key = format!("{}/{}", self.master_of(id), playing.seq);
                     let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
@@ -1043,18 +1048,20 @@ impl Core {
                         Some(carry) => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: Some(carry) }, carry.strm(), 0),
                         None => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: None }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0),
                     }
-                } else if url.contains(".m3u8") {
-                    if self.server.cfg.ffmpeg.is_none() {
-                        tracing::warn!("{id}: HLS stream needs ffmpeg");
-                        return false;
-                    }
-                    let pcm = !p.caps.has("flc");
-                    let fmt = if pcm { StrmFormat::pcm(44100, 16, 2) } else { StrmFormat::auto(b'f') };
-                    (Plan::Hls { url: url.clone(), pcm }, fmt, 0)
                 } else {
                     (Plan::Remote { url: url.clone() }, *fmt, 0)
                 }
             }
+        };
+        // The lightweight browser encoder accepts only 44.1 kHz stereo s16le.
+        let (plan, fmt) = match plan {
+            Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Pcm { path, .. }
+                if p.model == crate::webplayer::MODEL && self.server.cfg.ffmpeg.is_none() =>
+            {
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2 },
+                    StrmFormat::pcm(44100, 16, 2))
+            }
+            plan => (plan, fmt),
         };
         // Away from home (through the relay), lossless audio goes as AAC.
         let (plan, fmt) = match plan {
@@ -1063,7 +1070,7 @@ impl Core {
             {
                 (Plan::Aac { path: path.clone(), seek_ms: playing.offset_ms, filter: None }, StrmFormat::auto(b'a'))
             }
-            Plan::Ffmpeg { path, seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
+            Plan::Ffmpeg { input: crate::stream::Input::File(path), seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
                 (Plan::Aac { path, seek_ms, filter }, StrmFormat::auto(b'a'))
             }
             plan => (plan, fmt),
@@ -1081,7 +1088,7 @@ impl Core {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Hls { .. } | Plan::Shared { .. }) { 64 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Shared { .. }) { 64 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1302,7 +1309,7 @@ impl Core {
                     });
                 }
                 match (plugin.resolve(&url).await, plugin.stream_client()) {
-                    (Ok(resolved), Ok(client)) => resolve_remote_url(&resolved, Some(client)).await,
+                    (Ok(resolved), Ok(client)) => resolve_remote_url(&resolved, Some((client, &plugin))).await,
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 }
             } else if crate::plugins::is_source(&url) {
@@ -1323,7 +1330,7 @@ impl Core {
                         c.launch(&m, &playing);
                     }
                     Err(e) => {
-                        tracing::warn!("remote stream {url}: {e}");
+                        tracing::warn!("unable to open remote stream");
                         mp.denied = Some(format!("Could not open stream: {e}"));
                         c.stop_group(&m);
                     }
@@ -1955,6 +1962,10 @@ impl Core {
                 p.prefs.assumed_user = saved.assumed_user;
                 p.prefs.listener = saved.listener;
             }
+            if p.model != crate::webplayer::MODEL {
+                p.prefs.last_name = Some(p.name.clone());
+                p.prefs.last_model = Some(p.model_name.clone());
+            }
             p.prefs.volume = p.volume;
             p.prefs.muted = p.muted;
             p.prefs.power = p.power;
@@ -2006,7 +2017,13 @@ impl Core {
         let mut dj_change = false;
         let mut baby_change = None;
         let mut sync_delay_changed = false;
+        let mut renamed = None;
         if let (Some(p), Some(pr)) = (self.players.get_mut(id), prefs) {
+            if let Some(name) = pr.name.filter(|name| *name != p.name) {
+                p.name = name.clone();
+                p.prefs.name = Some(name.clone());
+                renamed = Some(name);
+            }
             p.prefs.profile = pr.profile;
             sync_delay_changed = p.prefs.sync_delay_ms != pr.sync_delay_ms;
             p.prefs.sync_delay_ms = pr.sync_delay_ms;
@@ -2032,6 +2049,11 @@ impl Core {
             p.prefs.network_buffer_secs = pr.network_buffer_secs;
             p.prefs.stop_at = pr.stop_at;
             p.prefs.resume_at = pr.resume_at;
+        }
+        if let Some(name) = renamed {
+            self.mark(id);
+            self.send(id, slimproto::setd_name(&name));
+            self.notify(id, &["client", "name"]);
         }
         self.send_network_settings(id, false);
         if sync_delay_changed {
@@ -3170,34 +3192,36 @@ impl Core {
 }
 
 /// Resolve a remote URL: follow playlists (.pls/.m3u) and detect the format.
-async fn resolve_remote_url(url: &str, restricted: Option<&reqwest::Client>) -> Result<(String, StrmFormat), String> {
+async fn resolve_remote_url(url: &str, restricted: Option<(&reqwest::Client, &crate::plugins::Plugin)>) -> Result<(String, StrmFormat), String> {
     let default;
-    let client = if let Some(client) = restricted { client } else {
-        default = reqwest::Client::builder().user_agent(crate::USER_AGENT)
+    let client = if let Some((client, _)) = restricted { client } else {
+        default = crate::outbound::client()
             .timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
         &default
     };
     let mut url = url.to_string();
     for _ in 0..3 {
-        if url.contains(".m3u8") {
-            return Ok((url, StrmFormat::auto(b'f'))); // HLS: handled by ffmpeg per player
+        let parsed = crate::outbound::url(&url)?;
+        if restricted.is_some_and(|(_, plugin)| !plugin.stream_allowed(parsed.as_str())) {
+            return Err("Playlist destination outside plugin permissions".into());
         }
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        if ct.contains("mpegurl") && resp.text().await.map(|t| t.contains("#EXT-X-")).unwrap_or(false) {
-            return Ok((url, StrmFormat::auto(b'f')));
+        // Probe HLS as well: the hostname must pass the public DNS policy
+        // before handing the URL to an external decoder.
+        let resp = client.get(parsed).send().await.map_err(|e| e.to_string())?;
+        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        let final_url = resp.url().clone();
+        let lower = final_url.path().to_ascii_lowercase();
+        if lower.ends_with(".m3u8") || lower.ends_with(".mpd") {
+            return Ok((final_url.into(), StrmFormat::auto(b'f')));
         }
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        if let Some(fmt) = crate::stream::remote_format(&ct) {
-            return Ok((resp.url().to_string(), fmt));
+        if !(ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u")) {
+            return Ok((final_url.into(), crate::stream::remote_format(&ct).unwrap_or_else(|| StrmFormat::auto(b'm'))));
         }
-        let lower = url.to_ascii_lowercase();
-        let is_playlist = ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u") || lower.ends_with(".m3u8");
-        if !is_playlist {
-            // Unknown content type: assume mp3 (most common for radio).
-            return Ok((resp.url().to_string(), StrmFormat::auto(b'm')));
+        let bytes = crate::outbound::bounded(resp, 2 << 20).await?;
+        let body = String::from_utf8_lossy(&bytes);
+        if body.contains("#EXT-X-") {
+            return Ok((final_url.into(), StrmFormat::auto(b'f')));
         }
-        let body = resp.text().await.map_err(|e| e.to_string())?;
         let next = body
             .lines()
             .map(|l| l.trim())

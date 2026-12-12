@@ -11,6 +11,9 @@ internal enum class TvMediaKey(val direction: Int, vararg val command: Any) {
         (position + delta).coerceIn(0.0, (duration - 0.1).coerceAtLeast(0.0))
 
     companion object {
+        fun playsSelection(keyCode: Int): Boolean =
+            keyCode == KeyEvent.KEYCODE_MEDIA_PLAY || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+
         fun from(keyCode: Int): TvMediaKey? = when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> TOGGLE

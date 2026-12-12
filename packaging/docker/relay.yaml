@@ -1,0 +1,23 @@
+name: trill-relay
+services:
+  relay:
+    image: "${TRILL_RELAY_IMAGE:?set the tested relay image digest}"
+    user: "65531:65531"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    command: ["--listen", "0.0.0.0:7443", "--servers", "/etc/trill-relay/servers"]
+    ports:
+      - "${TRILL_RELAY_IP:?set the relay host IPv4 address}:7443:7443/tcp"
+      - "127.0.0.1:7443:7443/tcp"
+    volumes:
+      - type: bind
+        source: "${TRILL_RELAY_CONFIG_DIR:?set a directory containing only servers}"
+        target: /etc/trill-relay
+        read_only: true
+        bind:
+          create_host_path: false

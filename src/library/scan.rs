@@ -88,7 +88,9 @@ fn walk(roots: &[PathBuf], inboxes: &[PathBuf], progress: &ScanProgress) -> Vec<
                             }
                             let p = e.path();
                             if inboxes.iter().any(|inbox| &p == inbox)
-                                || e.file_type().ok().is_some_and(|t| t.is_symlink()) && p.canonicalize().ok().is_some_and(|target| inboxes.iter().any(|inbox| target.starts_with(inbox)))
+                                || e.file_type().ok().is_some_and(|t| t.is_symlink()) && p.canonicalize().ok().is_none_or(|target| {
+                                    !roots.iter().any(|root| target.starts_with(root)) || inboxes.iter().any(|inbox| target.starts_with(inbox))
+                                })
                             {
                                 continue;
                             }
@@ -159,7 +161,9 @@ fn find_word(lower: &str, pat: &str) -> Option<usize> {
 /// The full credit stays searchable on the track.
 pub fn split_credit(credit: &str, groups: &HashSet<String>) -> Vec<String> {
     let credit = credit.trim();
-    let lower = credit.to_lowercase();
+    // The separators are ASCII. Unicode lowercasing can change byte offsets
+    // and make a match unsafe to slice out of the original credit.
+    let lower = credit.to_ascii_lowercase();
     if groups.contains(&fold(credit)) {
         return vec![credit.to_string()];
     }
@@ -176,9 +180,10 @@ pub fn split_credit(credit: &str, groups: &HashSet<String>) -> Vec<String> {
         guests = credit[i + p.len()..].trim().trim_end_matches([')', ']']).trim();
     }
     let mut out: Vec<String> = vec![];
+    let mut seen = HashSet::new();
     let mut push = |s: &str| {
         let s = s.trim().trim_matches(['(', ')', '[', ']']).trim();
-        if !s.is_empty() && !out.iter().any(|o| fold(o) == fold(s)) {
+        if !s.is_empty() && seen.insert(fold(s)) {
             out.push(s.to_string());
         }
     };
@@ -461,25 +466,94 @@ pub struct ScanSummary {
     pub stats: String,
 }
 
+/// The library folder (and its kind) that holds `path`: the deepest, when
+/// one sits inside another.
+fn root_of<'a>(roots: &'a [(PathBuf, Kind)], path: &Path) -> Option<&'a (PathBuf, Kind)> {
+    roots.iter().filter(|(r, _)| path.starts_with(r)).max_by_key(|(r, _)| r.components().count())
+}
+
+/// Folders to scan instead of the whole library: the outermost of `dirs`
+/// that sit inside a library folder (nested ones are covered by them).
+pub fn outermost(roots: &[(PathBuf, Kind)], dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut inside: Vec<PathBuf> = dirs.iter().filter(|d| root_of(roots, d).is_some()).cloned().collect();
+    inside.sort_by_key(|d| d.components().count());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for d in inside {
+        if !out.iter().any(|o| d.starts_with(o)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// Re-read files Trill has just written and update their rows, without
+/// walking the library. Paths outside the library folders are ignored.
+/// True if anything was updated.
+pub fn refresh(lib: &Library, roots: &[(PathBuf, Kind)], paths: &[PathBuf]) -> bool {
+    let roots: Vec<(PathBuf, Kind)> = roots.iter().map(|(r, k)| (r.canonicalize().unwrap_or_else(|_| r.clone()), *k)).collect();
+    let now = chrono::Utc::now().timestamp() as u32;
+    let mut raws = Vec::new();
+    for path in paths {
+        let Some(&(_, root_kind)) = root_of(&roots, path) else { continue };
+        let Ok(md) = std::fs::metadata(path) else { continue };
+        let (Some(dir), Some(file)) = (path.parent(), path.file_name()) else { continue };
+        let known: Option<(TrackId, i64, u32)> = lib
+            .db
+            .read(|c| {
+                c.query_row(
+                    "SELECT t.id, t.kind, t.added FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE d.path = ?1 AND t.file = ?2",
+                    params![dir.to_string_lossy(), file.to_string_lossy()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten();
+        let mut r = read_file(path, md.len(), mtime_of(&md));
+        r.id = known.map(|k| k.0);
+        r.kind = Some(known.map_or(root_kind, |k| Kind::from_i64(k.1)));
+        r.added = known.map_or(now, |k| k.2);
+        raws.push(r);
+    }
+    if raws.is_empty() {
+        return false;
+    }
+    if let Err(e) = lib.db.write(|c| apply(c, &roots, raws, &[])) {
+        tracing::error!("library update failed: {e}");
+        return false;
+    }
+    lib.bump_generation();
+    true
+}
+
 /// Scan `roots` into the library. Files whose size and mtime are unchanged
-/// are not re-read unless `full`.
-pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, progress: &ScanProgress) -> ScanSummary {
+/// are not re-read unless `full`. With `only` (folders inside the roots),
+/// just those folders are walked and only their tracks can be removed.
+pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bool, intake: bool, progress: &ScanProgress) -> ScanSummary {
     let t0 = Instant::now();
     progress.found.store(0, Ordering::Relaxed);
     progress.read.store(0, Ordering::Relaxed);
     progress.set_phase("discovering files");
     let roots: Vec<(PathBuf, Kind)> = roots.iter().map(|(r, k)| (r.canonicalize().unwrap_or_else(|_| r.clone()), *k)).collect();
     let inboxes: Vec<_> = if intake { roots.iter().map(|(r, _)| crate::intake::inbox_of(r)).collect() } else { vec![] };
+    let only = outermost(&roots, only);
+    // A watcher may pass a directory reached through a symlink.
+    let only: Vec<_> = only.into_iter().filter(|p| p.canonicalize().map_or(true, |real| real == *p)).collect();
+    let partial = !only.is_empty();
     let mut files: Vec<(FileEntry, Kind)> = Vec::new();
     for kind in [Kind::Music, Kind::Audiobook] {
-        let rs: Vec<PathBuf> = roots.iter().filter(|r| r.1 == kind).map(|r| r.0.clone()).collect();
+        let rs: Vec<PathBuf> = if partial {
+            only.iter().filter(|d| root_of(&roots, d).is_some_and(|r| r.1 == kind)).cloned().collect()
+        } else {
+            roots.iter().filter(|r| r.1 == kind).map(|r| r.0.clone()).collect()
+        };
         if !rs.is_empty() {
             files.extend(walk(&rs, &inboxes, progress).into_iter().map(|f| (f, kind)));
         }
     }
     let t_walk = t0.elapsed();
 
-    let existing: HashMap<PathBuf, (TrackId, u64, i64, Kind, u32)> = lib
+    let mut existing: HashMap<PathBuf, (TrackId, u64, i64, Kind, u32)> = lib
         .db
         .read(|c| {
             let mut st = c.prepare("SELECT d.path, t.file, t.id, t.size, t.mtime, t.kind, t.added FROM tracks t JOIN dirs d ON d.id = t.dir_id")?;
@@ -492,6 +566,9 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
             rows.collect()
         })
         .unwrap_or_default();
+    if partial {
+        existing.retain(|p, _| only.iter().any(|d| p.starts_with(d)));
+    }
     // Lyrics sidecars written since the last scan: their songs' explicit
     // verdicts are checked again, whoever wrote them.
     let since: i64 = lib.db.get_setting("last_scan").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
@@ -559,11 +636,16 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], full: bool, intake: bool, 
     if !lyrics_changed.is_empty() {
         lib.refresh_explicit(&lyrics_changed);
     }
-    lib.db.set_setting("last_scan", Some(&chrono::Utc::now().timestamp().to_string()));
+    // A partial scan hasn't seen sidecars elsewhere, so the next scan still
+    // looks back to the last whole one.
+    if !partial {
+        lib.db.set_setting("last_scan", Some(&chrono::Utc::now().timestamp().to_string()));
+    }
     let counts = lib.counts(Kind::Music);
     let books = counts.books;
     let stats = format!(
-        "{} tracks, {} albums, {} books ({} read, {} removed); walk {:.2?}, tags {:.2?}, total {:.2?}",
+        "{}{} tracks, {} albums, {} books ({} read, {} removed); walk {:.2?}, tags {:.2?}, total {:.2?}",
+        if partial { format!("{} folder(s) only; ", only.len()) } else { String::new() },
         counts.tracks,
         counts.albums,
         books,
@@ -931,6 +1013,8 @@ mod tests {
         assert_eq!(g("Simon & Garfunkel"), vec!["Simon & Garfunkel"]);
         assert_eq!(g("Earth, Wind & Fire"), vec!["Earth, Wind & Fire"]);
         assert_eq!(g("Hootie and the Blowfish"), vec!["Hootie and the Blowfish"]);
+        assert_eq!(g("İİİİİİİ feat. A"), vec!["İİİİİİİ", "A"]);
+        assert_eq!(g("K ft. Björk"), vec!["K", "Björk"]);
         assert_eq!(g("Feathers"), vec!["Feathers"]);
         assert_eq!(g("Daft Punk"), vec!["Daft Punk"]);
         assert_eq!(strip_year_prefix("2026 - A Parade of Horribles"), "A Parade of Horribles");

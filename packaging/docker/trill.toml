@@ -1,0 +1,15 @@
+# Example for a new, read-only library. Keep an existing server's UUID on migration.
+name = "Trill"
+ffmpeg = "/usr/bin/ffmpeg"
+require_ffmpeg_sandbox = true
+
+[library]
+intake = false
+
+[network]
+# Replace the example subnet with the intended LAN. Keep local HTTP access.
+allowed_networks = ["127.0.0.1", "192.168.50.0/24"]
+trusted_proxies = []
+
+[cast]
+enabled = false

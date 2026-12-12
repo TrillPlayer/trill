@@ -106,8 +106,8 @@ def verify_queues(by):
     for player in (K, B):
         rpc(player, ["stop"]); rpc(player, ["playlist", "clear"])
 
-def verify_internet_radio(music):
-    print("internet radio")
+def verify_native_radio_and_podcasts(music, port):
+    print("internet radio and podcasts")
     class QuietFiles(SimpleHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -118,11 +118,20 @@ def verify_internet_radio(music):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # The listener has read enough to identify the stream.
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietFiles, directory=music)) as media:
+    with ThreadingHTTPServer(("127.0.0.1", port), partial(QuietFiles, directory=music)) as media:
         thread = Thread(target=media.serve_forever, daemon=True)
         thread.start()
         try:
             source = f"http://127.0.0.1:{media.server_port}/Aurora%20Lane/Second%20Wind/01.mp3"
+            feed_url = f"http://127.0.0.1:{media.server_port}/test-feed.xml"
+            with open(os.path.join(music, "test-feed.xml"), "w") as feed:
+                feed.write(f'<rss version="2.0"><channel><title>Smoke Podcast</title><item><title>Episode one</title><enclosure url="{source}" type="audio/mpeg" /></item></channel></rss>')
+            blocked = rpc(K, ["podcasts", "subscribe", f"url:http://127.0.0.1:{HTTP}/"])
+            check("reject other private feed ports", "private media address" in str(blocked))
+            subscribed = res(K, ["podcasts", "subscribe", f"url:{feed_url}"])
+            show = res(K, ["podcasts", "episodes", f"id:{subscribed.get('key')}"])
+            check("native RSS subscription and episode list", show.get("show", {}).get("title") == "Smoke Podcast" and show.get("count") == 1)
+
             settings = "/api/internet-radio"
             stations = lambda: res(K, ["internet-radio", "stations"])
             check("built-in radio starts disabled", stations().get("enabled") is False)
@@ -185,6 +194,7 @@ def verify_protocols(album_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-sandbox", action="store_true", help="require FFmpeg isolation on Linux")
     parser.add_argument("--quick", action="store_true", help="check library and protocols without timing audio")
     parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
     args = parser.parse_args()
@@ -196,7 +206,13 @@ def main():
     subprocess.run([os.path.join(ROOT, "scripts/make-test-library.sh"), music, "1" if args.quick else "12"], check=True, stdout=subprocess.DEVNULL)
     sink = os.path.join(tmp, "sink.py"); open(sink, "w").write(SINK)
     config = os.path.join(tmp, "config.toml")
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        media_port = reserved.getsockname()[1]
     with open(config, "w") as settings:
+        if args.require_sandbox:
+            settings.write("require_ffmpeg_sandbox = true\n")
+        settings.write(f'[network]\nprivate_media = ["127.0.0.1:{media_port}"]\n')
         settings.write("[cast]\nenabled = false\n")
     procs = []
     log_path = os.path.join(tmp, "server.log")
@@ -237,6 +253,8 @@ def main():
         rpc(K, ["time", "10"])
         wait_for(lambda: res(K, ["status"])["playlist_cur_index"] == "1", timeout=6)
         st = res(K, ["status"]); check("seek + gapless into next track", st["playlist_cur_index"] == "1" and st["time"] < 3, (st["playlist_cur_index"], st["time"]))
+        recent = res(K, ["albums", 0, 10, "sort:recentlyplayed"])
+        check("recently played groups multiple tracks into one album", [a["album"] for a in recent.get("albums_loop", [])] == ["Northern Lights"])
         rpc(K, ["pause", "1"]); time.sleep(1.2); t1 = res(K, ["status"])["time"]; time.sleep(1); t2 = res(K, ["status"])
         check("pause holds position", t2["mode"] == "pause" and abs(t2["time"] - t1) < 0.05)
         rpc(K, ["pause", "0"])
@@ -244,7 +262,17 @@ def main():
         rpc(K, ["mixer", "volume", "55"]); check("volume", res(K, ["mixer", "volume", "?"])["_volume"] == 55)
 
         verify_queues(by)
-        verify_internet_radio(music)
+        verify_native_radio_and_podcasts(music, media_port)
+
+        web = api("POST", "/api/webplayer/claim", {"device": "test-browser", "tab": "1"})
+        rpc(web["player"], ["playlistcontrol", "cmd:load", f"album_id:{by['Northern Lights']}"])
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{HTTP}" + web["stream"], timeout=10) as audio:
+                data = audio.read(8192)
+                check("browser player decodes and encodes over pipes",
+                      audio.headers.get_content_type() == "audio/mpeg" and len(data) == 8192 and data[:1] == b"\xff")
+        finally:
+            rpc(web["player"], ["stop"])
 
         print("sync")
         rpc(K, ["stop"])

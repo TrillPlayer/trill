@@ -93,8 +93,7 @@ pub fn cancel() {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(crate::USER_AGENT)
+    crate::outbound::client()
         .timeout(Duration::from_secs(20))
         .build()
         .expect("http client")
@@ -157,15 +156,20 @@ async fn find_cover(title: &str, artist: &str, book: bool) -> Option<(String, St
 
 async fn download(c: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     if !crate::plugins::media_allowed(url) {
-        tracing::warn!("artwork: {url} isn't from a data provider's image host");
+        tracing::warn!("artwork: URL isn't from a data provider's image host");
         return None;
     }
     let r = c.get(url).send().await.ok()?;
     if !r.status().is_success() {
         return None;
     }
-    let b = r.bytes().await.ok()?.to_vec();
-    dimensions(&b).map(|_| b)
+    let b = crate::outbound::bounded(r, 16 << 20).await.ok()?;
+    let (w, h) = dimensions(&b)?;
+    safe_size(w, h).then_some(b)
+}
+
+pub(crate) fn safe_size(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= 8192 && h <= 8192 && u64::from(w) * u64::from(h) <= 24_000_000
 }
 
 /// Does the album's folder also hold tracks from other albums?

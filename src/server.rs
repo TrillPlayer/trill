@@ -35,9 +35,10 @@ pub struct Server {
     pub plugins: crate::plugins::Catalogue,
     views: Mutex<HashMap<String, Arc<View>>>,
     pub start: Instant,
-    rescan_pending: Mutex<Option<bool>>,
+    rescan_pending: Mutex<Option<ScanScope>>,
     /// Recently seen API/CLI clients, for the household settings page.
     pub callers: Mutex<VecDeque<crate::access::Seen>>,
+    pub songboard_write: tokio::sync::Mutex<()>,
     /// Songs just added to a queue that need lyrics looked up (see `prepare_lyrics`).
     lyrics_prep: mpsc::UnboundedSender<TrackId>,
     lyrics_prep_rx: Mutex<Option<mpsc::UnboundedReceiver<TrackId>>>,
@@ -76,6 +77,7 @@ impl Server {
             start: Instant::now(),
             rescan_pending: Mutex::new(None),
             callers: Mutex::new(VecDeque::new()),
+            songboard_write: tokio::sync::Mutex::new(()),
             lyrics_prep,
             lyrics_prep_rx: Mutex::new(Some(lyrics_prep_rx)),
         });
@@ -313,8 +315,52 @@ impl Server {
         self.cfg.ffmpeg.clone()
     }
 
+    /// The library folders and what each holds.
+    fn library_roots(&self) -> Vec<(PathBuf, Kind)> {
+        self.cfg
+            .library
+            .music_dirs
+            .iter()
+            .map(|d| (d.clone(), Kind::Music))
+            .chain(self.cfg.library.audiobook_dirs.iter().map(|d| (d.clone(), Kind::Audiobook)))
+            .collect()
+    }
+
+    /// Bring the library up to date with files Trill has just written
+    /// (tags, embedded covers) by re-reading only those files: no walk of
+    /// the library, and the watcher skips the writes. Blocking.
+    pub fn refresh_files(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let t0 = Instant::now();
+        if !crate::library::scan::refresh(&self.lib, &self.library_roots(), paths) {
+            return;
+        }
+        let moved = self.lib.relink_book_progress();
+        let ratings = self.lib.relink_book_ratings();
+        if ratings > 0 {
+            tracing::info!("kept {ratings} age rating(s) or approvals on books that were renamed");
+        }
+        if moved > 0 {
+            tracing::info!("kept your place in {moved} renamed audiobook(s)");
+        }
+        self.invalidate_views();
+        tracing::info!("updated the library from {} file(s) Trill wrote in {:.2?}", paths.len(), t0.elapsed());
+        self.emit(None, &["rescan", "done"]);
+    }
+
     /// Kick off a library scan in the background (coalesces concurrent requests).
     pub fn rescan(self: &Arc<Self>, full: bool) {
+        self.rescan_scope(ScanScope::Whole { full });
+    }
+
+    /// Scan just these folders (and everything in them) in the background.
+    pub fn rescan_folders(self: &Arc<Self>, dirs: Vec<PathBuf>) {
+        self.rescan_scope(ScanScope::Folders(dirs));
+    }
+
+    fn rescan_scope(self: &Arc<Self>, scope: ScanScope) {
         if self.cfg.library.music_dirs.is_empty() && self.cfg.library.audiobook_dirs.is_empty() {
             tracing::warn!("no music or audiobook folders configured");
             return;
@@ -322,22 +368,26 @@ impl Server {
         {
             let mut pending = self.rescan_pending.lock();
             if self.scan.running.swap(true, Ordering::SeqCst) {
-                *pending = Some(pending.unwrap_or(false) || full);
+                *pending = Some(match pending.take() {
+                    Some(before) => before.merge(scope),
+                    None => scope,
+                });
                 return;
             }
         }
+        // Something other than Trill's own tag writes may have changed the
+        // folders: the Medic looks at them again next time.
+        crate::medic::folders_changed();
         let s = self.clone();
         s.emit(None, &["rescan", "start"]);
         let started = chrono::Utc::now().timestamp() - 1;
         tokio::task::spawn_blocking(move || {
-            let roots: Vec<(PathBuf, Kind)> = s
-                .cfg
-                .library.music_dirs
-                .iter()
-                .map(|d| (d.clone(), Kind::Music))
-                .chain(s.cfg.library.audiobook_dirs.iter().map(|d| (d.clone(), Kind::Audiobook)))
-                .collect();
-            let res = crate::library::scan::scan(&s.lib, &roots, full, s.cfg.library.intake, &s.scan);
+            let roots = s.library_roots();
+            let (only, full) = match scope {
+                ScanScope::Whole { full } => (Vec::new(), full),
+                ScanScope::Folders(dirs) => (dirs, false),
+            };
+            let res = crate::library::scan::scan(&s.lib, &roots, &only, full, s.cfg.library.intake, &s.scan);
             let moved = s.lib.relink_book_progress();
             let ratings = s.lib.relink_book_ratings();
             if ratings > 0 {
@@ -373,9 +423,52 @@ impl Server {
                 s.scan.running.store(false, Ordering::SeqCst);
                 pending.take()
             };
-            if let Some(full) = next {
-                s.rescan(full);
+            if let Some(next) = next {
+                s.rescan_scope(next);
             }
         });
+    }
+}
+
+/// What a library scan looks at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScanScope {
+    /// Every library folder; `full` re-reads unchanged files too.
+    Whole { full: bool },
+    /// Just these folders, inside the library folders.
+    Folders(Vec<PathBuf>),
+}
+
+impl ScanScope {
+    /// One scan that covers both (queued requests are combined).
+    fn merge(self, other: ScanScope) -> ScanScope {
+        match (self, other) {
+            (ScanScope::Whole { full: a }, ScanScope::Whole { full: b }) => ScanScope::Whole { full: a || b },
+            (w @ ScanScope::Whole { .. }, ScanScope::Folders(_)) | (ScanScope::Folders(_), w @ ScanScope::Whole { .. }) => w,
+            (ScanScope::Folders(mut a), ScanScope::Folders(b)) => {
+                for d in b {
+                    if !a.contains(&d) {
+                        a.push(d);
+                    }
+                }
+                ScanScope::Folders(a)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::ScanScope;
+    use std::path::PathBuf;
+
+    #[test]
+    fn queued_scans_combine() {
+        let f = |p: &str| ScanScope::Folders(vec![PathBuf::from(p)]);
+        assert_eq!(f("/m/a").merge(f("/m/b")), ScanScope::Folders(vec!["/m/a".into(), "/m/b".into()]));
+        assert_eq!(f("/m/a").merge(f("/m/a")), f("/m/a"));
+        assert_eq!(f("/m/a").merge(ScanScope::Whole { full: false }), ScanScope::Whole { full: false });
+        assert_eq!(ScanScope::Whole { full: true }.merge(f("/m/a")), ScanScope::Whole { full: true });
+        assert_eq!(ScanScope::Whole { full: false }.merge(ScanScope::Whole { full: true }), ScanScope::Whole { full: true });
     }
 }

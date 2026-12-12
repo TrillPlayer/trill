@@ -375,6 +375,15 @@ window.TrillAndroid = (() => {
 
   return { get online() { return context.online; }, get local() { return local; }, get phoneId() { return context.phoneId; },
     request, init, setup, render, isPhone, streamTo, selectMediaPlayer,
+    setGridFullscreen: (enabled) => {
+      if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);
+      call("gridFullscreen", { enabled }).catch(() => {});
+    },
+    setGridInsets: (top, right, bottom) => {
+      for (const [edge, inset] of Object.entries({ top, right, bottom })) {
+        root.style.setProperty(`--grid-cutout-${edge}`, `${inset}px`);
+      }
+    },
     shareFile: (path, name, title) => call("shareFile", { path, name, title }),
     reconnect: () => { if (load) checkContext().catch(() => {}); },
     offlineSearch, offlinePicker, downloadButton, paintBar, control, back };

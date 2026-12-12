@@ -1,0 +1,39 @@
+# Design example for a Linux bridge. See README.md before use.
+name: trill-server
+services:
+  trill:
+    image: "${TRILL_IMAGE:?set the tested Trill image digest}"
+    user: "65532:65532"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    stop_grace_period: 60s
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    environment:
+      TZ: "${TRILL_TZ:-Etc/UTC}"
+    command: ["--config", "/etc/trill/trill.toml", "--data-dir", "/var/lib/trill", "--music", "/data/music"]
+    ports:
+      - "${TRILL_LAN_IP:?set a private IPv4 address on this host}:9000:9000/tcp"
+      - "${TRILL_LAN_IP:?set a private IPv4 address on this host}:3483:3483/tcp"
+    volumes:
+      - type: bind
+        source: "${TRILL_CONFIG_DIR:?set an absolute config path}/trill.toml"
+        target: /etc/trill/trill.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${TRILL_DATA_DIR:?set an absolute state path}"
+        target: /var/lib/trill
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${TRILL_MUSIC_DIR:?set an absolute music path}"
+        target: /data/music
+        read_only: true
+        bind:
+          create_host_path: false

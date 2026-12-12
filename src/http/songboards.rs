@@ -1,0 +1,494 @@
+//! Native management of Songboards using their signed LAN OTA protocol.
+use super::{S, check_admin};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use futures_util::{StreamExt, stream};
+use reqwest::{Client, Method};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{ErrorKind, Write},
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+const MAX_UPLOAD: usize = 96 * 1024;
+const OTA_PORT: u16 = 8080;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Board {
+    name: String,
+    address: Ipv4Addr,
+    player: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct Adopt {
+    name: String,
+    address: Ipv4Addr,
+    player: Option<String>,
+    key: String,
+}
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+fn bad(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, message.into())
+}
+
+fn gateway(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_GATEWAY, message.into())
+}
+
+fn storage(error: impl std::fmt::Display) -> ApiError {
+    tracing::error!(%error, "Songboard registry");
+    ApiError(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Unable to access Songboard settings".into(),
+    )
+}
+
+pub(super) fn routes() -> Router<std::sync::Arc<crate::server::Server>> {
+    Router::new()
+        .route("/api/songboards", get(list).post(adopt))
+        .route("/api/songboards/{address}", axum::routing::delete(forget))
+        .route(
+            "/api/songboards/{address}/{action}",
+            post(control).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
+        )
+}
+
+fn load(server: &crate::server::Server) -> Result<Vec<Board>, ApiError> {
+    match std::fs::read(server.cfg.data_dir.join("songboards.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(storage),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(storage(e)),
+    }
+}
+
+fn save(server: &crate::server::Server, boards: &[Board]) -> Result<(), ApiError> {
+    let path = server.cfg.data_dir.join("songboards.json");
+    let temp = path.with_extension("new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(storage)?;
+    serde_json::to_writer(&mut file, boards).map_err(storage)?;
+    file.flush().map_err(storage)?;
+    file.sync_all().map_err(storage)?;
+    std::fs::rename(&temp, &path).map_err(storage)
+}
+
+fn client() -> Result<Client, ApiError> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(storage)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn signature(key: &str, nonce: &[u8], method: &str, path: &str, body: &[u8]) -> String {
+    let mut block = [0; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key.as_bytes()));
+    } else {
+        block[..key.len()].copy_from_slice(key.as_bytes());
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(nonce);
+    inner.update(format!(
+        "\n{method}\n{path}\n{}",
+        hex(&Sha256::digest(body))
+    ));
+    let mut outer = Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    hex(&outer.finalize())
+}
+
+impl Board {
+    async fn request(
+        &self,
+        client: &Client,
+        method: Method,
+        path: &str,
+        signed: Option<String>,
+        body: Bytes,
+    ) -> Result<Bytes, ApiError> {
+        if !self.address.is_private() {
+            return Err(bad("Enter the Songboard’s private IPv4 address."));
+        }
+        let mut request =
+            client.request(method, format!("http://{}:{OTA_PORT}{path}", self.address));
+        if let Some(auth) = signed {
+            request = request.header("X-Auth", auth).body(body);
+        }
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| gateway("Songboard is unreachable."))?;
+        if !response.status().is_success() {
+            return Err(if response.status() == StatusCode::UNAUTHORIZED {
+                gateway("Songboard rejected the OTA key.")
+            } else {
+                gateway(format!(
+                    "Songboard returned HTTP {}.",
+                    response.status().as_u16()
+                ))
+            });
+        }
+        let mut bytes = bytes::BytesMut::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| gateway("Songboard response timed out."))?
+        {
+            if bytes.len() + chunk.len() > 16 * 1024 {
+                return Err(gateway("Songboard response was too large."));
+            }
+            bytes.extend(chunk);
+        }
+        Ok(bytes.freeze())
+    }
+
+    async fn status(&self, client: &Client) -> Result<Value, ApiError> {
+        let bytes = self
+            .request(client, Method::GET, "/", None, Bytes::new())
+            .await?;
+        let status: Value =
+            serde_json::from_slice(&bytes).map_err(|_| gateway("Invalid Songboard status."))?;
+        if !status["files"].is_object() || !status["mpy"].is_u64() {
+            return Err(gateway("This address did not return Songboard OTA status."));
+        }
+        Ok(status)
+    }
+
+    async fn signed(
+        &self,
+        client: &Client,
+        method: Method,
+        path: &str,
+        bytes: Bytes,
+    ) -> Result<Bytes, ApiError> {
+        let nonce = self
+            .request(client, Method::GET, "/nonce", None, Bytes::new())
+            .await?;
+        if nonce.len() != 32 || !nonce.iter().all(u8::is_ascii_hexdigit) {
+            return Err(gateway("Songboard returned an invalid OTA nonce."));
+        }
+        let auth = signature(&self.key, &nonce, method.as_str(), path, &bytes);
+        self.request(client, method, path, Some(auth), bytes).await
+    }
+
+    async fn install(&self, client: &Client, name: &str, bytes: Bytes) -> Result<(), ApiError> {
+        let before = self.status(client).await?;
+        if matches!(
+            before["ota"]["status"].as_str(),
+            Some("applying" | "pending")
+        ) || before["staged"]
+            .as_array()
+            .is_some_and(|files| !files.is_empty())
+        {
+            return Err(gateway("Songboard already has an OTA update in progress."));
+        }
+        if name.ends_with(".mpy") {
+            let abi = before["mpy"].as_u64().unwrap_or_default() as u8;
+            if bytes.len() < 4 || bytes[0] != b'M' || bytes[1] != abi || bytes[2] != 0 {
+                return Err(bad(
+                    "Choose a bytecode-only .mpy file built for this Songboard’s MicroPython version.",
+                ));
+            }
+        }
+        let digest = hex(&Sha256::digest(&bytes));
+        let twin = name
+            .strip_suffix(".mpy")
+            .map(|stem| format!("{stem}.py"))
+            .filter(|twin| before["files"][twin.as_str()].is_string());
+        let changed = before["files"][name].as_str() != Some(&digest);
+        if !changed && twin.is_none() {
+            return Ok(());
+        }
+        if changed {
+            let upload = self
+                .signed(client, Method::PUT, &format!("/f/{name}"), bytes)
+                .await?;
+            if upload.as_ref() != digest.as_bytes() {
+                return Err(gateway("Songboard did not confirm the uploaded file hash."));
+            }
+        }
+        if let Some(twin) = &twin {
+            self.signed(client, Method::DELETE, &format!("/f/{twin}"), Bytes::new())
+                .await?;
+        }
+        // A reboot can close the connection before the commit response arrives.
+        let committed = self
+            .signed(client, Method::POST, "/commit", Bytes::new())
+            .await;
+        let mut pending = false;
+        for _ in 0..24 {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if let Ok(status) = self.status(client).await {
+                match status["ota"]["status"].as_str() {
+                    Some("ok")
+                        if status["files"][name].as_str() == Some(&digest)
+                            && twin
+                                .as_ref()
+                                .is_none_or(|twin| status["files"][twin.as_str()].is_null()) =>
+                    {
+                        return Ok(());
+                    }
+                    Some("pending") => pending = true,
+                    Some("rolled_back") if pending => {
+                        return Err(gateway("Songboard rolled back the update."));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        committed?;
+        Err(gateway(
+            "Songboard has not confirmed the update. Check its status before retrying.",
+        ))
+    }
+}
+
+async fn list(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = check_admin(&server, addr, &headers).await {
+        return error;
+    }
+    let result = async {
+        let client = client()?;
+        let boards = load(&server)?;
+        let mut existing_players = server.call(|core| {
+            core.players.iter().map(|(id, player)| (id.clone(), player.name.clone()))
+                .collect::<std::collections::HashMap<_, _>>()
+        }).await;
+        for (id, prefs) in &server.state.lock().players {
+            if let Some(name) = prefs.name.as_ref().or(prefs.last_name.as_ref()) {
+                existing_players.entry(id.clone()).or_insert_with(|| name.clone());
+            }
+        }
+        let views: Vec<_> = stream::iter(boards.into_iter().map(|board| {
+            let client = &client;
+            let existing_players = &existing_players;
+            async move {
+            let status = board.status(client).await.ok();
+            let reported = status.as_ref().and_then(|value| value["songboard"]["player"].as_str());
+            let player = reported.unwrap_or(&board.player);
+            json!({
+                "name": board.name, "address": board.address, "player": player,
+                "player_name": existing_players.get(player), "reported_player": reported.is_some(),
+                "online": status.is_some(), "status": status.as_ref().and_then(|value| value["ota"]["status"].as_str()),
+                "micropython": status.as_ref().map(|value| &value["version"]),
+            })
+        }})).buffered(8).collect().await;
+        Ok::<_, ApiError>(Json(json!({"boards": views})))
+    }.await;
+    result.into_response()
+}
+
+async fn adopt(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    input: Result<Json<Adopt>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(error) => return error,
+    };
+    let result = async {
+        let Json(input) =
+            input.map_err(|_| bad("Enter a name, private IPv4 address and OTA key."))?;
+        let name = input.name.trim();
+        if name.is_empty() || name.len() > 80 || input.key.is_empty() || input.key.len() > 128 {
+            return Err(bad("Enter a board name and OTA key."));
+        }
+        let mut board = Board {
+            name: name.into(),
+            key: input.key,
+            address: input.address,
+            player: String::new(),
+        };
+        let _write = server.songboard_write.lock().await;
+        let mut boards = load(&server)?;
+        if boards
+            .iter()
+            .any(|existing| existing.address == board.address)
+        {
+            return Err(bad("A Songboard at that address is already listed."));
+        }
+        let client = client()?;
+        let status = board.status(&client).await?;
+        if status["songboard"].is_object() {
+            board
+                .signed(&client, Method::POST, "/check", Bytes::new())
+                .await?;
+        }
+        board.player = match status["songboard"]["player"].as_str() {
+            Some(player) => player.to_owned(),
+            None => {
+                let player = input
+                    .player
+                    .ok_or_else(|| bad("Choose the player already configured on this board."))?;
+                verify_player(&server, &player).await?;
+                player
+            }
+        };
+        boards.push(board.clone());
+        save(&server, &boards)?;
+        server.audit(
+            "songboard.adopted",
+            me.user.as_ref(),
+            Some(&board.player),
+            &board.name,
+        );
+        Ok::<_, ApiError>(Json(json!({"ok": true})))
+    }
+    .await;
+    result.into_response()
+}
+
+async fn verify_player(server: &crate::server::Server, player: &str) -> Result<(), ApiError> {
+    if player.is_empty()
+        || player.len() > 128
+        || !player
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":._-".contains(&byte))
+        || (!server.state.lock().players.contains_key(player)
+            && !server
+                .call({
+                    let id = player.to_owned();
+                    move |core| core.players.contains_key(&id)
+                })
+                .await)
+    {
+        return Err(bad("Choose a player known to this Trill server."));
+    }
+    Ok(())
+}
+
+async fn forget(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(address): Path<Ipv4Addr>,
+) -> Response {
+    if let Err(error) = check_admin(&server, addr, &headers).await {
+        return error;
+    }
+    let result = async {
+        let _write = server.songboard_write.lock().await;
+        let mut boards = load(&server)?;
+        boards.retain(|board| board.address != address);
+        save(&server, &boards)?;
+        Ok::<_, ApiError>(Json(json!({"ok": true})))
+    }
+    .await;
+    result.into_response()
+}
+
+async fn control(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path((address, action)): Path<(Ipv4Addr, String)>,
+    body: Bytes,
+) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(error) => return error,
+    };
+    // Complete the transaction even if the admin closes the page.
+    match tokio::spawn(async move {
+        let _write = server.songboard_write.try_lock().map_err(|_| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Another Songboard operation is in progress.".into(),
+            )
+        })?;
+        let mut boards = load(&server)?;
+        let board = boards
+            .iter_mut()
+            .find(|board| board.address == address)
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Songboard is not listed.".into()))?;
+        let client = client()?;
+        match action.as_str() {
+            "reboot" => {
+                board
+                    .signed(&client, Method::POST, "/reset", Bytes::new())
+                    .await?;
+            }
+            "player" => {
+                let input: Value =
+                    serde_json::from_slice(&body).map_err(|_| bad("Invalid player selection."))?;
+                let player = input["player"]
+                    .as_str()
+                    .ok_or_else(|| bad("Choose a player."))?;
+                verify_player(&server, player).await?;
+                let status = board.status(&client).await?;
+                if !status["songboard"]["player"].is_string() {
+                    return Err(bad(
+                        "This board needs Songboard firmware with player settings.",
+                    ));
+                }
+                board
+                    .install(
+                        &client,
+                        "songboard.json",
+                        Bytes::from(json!({"player": player}).to_string()),
+                    )
+                    .await?;
+                if board.status(&client).await?["songboard"]["player"].as_str() != Some(player) {
+                    return Err(gateway("Songboard did not report the selected player."));
+                }
+                board.player = player.into();
+            }
+            "app.mpy" | "ota.mpy" => board.install(&client, &action, body).await?,
+            _ => return Err(bad("Unknown Songboard operation.")),
+        }
+        server.audit(
+            "songboard.control",
+            me.user.as_ref(),
+            Some(&board.player),
+            format!("{} {}", board.name, action),
+        );
+        if action == "player" {
+            save(&server, &boards)?;
+        }
+        Ok::<_, ApiError>(Json(json!({"ok": true})))
+    })
+    .await
+    {
+        Ok(result) => result.into_response(),
+        Err(error) => storage(error).into_response(),
+    }
+}

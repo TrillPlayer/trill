@@ -175,9 +175,10 @@ svg { flex: none; }
 .radio-more { display: flex; justify-content: center; margin-top: 18px; }
 .radio-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: var(--r-s); background: var(--alloy); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .st-art .radio-art { height: 100%; }
-.tile .radio-art img, .st-art .radio-art img { width: 62%; height: 62%; aspect-ratio: auto; object-fit: contain; background: #fff; border-radius: 14%; padding: 6%; box-sizing: border-box; box-shadow: 0 1px 4px rgba(15, 21, 32, .18); }
-.radio-mono { display: grid; place-items: center; width: 62%; aspect-ratio: 1; border-radius: 14%; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 26px; font-weight: 650; letter-spacing: .03em; }
-.st-art .radio-mono { font-size: 22px; }
+.tile .radio-art img, .st-art .radio-art img { width: 100%; height: 100%; aspect-ratio: auto; object-fit: cover; border-radius: 0; padding: 0; background: #fff; box-shadow: none; }
+.radio-art img.fit { object-fit: contain; }
+.radio-mono { display: grid; place-items: center; width: 100%; height: 100%; aspect-ratio: 1; border-radius: 0; background: hsl(var(--hue, 205) 42% 40%); color: #fff; font-size: 34px; font-weight: 650; letter-spacing: .03em; }
+.st-art .radio-mono { font-size: 30px; }
 .internet-radio .station { padding-right: 84px; }
 .radio-stream-dialog { width: min(460px, calc(100vw - 32px)); }
 .radio-stream-fields { display: grid; gap: 12px; padding-block: 16px; }
@@ -192,7 +193,7 @@ svg { flex: none; }
   .radio-results { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 18px 14px; }
   .chips.radio-genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding-inline: 16px; }
   .radio-genres .chip { white-space: nowrap; flex: none; }
-  .radio-mono { font-size: 22px; }
+  .radio-mono { font-size: 28px; }
 }
 .empty { padding: 34px 20px; text-align: center; color: var(--ink-2); background: var(--panel); border: 1px dashed var(--line); border-radius: var(--r-l); }
 .empty strong { display: block; color: var(--ink); font-size: 17px; margin-bottom: 4px; }
@@ -626,6 +627,9 @@ a.chip { text-decoration: none; }
 .data-providers .data-order .switch { align-items: center; }
 .data-providers .data-order .switch span { display: grid; }
 .data-providers .switch small { display: block; color: var(--ink-2); font-size: 12px; }
+.data-providers .data-kind > .muted { margin: 0 0 8px; font-size: 13px; }
+.data-providers .data-kinds.offline { opacity: .5; }
+.data-providers > .field { margin-top: 6px; border-top: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); }
 .plugin-card details { margin-top: 8px; color: var(--ink-2); }
 .plugin-icon { width: 52px; height: 52px; object-fit: contain; }
 .plugin-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
@@ -710,6 +714,18 @@ a.chip { text-decoration: none; }
 .room-list, .saved-playlists { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-l); overflow: hidden; }
 .room-list > li + li, .saved-playlists > li + li { border-top: 1px solid var(--line-2); }
 .room-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) minmax(100px, 14%) 115px 260px; grid-template-areas: "icon name status volume actions"; align-items: center; gap: 10px 14px; min-height: 72px; padding: 12px 16px; }
+.room-row.disconnected .room-icon { opacity: .45; }
+.room-row.disconnected :is(.room-name b, .room-status) { color: var(--ink-2); }
+.room-row.disconnected { background: color-mix(in srgb, var(--ink-2) 4%, var(--panel)); }
+.songboards { margin-top: 24px; }
+.songboard { padding: 16px 0; border-bottom: 1px solid var(--line-2); }
+.songboard .head { margin-bottom: 4px; }
+.songboard .head h3 { margin: 0; }
+.songboard-controls { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.songboard-controls .form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.songboard-add { margin-top: 16px; }
+.songboard-add summary { cursor: pointer; }
+.songboard-add form { margin-top: 12px; }
 .room-row.current { background: color-mix(in srgb, var(--brand-gold) 9%, var(--panel)); box-shadow: inset 3px 0 var(--brand-gold); }
 .room-icon { grid-area: icon; display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-s); overflow: hidden; background: var(--alloy); color: var(--ink); }
 .room-icon img { width: 100%; height: 100%; object-fit: cover; }
@@ -1142,6 +1158,44 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .book-transport > .book-volume { grid-row: 2; margin-top: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+
+.random-grid-launch { display: inline-grid; place-items: center; }
+.random-grid-launch svg, .random-grid-close svg {
+  width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.random-grid-dialog {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0;
+  overflow: hidden; background: #101d2a; color: #dceff8;
+}
+.random-grid-dialog canvas {
+  display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
+}
+.random-grid-dialog canvas:active { cursor: grabbing; }
+.random-grid-dialog canvas:focus-visible { outline: 2px solid #ffc34b; outline-offset: -2px; }
+.random-grid-close {
+  position: absolute; top: max(12px, env(safe-area-inset-top), var(--grid-cutout-top, 0px));
+  right: max(12px, env(safe-area-inset-right), var(--grid-cutout-right, 0px));
+  width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
+  background: #101d2a; color: #dceff8;
+}
+.random-grid-caption {
+  position: absolute; inset: auto 50% max(12px, env(safe-area-inset-bottom), var(--grid-cutout-bottom, 0px)) auto;
+  transform: translateX(50%);
+  display: grid; gap: 2px; max-width: min(90%, 680px); padding: 8px 16px;
+  border: 0; border-radius: 10px; background: #101d2aeb; color: #dceff8;
+  font: inherit; text-align: center; cursor: pointer;
+}
+.random-grid-caption:disabled { cursor: default; opacity: 1; }
+.random-grid-caption > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.random-grid-caption b { font-size: clamp(16px, 2.1vw, 24px); }
+.random-grid-caption span { color: #a4c2d2; }
+.random-grid-caption span:empty { display: none; }
+.random-grid-announcement {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 
 /* (kept last so it overrides the desktop header and list rules) */
 /* page headers on narrow screens: cover and title side by side, everything

@@ -2,7 +2,7 @@
 // Trill web UI. Uses the same JSON-RPC API as Squeezebox apps, plus
 // /api/* for household settings. Hash routes: #/home, #/music/<tab>,
 // #/album/<id>, #/artist/<id>, #/books[/<author>], #/book/<id>, #/radio,
-// #/now, #/settings/<tab>, #/settings/players/<id>, #/search/<term>.
+// #/now, #/settings/<tab>, #/settings/devices/<id>, #/search/<term>.
 
 const mobile = window.TrillAndroid;
 const webFetch = (...args) => mobile ? mobile.request(...args) : fetch(...args);
@@ -36,6 +36,10 @@ sidebarToggle.addEventListener("click", () => {
   setSidebar(collapsed);
 });
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
+// Tile artwork at 1x and 2x, so HiDPI screens get a sharp cover. Only two sizes
+// per tile keep the server's resized-cover cache small.
+const coverSrcset = (id, base = 300) => (id != null ? `${cover(id, base)} ${base}w, ${cover(id, base * 2)} ${base * 2}w` : null);
+const TILE_SIZES = "auto, (max-width: 600px) 45vw, 260px";
 // Artwork for a queue item: library cover, or the radio programme/song image.
 // With nothing playing, the pale wren stands in for the cover.
 const NOTHING_PLAYING = "/ui/trill-nothing-playing.svg";
@@ -46,9 +50,9 @@ const enc = encodeURIComponent;
 
 const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
 
-async function rpc(player, cmd, retried) {
+async function rpc(player, cmd, { signal } = {}) {
   const headers = { "content-type": "application/json" };
-  const r = await webFetch("/jsonrpc.js", { method: "POST", headers, body: JSON.stringify({ id: 1, method: "slim.request", params: [player || "", cmd] }) });
+  const r = await webFetch("/jsonrpc.js", { method: "POST", headers, signal, body: JSON.stringify({ id: 1, method: "slim.request", params: [player || "", cmd] }) });
   const j = await r.json();
   if (j.error) throw new Error(j.error);
   return j.result || {};
@@ -648,7 +652,11 @@ function connectEvents() {
   es.addEventListener("players", (e) => {
     if (events !== es) return;
     const d = JSON.parse(e.data);
+    const before = S.players.map((p) => p.playerid).join(",");
     if (receivePlayers(d.players, d.states, d.local_player)) connectEvents();
+    if (before !== S.players.map((p) => p.playerid).join(",") && devicesOverview()) {
+      whenIdle("devices", () => { if (devicesOverview()) route(); });
+    }
   });
 }
 // Pages that show the library, redrawn when it changes (an import, a scan).
@@ -1065,7 +1073,67 @@ function restoreScroll(pos) {
   restoreStop = stop;
 }
 
+const RANDOM_GRID_HASH = "#/random-grid";
+const randomGridEntries = new Map();
+let randomGrid;
+let focusGridLauncher = false;
+
+function openRandomGrid(entry) {
+  saveScroll();
+  const key = randomId();
+  randomGridEntries.set(key, entry);
+  if (randomGridEntries.size > 4) randomGridEntries.delete(randomGridEntries.keys().next().value);
+  history.pushState({ k: key, randomGridFromRail: true }, "", RANDOM_GRID_HASH);
+  lastHash = location.hash;
+  route();
+}
+
+function closeRandomGrid() {
+  if (history.state?.randomGridFromRail) history.back();
+  else location.replace("#/music");
+}
+
+async function showRandomGrid() {
+  const key = entryKey();
+  const isOpen = () => randomGrid?.key === key && document.querySelector(".random-grid-dialog[open]");
+  if (isOpen()) return;
+  const { mountRandomGrid, randomGridSession } = await import("/ui/random-grid.js");
+  if (location.hash !== RANDOM_GRID_HASH || history.state?.k !== key || isOpen()) return;
+  randomGrid?.unmount();
+  randomGrid = null;
+  let entry = randomGridEntries.get(key);
+  if (!entry) {
+    entry = { player: S.pid };
+    randomGridEntries.set(key, entry);
+    if (randomGridEntries.size > 4) randomGridEntries.delete(randomGridEntries.keys().next().value);
+  }
+  entry.session ??= randomGridSession(entry);
+  const unmount = mountRandomGrid(entry.session, {
+    make: h,
+    closeIcon: svgIcon("close"),
+    cover: (album, size) => album.artwork_track_id == null ? "" : cover(album.artwork_track_id, size),
+    load: (offset, batch, seed, signal) => rpc(entry.player, [
+      "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`,
+    ], { signal }),
+    close: closeRandomGrid,
+    fullscreen: mobile?.setGridFullscreen,
+    open: (album) => { location.hash = `#/album/${enc(album.id)}`; },
+  });
+  randomGrid = { key, unmount };
+}
+
 async function route() {
+  if (location.hash === RANDOM_GRID_HASH && (!mobile || mobile.online)) {
+    try { await showRandomGrid(); } catch (error) {
+      if (location.hash === RANDOM_GRID_HASH) {
+        toast(error.message || "Couldn't open the album grid", true);
+        closeRandomGrid();
+      }
+    }
+    return;
+  }
+  randomGrid?.unmount();
+  randomGrid = null;
   routing = true;
   try { await routeNow(); } finally {
     routing = false;
@@ -1074,6 +1142,10 @@ async function route() {
     restoreScroll(saved || { view: 0 });
     const [, page, , section] = location.hash.split("/");
     if (!saved && page === "search" && section) jumpToSearchSection(section);
+    if (focusGridLauncher) {
+      focusGridLauncher = false;
+      view.querySelector(".random-grid-launch")?.focus({ preventScroll: true });
+    }
   }
 }
 function providerForUrl(url) {
@@ -1083,6 +1155,7 @@ function providerForUrl(url) {
 const providerPath = (id) => `#/radio/provider/${enc(id)}`;
 const APPLE_PODCASTS = "apple-podcasts";
 const INTERNET_RADIO = { id: "internet-radio", navigation: { live: true, label: "Internet Radio" } };
+const PODCASTS = { id: "podcasts", navigation: { recorded: true, rss: true, label: "Podcasts" } };
 async function refreshPluginNavigation() {
   refreshTourNavigation();
   const response = await api("GET", "/api/plugins/navigation").catch(() => null);
@@ -1128,10 +1201,10 @@ async function routeNow() {
       case "tours": content = await toursView(); break;
       case "tour": content = await tourView(decodeURIComponent(arg || "")); break;
       case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
-      case "players": location.replace("#/settings/players"); return;
-      case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/players"); return;
+      case "players": location.replace("#/settings/devices"); return;
+      case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
-      case "settings": content = await settingsView(arg || "players", arg === "players" && b ? decodeURIComponent(b) : null); break;
+      case "settings": content = await settingsView(arg === "players" || !arg ? "devices" : arg, ["players", "devices"].includes(arg) && b ? decodeURIComponent(b) : null); break;
       default: content = await musicView("featured");
     }
     const bedtime = top === "music" || (top === "books" && !arg);
@@ -1188,7 +1261,8 @@ document.addEventListener("visibilitychange", refreshBedtimeBanner);
 // address goes back to where you were.
 let lastHash = location.hash;
 window.addEventListener("hashchange", () => {
-  const open = [...document.querySelectorAll("dialog[open]")];
+  const open = [...document.querySelectorAll("dialog[open]")].filter((dialog) =>
+    location.hash !== RANDOM_GRID_HASH || !dialog.classList.contains("random-grid-dialog"));
   if (open.some((d) => d.dataset.dirty) && !confirm("You have unsaved changes. Leave without saving them?")) {
     history.pushState(null, "", lastHash || "#/music");
     return;
@@ -1202,6 +1276,7 @@ window.addEventListener("hashchange", () => {
     // Only go Back when this entry was opened from another page in the app.
     history.replaceState({ ...history.state, k: randomId(), nowHasBack, albumHasBack }, "");
   }
+  focusGridLauncher = lastHash === RANDOM_GRID_HASH && (!location.hash || page === "music");
   lastHash = location.hash;
   route();
 });
@@ -1242,6 +1317,7 @@ const ICONS = {
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
+  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
   move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
@@ -1264,7 +1340,7 @@ function tileActions(params, title, resumeLabel) {
 function albumTile(a, href) {
   return h("div", { class: "tile" },
     h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}` },
-      h("span", { class: "art" }, h("img", { src: cover(a.artwork_track_id), alt: "", loading: "lazy" })),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
       h("b", {}, a.album)),
     h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
       a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
@@ -1278,7 +1354,7 @@ function seriesTile(se, prog) {
   const note = p ? `${cur.part ? `Book ${cur.part}` : cur.title} under way` : `${se.count} ${se.count === 1 ? "book" : "books"}`;
   return h("div", { class: "tile series-tile" },
     h("a", { class: "tile-link", href: `#/series/${enc(se.name)}` },
-      h("span", { class: "art" }, h("img", { src: cover(artwork), alt: "", loading: "lazy" }),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(artwork), srcset: coverSrcset(artwork), sizes: TILE_SIZES }),
         p ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
       h("b", {}, se.name), h("small", {}, note)),
     tileActions([`album_id:${cur.album_id}`], cur.title, p ? "Continue" : "Play"));
@@ -1492,7 +1568,7 @@ function bookTile(b) {
   const pct = b.duration_ms ? Math.min(100, (100 * (b.position_ms || 0)) / b.duration_ms) : 0;
   return h("div", { class: "tile" },
     h("a", { class: "tile-link", href: `#/book/${id}` },
-      h("span", { class: "art" }, h("img", { src: cover(b.artwork_track_id), alt: "", loading: "lazy" }),
+      h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id), srcset: coverSrcset(b.artwork_track_id), sizes: TILE_SIZES }),
         started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
       h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
     tileActions([`album_id:${id}`], b.title || b.album, started ? "Continue" : "Play"));
@@ -1934,13 +2010,15 @@ async function featuredBody() {
     return { items, more: data.has_more ?? (start + items.length < data.count) };
   };
   const similarTags = [`shuffle_seed:${shuffleSeed()}`];
-  let randomTags = [`shuffle_seed:${shuffleSeed()}`];
-  const [books, fresh, favs, similar, random, tours] = await Promise.all([
+  const randomSeed = shuffleSeed();
+  const randomTags = [`shuffle_seed:${randomSeed}`];
+  const [books, fresh, favs, similar, random, recent, tours] = await Promise.all([
     inProgress().catch(() => ({})),
     albums("new"),
     rpc(P, ["favorites", "items", 0, 12]).catch(() => ({ loop_loop: [] })),
     albums("similar", 0, similarTags).catch(() => ({})),
     albums("random", 0, randomTags).catch(() => ({})),
+    albums("recentlyplayed").catch(() => ({})),
     refreshTourNavigation().catch(() => null),
   ]);
   const albumRail = (title, initial, sort, tags) => musicRail(title, asPage(initial, "albums_loop"), (a) => albumTile(a),
@@ -1948,25 +2026,19 @@ async function featuredBody() {
   const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
   if (similar.recent_albums?.length) similarTags.push(`recent_albums:${similar.recent_albums.join(",")}`);
   const randomRail = random.albums_loop?.length ? albumRail("Random picks", random, "random", () => randomTags) : null;
-  const reshuffle = act(async () => {
-    shuffleButton.disabled = true;
-    const tags = [`shuffle_seed:${shuffleSeed()}`];
-    try {
-      const r = await albums("random", 0, tags);
-      randomTags = tags;
-      randomRail.reset(asPage(r, "albums_loop"));
-    } finally {
-      shuffleButton.disabled = false;
-    }
-  });
-  const shuffleButton = h("button", { class: "btn quiet", onclick: reshuffle }, "Shuffle again");
+  const gridButton = h("button", {
+    type: "button", class: "btn quiet random-grid-launch", title: "Random album grid",
+    "aria-label": "Random album grid", "aria-haspopup": "dialog",
+    onclick: () => openRandomGrid({ player: P, initial: random.albums_loop, seed: randomSeed, count: random.count }),
+  }, svgIcon("grid"));
   return h("div", { class: "music-featured" },
     books.books_loop?.length ? [h("h2", {}, "Continue listening"), musicRail("Continue listening", asPage(books, "books_loop"), (b) => bookTile(b),
       async (start) => asPage(await inProgress(start), "books_loop", start)).rail] : null,
     similar.albums_loop?.length ? [h("h2", {}, similarTitle), albumRail(similarTitle, similar, "similar", () => similarTags).rail] : null,
     h("h2", {}, "Recently added"), fresh.albums_loop?.length ? albumRail("Recently added", fresh, "new", () => []).rail
       : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
-    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), shuffleButton), randomRail.rail] : null,
+    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), gridButton), randomRail.rail] : null,
+    recent.albums_loop?.length ? [h("h2", {}, "Recently played"), albumRail("Recently played", recent, "recentlyplayed", () => []).rail] : null,
     tours?.enabled && tours.tours.length ? [h("div", { class: "head" }, h("h2", {}, "Tours"), h("a", { class: "btn quiet", href: "#/tours" }, "All tours")),
       musicRail("Tours", { items: tours.tours, more: false }, tourTile, async () => ({ items: [], more: false })).rail] : null,
     P || S.me ? [h("div", { class: "head" }, h("h2", {}, "Favourites"), h("a", { class: "btn quiet", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
@@ -3008,7 +3080,7 @@ function authorTile(au, prog) {
   const covers = au.books.slice(0, 4);
   return h("div", { class: "tile author-tile" },
     h("a", { class: "tile-link", href: `#/books/${au.id}` },
-      h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { src: cover(b.artwork_track_id, 150), alt: "", loading: "lazy" }))),
+      h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id, 150), srcset: coverSrcset(b.artwork_track_id, 150), sizes: "auto, 130px" }))),
       h("b", {}, au.name), h("small", {}, cur ? `${cur.title} under way` : `${au.books.length} books`)));
 }
 // When a listening session was: "This morning, 08:12", "Last night, 20:14",
@@ -3123,7 +3195,7 @@ async function radioView(providerId, arg, detail) {
   const radio = await rpc(S.pid, [INTERNET_RADIO.id, "stations"]).catch(() => ({}));
   // Internet Radio follows the live providers, before podcasts.
   const live = providers.filter(({ navigation }) => !navigation.rss);
-  const tabs = [...live, ...(S.admin || radio.enabled ? [INTERNET_RADIO] : []), ...providers.filter((p) => !live.includes(p))];
+  const tabs = [...live, ...(S.admin || radio.enabled ? [INTERNET_RADIO] : []), ...providers.filter((p) => !live.includes(p)), PODCASTS];
   const provider = tabs.find(({ id }) => id === providerId);
   const head = h("div", { class: "head radio-head" }, h("h1", {}, "Radio"),
     h("nav", { class: "seg radio-tabs", "aria-label": "Radio" },
@@ -3131,6 +3203,7 @@ async function radioView(providerId, arg, detail) {
       tabs.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
   if (!providerId) return h("div", {}, head, await radioOverview(providers, radio));
   if (provider === INTERNET_RADIO) return h("div", {}, head, await internetRadioView(radio));
+  if (provider === PODCASTS) return h("div", {}, head, arg ? await podcastShowView(arg) : await subscribedPodcastsView());
   if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
     S.admin ? "Enable a provider in Settings → Plugins." : ""));
   const { id, navigation } = provider;
@@ -3177,7 +3250,7 @@ async function radioOverview(providers, radio) {
   const load = (provider, action) => rpc(player, [provider.id, action]).catch(() => null);
   const [saved, ...sections] = await Promise.all([
     savedFavourites(player),
-    ...providers.map(async (provider) => {
+    ...[PODCASTS, ...providers.filter(({ navigation }) => !navigation.rss)].map(async (provider) => {
     const { navigation } = provider;
     const [live, progress, subscriptions] = await Promise.all([
       navigation.live ? load(provider, "stations") : null,
@@ -3233,6 +3306,12 @@ function radioLogo(st) {
     st.title.replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join("").toUpperCase() || "♪");
   const art = h("span", { class: "radio-art", "aria-hidden": "true" });
   art.append(st.logo ? h("img", { src: st.logo, alt: "", loading: "lazy", referrerpolicy: "no-referrer",
+    onload: (e) => {
+      const img = e.currentTarget;
+      if (img.naturalWidth < 16 || img.naturalHeight < 16) { img.replaceWith(initials()); return; }
+      const r = img.naturalWidth / img.naturalHeight;
+      if (r > 1.25 || r < 0.8) img.classList.add("fit");
+    },
     onerror: (e) => e.currentTarget.replaceWith(initials()) }) : initials());
   return art;
 }
@@ -3668,13 +3747,13 @@ async function stationChooser(provider, personal = false) {
 // signed-in browser's person), like audiobook places; the player only plays.
 const epPlay = (e, mode = "play", restart) => act(async () => {
   if (!S.pid) throw new Error("Choose a player first");
-  const r = await rpc(S.pid, [APPLE_PODCASTS, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
+  const r = await rpc(S.pid, [PODCASTS.id, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
   toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
   refreshStatus();
 })();
 function episodeRow(e, opts = {}) {
   const remote = !!e.url;
-  const provider = opts.provider?.id || APPLE_PODCASTS;
+  const provider = opts.provider?.id || PODCASTS.id;
   const started = e.position_ms && !e.finished;
   const pct = started && e.duration_ms ? Math.min(100, (100 * e.position_ms) / e.duration_ms) : 0;
   const when = typeof e.published === "number" && e.published ? new Date(e.published * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })
@@ -3731,12 +3810,36 @@ function showTile(f) {
     h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: "Subscribe", "aria-label": `Subscribe to ${f.title}`, onclick: sub }, svgIcon("add"))));
 }
 // A show's page, by its lasting key (Apple's id or the feed address).
-const podcastPath = (key) => `${providerPath(APPLE_PODCASTS)}/${enc(key)}`;
+const podcastPath = (key) => `${providerPath(PODCASTS.id)}/${enc(key)}`;
 function podcastSubscriptionTile(show) {
   return h("a", { class: "tile", href: podcastPath(show.key || show.id) },
     h("span", { class: "art" }, h("img", { src: show.image || "/imageproxy/none", alt: "", loading: "lazy" }),
       show.new_episodes ? h("span", { class: "badge", title: `${show.new_episodes} new` }, String(show.new_episodes)) : null),
     h("b", {}, show.explicit ? [explicitMark(), " "] : null, show.title), h("small", {}, show.latest ? `Latest ${ago(show.latest)}` : show.author));
+}
+function addPodcastFeed(player) {
+  return h("form", { class: "bar-row", onsubmit: act(async (event) => {
+    event.preventDefault();
+    const url = event.currentTarget.elements.url.value.trim();
+    const result = await rpc(player, [PODCASTS.id, "subscribe", `url:${url}`]);
+    location.hash = podcastPath(result.key || result.id);
+  }) }, h("label", { class: "field" }, "RSS feed URL",
+    h("input", { name: "url", class: "inp", type: "url", placeholder: "https://example.com/feed.xml", required: true })),
+    h("button", { class: "btn" }, "Subscribe"));
+}
+async function subscribedPodcastsView() {
+  const player = S.pid;
+  const [subscriptions, progress, saved] = await Promise.all([
+    rpc(player, [PODCASTS.id, "shows"]), rpc(player, [PODCASTS.id, "inprogress"]), savedFavourites(player),
+  ]);
+  if (subscriptions.blocked) return empty(subscriptions.blocked, "");
+  return h("div", { class: "radio-overview" },
+    h("section", {}, h("h2", {}, "Add a podcast by RSS"), addPodcastFeed(player)),
+    progress.episodes?.length ? h("section", {}, h("h2", {}, "Continue listening"),
+      h("ol", { class: "list eps" }, progress.episodes.map((episode) => episodeRow(episode, { art: true, saved })))) : null,
+    h("section", {}, h("h2", {}, "Subscribed podcasts"),
+      (subscriptions.shows || []).length ? h("div", { class: "grid" }, subscriptions.shows.map(podcastSubscriptionTile))
+        : h("p", { class: "muted" }, "No podcast subscriptions yet.")));
 }
 async function podcastsView(arg, sub) {
   const player = S.pid;
@@ -3775,18 +3878,11 @@ async function podcastsView(arg, sub) {
     categories.length ? h("section", {}, h("h2", {}, "Browse by category"), categoryLinks) : null,
     featured,
     !arg ? h("details", { class: "local-st" }, h("summary", {}, "Add a podcast by RSS address"),
-      h("form", { class: "bar-row", onsubmit: act(async (e) => {
-        e.preventDefault();
-        const url = e.target.url.value.trim();
-        if (!url) return;
-        const res = await rpc(player, [APPLE_PODCASTS, "subscribe", `url:${url}`]);
-        location.hash = podcastPath(res.key || res.id);
-      }) }, h("input", { name: "url", type: "url", class: "inp", placeholder: "https://example.com/feed.xml", "aria-label": "RSS feed address", required: true }),
-      h("button", { class: "btn quiet" }, "Subscribe"))) : null);
+      addPodcastFeed(player)) : null);
 }
 async function podcastShowView(id) {
   const P = S.pid;
-  const [r, saved] = await Promise.all([rpc(P, [APPLE_PODCASTS, "episodes", `id:${id}`]), savedFavourites(P)]);
+  const [r, saved] = await Promise.all([rpc(P, [PODCASTS.id, "episodes", `id:${id}`]), savedFavourites(P)]);
   if (r.blocked) return empty(r.blocked, "");
   const sh = r.show;
   // Old links by local number move to the lasting key, so copied links last.
@@ -3804,7 +3900,7 @@ async function podcastShowView(id) {
             saved: saved?.has(`podcast:show:${id}`) ?? null }),
           h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
             onclick: act(async () => {
-              await rpc(P, [APPLE_PODCASTS, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
+              await rpc(P, [PODCASTS.id, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
               toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
             }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
     r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved, art: true, onShow: true }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
@@ -4502,7 +4598,7 @@ function tickLyrics(t, force) {
 }
 
 // ---------------------------------------------------------------- players & groups
-const playerSettingsUrl = (id) => `#/settings/players/${enc(id)}`;
+const playerSettingsUrl = (id) => `#/settings/devices/${enc(id)}`;
 function roomNetworkText(network) {
   if (!network) return "";
   const parts = [
@@ -4525,8 +4621,12 @@ function roomNetworkStatus(id, data) {
 }
 const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S.me?.role !== "child" && !pstate[id]?.settings_locked);
 
-async function playersView() {
+const devicesOverview = () => ["#/settings/devices", "#/settings/players", "#/settings"].includes(location.hash);
+
+async function playersView(remembered) {
   const players = [...S.players];
+  const connected = new Set(players.map((p) => p.playerid));
+  players.push(...remembered.filter((p) => !connected.has(p.playerid)));
   const selected = S.pid;
   if (mobile?.phoneId && !players.some((p) => mobile.isPhone(p.playerid))) {
     players.push({ playerid: mobile.phoneId, name: "This phone", connected: 0, power: 0, modelname: "Trill Android", dormant: true });
@@ -4536,7 +4636,7 @@ async function playersView() {
     Promise.all(players.map((p) => p.connected === 0 ? {} : rpc(p.playerid, ["status", "-", 1, "tags:a"]).catch(() => ({})))),
   ]);
   const byId = new Map(players.map((p, index) => [p.playerid, { ...p, st: statuses[index] }]));
-  const grouped = new Set();
+  const groups = new Map((sync.groups || []).flatMap((group) => group.members.map((p) => [p.id, group])));
   const canGroup = (id) => S.admin || !pstate[id]?.settings_locked;
   function roomRow(p, group) {
     const id = p.playerid, active = id === selected, info = p.st || {}, state = pstate[id] || {};
@@ -4565,11 +4665,12 @@ async function playersView() {
       } finally { button.disabled = false; }
     }), { "aria-pressed": String(!!p.power), disabled: !p.power && !!state.power_blocked });
     if (power.disabled) power.title = state.power_blocked;
-    return h("li", { class: `room-row${active ? " current" : ""}` },
+    return h("li", { class: `room-row${active ? " current" : ""}${p.connected === 0 && !p.dormant ? " disconnected" : ""}` },
       h("div", { class: "room-icon" }, song ? h("img", { src: artOf(song, 100), alt: "" }) : svgIcon("speaker")),
       h("div", { class: "room-name" },
-        h("div", {}, h("b", {}, name), active && group ? h("span", { class: "room-current" }, "Selected") : null),
+        h("div", {}, h("b", {}, name), active ? h("span", { class: "room-current" }, "Selected") : null),
         h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : p.modelname || p.model || ""),
+        group && p.connected !== 0 ? h("small", {}, `Synced with ${group.members.filter((member) => member.id !== id).map((member) => member.name).join(", ")}`) : null,
         roomNetworkStatus(id, p.network)),
       h("div", { class: "room-status" }, h("span", { class: mode === "play" && p.power && p.connected !== 0 ? "playing" : null }, status),
         state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
@@ -4583,47 +4684,130 @@ async function playersView() {
         }) }, "Connect")
           : !active && p.connected !== 0 ? h("button", { type: "button", class: "btn quiet", onclick: () => choosePlayer(id) }, "Select") : null,
         p.connected !== 0 ? power : null,
-        canEditPlayer(id) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
+        canEditPlayer(id) && (S.admin || !p.settings_locked) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
+        group?.master === id && p.connected !== 0 && group.members.every((member) => canGroup(member.id))
+          ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+              for (const member of group.members) if (member.id !== group.master) await rpc(member.id, ["sync", "-"]);
+              await refreshPlayers();
+              route();
+            }) }, "Ungroup") : null,
         canLink ? nowButton("link", linked ? `Take ${name} out of the group` : `Play ${name} together with ${playerName(selected)}`, act(async () => {
           await rpc(id, ["sync", linked ? "-" : selected]);
           await refreshPlayers();
           route();
         }), { "aria-pressed": String(linked) }) : null));
   }
-  const groups = (sync.groups || []).map((group) => {
-    const members = group.members.map((p) => byId.get(p.id) || { playerid: p.id, name: p.name, modelname: p.model, connected: Number(p.connected), power: p.power });
-    for (const p of members) grouped.add(p.playerid);
-    members.sort((a, b) => Number(b.playerid === selected) - Number(a.playerid === selected));
-    const current = members[0]?.playerid === selected;
-    const track = byId.get(group.master)?.st?.playlist_loop?.[0];
-    const errors = group.members.filter((p) => p.error_ms != null).map((p) => Math.abs(p.error_ms));
-    const timing = group.playing ? (errors.length ? `In sync within ${Math.max(...errors, 1)} ms` : "Getting in sync") : null;
-    return { current, element: h("section", { class: `room-group${current ? " current" : ""}` },
-      h("div", { class: "room-group-head" }, svgIcon("link"),
-        h("div", {}, h("h3", {}, group.members.map((p) => byId.get(p.id)?.name || p.name).join(" + ")),
-          timing || (group.playing && track?.title) ? h("small", {}, [group.playing && track?.title, timing].filter(Boolean).join(" · ")) : null),
-        group.members.every((p) => canGroup(p.id)) ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
-          for (const p of group.members) if (p.id !== group.master) await rpc(p.id, ["sync", "-"]);
-          await refreshPlayers();
-          route();
-        }) }, "Ungroup") : null),
-      h("ul", { class: "room-list" }, members.map((p) => roomRow(p, group)))) };
-  });
-  const currentGroup = groups.find((g) => g.current);
-  const current = !currentGroup && byId.get(selected);
-  const solo = [...byId.values()].filter((p) => !grouped.has(p.playerid) && p !== current).sort((a, b) => a.name.localeCompare(b.name));
-  const otherGroups = groups.filter((g) => !g.current);
+  const ordered = [...byId.values()].sort((a, b) =>
+    Number(a.connected === 0) - Number(b.connected === 0)
+    || Number(b.playerid === selected) - Number(a.playerid === selected)
+    || (a.name || a.playerid).localeCompare(b.name || b.playerid));
   const board = h("div", { class: "rooms" },
     h("div", { class: "head" }, h("h2", {}, "Players"),
       players.length ? h("span", { class: "muted" }, `${players.filter((p) => p.connected !== 0).length} connected`) : null),
-    currentGroup || current ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Current player"),
-      currentGroup?.element || h("ul", { class: "room-list" }, roomRow(current))) : null,
-    otherGroups.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, "Sync groups"), otherGroups.map((g) => g.element)) : null,
-    solo.length ? h("section", { class: "room-section" }, h("h3", { class: "room-section-title" }, current || currentGroup ? "Other players" : "Available players"),
-      h("ul", { class: "room-list" }, solo.map((p) => roomRow(p)))) : null,
-    !players.length && !groups.length ? empty("No players connected", "Switch on a player or start Trill on another device to connect it.") : null);
+    ordered.length ? h("ul", { class: "room-list" }, ordered.map((p) => roomRow(p, groups.get(p.playerid))))
+      : empty("No players connected", "Switch on a player or start Trill on another device to connect it."));
   updatePickerTimers(board);
   return board;
+}
+
+async function songboardsView(players) {
+  const section = h("section", { class: "card songboards" },
+    h("h2", {}, "Songboards"));
+  const result = await api("GET", "/api/songboards").catch((error) => ({ error: error.message }));
+  if (result.error) {
+    section.append(h("p", { role: "status" }, result.error));
+    return section;
+  }
+
+  const playerOptions = (selected, placeholder) => [
+    h("option", { value: "", selected: !selected }, placeholder),
+    ...players.map((p) => h("option", { value: p.playerid, selected: selected === p.playerid }, p.name || p.playerid)),
+  ];
+  const check = (result) => {
+    if (result.error) throw new Error(result.error);
+  };
+
+  for (const board of result.boards) {
+    const path = `/api/songboards/${enc(board.address)}`;
+    const linked = board.player_name || players.find((p) => p.playerid === board.player)?.name || board.player;
+    const micropython = Array.isArray(board.micropython) ? `MicroPython ${board.micropython.join(".")}` : null;
+    const changing = board.status === "pending" || board.status === "applying";
+    const availability = changing ? "Updating" : !board.online ? "Offline" : board.status === "rolled_back" ? "Update rolled back" : "Online";
+    const controls = h("fieldset", { class: "songboard-controls", disabled: changing });
+    const run = (status, success, work) => act(async () => {
+      controls.disabled = true;
+      feedback.textContent = status;
+      try {
+        check(await work());
+        toast(success);
+        await route();
+      } finally {
+        controls.disabled = false;
+        feedback.textContent = "";
+      }
+    });
+    const feedback = h("small", { class: "muted", role: "status" });
+    if (board.reported_player && players.length) {
+      const select = h("select", {}, playerOptions(board.player, linked));
+      const save = h("button", { class: "btn", disabled: true, type: "button",
+        onclick: run("Changing player and waiting for Songboard to restart…", "Linked player updated",
+          () => api("POST", `${path}/player`, { player: select.value })) }, "Apply");
+      select.onchange = () => { save.disabled = !select.value || select.value === board.player; };
+      controls.append(h("div", { class: "field" }, h("label", {}, "Linked player ", select), save));
+    }
+    const reboot = h("button", { class: "btn quiet", type: "button",
+      onclick: run("Restarting…", "Songboard restart requested", () => api("POST", `${path}/reboot`)) }, "Restart");
+    const filePicker = h("input", { type: "file", accept: ".mpy", hidden: true, onchange: (event) => {
+      const file = event.currentTarget.files[0];
+      event.currentTarget.value = "";
+      if (!file) return;
+      if (!["app.mpy", "ota.mpy"].includes(file.name)) {
+        toast("Choose an app.mpy or ota.mpy file for this board.", true);
+        return;
+      }
+      if (!confirm(`Install ${file.name} on ${board.name}?`)) return;
+      run("Installing update and waiting for confirmation…", "Songboard confirmed the update", async () => {
+        const reply = await webFetch(`${path}/${file.name}`, {
+          method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
+        });
+        return reply.json().catch(() => ({ error: `Firmware upload failed (HTTP ${reply.status}).` }));
+      })();
+    } });
+    const update = h("button", { class: "btn quiet", type: "button", onclick: () => filePicker.click() }, "Install update");
+    const remove = h("button", { class: "btn quiet", type: "button", onclick: () => {
+      if (confirm(`Forget ${board.name}?`)) run("Removing Songboard…", "Songboard removed", () => api("DELETE", path))();
+    } }, "Forget");
+    controls.append(h("div", { class: "form-actions" }, board.online ? [reboot, update, filePicker] : null, remove), feedback);
+    section.append(h("article", { class: "songboard" },
+      h("div", { class: "head" }, h("h3", {}, board.name), h("small", { class: "muted" }, availability)),
+      h("div", {}, "Linked to ", h("strong", {}, linked)),
+      h("small", { class: "muted" }, [board.address, micropython].filter(Boolean).join(" · ")), controls));
+  }
+
+  if (!result.boards.length) section.append(h("p", { class: "muted" }, "No Songboards added."));
+  const name = h("input", { required: true, maxlength: 80, autocomplete: "off" });
+  const address = h("input", { required: true, inputmode: "decimal", autocomplete: "off", placeholder: "192.168.1.40" });
+  const key = h("input", { required: true, type: "password", autocomplete: "new-password" });
+  const player = h("select", {}, playerOptions(null, "Read from Songboard"));
+  const submit = h("button", { class: "btn", type: "submit" }, "Add Songboard");
+  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a Songboard"),
+    h("form", { onsubmit: act(async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        check(await api("POST", "/api/songboards", {
+          name: name.value, address: address.value.trim(), key: key.value.trim(), player: player.value || null,
+        }));
+        toast("Songboard added");
+        await route();
+      } finally { submit.disabled = false; }
+    }) },
+    h("label", { class: "field" }, h("span", {}, "Name"), name),
+    h("label", { class: "field" }, h("span", {}, "IP address"), address),
+    h("label", { class: "field" }, h("span", {}, "OTA key"), key),
+    h("label", { class: "field" }, h("span", {}, "Linked player", h("small", {}, "For older firmware, choose the player already set on the board.")), player),
+    submit)));
+  return section;
 }
 
 // ---------------------------------------------------------------- player settings
@@ -4636,23 +4820,25 @@ async function playerView(id) {
   const p = S.players.find((x) => x.playerid === id) || house?.players?.find((x) => x.id === id) || {};
   const network = p.network;
   const name = p.name || pr.name || id;
-  const st = await rpc(id, ["status", "-", 1]).catch(() => ({}));
+  const offline = !p.connected;
+  const st = offline ? {} : await rpc(id, ["status", "-", 1]).catch(() => ({}));
   const save = (patch, msg = "Saved") => act(async () => {
     const result = await api("PUT", prefsUrl, patch);
     if (result.error) throw new Error(result.error);
     toast(msg);
   })();
   return h("div", {},
-    h("p", { class: "crumb" }, h("a", { href: "#/settings/players" }, "All players")),
+    h("p", { class: "crumb" }, h("a", { href: "#/settings/devices" }, "All devices")),
     h("h2", {}, name),
-    h("section", { class: "card" }, h("p", {}, [p.modelname || p.model, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
-      h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); })() })),
-      h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
+    h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
+      h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { if (offline) { await save({ name: e.target.value }, "Renamed"); route(); }
+        else { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); } })() })),
+      offline ? null : h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
       h("label", { class: "field" }, h("span", {}, "Sync delay", h("small", {}, "Milliseconds this player's speakers lag, e.g. Bluetooth.")), h("input", { type: "number", value: pr.sync_delay_ms ?? 0, step: 10, onchange: (e) => save({ sync_delay_ms: Number(e.target.value) }) })),
       h("label", { class: "field" }, h("span", {}, "Volume levelling"), h("select", { onchange: (e) => save({ replay_gain: Number(e.target.value) }) }, ["Off", "Per track", "Per album", "Smart"].map((n, i) => h("option", { value: i, selected: (pr.replay_gain ?? 3) === i ? true : null }, n)))),
       h("label", { class: "field" }, h("span", {}, "Crossfade"), h("select", { onchange: (e) => save({ crossfade_secs: Number(e.target.value) }) }, [0, 2, 4, 6, 8, 10].map((s) => h("option", { value: s, selected: (pr.crossfade_secs ?? 0) === s ? true : null }, s ? `${s} seconds` : "Off")))),
       h("div", { class: "field" }, h("span", {}, "When the queue ends"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr.dstm ? true : null, onchange: (e) => save({ dstm: e.target.checked }) }), "Keep playing similar music")),
-      h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
+      offline ? null : h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
     network?.native || network?.can_lower_bandwidth ? h("section", { class: "card" },
       h("h2", {}, "Network playback"),
       roomNetworkStatus(id, network),
@@ -4696,7 +4882,7 @@ async function playerView(id) {
       stopTimer(pr, id),
       h("div", { class: "field" }, h("span", {}), h("a", { href: "#/settings/parental" }, "Edit rule sets in Settings"))) : null,
     house ? h("section", { class: "card" }, h("h2", {}, "Remove this player"), h("p", {}, "Blocking disconnects it and stops it joining again until you unblock it in Settings, Security."),
-      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/players"; }) }, "Block this player")) : null);
+      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player")) : null);
 }
 
 // ---------------------------------------------------------------- settings
@@ -4709,17 +4895,25 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["players", "Players"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"], ["medic", "Medic"], ["intake", "Imports"]];
 async function settingsView(tab, player) {
   // Artwork and genres now live in the Medic.
   if (tab === "artwork" || tab === "genres") tab = "medic";
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "players";
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "devices";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
-  const house = ["players", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
+  const house = ["devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
-  if (tab === "players") body = player ? await playerView(player) : await playersView();
+  if (tab === "devices") {
+    if (player) body = await playerView(player);
+    else {
+      const { players: remembered = [] } = await api("GET", "/api/players/remembered");
+      const known = new Map([...remembered, ...S.players].map((p) => [p.playerid, p]));
+      const [players, boards] = await Promise.all([playersView(remembered), S.admin ? songboardsView([...known.values()]) : null]);
+      body = h("div", {}, players, boards);
+    }
+  }
   else if (tab === "parental") body = parentalTab(house);
   else if (tab === "security" || tab === "people") {
     // People and parental rule sets live under Security.
@@ -5166,6 +5360,11 @@ function bbcAccount(plugin, onSaved) {
 
 // Which data providers Trill asks for each kind of data, in order; the
 // first with an answer wins. A provider left unticked is never asked.
+// Notes for the kinds where the order means a little more than that.
+const KIND_NOTES = {
+  artwork: "The first sure match is used. When you choose a cover yourself, every ticked plugin offers its covers.",
+  album_details: "Plugins lower down fill in facts the ones above don't have, but never replace them.",
+};
 function dataProvidersCard(data, plugins, onChange) {
   let settings = structuredClone(data.settings);
   const card = h("section", { class: "card data-providers" });
@@ -5189,6 +5388,7 @@ function dataProvidersCard(data, plugins, onChange) {
       save();
     };
     return h("div", { class: "data-kind" }, h("h3", {}, kind.label),
+      KIND_NOTES[kind.id] ? h("p", { class: "muted" }, KIND_NOTES[kind.id]) : null,
       listed.length ? h("ol", { class: "list data-order" }, listed.map((p) => {
         const on = order.includes(p.id);
         return h("li", {},
@@ -5196,7 +5396,7 @@ function dataProvidersCard(data, plugins, onChange) {
             settings.order[kind.id] = e.target.checked ? [...order, p.id] : order.filter((id) => id !== p.id);
             save();
           } }), h("span", {}, h("b", {}, p.name), h("small", {}, !p.installed ? "Not installed" : !p.active ? "Disabled" : on ? `Asked ${ordinal(order.indexOf(p.id) + 1)}` : "Not asked"))),
-          on ? h("span", { class: "bar-row" },
+          on && order.length > 1 ? h("span", { class: "bar-row" },
             h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === 0 ? true : null, "aria-label": `Ask ${p.name} earlier`, onclick: () => move(p.id, -1) }, "↑"),
             h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === order.length - 1 ? true : null, "aria-label": `Ask ${p.name} later`, onclick: () => move(p.id, 1) }, "↓")) : null);
       })) : h("p", { class: "muted" }, "No plugin provides this yet."),
@@ -5209,11 +5409,12 @@ function dataProvidersCard(data, plugins, onChange) {
         ? h("p", { class: "warn" }, "Nothing is looking up lyrics. Songs only count as explicit from their tags and lyrics you already have, so parental controls and baby mode miss songs with explicit words.") : null);
   }
   function draw() {
-    card.replaceChildren(
-      h("p", { class: "muted" }, "Plugins that look up information about your music. For each kind, Trill asks the ticked providers in order and uses the first answer. Files in your music folders always win."),
-      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }),
-        "Look things up online", h("small", {}, "Off: no data provider is asked anything. What Trill already has still shows.")),
-      data.kinds.map(kindRow));
+    fill(card,
+      h("p", { class: "muted" }, "Tags and files in your music folders always come first. When something is missing, Trill asks the ticked plugins for that kind of information from the top down: if the first has no answer, it asks the next. Unticked plugins are never asked."),
+      h("div", { class: "field" },
+        h("span", {}, "Online lookups", h("small", {}, "When this is off, no plugin is asked anything. What Trill already has still shows.")),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }), "Look things up online")),
+      h("div", { class: settings.online ? "data-kinds" : "data-kinds offline" }, data.kinds.map(kindRow)));
   }
   draw();
   return card;
@@ -5302,8 +5503,8 @@ async function pluginsView() {
         h("div", { class: "plugin-list" }, info.map(card))] : null,
       !matching.length ? empty(term ? "No plugins match this search" : tab === "installed" ? "No plugins installed" : "Every plugin is installed",
         term ? "Try a different name." : tab === "installed" ? "Choose Not installed to see what's available." : "") : null,
-      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Who to ask for each kind of information"),
-        h("small", { class: "muted" }, " The order the plugins above are asked in, and whether Trill looks anything up online.")), dataCard) : null);
+      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Where Trill looks things up"),
+        h("small", { class: "muted" }, "Which of the plugins above are asked for lyrics, covers, genres and more, and in what order.")), dataCard) : null);
   }
   dataCard = catalogue.data ? dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; }) : null;
   draw();
@@ -5905,7 +6106,7 @@ function profileEditor(house, name) {
   setInterval(() => {
     if (document.hidden || (mobile && !mobile.online)) return;
     if (!S.live) refreshStatus();
-    if (!S.live || location.hash.startsWith("#/settings/players")) refreshPlayers();
+    if (!S.live || /^#\/settings\/(devices|players)(\/|$)/.test(location.hash)) refreshPlayers();
   }, 3000);
   // Back from the background: one catch-up, and reconnect the live channel.
   document.addEventListener("visibilitychange", () => {

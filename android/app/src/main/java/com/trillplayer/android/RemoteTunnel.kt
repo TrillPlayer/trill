@@ -58,6 +58,8 @@ private fun String.unhex() = chunked(2).map { it.toInt(16).toByte() }.toByteArra
  */
 internal object RemoteTunnel {
     @Volatile private var pairing: RemotePairing? = null
+    private val slots = java.util.concurrent.Semaphore(32)
+    private val active = mutableSetOf<Socket>()
     private val listeners = mutableMapOf<Int, ServerSocket>()
     private val loopback: InetAddress = InetAddress.getByName("127.0.0.1")
     @Volatile private var tls: Pair<String, SSLContext>? = null
@@ -69,9 +71,9 @@ internal object RemoteTunnel {
     @Synchronized
     fun configure(p: RemotePairing?) {
         if (p == pairing) return
+        stop()
         pairing = p
         tls = null
-        if (p == null) stop()
     }
 
     val paired: Boolean get() = pairing != null
@@ -89,7 +91,21 @@ internal object RemoteTunnel {
             thread(name = "Trill tunnel $port", isDaemon = true) {
                 while (!socket.isClosed) {
                     val local = runCatching { socket.accept() }.getOrNull() ?: break
-                    thread(name = "Trill tunnel", isDaemon = true) { carry(local, port) }
+                    synchronized(this@RemoteTunnel) {
+                        if (socket.isClosed || !slots.tryAcquire()) {
+                            local.close()
+                        } else {
+                            active.add(local)
+                            thread(name = "Trill tunnel", isDaemon = true) {
+                                try {
+                                    carry(local, port)
+                                } finally {
+                                    synchronized(this@RemoteTunnel) { active.remove(local) }
+                                    slots.release()
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -99,6 +115,7 @@ internal object RemoteTunnel {
     fun stop() {
         listeners.values.forEach { runCatching { it.close() } }
         listeners.clear()
+        active.forEach { runCatching { it.close() } }
     }
 
     /** Sockets that reach Trill's port through the tunnel, whatever address they're asked for. */
@@ -137,11 +154,15 @@ internal object RemoteTunnel {
 
     private fun carry(local: Socket, port: Int) {
         val p = pairing ?: return local.close()
-        var remote: Socket? = null
+        val raw = Socket()
+        var remote: Socket = raw
         try {
             local.tcpNoDelay = true
             val (relayHost, relayPort) = p.relay.substringBeforeLast(':') to (p.relay.substringAfterLast(':').toIntOrNull() ?: 7443)
-            val raw = Socket()
+            synchronized(this) {
+                if (local.isClosed || p != pairing) return
+                active.add(raw)
+            }
             raw.tcpNoDelay = true
             raw.keepAlive = true
             raw.connect(InetSocketAddress(relayHost, relayPort), 8_000)
@@ -161,10 +182,12 @@ internal object RemoteTunnel {
             raw.soTimeout = 0
             val up = thread(isDaemon = true) { pump(local.getInputStream(), secure.outputStream) { runCatching { secure.shutdownOutput() } } }
             pump(secure.inputStream, local.getOutputStream()) { runCatching { local.shutdownOutput() } }
+            local.close()
             up.join()
         } catch (_: IOException) {
         } finally {
-            runCatching { remote?.close() }
+            synchronized(this) { active.remove(raw) }
+            runCatching { remote.close() }
             runCatching { local.close() }
         }
     }

@@ -1,0 +1,21 @@
+configuration:
+  name:
+    name: Player name
+    description: Name shown in Trill for the main audio output. Use up to 63 UTF-8 bytes.
+  server:
+    name: Trill server
+    description: Leave blank for LAN discovery, or enter a hostname or IP address and optional SlimProto port (default 3483).
+  sink:
+    name: Override audio output
+    description: Leave blank to follow the Audio output selector. To override it, enter a PulseAudio sink name from the app log.
+  extra_players:
+    name: Additional players
+    description: Give each extra output a unique ID, a display name and a PulseAudio sink. Keep the ID when renaming or moving a player.
+    fields:
+      id:
+        name: Permanent ID
+        description: Use 1 to 32 lowercase letters, numbers, underscores or hyphens. The ID main is reserved.
+      name:
+        name: Player name
+      sink:
+        name: Audio output

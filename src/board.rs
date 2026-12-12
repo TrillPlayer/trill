@@ -48,7 +48,7 @@ pub fn resized(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     if w == 0 {
         return Some(bytes.to_vec());
     }
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = crate::library::artwork::decode_scaled(bytes, w, h.max(1))?;
     let img = img.thumbnail(w, if h == 0 { w } else { h });
     let mut out = std::io::Cursor::new(Vec::new());
     img.to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).ok()?;
@@ -58,7 +58,7 @@ pub fn resized(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 /// Raw RGB888 for a tiny display: transparency onto black, square-cropped,
 /// scaled to `size`, dimmed to `dim` percent.
 pub fn raw_rgb(bytes: &[u8], size: u32, dim: u32) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let img = crate::library::artwork::decode_scaled(bytes, size, size)?.to_rgba8();
     let mut flat = image::RgbImage::new(img.width(), img.height());
     for (x, y, p) in img.enumerate_pixels() {
         let a = p[3] as u32;

@@ -1,5 +1,14 @@
 //! Trill: a fast, lean Squeezebox-compatible music server.
 
+#[cfg(all(test, trill_fuzz))]
+#[path = "../fuzz/driver.rs"]
+mod fuzz_driver;
+#[cfg(all(test, trill_fuzz))]
+#[path = "../fuzz/server.rs"]
+mod fuzz_server;
+#[cfg(all(test, trill_fuzz))]
+use fuzz_server::exercise;
+
 mod access;
 mod artfetch;
 pub use artfetch::norm as artfetch_norm;
@@ -10,6 +19,7 @@ mod board;
 mod cast;
 mod webplayer;
 mod plugins;
+mod outbound;
 mod cli;
 mod cometd;
 mod commands;
@@ -21,6 +31,7 @@ mod http;
 mod agents;
 mod assistant;
 mod medic;
+mod media_worker;
 mod intake;
 mod jive;
 mod library;
@@ -33,6 +44,7 @@ mod remote;
 mod security;
 mod server;
 mod shared;
+mod adaptive;
 mod similar;
 mod slimproto;
 mod state;
@@ -80,6 +92,11 @@ pub const PRODUCT_NAME: &str = "Trill";
 pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)");
 
 fn main() {
+    let mode = std::env::args_os().nth(1);
+    if let Some(mode @ ("--decode-pipe" | "--decode-segments")) = mode.as_deref().and_then(|v| v.to_str()) {
+        if stream::decode_pipe(mode == "--decode-segments").is_err() { std::process::exit(1); }
+        return;
+    }
     mem::init();
     // SQLite keeps memory statistics (which Trill never reads) under one
     // global lock taken on every allocation: with it, four searches at
@@ -112,6 +129,16 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Create the private store before opening logs, SQLite, or plugin caches.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cfg.data_dir) {
+            eprintln!("cannot create Trill data directory: {e}");
+            std::process::exit(1);
+        }
+    }
+    crate::outbound::configure(&cfg.network.private_media);
     let filter = tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into());
     let log = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
     match cfg.log_file() {
@@ -126,6 +153,11 @@ fn main() {
     }
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
+    }
+    if let Err(e) = media_worker::configure_workers(cfg.ffmpeg.as_deref(), cfg.require_ffmpeg_sandbox)
+    {
+        tracing::error!("{e}");
+        std::process::exit(1);
     }
     // A small runtime is plenty; the heavy lifting (scan, decode) uses blocking threads.
     let rt = tokio::runtime::Builder::new_multi_thread()

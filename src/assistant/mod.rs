@@ -64,7 +64,7 @@ static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(Mutex::default);
 
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(600)).build().expect("HTTP client"))
+    CLIENT.get_or_init(|| reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(600)).build().expect("HTTP client"))
 }
 
 fn now() -> i64 {
@@ -191,6 +191,13 @@ pub(crate) fn end_session(server: &Server, sid: i64, why: &str) {
 pub(crate) fn audit_tool(ctx: &tools::Ctx, name: &str, args: &Value, result: &Result<Value, String>) {
     let reads = ["players", "search_library", "browse", "artist_info", "listening_history", "queue", "medic", "list_folder"];
     if reads.contains(&name) || name == "trill_api" && args["method"].as_str().is_none_or(|m| m == "GET") { return; }
+    if name == "trill_api" {
+        let method = args["method"].as_str().unwrap_or("GET");
+        let path = args["path"].as_str().unwrap_or("").split('?').next().unwrap_or("");
+        let outcome = if result.is_ok() { "ok" } else { "failed" };
+        ctx.server.audit("agent.tool", ctx.caller.user.as_ref(), None, format!("trill_api {method} {} → {outcome}", clip(path, 300)));
+        return;
+    }
     let outcome = match result { Ok(_) => "ok".to_string(), Err(e) => format!("failed: {}", clip(e, 200)) };
     ctx.server.audit("agent.tool", ctx.caller.user.as_ref(), None, format!("{name} {} → {outcome}", clip(&args.to_string(), 400)));
 }

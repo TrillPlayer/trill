@@ -1,0 +1,11 @@
+# Apply after server.yaml to enable the separate audiobook library.
+services:
+  trill:
+    command: ["--config", "/etc/trill/trill.toml", "--data-dir", "/var/lib/trill", "--music", "/data/music", "--audiobooks", "/data/audiobooks"]
+    volumes:
+      - type: bind
+        source: "${TRILL_AUDIOBOOKS_DIR:?set an absolute audiobook path}"
+        target: /data/audiobooks
+        read_only: true
+        bind:
+          create_host_path: false

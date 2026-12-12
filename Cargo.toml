@@ -1,6 +1,6 @@
 [package]
 name = "trill"
-version = "0.1.0"
+version = "0.1.3"
 edition = "2024"
 description = "A fast, lean Squeezebox-compatible music server"
 license = "GPL-3.0-or-later"
@@ -9,11 +9,14 @@ license = "GPL-3.0-or-later"
 libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "signal", "process"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "form"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "form", "matched-path"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 lofty = "0.22"
 symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "vorbis", "ogg", "wav", "aiff", "pcm"] }
+symphonia-adapter-libopus = "0.2"
+m3u8-rs = "6"
+mpeg2ts = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 parking_lot = "0.12"
@@ -77,3 +80,6 @@ opt-level = 2
 
 [profile.test.package.trill]
 debug = "line-tables-only"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(trill_fuzz)'] }

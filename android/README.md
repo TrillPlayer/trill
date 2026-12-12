@@ -5,17 +5,23 @@ and audiobooks on the phone for offline listening. At home the native
 libtrill player can join compatible Squeezebox and Trill sync groups. The
 app can also control another room while showing its media controls.
 
+The phone and Android TV now share one application ID, `com.trillplayer.android`.
+Use CMake, Ninja, Git, Python 3.11+, the pinned projectM checkout and both Rust targets.
+Initialise the player submodule at the Trill root first. See [native notices](NOTICES.md).
+The TV launcher opens the native D-pad interface.
+
 ## Requirements
 
-- Android 9 or newer on an ARM64 device.
+- Android 9 or newer on an ARM64 or ARMv7 phone or TV.
 - JDK 21, Android SDK platform 36 and Android NDK r27c.
-- Rust with the `aarch64-linux-android` target and a Linux x86-64 build host.
+- Rust with both Android ARM targets and a Linux x86-64 build host.
 
 Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` to the respective
 installations. The NDK can also live in `.tooling/android-ndk-r27c`.
 
 ```sh
-rustup target add aarch64-linux-android
+rustup target add aarch64-linux-android armv7-linux-androideabi
+./scripts/prepare-projectm.sh
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```

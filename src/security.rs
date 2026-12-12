@@ -47,6 +47,13 @@ impl Default for Security {
     }
 }
 
+pub fn random_hex(n: usize) -> String {
+    use ring::rand::SecureRandom;
+    let mut bytes = vec![0; n];
+    ring::rand::SystemRandom::new().fill(&mut bytes).expect("system randomness");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn is_home(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
@@ -65,7 +72,10 @@ pub fn net_contains(net: &str, ip: IpAddr) -> bool {
         return true;
     }
     let (addr, bits) = match net.split_once('/') {
-        Some((a, b)) => (a, b.parse::<u32>().ok()),
+        Some((a, b)) => {
+            if !valid_network(net) { return false; }
+            (a, b.parse::<u32>().ok())
+        }
         None => (net, None),
     };
     let Ok(base) = addr.parse::<IpAddr>() else { return false };
@@ -89,17 +99,22 @@ pub fn valid_network(n: &str) -> bool {
     let n = n.trim();
     ["home", "private", "any", "*"].iter().any(|k| n.eq_ignore_ascii_case(k))
         || match n.split_once('/') {
-            Some((a, b)) => a.parse::<IpAddr>().is_ok() && b.parse::<u8>().is_ok(),
+            Some((a, b)) => a.parse::<IpAddr>().is_ok_and(|ip| {
+                b.parse::<u8>().is_ok_and(|bits| bits <= if ip.to_canonical().is_ipv4() { 32 } else { 128 })
+            }),
             None => n.parse::<IpAddr>().is_ok(),
         }
 }
 
 impl crate::config::NetworkConfig {
+    pub fn trusted_proxy(&self, ip: IpAddr) -> bool {
+        crate::remote::device_of(ip).is_none() && self.trusted_proxies.iter().any(|n| net_contains(n, ip))
+    }
+
     /// Who is really asking: behind a trusted proxy, the nearest address in
     /// X-Forwarded-For that isn't itself a trusted proxy.
     pub fn client_ip(&self, peer: IpAddr, forwarded_for: Option<&str>) -> IpAddr {
-        let trusted = |ip: IpAddr| self.trusted_proxies.iter().any(|n| net_contains(n, ip));
-        if !trusted(peer) {
+        if !self.trusted_proxy(peer) {
             return peer;
         }
         let Some(xff) = forwarded_for else { return peer };
@@ -107,7 +122,7 @@ impl crate::config::NetworkConfig {
         for hop in xff.rsplit(',') {
             let Ok(ip) = hop.trim().parse::<IpAddr>() else { break };
             real = ip.to_canonical();
-            if !trusted(real) {
+            if !self.trusted_proxy(real) {
                 break;
             }
         }
@@ -123,7 +138,9 @@ impl crate::config::NetworkConfig {
         let Some(host) = host else { return true };
         let name = host.trim().trim_end_matches('.');
         let name = if name.starts_with('[') {
-            name.split(']').next().unwrap_or(name).trim_start_matches('[')
+            let Some((ip, tail)) = name[1..].split_once(']') else { return false };
+            return ip.parse::<std::net::Ipv6Addr>().is_ok()
+                && (tail.is_empty() || tail.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok()));
         } else {
             name.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(name)
         };
@@ -132,8 +149,7 @@ impl crate::config::NetworkConfig {
         }
         let lower = name.to_ascii_lowercase();
         let machine = machine.to_ascii_lowercase();
-        let first = lower.split('.').next().unwrap_or("");
-        if !machine.is_empty() && (lower == machine || first == machine) {
+        if !machine.is_empty() && (lower == machine || lower == format!("{machine}.lan") || lower == format!("{machine}.local")) {
             return true;
         }
         self.allowed_hosts.iter().any(|h| h.trim().eq_ignore_ascii_case(&lower))
@@ -153,9 +169,10 @@ impl Security {
         if !self.player_approval || known || self.approved_players.iter().any(|m| m == mac) {
             return true;
         }
+        if self.pending_players.len() >= 256 && !self.pending_players.contains_key(mac) { return false; }
         self.pending_players.insert(
             mac.to_string(),
-            Pending { model: model.to_string(), ip: ip.to_string(), seen: chrono::Utc::now().timestamp() },
+            Pending { model: model.chars().take(100).collect(), ip: ip.to_string(), seen: chrono::Utc::now().timestamp() },
         );
         false
     }
@@ -168,6 +185,8 @@ mod tests {
     fn forwarded_for_only_from_trusted_proxies() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         let mut n = crate::config::NetworkConfig::default();
+        let relay = crate::config::NetworkConfig { trusted_proxies: vec!["home".into()], ..Default::default() };
+        assert_eq!(relay.client_ip(ip("127.77.0.1"), Some("127.0.0.1")), ip("127.77.0.1"));
         // No proxies trusted: the header is ignored.
         assert_eq!(n.client_ip(ip("192.168.50.2"), Some("8.8.8.8")), ip("192.168.50.2"));
         n.trusted_proxies = vec!["192.168.50.2".into(), "127.0.0.1".into()];
@@ -193,6 +212,8 @@ mod tests {
         assert!(net_contains("203.0.113.7", ip("203.0.113.7")));
         assert!(net_contains("10.0.0.0/8", ip("::ffff:10.1.2.3")));
         assert!(valid_network("home") && valid_network("10.0.0.0/8") && valid_network("fd00::1"));
+        assert!(!net_contains("10.0.0.1/33", ip("10.0.0.1")));
+        assert!(!net_contains("10.0.0.1/x", ip("10.0.0.1")));
         assert!(!valid_network("10.0.0.0/x") && !valid_network("my house"));
     }
     #[test]
@@ -204,6 +225,7 @@ mod tests {
         assert!(s.host_allowed(Some("[::1]:9000"), "music-server"));
         assert!(s.host_allowed(Some("music.example.net"), "music-server"));
         assert!(!s.host_allowed(Some("evil.example.com:9000"), "music-server"));
+        assert!(!s.host_allowed(Some("music-server.attacker.example:9000"), "music-server"));
         assert!(s.host_allowed(None, "music-server"));
     }
     #[test]

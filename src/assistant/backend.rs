@@ -107,7 +107,7 @@ async fn run_cli(server: &Arc<Server>, session: &Session, prompt: &str, system: 
     let exe = cli_path(server).ok_or("The claude command wasn't found")?;
     let dir = server.cfg.data_dir.join("assistant");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let config = dir.join(format!("mcp-{}.json", session.id));
+    let config = dir.join(format!("mcp-{}-{}.json", session.id, crate::security::random_hex(12)));
     let url = format!("http://127.0.0.1:{}/mcp?session={}", server.cfg.network.http_port, session.id);
     let mcp = json!({"mcpServers": {"trill": {"type": "http", "url": url, "headers": {"Authorization": format!("Bearer {}", crate::agents::internal_token())}}}});
     write_private(&config, &mcp.to_string())?;
@@ -127,7 +127,7 @@ async fn run_cli(server: &Arc<Server>, session: &Session, prompt: &str, system: 
 fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| e.to_string())
@@ -278,7 +278,7 @@ async fn call_api(key: &str, body: &Value) -> Result<Value, String> {
             .body(payload.clone())
             .send().await.map_err(|e| format!("Couldn't reach the Claude API: {e}"))?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let bytes = crate::outbound::bounded(resp, 16 << 20).await?;
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if status == 200 { return Ok(v); }
         if matches!(status, 429 | 500 | 529) && attempt < 3 {

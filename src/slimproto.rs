@@ -338,7 +338,9 @@ pub async fn run_tcp(server: Arc<Server>, port: u16) -> std::io::Result<()> {
     tracing::info!("slimproto listening on {}", listener.local_addr()?);
     let mut next_conn: u64 = 1;
     loop {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
         let (sock, peer) = listener.accept().await?;
+        let Ok(slot) = SLOTS.try_acquire() else { continue };
         if !server.ip_allowed(peer.ip()) {
             tracing::info!("refused player connection from {peer}: network not allowed");
             continue;
@@ -348,6 +350,7 @@ pub async fn run_tcp(server: Arc<Server>, port: u16) -> std::io::Result<()> {
         next_conn += 1;
         let server = server.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             if let Err(e) = handle_conn(server, sock, peer, conn_id).await {
                 tracing::debug!("slimproto conn {peer} ended: {e}");
             }
@@ -357,7 +360,7 @@ pub async fn run_tcp(server: Arc<Server>, port: u16) -> std::io::Result<()> {
 
 async fn handle_conn(server: Arc<Server>, sock: tokio::net::TcpStream, peer: SocketAddr, conn_id: u64) -> std::io::Result<()> {
     let (mut rd, mut wr) = sock.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+    let (tx, mut rx) = mpsc::channel::<Bytes>(256);
     let writer = tokio::spawn(async move {
         while let Some(b) = rx.recv().await {
             if wr.write_all(&b).await.is_err() {
@@ -383,7 +386,11 @@ async fn handle_conn(server: Arc<Server>, sock: tokio::net::TcpStream, peer: Soc
                 return Err(std::io::Error::other("frame too large"));
             }
             let mut payload = vec![0u8; len];
-            rd.read_exact(&mut payload).await?;
+            if &op == b"HELO" && (mac.is_some() || !(8..=16384).contains(&len)) {
+                return Err(std::io::Error::other("invalid player greeting"));
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(30), rd.read_exact(&mut payload)).await
+                .map_err(|_| std::io::Error::other("payload timeout"))??;
             let msg = parse_client(&op, &payload);
             match (&msg, &mac) {
                 (ClientMsg::Helo(h), _) => {
@@ -476,7 +483,7 @@ async fn discovery_loop(server: Arc<Server>, sock: Arc<UdpSocket>, reply: Arc<Ud
 
 /// The tags a TLV discovery request asks for. The last one may come without
 /// its length byte (Home Assistant ends with a bare `VERS`); LMS answers it.
-fn discovery_tags(body: &[u8]) -> Vec<[u8; 4]> {
+pub(crate) fn discovery_tags(body: &[u8]) -> Vec<[u8; 4]> {
     let mut tags = Vec::new();
     let mut i = 0;
     while let Some(tag) = body.get(i..i + 4) {

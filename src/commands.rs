@@ -296,6 +296,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             let shuffle = a.tag_u32("shuffle_seed");
             let sort = match a.tag("sort") {
                 Some("new") => AlbumSort::New,
+                Some("recentlyplayed") => AlbumSort::RecentlyPlayed,
                 Some("artistalbum") | Some("artflow") => AlbumSort::Artist,
                 Some("yearalbum") | Some("yearartistalbum") => AlbumSort::Year,
                 Some("random") => shuffle.map_or(AlbumSort::Random, AlbumSort::SeededRandom),

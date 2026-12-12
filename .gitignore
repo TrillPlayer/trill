@@ -40,3 +40,8 @@ __pycache__/
 .codex/
 /website/.openai/
 packaging/out/
+
+# Astro documentation
+/docs/node_modules/
+/docs/.astro/
+/docs/dist/

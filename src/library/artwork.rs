@@ -6,6 +6,25 @@ use lofty::file::TaggedFileExt;
 use lofty::picture::PictureType;
 use lofty::probe::Probe;
 
+const MAX_ART_BYTES: usize = 16 << 20;
+
+fn read_cover(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_ART_BYTES as u64 { return None; }
+    let mut bytes = Vec::new();
+    file.take(MAX_ART_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= MAX_ART_BYTES).then_some(bytes)
+}
+
 const FOLDER_NAMES: &[&str] = &["cover", "folder", "front", "albumart", "album", "albumartsmall", "thumb"];
 
 fn folder_image(dir: &Path) -> Option<PathBuf> {
@@ -13,6 +32,7 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
     let mut best: Option<(usize, PathBuf)> = None;
     let mut any: Option<PathBuf> = None;
     for e in rd.flatten() {
+        if !e.file_type().is_ok_and(|t| t.is_file()) { continue; }
         let p = e.path();
         let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) else { continue };
         if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
@@ -43,7 +63,7 @@ pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)
     }
     for d in &dirs {
         if let Some(img) = folder_image(d)
-            && let Ok(bytes) = std::fs::read(&img) {
+            && let Some(bytes) = read_cover(&img) {
                 let mime = if img.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false) {
                     "image/png"
                 } else {
@@ -57,6 +77,7 @@ pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)
     let mut pics: Vec<&lofty::picture::Picture> = tf.tags().iter().flat_map(|t| t.pictures()).collect();
     pics.sort_by_key(|p| if p.pic_type() == PictureType::CoverFront { 0 } else { 1 });
     let p = pics.first()?;
+    if p.data().len() > MAX_ART_BYTES { return None; }
     let data = p.data().to_vec();
     let mime = if data.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
     Some((data, mime))
@@ -64,9 +85,12 @@ pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)
 
 /// Decode an image, using JPEG DCT scaling (1/2, 1/4, 1/8) so huge covers are
 /// never materialised at full size when a thumbnail is wanted.
-fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
+pub(crate) fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
+    let (width, height) = crate::artfetch::dimensions(bytes)?;
+    if !crate::artfetch::safe_size(width, height) { return None; }
     if bytes.starts_with(&[0xFF, 0xD8]) {
         let mut dec = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+        dec.set_max_decoding_buffer_size(96 << 20);
         if dec.read_info().is_ok() {
             let _ = dec.scale(w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16);
             if let (Ok(px), Some(info)) = (dec.decode(), dec.info()) {
@@ -93,7 +117,13 @@ fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<image::DynamicImage> {
             }
         }
     }
-    image::load_from_memory(bytes).ok()
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 << 20);
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,7 +163,7 @@ pub fn cached(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Op
     let t = lib.track(track)?;
     let ext = if spec.png { "png" } else { "jpg" };
     let cache = cache_dir.join(format!("{}_{}_{}x{}.{}", t.album_id.unwrap_or(0), t.mtime, spec.w, spec.h, ext));
-    std::fs::read(&cache).ok().map(|b| (b, if spec.png { "image/png" } else { "image/jpeg" }))
+    read_cover(&cache).map(|b| (b, if spec.png { "image/png" } else { "image/jpeg" }))
 }
 
 pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Option<(Vec<u8>, &'static str)> {
@@ -144,7 +174,7 @@ pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Optio
     }
     let ext = if spec.png { "png" } else { "jpg" };
     let cache = cache_dir.join(format!("{}_{}_{}x{}.{}", album_key, t.mtime, spec.w, spec.h, ext));
-    if let Ok(b) = std::fs::read(&cache) {
+    if let Some(b) = read_cover(&cache) {
         return Some((b, if spec.png { "image/png" } else { "image/jpeg" }));
     }
     let (orig, _) = original(lib, track)?;
@@ -173,6 +203,23 @@ pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn rejects_oversized_and_linked_covers() {
+        let dir = std::env::temp_dir().join(crate::security::random_hex(16));
+        std::fs::create_dir(&dir).unwrap();
+        let cover = dir.join("cover.jpg");
+        let link = dir.join("link.jpg");
+        let fh = std::fs::File::create_new(&cover).unwrap();
+        std::os::unix::fs::symlink(&cover, &link).unwrap();
+        assert!(read_cover(&link).is_none());
+        fh.set_len(MAX_ART_BYTES as u64 + 1).unwrap();
+        assert!(read_cover(&cover).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(!crate::artfetch::safe_size(8192, 8192));
+        assert!(crate::artfetch::safe_size(3000, 3000));
+    }
+
     #[test]
     fn spec() {
         assert_eq!(parse_spec("cover.jpg"), Spec { w: 0, h: 0, png: false });

@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use trill_slimproto_player::{Config, Format, Output, Route};
 
@@ -168,7 +169,7 @@ struct TimeSpec {
     nanoseconds: c_long,
 }
 
-#[link(name = "aaudio")]
+#[cfg_attr(target_os = "android", link(name = "aaudio"))]
 unsafe extern "C" {
     fn AAudio_createStreamBuilder(builder: *mut *mut c_void) -> c_int;
     fn AAudioStreamBuilder_setSampleRate(builder: *mut c_void, rate: c_int);
@@ -179,6 +180,7 @@ unsafe extern "C" {
     fn AAudioStreamBuilder_openStream(builder: *mut c_void, stream: *mut *mut c_void) -> c_int;
     fn AAudioStreamBuilder_delete(builder: *mut c_void) -> c_int;
     fn AAudioStream_requestStart(stream: *mut c_void) -> c_int;
+    fn AAudioStream_requestStop(stream: *mut c_void) -> c_int;
     fn AAudioStream_close(stream: *mut c_void) -> c_int;
     fn AAudioStream_getSampleRate(stream: *mut c_void) -> c_int;
     fn AAudioStream_getDeviceId(stream: *mut c_void) -> c_int;
@@ -189,6 +191,12 @@ unsafe extern "C" {
     fn AAudioStream_setBufferSizeInFrames(stream: *mut c_void, frames: c_int) -> c_int;
     fn AAudioStream_getFramesRead(stream: *mut c_void) -> i64;
     fn AAudioStream_getState(stream: *mut c_void) -> c_int;
+    fn AAudioStream_waitForStateChange(
+        stream: *mut c_void,
+        input: c_int,
+        next: *mut c_int,
+        timeout_ns: i64,
+    ) -> c_int;
     fn AAudioStream_getXRunCount(stream: *mut c_void) -> c_int;
     fn AAudioStream_getBufferCapacityInFrames(stream: *mut c_void) -> c_int;
     fn AAudioStream_getTimestamp(
@@ -210,37 +218,67 @@ unsafe extern "C" {
 #[derive(Default)]
 struct Device {
     handle: Option<NonNull<c_void>>,
-    /// What the stream was opened for, to open it again if Android stops it.
-    format: Option<Format>,
     rate: i64,
     channels: usize,
     buffer_frames: i64,
     capacity_frames: i64,
     xruns: c_int,
-    revived: Option<std::time::Instant>,
+    progress: Progress,
+    retry_after: Option<Instant>,
+    failed_since: Option<Instant>,
     samples: Vec<f32>,
 }
 
+const STATE_UNKNOWN: c_int = 1;
 const STATE_STARTING: c_int = 3;
 const STATE_STARTED: c_int = 4;
 const ERROR_DISCONNECTED: c_int = -899;
+const ERROR_INVALID_STATE: c_int = -895;
+const STALL: Duration = Duration::from_millis(1500);
+const RETRY: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct Progress {
+    pending: Option<(i64, Instant)>,
+    blocked: Option<Instant>,
+}
+
+impl Progress {
+    // A full output prevents further writes. A route can also leave a stream
+    // apparently writable but accepting zero frames. Watch both independently.
+    fn stalled(&mut self, now: Instant, read: i64, written: i64) -> bool {
+        if read >= written {
+            self.pending = None;
+        } else if let Some((previous, since)) = self.pending && previous == read {
+            return now.duration_since(since) >= STALL;
+        } else {
+            self.pending = Some((read, now));
+        }
+        false
+    }
+
+    fn write_blocked(&mut self, now: Instant, accepted: usize) -> bool {
+        if accepted > 0 {
+            self.blocked = None;
+            return false;
+        }
+        now.duration_since(*self.blocked.get_or_insert(now)) >= STALL
+    }
+}
 
 impl Device {
-    /// A stream Android stopped or disconnected (a pause, a change of
-    /// output, the app in the background) plays nothing however much is
-    /// written to it: open a new one.
-    fn revive(&mut self) -> io::Result<bool> {
-        let Some(stream) = self.handle else { return Ok(false) };
-        let state = unsafe { AAudioStream_getState(stream.as_ptr()) };
-        if matches!(state, STATE_STARTING | STATE_STARTED)
-            || self.revived.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
-        {
-            return Ok(false);
+    /// Only the output thread touches the stream. Reopen on the next active
+    /// write tick, leaving the SlimProto session, decoder and track intact.
+    fn retire(&mut self) {
+        DEVICE_ID.store(0, Ordering::Relaxed);
+        self.progress = Progress::default();
+        if let Some(stream) = self.handle.take() {
+            // A disconnected device can refuse the stop. Always close it.
+            unsafe {
+                AAudioStream_requestStop(stream.as_ptr());
+                AAudioStream_close(stream.as_ptr());
+            }
         }
-        self.revived = Some(std::time::Instant::now());
-        let format = self.format.ok_or_else(|| io::Error::other("AAudio format unknown"))?;
-        self.configure(format)?;
-        Ok(true)
     }
 
     /// Each time the device ran dry, give it a little more audio in hand
@@ -258,17 +296,8 @@ impl Device {
             self.buffer_frames = i64::from(size);
         }
     }
-}
 
-impl Drop for Device {
-    fn drop(&mut self) {
-        let _ = self.clear();
-    }
-}
-
-impl Output for Device {
-    fn configure(&mut self, format: Format) -> io::Result<()> {
-        self.clear()?;
+    fn open(&mut self, format: Format) -> io::Result<()> {
         let mut builder = ptr::null_mut();
         let mut handle = ptr::null_mut();
         // AAudio owns the builder and stream handles. Only this player thread
@@ -291,14 +320,12 @@ impl Output for Device {
                 || AAudioStream_getChannelCount(handle) != c_int::from(format.channels)
                 || AAudioStream_getFormat(handle) != PCM_FLOAT
             {
-                self.clear()?;
                 return Err(io::Error::other(
                     "AAudio cannot open the negotiated PCM format",
                 ));
             }
             self.rate = i64::from(format.rate);
             self.channels = usize::from(format.channels);
-            self.format = Some(format);
             self.xruns = 0;
             self.capacity_frames = i64::from(AAudioStream_getBufferCapacityInFrames(handle).max(0));
             // A tenth of a second in hand absorbs the control thread's
@@ -314,8 +341,42 @@ impl Output for Device {
         Ok(())
     }
 
-    fn writable_frames(&mut self, _format: Format, _queued: usize) -> io::Result<usize> {
-        self.revive()?;
+    fn reopen(&mut self, format: Format) -> io::Result<bool> {
+        let now = Instant::now();
+        if self.retry_after.is_some_and(|deadline| now < deadline) {
+            return Ok(false);
+        }
+        // A Bluetooth output may disappear again while Android is routing.
+        // Bound retries without sleeping on the network/control thread.
+        self.retry_after = Some(now + RETRY);
+        if let Err(error) = self.open(format) {
+            self.retire();
+            if now.duration_since(*self.failed_since.get_or_insert(now)) >= Duration::from_secs(5) {
+                return Err(error);
+            }
+            return Ok(false);
+        }
+        self.failed_since = None;
+        Ok(true)
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
+impl Output for Device {
+    fn configure(&mut self, format: Format) -> io::Result<()> {
+        self.clear()?;
+        self.reopen(format).map(|_| ())
+    }
+
+    fn writable_frames(&mut self, format: Format, _queued: usize) -> io::Result<usize> {
+        if self.handle.is_none() && !self.reopen(format)? {
+            return Ok(0);
+        }
         let stream = self
             .handle
             .ok_or_else(|| io::Error::other("AAudio is closed"))?
@@ -345,13 +406,15 @@ impl Output for Device {
         // Zero timeout keeps the SlimProto loop responsive to stop and status.
         let written =
             unsafe { AAudioStream_write(stream.as_ptr(), self.samples.as_ptr().cast(), frames, 0) };
-        if written == ERROR_DISCONNECTED {
-            // Headphones out, Bluetooth gone: carry on with the new output.
-            let format = self.format.ok_or_else(|| io::Error::other("AAudio format unknown"))?;
-            self.configure(format)?;
+        if matches!(written, ERROR_DISCONNECTED | ERROR_INVALID_STATE) {
+            self.retire();
             return Ok(0);
         }
         let written = result(written)? as usize;
+        if self.progress.write_blocked(Instant::now(), written) {
+            self.retire();
+            return Ok(0);
+        }
         tap(&self.samples[..written * self.channels], self.channels);
         Ok(written)
     }
@@ -361,6 +424,23 @@ impl Output for Device {
             return Ok(0);
         };
         let stream = stream.as_ptr();
+        // getState alone is cached. Poll even during drain, before a full
+        // buffer can prevent the write that would report a disconnect.
+        let mut state = STATE_UNKNOWN;
+        let status = unsafe { AAudioStream_waitForStateChange(stream, STATE_UNKNOWN, &mut state, 0) };
+        if status < 0 {
+            state = unsafe { AAudioStream_getState(stream) };
+        }
+        if status == ERROR_DISCONNECTED || !matches!(state, STATE_STARTING | STATE_STARTED) {
+            self.retire();
+            return Ok(0);
+        }
+        let written = unsafe { AAudioStream_getFramesWritten(stream) };
+        let read = unsafe { AAudioStream_getFramesRead(stream) };
+        if self.progress.stalled(Instant::now(), read, written) {
+            self.retire();
+            return Ok(0);
+        }
         let mut frame = 0;
         let mut nanos = 0;
         let mut now = TimeSpec {
@@ -369,9 +449,8 @@ impl Output for Device {
         };
         // AAudio's monotonic timestamp estimates audible presentation. Use
         // the device's read cursor while the timestamp is absent or stale.
-        let (written, presented) = unsafe {
-            let written = AAudioStream_getFramesWritten(stream);
-            let presented = if AAudioStream_getTimestamp(stream, MONOTONIC, &mut frame, &mut nanos)
+        let presented = unsafe {
+            if AAudioStream_getTimestamp(stream, MONOTONIC, &mut frame, &mut nanos)
                 == 0
                 && clock_gettime(MONOTONIC, &mut now) == 0
             {
@@ -382,21 +461,19 @@ impl Output for Device {
                 if (0..=100_000_000).contains(&age) {
                     frame + age * self.rate / 1_000_000_000
                 } else {
-                    AAudioStream_getFramesRead(stream)
+                    read
                 }
             } else {
-                AAudioStream_getFramesRead(stream)
-            };
-            (written, presented)
+                read
+            }
         };
         Ok(written.saturating_sub(presented).max(0) as usize)
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        DEVICE_ID.store(0, Ordering::Relaxed);
-        if let Some(stream) = self.handle.take() {
-            result(unsafe { AAudioStream_close(stream.as_ptr()) })?;
-        }
+        self.retire();
+        self.retry_after = None;
+        self.failed_since = None;
         Ok(())
     }
 }
@@ -411,4 +488,39 @@ fn result(code: c_int) -> io::Result<c_int> {
         "AAudio: {}",
         description.to_string_lossy()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frozen_output_recovers_even_when_no_more_writes_fit() {
+        let mut progress = Progress::default();
+        let start = Instant::now();
+        assert!(!progress.stalled(start, 0, 4410));
+        assert!(!progress.stalled(start + STALL / 2, 0, 4410));
+        assert!(progress.stalled(start + STALL, 0, 4410));
+    }
+
+    #[test]
+    fn consuming_or_drained_streams_do_not_reopen() {
+        let mut progress = Progress::default();
+        let start = Instant::now();
+        assert!(!progress.stalled(start, 0, 4410));
+        assert!(!progress.stalled(start + STALL, 4410, 8820));
+        assert!(!progress.stalled(start + STALL * 2, 8820, 8820));
+        assert!(!progress.stalled(start + STALL * 10, 8820, 8820));
+        assert!(!progress.stalled(start + STALL * 11, 8820, 13230));
+    }
+
+    #[test]
+    fn temporary_backpressure_is_distinct_from_repeated_zero_writes() {
+        let mut progress = Progress::default();
+        let start = Instant::now();
+        assert!(!progress.write_blocked(start, 0));
+        assert!(!progress.write_blocked(start + STALL / 2, 1));
+        assert!(!progress.write_blocked(start + STALL, 0));
+        assert!(progress.write_blocked(start + STALL * 2, 0));
+    }
 }

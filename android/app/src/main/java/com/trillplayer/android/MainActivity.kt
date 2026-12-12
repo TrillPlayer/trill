@@ -24,8 +24,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
 import androidx.lifecycle.lifecycleScope
@@ -57,6 +60,9 @@ import kotlin.coroutines.resumeWithException
 
 class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
+    private lateinit var webFrame: FrameLayout
+    private var gridFullscreen = false
+    private var gridCutout: Insets? = null
     private lateinit var api: TrillConnection
     private lateinit var downloads: Downloads
     private val controllerConnection = lazy {
@@ -102,13 +108,24 @@ class MainActivity : ComponentActivity() {
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val surface = Color.parseColor(if (dark) "#101D2A" else "#F8F5EF")
         web.setBackgroundColor(surface)
-        val frame = FrameLayout(this).apply {
+        webFrame = FrameLayout(this).apply {
             setBackgroundColor(surface)
             addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        setContentView(frame)
-        ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
-            val padding = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+        setContentView(webFrame)
+        ViewCompat.setOnApplyWindowInsetsListener(webFrame) { view, insets ->
+            val padding = if (gridFullscreen) {
+                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                if (gridCutout != cutout) {
+                    gridCutout = cutout
+                    val density = resources.displayMetrics.density
+                    web.evaluateJavascript(
+                        "window.TrillAndroid?.setGridInsets(${cutout.top / density}, ${cutout.right / density}, ${cutout.bottom / density})",
+                        null,
+                    )
+                }
+                Insets.NONE
+            } else insets.getInsets(WindowInsetsCompat.Type.systemBars() or
                 WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
             WindowInsetsCompat.CONSUMED
@@ -162,6 +179,22 @@ class MainActivity : ComponentActivity() {
         if (::web.isInitialized && intent.action == OPEN_NOW_PLAYING) {
             web.evaluateJavascript("location.hash = '#/now'", null)
         }
+    }
+
+    private fun setGridFullscreen(enabled: Boolean) {
+        if (gridFullscreen == enabled) return
+        gridFullscreen = enabled
+        gridCutout = null
+        val controller = WindowCompat.getInsetsController(window, webFrame)
+        val bars = WindowInsetsCompat.Type.systemBars()
+        if (enabled) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(bars)
+        } else {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            controller.show(bars)
+        }
+        ViewCompat.requestApplyInsets(webFrame)
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -300,6 +333,7 @@ class MainActivity : ComponentActivity() {
             contextState(connected = true)
         }
         "request" -> request(data)
+        "gridFullscreen" -> { setGridFullscreen(data.getBoolean("enabled")); true }
         "shareFile" -> shareFile(data)
         "startPhone" -> send(PlaybackService.START_HOME)
         "selectMediaPlayer" -> send(PlaybackService.SELECT_REMOTE, Bundle().apply {
@@ -418,6 +452,7 @@ class MainActivity : ComponentActivity() {
             if (path == "/api/login" && method == "POST") {
                 val input = JSONObject(body)
                 val person = api.login(server, input.getLong("user_id"), input.optString("pin"))
+                runCatching { api.ensureRemote(person, freshLogin = true) }
                 downloads.refresh(person)
                 api.webRequest(server, "/api/people").use { result(it.code, it.body?.string().orEmpty()) }
             } else {

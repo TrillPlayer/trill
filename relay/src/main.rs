@@ -35,6 +35,9 @@ use tokio::sync::{mpsc, oneshot};
 
 const GREETING_TIMEOUT: Duration = Duration::from_secs(10);
 const SPARE_WAIT: Duration = Duration::from_secs(8);
+// One KEYS line can contain up to 65,535 (id, SHA-256 key) pairs.
+const CONTROL_LIMIT: u64 = 5 << 20;
+const MAX_WAITING: usize = 32;
 const MAX_SPARES: usize = 4;
 
 #[derive(Default)]
@@ -42,14 +45,41 @@ struct Home {
     /// Each paired device's door key.
     doors: HashMap<String, Vec<u8>>,
     /// Tells the home connection to open more spares.
-    more: Option<mpsc::UnboundedSender<()>>,
+    more: Option<mpsc::Sender<()>>,
     spares: VecDeque<TcpStream>,
     /// Clients waiting for a spare.
     waiting: VecDeque<oneshot::Sender<TcpStream>>,
 }
 
+impl Home {
+    /// Apply an entire registration snapshot from the current control channel.
+    /// A malformed update clears access rather than retaining a partial list.
+    fn update(&mut self, sender: &mpsc::Sender<()>, list: &str) {
+        if !self.more.as_ref().is_some_and(|m| m.same_channel(sender)) { return; }
+        let doors = parse_doors(list).unwrap_or_default();
+        if doors != self.doors {
+            // Waiting clients proved possession against the previous key set.
+            self.waiting.clear();
+            self.doors = doors;
+        }
+    }
+}
+
+fn parse_doors(list: &str) -> Option<HashMap<String, Vec<u8>>> {
+    let mut doors = HashMap::new();
+    if !list.is_empty() {
+        for entry in list.split(',') {
+            let (device, key) = entry.split_once(':')?;
+            let id = device.parse::<u16>().ok()?;
+            if id == 0 || id.to_string() != device || key.len() != 64 { return None; }
+            if doors.insert(device.to_owned(), unhex(key)?).is_some() { return None; }
+        }
+    }
+    Some(doors)
+}
+
 struct Relay {
-    tokens: Mutex<HashMap<String, String>>,
+    tokens: Mutex<(std::time::Instant, HashMap<String, String>)>,
     tokens_path: String,
     homes: Mutex<HashMap<String, Home>>,
     /// Proofs seen recently, so one can't be replayed.
@@ -76,7 +106,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    (s.len() % 2 == 0).then_some(())?;
+    (s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())?;
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
@@ -101,14 +131,22 @@ fn same(a: &str, b: &str) -> bool {
 impl Relay {
     fn shut_out(&self, ip: std::net::IpAddr) -> bool {
         let mut f = self.failures.lock().unwrap();
-        f.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
+        if f.get(&ip).is_some_and(|(_, since)| since.elapsed() >= FAILURE_WINDOW) {
+            f.remove(&ip);
+        }
         f.get(&ip).is_some_and(|(n, _)| *n >= MAX_FAILURES)
     }
 
     fn failed(&self, ip: std::net::IpAddr) {
         let mut f = self.failures.lock().unwrap();
+        if f.len() >= 8192 && !f.contains_key(&ip) {
+            // Evict in batches even under an IPv6 source-address flood.
+            f.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
+            if f.len() >= 8192 { f.clear(); }
+        }
         let entry = f.entry(ip).or_insert((0, std::time::Instant::now()));
-        entry.0 += 1;
+        if entry.1.elapsed() >= FAILURE_WINDOW { *entry = (0, std::time::Instant::now()); }
+        entry.0 = entry.0.saturating_add(1);
     }
 
     /// Is this a fresh proof from a device the server has paired?
@@ -126,19 +164,23 @@ impl Relay {
         }
         let mut seen = self.seen.lock().unwrap();
         seen.retain(|_, at| at.elapsed() < Duration::from_secs(PROOF_WINDOW * 2 + 10));
-        seen.insert(format!("{server}|{device}|{nonce}"), std::time::Instant::now()).is_none()
+        if seen.len() >= 8192 { return false; }
+        if let std::collections::hash_map::Entry::Vacant(entry) = seen.entry(format!("{server}|{device}|{nonce}")) {
+            entry.insert(std::time::Instant::now());
+            true
+        } else {
+            false
+        }
     }
 
     fn allowed(&self, server: &str, token: &str) -> bool {
-        // Re-read the list when a server isn't known, so adding one needs no restart.
-        let known = self.tokens.lock().unwrap().get(server).cloned();
-        let expected = known.or_else(|| {
-            let fresh = load_tokens(&self.tokens_path).ok()?;
-            let t = fresh.get(server).cloned();
-            *self.tokens.lock().unwrap() = fresh;
-            t
-        });
-        expected.is_some_and(|t| same(&t, token))
+        // Bound disk reads even under a flood of unknown names. Refresh known
+        // tokens too, so a removed credential stops admitting new connections.
+        let mut cache = self.tokens.lock().unwrap();
+        if cache.0.elapsed() >= Duration::from_secs(5) {
+            *cache = (std::time::Instant::now(), load_tokens(&self.tokens_path).unwrap_or_default());
+        }
+        cache.1.get(server).is_some_and(|t| same(t, token))
     }
 }
 
@@ -163,7 +205,7 @@ async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr
         ["TRILL-HOME", "1", server, token] => {
             if !relay.allowed(server, token) {
                 relay.failed(peer.ip());
-                log(format!("{peer}: refused home for {server}"));
+                log(format!("{peer}: refused home"));
                 return Ok(());
             }
             home(relay, server.to_string(), reader, peer).await
@@ -180,7 +222,7 @@ async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr
             while let Some(client) = h.waiting.pop_front() {
                 match client.send(stream) {
                     Ok(()) => {
-                        if let Some(m) = &h.more { let _ = m.send(()); }
+                        if let Some(m) = &h.more { let _ = m.try_send(()); }
                         return Ok(());
                     }
                     Err(s) => stream = s,
@@ -214,22 +256,28 @@ async fn handle(relay: Arc<Relay>, stream: TcpStream, peer: std::net::SocketAddr
 
 /// The home server's control connection: asks for spares, checks it's alive.
 async fn home(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>, peer: std::net::SocketAddr) -> std::io::Result<()> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut stream = reader.into_inner();
+    stream.write_all(b"OK\n").await?;
+    let (tx, mut rx) = mpsc::channel(MAX_WAITING);
     {
         let mut homes = relay.homes.lock().unwrap();
         let h = homes.entry(server.clone()).or_default();
+        h.waiting.clear();
+        h.doors.clear();
         h.more = Some(tx.clone());
         h.spares.clear();
     }
     log(format!("{peer}: home connected for {server}"));
-    let (read, mut write) = reader.into_inner().into_split();
-    write.write_all(b"OK\n").await?;
-    let mut lines = BufReader::new(read).lines();
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).take(CONTROL_LIMIT).lines();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     let mut last_seen = tokio::time::Instant::now();
     let result = loop {
         tokio::select! {
             _ = ping.tick() => {
+                if !relay.homes.lock().unwrap().get(&server).and_then(|h| h.more.as_ref()).is_some_and(|m| m.same_channel(&tx)) {
+                    break Ok(());
+                }
                 if last_seen.elapsed() > Duration::from_secs(80) { break Ok(()); }
                 if let Err(e) = write.write_all(b"PING\n").await { break Err(e); }
             }
@@ -238,14 +286,13 @@ async fn home(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>, p
             }
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
+                    if lines.get_mut().limit() == 0 { break Err(std::io::Error::other("control line too long")); }
+                    lines.get_mut().set_limit(CONTROL_LIMIT);
                     last_seen = tokio::time::Instant::now();
-                    if let Some(list) = line.strip_prefix("KEYS") {
-                        let doors: HashMap<String, Vec<u8>> = list.trim().split(',')
-                            .filter_map(|entry| entry.split_once(':'))
-                            .filter_map(|(device, key)| Some((device.to_string(), unhex(key)?)))
-                            .collect();
-                        log(format!("{peer}: {server} has {} paired device(s)", doors.len()));
-                        if let Some(h) = relay.homes.lock().unwrap().get_mut(&server) { h.doors = doors; }
+                    if let Some(list) = line.strip_prefix("KEYS ")
+                        && let Some(h) = relay.homes.lock().unwrap().get_mut(&server)
+                    {
+                        h.update(&tx, list);
                     }
                 }
                 Ok(None) => break Ok(()),
@@ -276,8 +323,10 @@ async fn client(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>,
             None => None,
             Some(h) if h.more.is_none() => None,
             Some(h) => {
-                if let Some(m) = &h.more { let _ = m.send(()); }
+                h.waiting.retain(|w| !w.is_closed());
+                if h.waiting.len() < MAX_WAITING && let Some(m) = &h.more { let _ = m.try_send(()); }
                 match h.spares.pop_front() {
+                    None if h.waiting.len() >= MAX_WAITING => None,
                     Some(s) => Some(Ok(s)),
                     None => {
                         let (tx, rx) = oneshot::channel();
@@ -333,20 +382,22 @@ async fn main() {
         HashMap::new()
     });
     let relay = Arc::new(Relay {
-        tokens: Mutex::new(tokens), tokens_path: servers, homes: Mutex::new(HashMap::new()),
+        tokens: Mutex::new((std::time::Instant::now(), tokens)), tokens_path: servers, homes: Mutex::new(HashMap::new()),
         seen: Mutex::new(HashMap::new()), failures: Mutex::new(HashMap::new()),
     });
     let listener = TcpListener::bind(&listen).await.unwrap_or_else(|e| {
         log(format!("can't listen on {listen}: {e}"));
         std::process::exit(1);
     });
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(512);
     log(format!("trill-relay {} listening on {listen}", env!("CARGO_PKG_VERSION")));
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let Ok((stream, peer)) = accepted else { continue };
+                let Ok((stream, peer)) = accepted else { tokio::time::sleep(Duration::from_millis(100)).await; continue };
+                let Ok(slot) = SLOTS.try_acquire() else { continue };
                 let relay = relay.clone();
-                tokio::spawn(async move { let _ = handle(relay, stream, peer).await; });
+                tokio::spawn(async move { let _slot = slot; let _ = handle(relay, stream, peer).await; });
             }
             _ = tokio::signal::ctrl_c() => break,
         }
@@ -356,6 +407,54 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_and_expired_proofs_are_refused() {
+        let mut home = Home::default();
+        let key = vec![7; 32];
+        home.doors.insert("1".into(), key.clone());
+        let relay = Relay {
+            tokens: Mutex::new((std::time::Instant::now(), HashMap::new())), tokens_path: String::new(),
+            homes: Mutex::new(HashMap::from([("house".into(), home)])),
+            seen: Mutex::default(), failures: Mutex::default(),
+        };
+        let nonce = "0123456789abcdef";
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs().to_string();
+        let proof = |t: &str| hmac_sha256(&key, format!("trill-relay|house|1|{t}|{nonce}").as_bytes())
+            .iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert!(!relay.admit("house", "1", "0", nonce, &proof("0")));
+        let valid = proof(&now);
+        std::thread::scope(|scope| {
+            let attempts: Vec<_> = (0..8).map(|_| scope.spawn(|| relay.admit("house", "1", &now, nonce, &valid))).collect();
+            let successes = attempts.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count();
+            assert_eq!(successes, 1);
+        });
+        assert!(!relay.admit("house", "1", &now, nonce, &proof(&now)));
+    }
+
+    #[test]
+    fn control_replacement_and_revocation() {
+        let (old, _rx) = mpsc::channel(1);
+        let (current, _rx2) = mpsc::channel(1);
+        let mut h = Home { more: Some(current.clone()), ..Home::default() };
+        let keys = format!("1:{}", "be".repeat(32));
+        h.update(&current, &keys);
+        let (wait, mut pending) = oneshot::channel();
+        h.waiting.push_back(wait);
+        h.update(&old, "");
+        assert!(h.doors.contains_key("1"));
+        h.update(&current, &keys);
+        assert_eq!(h.waiting.len(), 1);
+        h.update(&current, "");
+        assert!(matches!(pending.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+        h.update(&old, &keys);
+        assert!(h.doors.is_empty());
+        for bad in ["1:00", "1:", "2:é", "70000:00", &format!("{keys},{keys}"), &format!("{keys},2:garbage")] {
+            h.update(&current, &keys);
+            h.update(&current, bad);
+            assert!(h.doors.is_empty());
+        }
+    }
 
     #[test]
     fn hmac_matches_rfc4231() {

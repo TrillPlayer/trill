@@ -78,13 +78,18 @@ internal class TvPlaybackService : Service() {
                     val event = IntentCompat.getParcelableExtra(mediaButtonIntent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
                     val media = event?.let { TvMediaKey.from(it.keyCode) }
                     if (event == null || media == null) return super.onMediaButtonEvent(mediaButtonIntent)
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+                        && TvMediaKey.playsSelection(event.keyCode) && playFocusedAlbum?.invoke() == true
+                    ) return true
                     mediaPress.dispatch(event, media) { key, delta ->
                         if (delta == null) command(*key.command) else seekFromRemote(key, delta)
                     }
                     return true
                 }
 
-                override fun onPlay() = command("play")
+                override fun onPlay() {
+                    if (playFocusedAlbum?.invoke() != true) command("play")
+                }
                 override fun onPause() = command("pause", 1)
                 override fun onStop() = command("stop")
                 override fun onSkipToNext() = command(*TvMediaKey.NEXT.command)
@@ -258,6 +263,8 @@ internal class TvPlaybackService : Service() {
     }
 
     companion object {
+        // Only set while the activity is in front of the media session.
+        var playFocusedAlbum: (() -> Boolean)? = null
         const val STOP = "com.trillplayer.tv.STOP"
         private const val CHANNEL = "trill-tv-playback"
         private const val NOTIFICATION = 1

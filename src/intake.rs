@@ -2,6 +2,7 @@
 
 mod layout;
 mod media;
+pub(crate) use media::rename_exclusive;
 mod research;
 
 use crate::library::Kind;

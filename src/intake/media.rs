@@ -934,7 +934,7 @@ fn line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::ffi::CString;
@@ -964,6 +964,11 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         }
         fs::rename(from, to)?;
     }
+    Ok(())
+}
+
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_exclusive(from, to)?;
     if let Some(parent) = to.parent() {
         File::open(parent)?.sync_all()?;
     }

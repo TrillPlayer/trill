@@ -5,7 +5,7 @@ use crate::server::Server;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::Value;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 const ENC: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~').remove(b'*');
@@ -72,13 +72,16 @@ pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
     let listener = TcpListener::bind((server.cfg.network.bind, server.cfg.network.cli_port)).await?;
     tracing::info!("cli listening on {}", listener.local_addr()?);
     loop {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
         let (sock, peer) = listener.accept().await?;
+        let Ok(slot) = SLOTS.try_acquire() else { continue };
         if !server.ip_allowed(peer.ip()) {
             tracing::info!("refused CLI connection from {peer}: network not allowed");
             continue;
         }
         let server = server.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let _ = handle(server, sock, peer.ip()).await;
         });
     }
@@ -86,8 +89,9 @@ pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
 
 async fn handle(server: Arc<Server>, sock: tokio::net::TcpStream, peer: std::net::IpAddr) -> std::io::Result<()> {
     let (rd, mut wr) = sock.into_split();
-    let mut lines = BufReader::new(rd).lines();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    const LIMIT: u64 = 64 * 1024;
+    let mut lines = BufReader::new(rd).take(LIMIT).lines();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
     let writer = tokio::spawn(async move {
         while let Some(l) = rx.recv().await {
             if wr.write_all(l.as_bytes()).await.is_err() || wr.write_all(b"\n").await.is_err() {
@@ -96,7 +100,9 @@ async fn handle(server: Arc<Server>, sock: tokio::net::TcpStream, peer: std::net
         }
     });
     let mut listener: Option<tokio::task::JoinHandle<()>> = None;
-    while let Some(line) = lines.next_line().await? {
+    while let Ok(Some(line)) = lines.next_line().await {
+        if lines.get_mut().limit() == 0 { break; }
+        lines.get_mut().set_limit(LIMIT);
         let terms: Vec<String> = line
             .split_whitespace()
             .map(|t| percent_decode_str(t).decode_utf8_lossy().to_string())
@@ -104,12 +110,12 @@ async fn handle(server: Arc<Server>, sock: tokio::net::TcpStream, peer: std::net
         if terms.is_empty() {
             continue;
         }
-        tracing::debug!(target: "wire", "{peer} cli {}", line.chars().take(300).collect::<String>());
+        tracing::debug!(target: "wire", "{peer} cli {} bytes", line.len());
         let (player, cmd) = if is_mac(&terms[0]) { (Some(terms[0].clone()), terms[1..].to_vec()) } else { (None, terms.clone()) };
         match cmd.first().map(|s| s.as_str()) {
             Some("exit") | Some("shutdown") => break,
             Some("login") => {
-                let _ = tx.send(format!("login {} ******", enc(cmd.get(1).map(|s| s.as_str()).unwrap_or(""))));
+                if tx.try_send(format!("login {} ******", enc(cmd.get(1).map(|s| s.as_str()).unwrap_or("")))).is_err() { break; }
                 continue;
             }
             Some("listen") | Some("subscribe") => {
@@ -136,13 +142,13 @@ async fn handle(server: Arc<Server>, sock: tokio::net::TcpStream, peer: std::net
                                 parts.push(enc(p));
                             }
                             parts.extend(e.cmd.iter().map(|c| enc(c)));
-                            if tx2.send(parts.join(" ")).is_err() {
+                            if tx2.try_send(parts.join(" ")).is_err() {
                                 break;
                             }
                         }
                     }));
                 }
-                let _ = tx.send(line.trim().to_string());
+                if tx.try_send(line.trim().to_string()).is_err() { break; }
                 continue;
             }
             _ => {}
@@ -150,13 +156,16 @@ async fn handle(server: Arc<Server>, sock: tokio::net::TcpStream, peer: std::net
         // Identify per command: rule sets may change while the session is open.
         let caller = crate::access::identify(&server, peer, crate::access::Via::Cli, None, None).await;
         let res = crate::commands::execute(&server, &caller, player.as_deref(), &cmd).await.unwrap_or(Value::Null);
-        let _ = tx.send(render(player.as_deref(), &cmd, &res));
+        if tx.try_send(render(player.as_deref(), &cmd, &res)).is_err() { break; }
     }
     if let Some(h) = listener {
         h.abort();
     }
     drop(tx);
-    let _ = writer.await;
+    let mut writer = writer;
+    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut writer).await.is_err() {
+        writer.abort();
+    }
     Ok(())
 }
 

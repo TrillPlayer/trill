@@ -1,0 +1,22 @@
+# Desktop mode. The host must authorize this client's mapped UID.
+name: trill-player
+services:
+  player:
+    image: "${TRILL_PLAYER_IMAGE:?set the tested player image digest}"
+    user: "65530:65530"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    environment:
+      - PULSE_SERVER=unix:/run/trill/pulse
+      - PULSE_SINK
+    command: ["--server", "${TRILL_SERVER:?set a server address}", "--name", "${TRILL_NAME:?set a player name}", "--mac", "${TRILL_PLAYER_MAC:?set a stable unique player MAC}", "--pulse"]
+    volumes:
+      - type: bind
+        source: "${TRILL_PULSE_SOCKET:?set the absolute Pulse socket path}"
+        target: /run/trill/pulse
+        read_only: true
+        bind:
+          create_host_path: false

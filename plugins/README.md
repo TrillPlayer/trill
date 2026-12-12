@@ -108,11 +108,15 @@ while it's empty. Those come from a file outside the repository,
 `$TRILL_BUILD_KEYS` or `~/.config/trill/build-keys` (`NAME=value` lines), read
 by `build.rs`; without it the field just needs filling in.
 
-For each kind of data, **Settings → Plugins → Data providers** sets which
-providers Trill asks, in order. For most kinds the first answer wins and
-answers are never mixed. `album_details` is put together from every provider
-instead: each field comes from the highest provider that has it, so a lower
-one only fills gaps, and Trill records which provider gave each field. Installing a provider doesn't add it to an order, so it can't quietly
+For each kind of data, **Settings → Plugins → Where Trill looks things up**
+sets which providers Trill asks, top first. Unticked providers are never
+asked, and **Look things up online** turned off stops every lookup. For most
+kinds the first answer wins and answers are never mixed. `album_details` is
+put together from every provider instead: each field comes from the highest
+provider that has it, so a lower one only fills gaps, and Trill records which
+provider gave each field. For `artwork`, the first sure match is used
+automatically, and choosing a cover by hand shows every ticked provider's
+options. Installing a provider doesn't add it to an order, so it can't quietly
 change where your data comes from. Files in your music folders always win over
 every provider: existing `.lrc` and `.txt` lyrics are used first.
 

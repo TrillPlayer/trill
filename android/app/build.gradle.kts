@@ -1,10 +1,27 @@
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.kapt")
 }
 
-val engineFile = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libtrill_rust_player.so")
+val tv = rootProject.file("../android-tv")
+val branding = rootProject.file("../branding")
+val generated = layout.buildDirectory.dir("generated/trillTv")
+val tvArt = generated.map { it.dir("art") }
+val buildInfo = generated.map { it.dir("buildInfo") }
+val buildStamp = buildInfo.map { it.file("trill-build-time.txt") }
+val presets = generated.map { it.dir("presets") }
+val presetSource = providers.gradleProperty("trillPresets").orNull?.let { file(it) } ?: tv.resolve("presets")
+val nativeLibs = layout.buildDirectory.dir("generated/native")
+val notices = layout.buildDirectory.dir("generated/notices")
+val abis = listOf("armeabi-v7a", "arm64-v8a")
+val releaseVersion = rootProject.file("../Cargo.toml").readLines()
+    .first { it.startsWith("version = ") }.substringAfter('"').substringBefore('"')
+val (major, minor, patch) = releaseVersion.split(".").map(String::toInt)
+require(major in 0..2099 && minor in 0..999 && patch in 0..999)
 
 android {
     namespace = "com.trillplayer.android"
@@ -12,14 +29,21 @@ android {
 
     defaultConfig {
         applicationId = "com.trillplayer.android"
-        ndk.abiFilters.add("arm64-v8a")
+        ndk.abiFilters.addAll(abis)
         manifestPlaceholders["trillLabel"] = "Trill"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = major * 1000000 + minor * 1000 + patch
+        versionName = releaseVersion
     }
 
+    sourceSets.getByName("main").apply {
+        java.srcDir(tv.resolve("app/src/main/java"))
+        res.srcDirs(tv.resolve("app/src/main/res"), tvArt)
+        assets.srcDirs(buildInfo, presets, notices)
+        // Ignore stale binaries in the original source tree.
+        jniLibs.setSrcDirs(listOf(nativeLibs))
+    }
     packaging {
         jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
     }
@@ -48,6 +72,7 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.3")
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    constraints { implementation("com.google.guava:guava:33.7.2-android") { because("CVE-2026-102554") } }
     kapt("androidx.room:room-compiler:2.8.3")
 }
 
@@ -55,7 +80,7 @@ val webAssets = layout.buildDirectory.dir("generated/trillWeb")
 val syncWeb by tasks.registering(Sync::class) {
     into(webAssets)
     from(rootProject.file("../web")) {
-        include("index.html", "app.js", "app.css")
+        include("index.html", "app.js", "app.css", "random-grid.js")
         eachFile { if (name != "index.html") path = "ui/$name" }
         filesMatching("index.html") {
             filter { line: String ->
@@ -98,20 +123,117 @@ tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncIcon) }
 android.sourceSets.getByName("main").assets.srcDir(webAssets)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncWeb) }
 
-val buildRustPlayer by tasks.registering(Exec::class) {
-    val script = rootProject.file("scripts/build-rust-player.sh")
-    commandLine(script)
-    inputs.file(script)
-    inputs.files(rootProject.fileTree("rust-player") {
-        include("Cargo.toml", "Cargo.lock", "jni.c", "src/**")
-    })
-    inputs.files(rootProject.fileTree("../slimproto-player") {
-        include("Cargo.toml", "Cargo.lock", "src/**")
-        exclude("src/bin/**")
-    })
-    inputs.property("androidNdkHome", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
-    outputs.file(engineFile)
+val syncTvArt by tasks.registering(Sync::class) {
+    into(tvArt)
+    from(rootProject.file("../web/icons/tours.png")) {
+        rename { "trill_tv_tours.png" }
+        into("drawable-nodpi")
+    }
+    from(branding.resolve("dark")) {
+        include("logo-horizontal-transparent.png", "icon-512-transparent.png", "icon-256-transparent.png", "app-icon-256.png")
+        rename("logo-horizontal-transparent.png", "trill_tv_logo.png")
+        rename("app-icon-256.png", "trill_tv_icon.png")
+        rename("icon-512-transparent.png", "trill_tv_wordmark_bird.png")
+        rename("icon-256-transparent.png", "trill_tv_wren.png")
+        into("drawable-nodpi")
+    }
 }
-tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(buildRustPlayer)
+val writeBuildStamp by tasks.registering {
+    outputs.file(buildStamp)
+    outputs.upToDateWhen { false }
+    doLast {
+        val stamp = buildStamp.get().asFile
+        stamp.parentFile.mkdirs()
+        stamp.writeText(Instant.now().truncatedTo(ChronoUnit.SECONDS).toString())
+    }
 }
+
+val buildNative = abis.map { abi ->
+    tasks.register<Exec>("buildPlayer_" + abi) {
+        val script = rootProject.file("scripts/build-rust-player.sh")
+        val dest = nativeLibs.map { it.file("$abi/libtrill_rust_player.so") }
+        commandLine(script, abi, dest.get().asFile)
+        inputs.file(script)
+        for (dir in listOf("rust-player","../slimproto-player")) {
+            inputs.files(rootProject.fileTree(dir) { include("Cargo.*", "src/**", "jni.c") })
+        }
+        inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+        outputs.file(dest)
+    }
+}
+// projectM's generator writes into its source directory. Build ABIs serially.
+val buildMilkdrop by tasks.registering {
+    val script = tv.resolve("scripts/build-milkdrop.sh")
+    inputs.files(script, tv.resolve("milkdrop/milkdrop.c"), tv.resolve("milkdrop/projectm-beat-sensitivity.patch"))
+    inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+    for (abi in abis) {
+        outputs.files(listOf("libprojectM-4.so", "libtrill_milkdrop.so").map { nativeLibs.get().file("$abi/$it") })
+    }
+    doLast {
+        for (abi in abis) {
+            providers.exec {
+                commandLine(script, nativeLibs.get().dir(abi).asFile, abi)
+            }.result.get().assertNormalExitValue()
+        }
+    }
+}
+
+val buildNotices by tasks.registering(Exec::class) {
+    dependsOn(buildMilkdrop, buildNative)
+    commandLine(rootProject.file("scripts/notices.sh"), notices.get().asFile)
+    outputs.dir(notices)
+    outputs.upToDateWhen { false }
+}
+
+// MilkDrop presets as numbered assets plus an index of their names: the asset
+// packer skips some file names, such as folders starting with "_". The
+// "! Transition" presets only fade to black, so they're left out, and so are
+// presets that draw custom shapes hundreds of times a frame: projectM runs
+// each instance's code on the CPU, and on the TV those manage 5-14 fps. The
+// app also skips and remembers any other preset that turns out to be slow.
+val maxShapeInstances = 300
+fun shapeInstances(preset: String): Int {
+    val enabled = Regex("""^shapecode_(\d+)_enabled=1""", RegexOption.MULTILINE).findAll(preset).map { it.groupValues[1] }.toSet()
+    return Regex("""^shapecode_(\d+)_num_inst=(\d+)""", RegexOption.MULTILINE).findAll(preset)
+        .filter { it.groupValues[1] in enabled }.sumOf { it.groupValues[2].toInt() }
+}
+val syncPresets by tasks.registering {
+    val milks = fileTree(presetSource) {
+        include("**/*.milk")
+        exclude("! Transition/**", ".git/**")
+    }
+    inputs.files(milks)
+    outputs.dir(presets)
+    doLast {
+        val out = presets.get().asFile.resolve("milkdrop")
+        out.deleteRecursively()
+        out.mkdirs()
+        val files = milks.files.sortedBy { it.relativeTo(presetSource).invariantSeparatorsPath }
+            .filter { shapeInstances(it.readText()) <= maxShapeInstances }
+        check(files.isNotEmpty()) { "MilkDrop presets required at $presetSource (see README.md)" }
+        files.forEachIndexed { index, file -> file.copyTo(out.resolve("$index.milk")) }
+        out.resolve("index.txt").writeText(files.joinToString("\n", postfix = "\n") {
+            it.relativeTo(presetSource).invariantSeparatorsPath.removeSuffix(".milk")
+        })
+    }
+}
+tasks.named("preBuild") { dependsOn(syncTvArt, writeBuildStamp, buildNative, buildMilkdrop, syncPresets, buildNotices) }
+
+// Include the selected runtime versions (including transitive dependencies)
+// alongside the licence and notice files retained by the Android packager.
+val androidLibraries = layout.buildDirectory.dir("generated/libraries")
+android.sourceSets.getByName("main").assets.srcDir(androidLibraries)
+val listLibraries by tasks.registering {
+    val runtime = configurations.named("debugRuntimeClasspath")
+    val inventory = androidLibraries.map { it.file("licenses/android-libraries.txt") }
+    outputs.file(inventory)
+    outputs.upToDateWhen { false }
+    doLast {
+        val components = runtime.get().incoming.resolutionResult.allComponents
+            .mapNotNull { it.moduleVersion?.toString() }.distinct().sorted()
+        val output = inventory.get().asFile
+        output.parentFile.mkdirs()
+        output.writeText(components.joinToString("\n", postfix = "\n"))
+    }
+}
+tasks.named("preBuild") { dependsOn(listLibraries) }

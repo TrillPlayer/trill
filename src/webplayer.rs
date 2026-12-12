@@ -3,7 +3,7 @@
 //! A browser tab can't speak SlimProto, so each browser gets a small bridge
 //! that presents it to the core as an ordinary player (like the Chromecast
 //! bridge does). The core sends it streams one track at a time, as it would
-//! a Squeezebox; the bridge decodes each with ffmpeg and joins them into one
+//! a Squeezebox; the bridge joins decoded PCM into one
 //! continuous MP3 stream (`/webplayer/<id>/stream.mp3`), paced to real time
 //! with a couple of seconds' lead. So the tab plays a single endless
 //! `<audio>` stream and track changes are gapless.
@@ -56,7 +56,7 @@ pub struct Handle {
 }
 
 enum Cmd {
-    Listen(mpsc::UnboundedSender<Bytes>),
+    Listen(mpsc::Sender<Bytes>),
     Rename(String),
     /// The tab's audio is actually playing (true) or has stalled/stopped.
     Audible(bool),
@@ -88,8 +88,8 @@ impl Handle {
         }
     }
     /// Start sending the stream to a new connection (replacing any other).
-    pub fn listen(&self) -> mpsc::UnboundedReceiver<Bytes> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn listen(&self) -> mpsc::Receiver<Bytes> {
+        let (tx, rx) = mpsc::channel(256);
         let _ = self.cmd.send(Cmd::Listen(tx));
         rx
     }
@@ -100,8 +100,8 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
     if device.len() < 8 || device.len() > 100 || tab.is_empty() || tab.len() > 100 {
         return Err("bad device".into());
     }
-    if server.ffmpeg().is_none() {
-        return Err("Playing in the browser needs ffmpeg, which isn't installed".into());
+    if server.ffmpeg().is_none() && !std::path::Path::new(crate::media_worker::LAME).is_file() {
+        return Err("Browser playback needs standalone LAME or FFmpeg".into());
     }
     let mac = mac_for(device);
     if server.state.lock().security.blocked_players.iter().any(|m| *m == mac) {
@@ -109,7 +109,8 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
     }
     let name: String = name.trim().chars().take(60).collect();
     let name = if name.is_empty() { "Web browser".to_string() } else { name };
-    let h = match get(&mac) {
+    let mut reg = REG.lock();
+    let h = match reg.get(&mac).cloned() {
         Some(h) => {
             let _ = h.cmd.send(Cmd::Rename(name));
             h
@@ -117,9 +118,10 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
         None => {
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
             let (control, _) = broadcast::channel(64);
-            let token: String = (0..16).map(|_| format!("{:02x}", fastrand::u8(..))).collect();
+            let token = crate::security::random_hex(16);
             let h = Arc::new(Handle { mac: mac.clone(), token, tab: Mutex::new(String::new()), cmd: cmd_tx, control, volume: Mutex::new(1.0) });
-            REG.lock().insert(mac.clone(), h.clone());
+            if reg.len() >= 64 { return Err("Too many active browser players".into()); }
+            reg.insert(mac.clone(), h.clone());
             tokio::spawn(run(server.clone(), h.clone(), cmd_rx, name));
             h
         }
@@ -154,7 +156,7 @@ struct Seg {
 }
 
 struct Output {
-    listener: Option<mpsc::UnboundedSender<Bytes>>,
+    listener: Option<mpsc::Sender<Bytes>>,
     pending: VecDeque<Bytes>,
     pending_len: usize,
 }
@@ -162,7 +164,7 @@ struct Output {
 impl Output {
     fn push(&mut self, b: Bytes) {
         if let Some(l) = &self.listener {
-            if l.send(b.clone()).is_ok() {
+            if l.try_send(b.clone()).is_ok() {
                 return;
             }
             self.listener = None;
@@ -273,10 +275,18 @@ impl Bridge {
     }
 
     fn start_encoder(&mut self) -> Result<(), String> {
-        let bin = self.server.ffmpeg().ok_or("ffmpeg isn't installed")?;
-        let mut child = tokio::process::Command::new(bin)
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"])
-            .args(["-c:a", "libmp3lame", "-b:a", "256k", "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"])
+        let mut cmd = if let Some(bin) = self.server.ffmpeg() {
+            let mut cmd = crate::media_worker::files(&bin, &[]).map_err(|e| e.to_string())?;
+            cmd.args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"])
+                .args(["-c:a", "libmp3lame", "-b:a", "256k", "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"]);
+            cmd
+        } else {
+            let mut cmd = crate::media_worker::pipe(std::path::Path::new(crate::media_worker::LAME)).map_err(|e| e.to_string())?;
+            cmd.args(["--silent", "--flush", "-r", "-s", "44.1", "--bitwidth", "16", "--signed",
+                "--little-endian", "-m", "j", "-b", "256", "-t", "-", "-"]);
+            cmd
+        };
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -305,21 +315,54 @@ impl Bridge {
     }
 
     fn start_decoder(&mut self, seq: u32, url: String) {
-        let Some(bin) = self.server.ffmpeg() else { return };
+        let ffmpeg = self.server.ffmpeg();
         let (tx, rx) = mpsc::channel::<Bytes>(4);
         let task = tokio::spawn(async move {
-            let child = tokio::process::Command::new(bin)
-                .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i", &url, "-vn", "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"])
+            // Fetch Trill's own stream here. FFmpeg gets a pipe, no URL or network.
+            let Ok(client) = reqwest::Client::builder().no_proxy()
+                .redirect(reqwest::redirect::Policy::none()).build() else { return };
+            let Ok(mut response) = client.get(url).send().await else { return };
+            if !response.status().is_success() { return; }
+            let Some(bin) = ffmpeg else {
+                // The native path negotiates exactly the encoder's raw PCM format.
+                if response.headers().get("content-type").and_then(|v| v.to_str().ok()) != Some("audio/L16;rate=44100;channels=2") {
+                    tracing::warn!("unexpected native browser audio format");
+                    return;
+                }
+                while let Ok(Some(bytes)) = response.chunk().await {
+                    for piece in bytes.chunks(17640) {
+                        if tx.send(Bytes::copy_from_slice(piece)).await.is_err() { return; }
+                    }
+                }
+                return;
+            };
+            let Ok(mut cmd) = crate::media_worker::files(&bin, &[]) else { return };
+            let child = cmd
+                .args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-vn", "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"])
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true)
                 .spawn();
             let Ok(mut child) = child else { return };
             let Some(mut stdout) = child.stdout.take() else { return };
+            let Some(mut stdin) = child.stdin.take() else { return };
+            let feed = async move {
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if stdin.write_all(&chunk).await.is_err() { break; }
+                }
+            };
+            tokio::pin!(feed);
+            let mut feeding = true;
             // ~100 ms of audio per chunk.
             let mut buf = vec![0u8; 17640];
             loop {
-                match stdout.read(&mut buf).await {
+                let read = tokio::select! {
+                    _ = &mut feed, if feeding => { feeding = false; continue; }
+                    result = stdout.read(&mut buf) => result,
+                    _ = tx.closed() => return,
+                };
+                match read {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         if tx.send(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
@@ -328,7 +371,7 @@ impl Bridge {
                     }
                 }
             }
-            let _ = child.wait().await;
+            let _ = child.kill().await;
         });
         self.dec = Some(Decoder { rx, task });
         self.segs.push(Seg { seq, start_ms: self.out_ms, announced: false });
@@ -367,9 +410,10 @@ impl Bridge {
                     b's' => {
                         let req = String::from_utf8_lossy(&p[24..]).to_string();
                         let Some(path) = req.split_whitespace().nth(1) else { return };
+                        if !path.starts_with('/') { return; }
                         let seq: u32 = path.split("seq=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap_or(0);
                         // Raw PCM has no header: ask for WAV so ffmpeg knows the format.
-                        let extra = if fmt == b'p' { "&wav=1" } else { "" };
+                        let extra = if fmt == b'p' && self.server.cfg.ffmpeg.is_some() { "&wav=1" } else { "" };
                         let url = format!("{}{path}{extra}", self.base);
                         if self.enc.is_none() {
                             if let Err(e) = self.start_encoder() {
@@ -470,7 +514,7 @@ impl Bridge {
 
 async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, name: String) {
     let conn_id = CONN_IDS.fetch_add(1, Ordering::Relaxed);
-    let (slim_tx, mut slim_rx) = mpsc::unbounded_channel::<Bytes>();
+    let (slim_tx, mut slim_rx) = mpsc::channel::<Bytes>(256);
     let ip: std::net::IpAddr = [127, 0, 0, 1].into();
     let helo = Helo {
         device_id: 12,
@@ -520,8 +564,10 @@ async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedRec
             c = cmd_rx.recv() => match c {
                 Some(Cmd::Listen(tx)) => {
                     let mut out = b.out.lock();
-                    for chunk in out.pending.drain(..) {
-                        let _ = tx.send(chunk);
+                    if out.pending_len > 0 {
+                        let mut pending = Vec::with_capacity(out.pending_len);
+                        for chunk in out.pending.drain(..) { pending.extend_from_slice(&chunk); }
+                        let _ = tx.try_send(pending.into());
                     }
                     out.pending_len = 0;
                     out.listener = Some(tx);

@@ -110,6 +110,11 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
+/// Bootstrap access requires positive confirmation that there are no accounts.
+pub fn unconfigured(db: &Db) -> bool {
+    db.read(|c| c.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))).unwrap_or(false)
+}
+
 pub fn list(db: &Db) -> Vec<User> {
     db.read(|c| {
         let mut st = c.prepare("SELECT id, name, role, profile, pin_hash, google, book_age FROM users ORDER BY role = 'child', name")?;
@@ -236,6 +241,9 @@ pub fn save(db: &Db, id: Option<i64>, e: &UserEdit) -> Result<i64, String> {
             if changed == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
+            if e.pin.is_some() || existing.as_ref().is_some_and(|u| u.role != role) {
+                tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+            }
             id
         } else {
             tx.execute(
@@ -327,33 +335,58 @@ pub fn delete_playlist(db: &Db, user: i64, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// Start a session for a user (after their PIN, if any, was checked).
-pub fn new_session(db: &Db, user: i64, device: &str) -> Result<String, String> {
-    let token: String = (0..32).map(|_| format!("{:02x}", fastrand::u8(..))).collect();
+fn session_key(token: &str) -> String {
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+/// Preserve existing browser and native sessions without storing bearer credentials.
+pub fn migrate_sessions(c: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    let old = tx.prepare("SELECT token FROM sessions WHERE length(token) = 64")?
+        .query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    for token in old {
+        tx.execute("UPDATE sessions SET token = ?1 WHERE token = ?2", [session_key(&token), token])?;
+    }
+    tx.commit()
+}
+
+/// Do not grant a session if a PIN or role changed during verification.
+pub fn new_session(db: &Db, user: &User, device: &str, upgrade: Option<String>) -> Result<String, String> {
+    let token = crate::security::random_hex(32);
     let now = chrono::Utc::now().timestamp();
     db.write(|c| {
-        c.execute(
-            "INSERT INTO sessions(token, user_id, created, seen, device) VALUES(?1, ?2, ?3, ?3, ?4)",
-            rusqlite::params![token, user, now, device.chars().take(200).collect::<String>()],
-        )
-    })
-    .map_err(|e| e.to_string())?;
+        let tx = c.transaction()?;
+        let added = tx.execute(
+            "INSERT INTO sessions(token, user_id, created, seen, device)
+             SELECT ?1, id, ?3, ?3, ?4 FROM users WHERE id = ?2 AND pin_hash IS ?5 AND role = ?6",
+            rusqlite::params![session_key(&token), user.id, now, device.chars().take(200).collect::<String>(), user.pin_hash, user.role.as_str()],
+        )?;
+        if added != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+        if let Some(hash) = upgrade {
+            tx.execute("UPDATE users SET pin_hash = ?1 WHERE id = ?2", rusqlite::params![hash, user.id])?;
+        }
+        tx.execute("DELETE FROM sessions WHERE created < ?1", [now - 31536000])?;
+        tx.commit()
+    }).map_err(|e| e.to_string())?;
     Ok(token)
 }
 
 pub fn end_session(db: &Db, token: &str) {
-    let _ = db.write(|c| c.execute("DELETE FROM sessions WHERE token = ?1", [token]));
+    let _ = db.write(|c| c.execute("DELETE FROM sessions WHERE token = ?1", [session_key(token)]));
 }
 
-/// The user a session belongs to (sessions last until signed out).
 pub fn session_user(db: &Db, token: &str) -> Option<User> {
-    if token.len() != 64 {
-        return None;
-    }
-    let id: i64 = db.read(|c| c.query_row("SELECT user_id FROM sessions WHERE token = ?1", [token], |r| r.get(0)).optional()).ok().flatten()?;
+    if token.len() != 64 { return None; }
+    let key = session_key(token);
     let now = chrono::Utc::now().timestamp();
-    let _ = db.write(|c| c.execute("UPDATE sessions SET seen = ?2 WHERE token = ?1 AND seen < ?2 - 3600", rusqlite::params![token, now]));
-    get(db, id)
+    let user = db.read(|c| c.query_row(
+        "SELECT u.id, u.name, u.role, u.profile, u.pin_hash, u.google, u.book_age
+         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?1 AND s.created >= ?2",
+        rusqlite::params![key, now - 31536000], from_row).optional()).ok().flatten()?;
+    let _ = db.write(|c| c.execute("UPDATE sessions SET seen = ?2 WHERE token = ?1 AND seen < ?2 - 3600", rusqlite::params![key, now]));
+    Some(user)
 }
 
 /// The session token in a request's cookies.
@@ -363,4 +396,39 @@ pub fn token_from_cookies(cookie_header: Option<&str>) -> Option<String> {
         .filter_map(|c| c.trim().split_once('='))
         .find(|(k, _)| *k == SESSION_COOKIE)
         .map(|(_, v)| v.to_string())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn migrated_sessions_stay_usable_but_cannot_be_replayed_from_storage() {
+        let dir = std::env::temp_dir().join(crate::security::random_hex(16));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.db");
+        let db = Db::open(&path).unwrap();
+        assert!(unconfigured(&db));
+        let id = save(&db, None, &UserEdit {
+            name: Some("Test".into()), role: Some("admin".into()), pin: Some("1234".into()), ..Default::default()
+        }).unwrap();
+        let user = get(&db, id).unwrap();
+        assert!(user.pin_ok("1234") && !user.pin_ok("4321"));
+        let old = crate::security::random_hex(32);
+        db.write(|c| c.execute("INSERT INTO sessions(token,user_id,created,seen) VALUES(?1,?2,unixepoch(),0)", rusqlite::params![old, id])).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(session_user(&db, &old).is_some());
+        assert!(session_user(&db, &session_key(&old)).is_none());
+        assert!(session_user(&db, &session_key(&old)[7..]).is_none());
+        let new = new_session(&db, &user, "test", None).unwrap();
+        assert!(session_user(&db, &new).is_some());
+        end_session(&db, &old);
+        assert!(session_user(&db, &old).is_none());
+        save(&db, Some(id), &UserEdit { pin: Some("4321".into()), ..Default::default() }).unwrap();
+        assert!(session_user(&db, &new).is_none());
+        assert!(new_session(&db, &user, "test", None).is_err());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -16,6 +16,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
 import android.os.Bundle
@@ -124,6 +125,13 @@ class TvActivity : ComponentActivity() {
     private var pane: Pane? = null
     private val tabs = mutableMapOf<Pane, View>()
     private var browseJob: Job? = null
+    private var albumGrid: TvAlbumGrid? = null
+    private var albumGridButton: View? = null
+    private var albumGridDetails: BrowseLevel? = null
+    private var transferringGridFocus = false
+    private val gridMediaPlay: () -> Boolean = ::playGridAlbum
+    private var browsePopularityJob: Job? = null
+    private val albumPopularity = LruCache<Long, Map<String, Int>>(24)
     private val browseStack = ArrayList<BrowseLevel>()
     private var djControl: Button? = null
     private var backThirty: Button? = null
@@ -174,7 +182,7 @@ class TvActivity : ComponentActivity() {
 
     /** One row of the player menus. With neither `open`, `run` nor `search`
      *  it's a heading, such as "Live stations". */
-    private class BrowseItem(
+    private data class BrowseItem(
         val label: String,
         val detail: String = "",
         val open: BrowseLevel? = null,
@@ -189,10 +197,13 @@ class TvActivity : ComponentActivity() {
         val key: String = "",
         /** Something to do that isn't a player command, like starting a tour. */
         val action: (() -> Unit)? = null,
+        val localIcon: Int = 0,
+        val randomAlbums: Boolean = false,
+        val trackId: String? = null,
     )
 
     /** A list in the player menus, loaded a page at a time. */
-    private class BrowseLevel(val title: String, val load: suspend (offset: Int) -> Pair<List<BrowseItem>, Int>) {
+    private class BrowseLevel(val title: String, val albumId: Long? = null, val load: suspend (offset: Int) -> Pair<List<BrowseItem>, Int>) {
         val items = ArrayList<BrowseItem>()
         var total = -1
         var focus = 0
@@ -212,6 +223,13 @@ class TvActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    albumGrid?.visibility == View.VISIBLE -> closeAlbumGrid(restoreFocus = true)
+                    pane == Pane.BROWSE && albumGridDetails != null && browseStack.lastOrNull() === albumGridDetails -> {
+                        browseStack.removeAt(browseStack.lastIndex)
+                        albumGridDetails = null
+                        openBrowse(focusList = false)
+                        showAlbumGrid()
+                    }
                     screen == Screen.PLAYER && pane == Pane.BROWSE && browseStack.size > 1 -> {
                         browseStack.removeAt(browseStack.lastIndex)
                         openBrowse(focusList = true)
@@ -266,17 +284,40 @@ class TvActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        TvPlaybackService.playFocusedAlbum = gridMediaPlay
+    }
+
+    override fun onPause() {
+        if (TvPlaybackService.playFocusedAlbum === gridMediaPlay) TvPlaybackService.playFocusedAlbum = null
+        super.onPause()
+    }
+
     override fun onStop() {
         mediaPress.clear()
         releaseVisualiser()
         super.onStop()
     }
 
+    // Activity.dispatchKeyEvent is the public framework callback. AndroidX lint
+    // resolves it through the restricted core superclass of ComponentActivity.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         lastKey = SystemClock.uptimeMillis()
         if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowKeyUp) {
             swallowKeyUp = -1
             return true
+        }
+        albumGrid?.takeIf { it.visibility == View.VISIBLE }?.let { grid ->
+            if (TvMediaKey.playsSelection(event.keyCode)) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    swallowKeyUp = event.keyCode
+                    playGridAlbum()
+                }
+                return true
+            }
+            if (grid.key(event)) return true
         }
         // Over the visualiser, the first press only brings the player back.
         if (visualOn && root.alpha < 1f && TvMediaKey.from(event.keyCode) == null) {
@@ -389,6 +430,7 @@ class TvActivity : ComponentActivity() {
     }
 
     private fun backToLyrics() {
+        closeAlbumGrid()
         if (screen != Screen.PLAYER) playerScreen()
         showPane(Pane.LYRICS)
         toggle?.requestFocus()
@@ -422,7 +464,7 @@ class TvActivity : ComponentActivity() {
 
     /** With the visualiser on, the player fades away after a while without a key press. */
     private fun fadeOverVisualiser() {
-        if (visualiser == null || root.alpha < 1f) return
+        if (visualiser == null || root.alpha < 1f || albumGrid?.visibility == View.VISIBLE) return
         if (SystemClock.uptimeMillis() - lastKey > 10_000) {
             root.animate().alpha(0f).setDuration(900).start()
             showNowCard(true)
@@ -446,6 +488,8 @@ class TvActivity : ComponentActivity() {
     }
 
     private fun frame(destination: Screen, transport: View? = null) {
+        closeAlbumGrid()
+        browsePopularityJob?.cancel()
         screen = destination
         searchJob?.cancel()
         browseJob?.cancel()
@@ -649,6 +693,11 @@ class TvActivity : ComponentActivity() {
     }
 
     private fun showPane(which: Pane) {
+        if (which != Pane.BROWSE) {
+            if (transferringGridFocus) return
+            closeAlbumGrid()
+            browsePopularityJob?.cancel()
+        }
         val panel = playerPanel ?: return
         if (pane == which) return
         if (pane == Pane.QUEUE) clearQueuePane()
@@ -992,7 +1041,7 @@ class TvActivity : ComponentActivity() {
         if (!data.optBoolean("enabled")) return null
         val tours = data.optJSONArray("tours").rows()
         if (tours.isEmpty()) return null
-        return BrowseItem("Tours", "${tours.size} tours, told song by song", icon = "/icons/tours.png", open = BrowseLevel("Tours") {
+        return BrowseItem("Tours", "${tours.size} tours, told song by song", localIcon = R.drawable.trill_tv_tours, open = BrowseLevel("Tours") {
             tours.map { t ->
                 val cover = t.optJSONObject("cover")?.optString("url")?.takeIf(String::isNotBlank)
                     ?: t.optLong("cover_track", -1).takeIf { it >= 0 }?.let { "/music/$it/cover_144x144_m.jpg" }.orEmpty()
@@ -1104,19 +1153,24 @@ class TvActivity : ComponentActivity() {
         val play = actions?.optJSONObject("play")
         val playNow = play?.let { menuCommand(it) }
         val key = item.optString("textkey")
+        val params = go?.optJSONObject("params")
+        val albumId = params?.takeIf { it.optString("mode") == "tracks" && it.optString("library_id") != "audiobooks" }
+            ?.optLong("album_id", -1)?.takeIf { it >= 0 }
+        val trackId = actions?.optJSONObject("more")?.optJSONObject("params")
+            ?.optString("track_id")?.takeIf(String::isNotBlank)
         val next = actions?.optJSONObject("add-hold")?.let { menuCommand(it) }
         val add = actions?.optJSONObject("add")?.let { menuCommand(it) }
         val icon = item.optString("icon-id").takeIf(String::isNotBlank)?.let { "/music/$it/cover_144x144_m.jpg" }
             ?: item.optString("icon").takeIf(String::isNotBlank)?.let { if (it.contains("://") || it.startsWith("/")) it else "/$it" }
             ?: ""
         return when {
-            go != null && !go.has("nextWindow") -> BrowseItem(label, detail, open = BrowseLevel(label) { offset -> menuPage(go, offset) },
-                play = playNow, next = next, add = add, icon = icon)
+            go != null && !go.has("nextWindow") -> BrowseItem(label, detail, open = BrowseLevel(label, albumId) { offset -> menuPage(go, offset) },
+                play = playNow, next = next, add = add, icon = icon, randomAlbums = item.optString("id") == "sqRandomAlbums")
             go != null -> BrowseItem(label, detail, run = menuCommand(go), nowPlaying = go.optString("nextWindow") == "nowPlaying",
                 play = playNow, next = next, add = add, icon = icon)
             play != null -> BrowseItem(label, detail, run = playNow, nowPlaying = true, next = next, add = add, play = playNow, icon = icon)
             else -> BrowseItem(label, detail, icon = icon)
-        }.let { if (key.isBlank()) it else BrowseItem(it.label, it.detail, it.open, it.run, it.nowPlaying, it.search, it.play, it.next, it.add, it.icon, key) }
+        }.copy(key = key, trackId = trackId)
     }
 
     /** An action's command: its words, then its params as `name:value`. */
@@ -1130,6 +1184,82 @@ class TvActivity : ComponentActivity() {
         val reply = send(*menuCommand(action, offset, BROWSE_PAGE).toTypedArray())
         val items = reply.optJSONArray("item_loop").rows().map { menuItem(it) }
         return items to reply.optInt("count", offset + items.size)
+    }
+
+    private fun openAlbumGrid() {
+        val account = connection.account ?: return
+        closeAlbumGrid()
+        val grid = TvAlbumGrid(this, lifecycleScope, strong, albums = {
+            send("albums", 0, 100, "sort:random", "tags:aj").optJSONArray("albums_loop").rows().mapNotNull { album ->
+                val id = album.optLong("id", -1)
+                if (id < 0) return@mapNotNull null
+                val track = album.optLong("artwork_track_id", -1)
+                val cover = if (track >= 0) "/music/$track/cover_320x320_m.jpg" else ""
+                TvAlbumGrid.Album(id, album.optString("album"), album.optString("artist"), cover)
+            }
+        }, artwork = { path ->
+            withContext(Dispatchers.IO) {
+                connection.playbackArtwork(account, path)?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                        BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 })
+                }
+            }
+        }, open = ::openGridAlbum)
+        albumGrid = grid
+        stage.addView(grid, FrameLayout.LayoutParams(-1, -1))
+        showAlbumGrid()
+        grid.start()
+    }
+
+    private fun playGridAlbum(): Boolean {
+        val album = albumGrid?.takeIf { it.visibility == View.VISIBLE }?.selectedAlbum ?: return false
+        play("playlistcontrol", "cmd:load", "album_id:${album.id}", "restart:1")
+        return true
+    }
+
+    private fun openGridAlbum(album: TvAlbumGrid.Album) {
+        val grid = albumGrid ?: return
+        val level = BrowseLevel(album.title, album.id) { offset ->
+            val reply = send("browselibrary", "items", offset, BROWSE_PAGE, "menu:1", "mode:tracks", "album_id:${album.id}")
+            val rows = reply.optJSONArray("item_loop").rows().map { menuItem(it) }
+            rows to reply.optInt("count", offset + rows.size)
+        }
+        albumGridDetails = level
+        browseStack += level
+        transferringGridFocus = true
+        try {
+            root.visibility = View.VISIBLE
+            tabs[Pane.BROWSE]?.requestFocus()
+            grid.visibility = View.GONE
+            openBrowse(focusList = true)
+        } finally {
+            transferringGridFocus = false
+        }
+    }
+
+    private fun showAlbumGrid() {
+        val grid = albumGrid ?: return
+        transferringGridFocus = true
+        try {
+            root.animate().cancel()
+            root.alpha = 1f
+            showNowCard(false)
+            grid.visibility = View.VISIBLE
+            grid.requestFocus()
+            root.visibility = View.INVISIBLE
+        } finally {
+            transferringGridFocus = false
+        }
+    }
+
+    private fun closeAlbumGrid(restoreFocus: Boolean = false) {
+        val grid = albumGrid ?: return
+        albumGrid = null
+        albumGridDetails = null
+        grid.close()
+        stage.removeView(grid)
+        root.visibility = View.VISIBLE
+        if (restoreFocus) albumGridButton?.takeIf { it.isAttachedToWindow }?.requestFocus()
     }
 
     private fun browsePane(panel: FrameLayout, focusList: Boolean = false) {
@@ -1154,6 +1284,8 @@ class TvActivity : ComponentActivity() {
         val jump = LetterJump(results, badge)
         letterJump = jump
         var tail: View? = null
+        val popularityRows = mutableMapOf<String, Button>()
+        var scores = level.albumId?.let(albumPopularity::get)
         lateinit var loadMore: (Int?) -> Unit
 
         fun add(from: Int, focusAt: Int?) {
@@ -1177,15 +1309,34 @@ class TvActivity : ComponentActivity() {
                         }
                     }
                     val actions = RowActions(listOf(item.label, item.detail).filter(String::isNotBlank).joinToString(" · "), item.play, item.next, item.add, open.takeIf { item.open != null })
-                    listRow(item.label, item.detail, item.icon, actions, slots) { open() }.also { row ->
+                    listRow(item.label, item.detail, item.icon, actions, slots, item.localIcon) { open() }.also { row ->
                         jump.rows += row to sortLetter(item)
+                        if (level.albumId != null) item.trackId?.let { id ->
+                            popularityRows[id] = row
+                            scores?.get(id)?.let { addPopularityBar(row, it) }
+                        }
                         // Fetch the next page before the end comes into view.
                         row.setOnFocusChangeListener { _, focused ->
                             if (focused && index >= level.items.size - 12 && level.total > level.items.size) loadMore(null)
                         }
                     }
                 }
-                results.addView(entry, if (entry is Button) itemParams(twoLines = item.detail.isNotBlank()) else LinearLayout.LayoutParams(-1, -2))
+                if (item.randomAlbums) {
+                    val bar = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                    val grid = iconButton("Random albums grid", R.drawable.trill_tv_grid) {
+                        level.focus = index
+                        openAlbumGrid()
+                    }.apply { id = View.generateViewId() }
+                    entry.id = View.generateViewId()
+                    entry.nextFocusRightId = grid.id
+                    grid.nextFocusLeftId = entry.id
+                    bar.addView(entry, LinearLayout.LayoutParams(0, -1, 1f))
+                    bar.addView(grid, LinearLayout.LayoutParams(dp(54), -1).apply { marginStart = dp(8) })
+                    results.addView(bar, itemParams(twoLines = item.detail.isNotBlank()))
+                    albumGridButton = grid
+                } else {
+                    results.addView(entry, if (entry is Button) itemParams(twoLines = item.detail.isNotBlank()) else LinearLayout.LayoutParams(-1, -2))
+                }
                 if (index == focusAt) entry.post { if (entry.isFocusable) entry.requestFocus() else entry.focusSearch(View.FOCUS_DOWN)?.requestFocus() }
             }
             browseArtJob?.cancel()
@@ -1214,6 +1365,46 @@ class TvActivity : ComponentActivity() {
             results.addView(text("Loading…", 22, muted))
             loadMore(if (focusList) 0 else null)
         } else add(0, if (focusList) level.focus else null)
+
+        if (level.albumId != null && scores == null) {
+            browsePopularityJob = lifecycleScope.launch {
+                val loaded = try {
+                    popularityLevels(send("albumpopularity", "album_id:${level.albumId}").optJSONObject("tracks"))
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    return@launch
+                }
+                albumPopularity.put(level.albumId, loaded)
+                if (letterJump === jump && pane == Pane.BROWSE) {
+                    scores = loaded
+                    popularityRows.forEach { (id, entry) -> loaded[id]?.let { addPopularityBar(entry, it) } }
+                }
+            }
+        }
+    }
+
+    /** Match the web album view's scale, leaving rows plain when there is no comparison to show. */
+    private fun popularityLevels(tracks: JSONObject?): Map<String, Int> {
+        if (tracks == null) return emptyMap()
+        val values = tracks.keys().asSequence().mapNotNull { id ->
+            tracks.optDouble(id).takeIf { it.isFinite() && it > 0 }?.let { id to it }
+        }.toMap()
+        val low = values.values.minOrNull() ?: return emptyMap()
+        val high = values.values.maxOrNull() ?: return emptyMap()
+        if (high <= low) return emptyMap()
+        return values.mapValues { (_, value) -> (800 + 9200 * ((value - low) / (high - low))).roundToInt() }
+    }
+
+    private fun addPopularityBar(entry: Button, level: Int) {
+        val fill = ClipDrawable(StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), surface(Color.argb(40, 82, 52, 0), 11))
+            addState(intArrayOf(), surface(Color.argb(43, 255, 188, 37), 11))
+        }, Gravity.START, ClipDrawable.HORIZONTAL).apply { this.level = level }
+        val padding = intArrayOf(entry.paddingStart, entry.paddingTop, entry.paddingEnd, entry.paddingBottom)
+        entry.background = LayerDrawable(arrayOf(entry.background, fill))
+        entry.setPaddingRelative(padding[0], padding[1], padding[2], padding[3])
+        val trackName = entry.contentDescription ?: entry.text
+        entry.contentDescription = "$trackName, relative popularity ${level / 100} out of 100"
     }
 
     /** The letter a row sorts under: the server's sort key, else its name
@@ -1282,6 +1473,7 @@ class TvActivity : ComponentActivity() {
     private fun openBrowse(focusList: Boolean) {
         val panel = playerPanel ?: return
         browseJob?.cancel()
+        browsePopularityJob?.cancel()
         holdFocus()
         panel.removeAllViews()
         pane = Pane.BROWSE
@@ -1535,7 +1727,7 @@ class TvActivity : ComponentActivity() {
      *  play key) offers the choices, and the play key plays it. */
     private fun listRow(
         name: String, detail: String, icon: String, actions: RowActions,
-        slots: MutableList<ArtSlot>, action: () -> Unit,
+        slots: MutableList<ArtSlot>, iconResource: Int = 0, action: () -> Unit,
     ): Button {
         val side = dp(41)
         val entry = if (detail.isBlank()) listButton(name, detail, action) else twoLineButton(name, detail, action)
@@ -1546,7 +1738,8 @@ class TvActivity : ComponentActivity() {
             cornerRadius = dp(6).toFloat()
             setBounds(0, 0, side, side)
         }
-        entry.setCompoundDrawablesRelative(picture(initialTile(name)), null, null, null)
+        val initial = if (iconResource != 0) BitmapFactory.decodeResource(resources, iconResource) else initialTile(name)
+        entry.setCompoundDrawablesRelative(picture(initial), null, null, null)
         if (icon.isNotBlank()) slots += ArtSlot(entry, icon, icon) { bitmap ->
             entry.setCompoundDrawablesRelative(picture(bitmap), null, null, null)
         }
