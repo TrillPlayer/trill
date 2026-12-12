@@ -99,6 +99,7 @@ token = "{key}"
     check(status == 200 and "Secure" in headers["Set-Cookie"] and headers["Cache-Control"] == "no-store",
           "secure proxy cookie and no-store")
     cookie = headers["Set-Cookie"].split(";")[0]
+    check(request("/api/remote/pair", {})[0] == 403, "anonymous pairing denied")
     pair = json.loads(request("/api/remote/pair", {"name": "Temporary device"}, Cookie=cookie)[2])
     check(pair["relay"] == "public.invalid:7443", "home and app relay addresses separate")
     device = pair["device_id"]
@@ -122,6 +123,17 @@ token = "{key}"
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE  # Pinned SHA-256 checked before sending the token.
+    def reconnect():
+        conn = knock()
+        if conn.recv(3, socket.MSG_WAITALL) != b"OK\n":
+            conn.close()
+            raise RuntimeError("expected connection to temporary paired device")
+        tunnel = context.wrap_socket(conn)
+        if hashlib.sha256(tunnel.getpeercert(binary_form=True)).hexdigest() != pair["fingerprint"]:
+            tunnel.close()
+            raise RuntimeError("temporary tunnel certificate changed")
+        return tunnel
+
     with context.wrap_socket(raw) as tunnel:
         fingerprint = hashlib.sha256(tunnel.getpeercert(binary_form=True)).hexdigest()
         check(fingerprint == pair["fingerprint"] and tunnel.version() == "TLSv1.3", "pinned TLS tunnel")
@@ -131,10 +143,28 @@ token = "{key}"
         reply = http.client.HTTPResponse(tunnel)
         reply.begin()
         check(json.loads(reply.read())["remote"], "remote address cannot be spoofed")
-        check(request(f"/api/remote/devices/{device}", method="DELETE", Cookie=cookie)[0] == 200, "device forgotten")
+        with reconnect() as rejected:
+            rejected.sendall(f"{pair['token']} {cli}\n".encode())
+            check(rejected.recv(80) == b"ERR port\n", "CLI unavailable over paired TLS")
+        with reconnect() as rejected:
+            rejected.sendall(f"invalid {http_port}\n".encode())
+            check(rejected.recv(80) == b"ERR unknown device\n", "door proof alone cannot authorize a tunnel")
+        with reconnect() as concurrent:
+            concurrent.sendall(f"{pair['token']} {slim}\n".encode())
+            check(concurrent.recv(3) == b"OK\n", "concurrent player and web connections")
+            check(request(f"/api/remote/devices/{device}", method="DELETE", Cookie=cookie)[0] == 200, "device forgotten")
+            check(concurrent.recv(1) == b"", "revocation closes concurrent player connection")
         check(tunnel.recv(1) == b"", "active tunnel revoked")
     second = json.loads(request("/api/remote/pair", {}, Cookie=cookie)[2])
     check(second["address"] != pair["address"], "no reuse of a revoked device address")
+    refused = False
+    for _ in range(20):
+        with knock() as old:
+            refused = not old.recv(3)
+        if refused:
+            break
+        time.sleep(0.05)
+    check(refused, "old pairing rejected after replacement")
     request("/api/logout", {}, Cookie=cookie)
     check(request("/api/state", Cookie=cookie)[0] == 403, "logout revokes cookie")
     endpoint = "/api/security/sessions"

@@ -51,6 +51,33 @@ struct Home {
     waiting: VecDeque<oneshot::Sender<TcpStream>>,
 }
 
+impl Home {
+    /// Apply an entire registration snapshot from the current control channel.
+    /// A malformed update clears access rather than retaining a partial list.
+    fn update(&mut self, sender: &mpsc::Sender<()>, list: &str) {
+        if !self.more.as_ref().is_some_and(|m| m.same_channel(sender)) { return; }
+        let doors = parse_doors(list).unwrap_or_default();
+        if doors != self.doors {
+            // Waiting clients proved possession against the previous key set.
+            self.waiting.clear();
+            self.doors = doors;
+        }
+    }
+}
+
+fn parse_doors(list: &str) -> Option<HashMap<String, Vec<u8>>> {
+    let mut doors = HashMap::new();
+    if !list.is_empty() {
+        for entry in list.split(',') {
+            let (device, key) = entry.split_once(':')?;
+            let id = device.parse::<u16>().ok()?;
+            if id == 0 || id.to_string() != device || key.len() != 64 { return None; }
+            if doors.insert(device.to_owned(), unhex(key)?).is_some() { return None; }
+        }
+    }
+    Some(doors)
+}
+
 struct Relay {
     tokens: Mutex<(std::time::Instant, HashMap<String, String>)>,
     tokens_path: String,
@@ -79,7 +106,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    (s.len() % 2 == 0).then_some(())?;
+    (s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())?;
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
@@ -138,7 +165,12 @@ impl Relay {
         let mut seen = self.seen.lock().unwrap();
         seen.retain(|_, at| at.elapsed() < Duration::from_secs(PROOF_WINDOW * 2 + 10));
         if seen.len() >= 8192 { return false; }
-        seen.insert(format!("{server}|{device}|{nonce}"), std::time::Instant::now()).is_none()
+        if let std::collections::hash_map::Entry::Vacant(entry) = seen.entry(format!("{server}|{device}|{nonce}")) {
+            entry.insert(std::time::Instant::now());
+            true
+        } else {
+            false
+        }
     }
 
     fn allowed(&self, server: &str, token: &str) -> bool {
@@ -257,15 +289,10 @@ async fn home(relay: Arc<Relay>, server: String, reader: BufReader<TcpStream>, p
                     if lines.get_mut().limit() == 0 { break Err(std::io::Error::other("control line too long")); }
                     lines.get_mut().set_limit(CONTROL_LIMIT);
                     last_seen = tokio::time::Instant::now();
-                    if let Some(list) = line.strip_prefix("KEYS") {
-                        let doors: HashMap<String, Vec<u8>> = list.trim().split(',')
-                            .filter_map(|entry| entry.split_once(':'))
-                            .filter_map(|(device, key)| Some((device.to_string(), unhex(key)?)))
-                            .collect();
-                        log(format!("{peer}: {server} has {} paired device(s)", doors.len()));
-                        if let Some(h) = relay.homes.lock().unwrap().get_mut(&server)
-                            && h.more.as_ref().is_some_and(|m| m.same_channel(&tx))
-                        { h.doors = doors; }
+                    if let Some(list) = line.strip_prefix("KEYS ")
+                        && let Some(h) = relay.homes.lock().unwrap().get_mut(&server)
+                    {
+                        h.update(&tx, list);
                     }
                 }
                 Ok(None) => break Ok(()),
@@ -396,8 +423,37 @@ mod tests {
         let proof = |t: &str| hmac_sha256(&key, format!("trill-relay|house|1|{t}|{nonce}").as_bytes())
             .iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert!(!relay.admit("house", "1", "0", nonce, &proof("0")));
-        assert!(relay.admit("house", "1", &now, nonce, &proof(&now)));
+        let valid = proof(&now);
+        std::thread::scope(|scope| {
+            let attempts: Vec<_> = (0..8).map(|_| scope.spawn(|| relay.admit("house", "1", &now, nonce, &valid))).collect();
+            let successes = attempts.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count();
+            assert_eq!(successes, 1);
+        });
         assert!(!relay.admit("house", "1", &now, nonce, &proof(&now)));
+    }
+
+    #[test]
+    fn control_replacement_and_revocation() {
+        let (old, _rx) = mpsc::channel(1);
+        let (current, _rx2) = mpsc::channel(1);
+        let mut h = Home { more: Some(current.clone()), ..Home::default() };
+        let keys = format!("1:{}", "be".repeat(32));
+        h.update(&current, &keys);
+        let (wait, mut pending) = oneshot::channel();
+        h.waiting.push_back(wait);
+        h.update(&old, "");
+        assert!(h.doors.contains_key("1"));
+        h.update(&current, &keys);
+        assert_eq!(h.waiting.len(), 1);
+        h.update(&current, "");
+        assert!(matches!(pending.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+        h.update(&old, &keys);
+        assert!(h.doors.is_empty());
+        for bad in ["1:00", "1:", "2:é", "70000:00", &format!("{keys},{keys}"), &format!("{keys},2:garbage")] {
+            h.update(&current, &keys);
+            h.update(&current, bad);
+            assert!(h.doors.is_empty());
+        }
     }
 
     #[test]
