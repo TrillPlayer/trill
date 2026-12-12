@@ -19,6 +19,7 @@ trill --music "$HOME/Music"
 Run the second command as yourself. The package leaves startup and library selection to you.
 To try the archive instead, unpack the matching `trill-0.1.3-linux-*.tar.gz`
 into an empty directory and run `./trill --music "$HOME/Music"`.
+From the next release, each archive includes the server, player and relay.
 For an isolated library mount see [Containers](/docs/containers/).
 
 ## Play something

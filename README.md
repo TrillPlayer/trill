@@ -61,7 +61,7 @@ playback controls to follow the lyrics. [TV guide](docs/src/content/docs/tv.md)
 |:---:|:---:|
 | <img src="docs/src/assets/phone.webp" alt="Phone playback controls" width="185"> | <img src="docs/src/assets/tv.webp" alt="TV playback and synchronised lyrics" width="640"> |
 
-Debug builds are signed for testing. A new build may require a fresh install.
+Tagged debug builds after v0.1.3 share a test signature. Older builds may need a fresh install.
 The previous standalone TV app keeps its own settings.
 
 [Add a room](docs/src/content/docs/rooms.md) ·

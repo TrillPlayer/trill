@@ -12,22 +12,34 @@ tags start the release workflow. The top-level Cargo manifest supplies the
 version. Android versionCode is major × 1,000,000 + minor × 1,000 + patch.
 Player library and HAOS versions are independent.
 
-Every tag builds a universal debug APK with a fresh test signature, the
-Starlight docs, and native amd64 and arm64 Linux packages. Each Linux runner
-builds the server, player and relay once, packages debs and tarballs, then
-builds images using the packaged binaries. Docker archives load with
-`docker load -i FILE`. Assets go into a private draft. The workflow publishes
-a prerelease with SHA-256 checksums only when all builds succeed. Rerun failed
-jobs against the same draft. No Play credentials, registry upload or
-household deployment are involved.
+A release draft contains nine downloads. One universal Android debug APK,
+three Debian packages per architecture and one Linux bundle per architecture.
+The bundle holds all three executables at its root, with notices and source
+materials under `doc/`. SHA-256 checksums appear in the release notes.
 
-For local packaging on Ubuntu 24.04, install Rust, build-essential, pkg-config,
-libpulse-dev, libasound2-dev, Python 3.11+, dpkg-dev and Docker. Run
-`cargo fetch --locked` for the root, player and relay manifests. Then run
+The Android job signs the APK after Gradle completes. Only that step receives
+the repository Actions secret `TRILL_DEBUG_KEYSTORE_B64`. It contains a base64
+JKS with the standard Android debug alias and passwords. The signing script
+checks the pinned certificate fingerprint and fails if the key changes.
+Keep a protected backup. Never use this test key for Play distribution.
+Local Gradle builds still use the developer's debug key.
+
+Each Linux runner tests its native images before uploading them to GHCR.
+The publishing job checks the exact download set and both image architectures,
+then publishes a prerelease. Images use the numeric version without the
+leading v. Keep package visibility private until explicitly approved.
+Retry failed jobs against the existing draft. No deployment runs on a tag.
+
+For local packaging on Ubuntu 24.04, install Rust, build-essential, CMake,
+pkg-config, libpulse-dev, libasound2-dev, Python 3.11+, dpkg-dev and Docker.
+Run `cargo fetch --locked` for the root, player and relay manifests, then
 `packaging/build-debs.sh` and `packaging/linux-images.sh`. The server build
-excludes local provider credentials. To rebuild release source, extract both
-source and engine archives into the same parent folder. Initialise the
-player directory as a Git checkout before using the packaging script.
+excludes local provider credentials.
+
+GitHub creates source archives automatically. Its archives omit submodule
+contents. For a full checkout use `git clone --recurse-submodules --branch TAG
+https://github.com/TrillPlayer/trill.git`. Alternatively, unpack the pinned
+player source linked in the release notes into `slimproto-player/`.
 
 ## Documentation
 

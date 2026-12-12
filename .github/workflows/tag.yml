@@ -10,31 +10,35 @@ concurrency:
   group: release-${{ github.ref }}
 
 env:
-  GH_TOKEN: ${{ github.token }}
   TAG: ${{ github.ref_name }}
   TRILL_BUILD_KEYS: /dev/null
 
 jobs:
   prepare:
+    outputs:
+      player: ${{ steps.draft.outputs.player }}
+      release: ${{ steps.draft.outputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          submodules: true
-      - name: Verify version and create a private draft
+      - name: Verify version and create a draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 packaging/version.py --check-tag "$TAG"
+          echo "player=$(git rev-parse HEAD:slimproto-player)" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/release.json"; then
             jq -e '.isDraft' "$RUNNER_TEMP/release.json"
           else
-            gh release create "$TAG" --verify-tag --draft --prerelease --title "Trill $TAG" \
-              --notes "Testing build. One debug APK for Android phones and TVs. Linux downloads include Debian packages, portable archives and Docker images for amd64 and arm64. Use docker load for the images."
+            gh release create "$TAG" --verify-tag --draft --prerelease --title "Trill $TAG" --notes "Building downloads"
           fi
-          git archive --format=tar.gz --prefix=trill/ HEAD Cargo.toml Cargo.lock build.rs src web branding plugins contrib relay android android-tv packaging scripts README.md DEVELOPING.md > "trill-$TAG-source.tar.gz"
-          git -C slimproto-player archive --format=tar.gz --prefix=trill/slimproto-player/ HEAD > "trill-$TAG-engine.tar.gz"
-          gh release upload "$TAG" --clobber *.tar.gz
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
+          [[ "$release" =~ ^[0-9]+$ ]]
+          echo "release=$release" >> "$GITHUB_OUTPUT"
 
   android:
     needs: prepare
@@ -59,16 +63,25 @@ jobs:
           cargo fetch --locked --manifest-path android/rust-player/Cargo.toml
           android/scripts/prepare-projectm.sh
           echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
-      - name: Build and verify the universal debug APK
+      - name: Build the universal debug APK
+        run: android/gradlew -p android --no-daemon --max-workers=2 :app:assembleDebug
+      - name: Apply the stable test signature
+        env:
+          TRILL_DEBUG_KEYSTORE_B64: ${{ secrets.TRILL_DEBUG_KEYSTORE_B64 }}
+        run: android/scripts/sign-debug.sh android/app/build/outputs/apk/debug/app-debug.apk "trill-$TAG-android-debug.apk"
+      - name: Verify and attach the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          android/gradlew -p android --no-daemon --max-workers=2 :app:assembleDebug
           apk="trill-$TAG-android-debug.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk"
           android/scripts/verify-apk.sh "$apk"
           gh release upload "$TAG" --clobber "$apk"
 
   linux:
     needs: prepare
+    permissions:
+      contents: write
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -91,38 +104,47 @@ jobs:
         run: packaging/build-debs.sh
       - name: Build and check native Docker images
         run: packaging/linux-images.sh
-      - run: gh release upload "$TAG" --clobber packaging/out/*.deb packaging/out/*.tar.gz
+      - name: Stage native images and attach Linux downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          arch=$(dpkg --print-architecture)
+          v=${TAG#v}
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for name in trill trill-player trill-relay; do
+            ref="ghcr.io/trillplayer/$name:sha-$GITHUB_SHA-$arch"
+            docker tag "trillplayer/$name:$v" "$ref"
+            docker push "$ref"
+          done
+          gh release upload "$TAG" --clobber packaging/out/*_"$v"_"$arch".deb "packaging/out/trill-$v-linux-$arch.tar.gz"
 
-  docs:
-    needs: prepare
+  publish:
+    needs: [prepare, android, linux]
+    permissions:
+      contents: write
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: |
-          cd docs
-          npm ci --no-fund --no-audit
-          npm run build
-          tar czf "trill-$TAG-docs.tar.gz" -C dist .
-          gh release upload "$TAG" --clobber "trill-$TAG-docs.tar.gz"
-
-  publish:
-    needs: [android, linux, docs]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Verify asset set and publish checksums
+      - name: Verify downloads, assemble multi-arch images and publish
         env:
-          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.prepare.outputs.release }}
+          PLAYER: ${{ needs.prepare.outputs.player }}
         run: |
-          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e --arg tag "$TAG" 'first(.[] | select(.tag_name == $tag and .draft))' > assets.json
-          jq -e '[.assets[]|select(.name != "SHA256SUMS")] | length == 22 and all(.[]; .size > 0 and (.digest|startswith("sha256:")))' assets.json
-          jq -r '.assets[]|select(.name != "SHA256SUMS")|(.digest|ltrimstr("sha256:"))+"  "+.name' assets.json | sort -k2 > SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber
-          gh release edit "$TAG" --draft=false --prerelease
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" |
+            python3 packaging/release-notes.py "$TAG" "$PLAYER" > "$RUNNER_TEMP/notes.md"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for name in trill trill-player trill-relay; do
+            image="ghcr.io/trillplayer/$name"
+            ref="$image:${TAG#v}"
+            docker buildx imagetools create -t "$ref" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
+            docker buildx imagetools inspect --raw "$ref" |
+              jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | unique == ["amd64","arm64"]'
+          done
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --prerelease

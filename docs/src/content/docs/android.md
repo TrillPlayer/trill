@@ -16,6 +16,7 @@ phone into a remote for that room.
 
 ## Before updating
 
-Each hosted debug build uses a temporary signing key. Android may reject an
-update over an existing install signed with a different key. Test on a spare
-device or emulator. Uninstalling removes local data, pairing and downloads.
+Tagged builds after v0.1.3 share a dedicated test signing key. Install
+updates over the previous build to keep local data. Earlier builds and
+locally built APKs may use different keys. If Android refuses the update,
+sync progress before uninstalling. Uninstalling clears pairing and downloads.

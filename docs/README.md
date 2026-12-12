@@ -12,18 +12,19 @@
 
 ## Browse the searchable site
 
-Download the docs archive from a [release](https://github.com/TrillPlayer/trill/releases).
-In a directory containing a single docs archive, run
+Run these commands from the repository root with Node 24.
 
 ```sh
-site=$(mktemp -d)
-mkdir "$site/docs"
-tar xzf trill-v*-docs.tar.gz -C "$site/docs"
-python3 -m http.server 4321 --bind 127.0.0.1 --directory "$site"
+cd docs
+npm ci
+npm run dev
 ```
 
-Open [the guide](http://127.0.0.1:4321/docs/). Press Ctrl+C to stop the preview.
-To host it elsewhere, mount the unpacked files at `/docs/` on a static host.
-Only serve the built files. This directory also holds private engineering notes.
+Open [the guide](http://localhost:4321/docs/). To build from source for
+Cloudflare with `docs` as the project root, use `npm ci && npm run build`.
+Mount the contents of `dist` at `/docs/`. For a standalone static host serving
+from the domain root, use `npm ci && npm run build && mkdir -p site && mv dist site/docs`
+and publish `site` so the assets and search index keep their paths.
 
-See [Developing](../DEVELOPING.md#documentation) for the Astro and Starlight build.
+Only publish the built site. This directory also contains private engineering
+notes. Tagged releases do not package the site.

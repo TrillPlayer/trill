@@ -12,7 +12,7 @@ for name in trill-relay trill-player trill; do
     test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
     test "$(dpkg-deb -f "$deb" Version)" = "$version"
     dpkg-deb -x "$deb" "$stage/$name"
-    tar -xzf "$out/$name-$version-linux-$arch.tar.gz" -C "$stage" "$name" --to-stdout | cmp - "$stage/$name/usr/bin/$name"
+    tar -xzf "$out/trill-$version-linux-$arch.tar.gz" -C "$stage" "$name" --to-stdout | cmp - "$stage/$name/usr/bin/$name"
     image="trillplayer/$name:$version"
     docker build --target "$name" --label "org.opencontainers.image.version=$version" \
         -f packaging/docker/Dockerfile -t "$image" "$stage/$name"
@@ -20,5 +20,4 @@ for name in trill-relay trill-player trill; do
     flag=--help
     if [[ $name == trill-relay ]]; then flag=--version; fi
     docker run --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges "$image" "$flag"
-    docker save "$image" | gzip -1 > "$out/$name-$version-docker-$arch.tar.gz"
 done

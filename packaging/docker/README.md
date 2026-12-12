@@ -1,11 +1,14 @@
 # Docker on Linux
 
-Tagged private [releases](https://github.com/TrillPlayer/trill/releases) include
-Docker archives for amd64 and arm64. Load each one with `docker load -i FILE`.
-Use the loaded `trillplayer/trill:0.1.3`, `trillplayer/trill-relay:0.1.3` or
-`trillplayer/trill-player:0.1.3` tag in your local .env. These are experimental
-runtime builds. The isolation requirements below still apply. The container
-tests check binary startup, not nested FFmpeg sandbox support on your host.
+Releases after v0.1.3 use GitHub Container Registry. Set each image in
+`.env` to the versioned name from the release notes. Use the prefixes
+`ghcr.io/trillplayer/trill`, `ghcr.io/trillplayer/trill-relay` and
+`ghcr.io/trillplayer/trill-player`. Docker selects amd64 or arm64. Private
+packages require `docker login ghcr.io` with package read access.
+
+The v0.1.3 downloads still use `docker load -i FILE` and local names such
+as `trillplayer/trill:0.1.3`. Container smoke tests check binary startup.
+Verify nested sandbox support separately on the target host.
 
 Use three independently released images. Each Compose project runs on the machine that needs it. A desktop can run just the player. A relay on a VPS never needs access to the media or the home database. Local playback works without a relay.
 

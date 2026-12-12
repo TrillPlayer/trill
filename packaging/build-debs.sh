@@ -33,7 +33,6 @@ build() { # name version dir
   python3 packaging/licenses/rust.py "$manifest" "$doc/licenses" --filter-platform "$(rustc -vV | sed -n 's/^host: //p')"
   find "$3" -type d -exec chmod 755 {} +
   dpkg-deb --root-owner-group --build "$3" "$out/${1}_${2}_${arch}.deb" >/dev/null
-  tar -czf "$out/$1-$2-linux-$arch.tar.gz" -C "$3/usr/bin" "$1" -C "$doc" .
   echo "$out/${1}_${2}_${arch}.deb"
 }
 
@@ -70,7 +69,11 @@ install -Dm644 packaging/player/player.conf "$d/usr/share/doc/trill-player/playe
 install -Dm644 packaging/player/README "$d/usr/share/doc/trill-player/README"
 install -Dm644 slimproto-player/LICENSE "$d/usr/share/doc/trill-player/copyright"
 install -Dm644 slimproto-player/LICENSE-APACHE "$d/usr/share/doc/trill-player/LICENSE-APACHE"
-git -C slimproto-player archive --format=tar.gz HEAD > "$d/usr/share/doc/trill-player/player-source.tar.gz"
+if [ -e slimproto-player/.git ]; then
+  git -C slimproto-player archive --format=tar.gz HEAD > "$d/usr/share/doc/trill-player/player-source.tar.gz"
+else
+  tar -czf "$d/usr/share/doc/trill-player/player-source.tar.gz" -C slimproto-player src Cargo.toml Cargo.lock LICENSE LICENSE-APACHE
+fi
 mkdir -p "$d/DEBIAN"
 cat > "$d/DEBIAN/control" <<CONTROL
 Package: trill-player
@@ -137,3 +140,5 @@ PRERM
 chmod 755 "$d/DEBIAN/postinst" "$d/DEBIAN/prerm"
 build trill-relay "$v" "$d"
 rm -rf "$d"
+
+packaging/linux-bundle.sh "$arch"
