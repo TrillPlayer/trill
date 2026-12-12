@@ -337,6 +337,23 @@ impl Library {
             .unwrap_or(0)
     }
 
+    /// The series and position a book's files are tagged with (the first
+    /// file that has one), for the editor. Empty strings when untagged.
+    pub fn tagged_series(&self, album: AlbumId) -> (String, String) {
+        self.db
+            .read(|c| {
+                c.query_row(
+                    "SELECT series, coalesce(series_part, '') FROM tracks WHERE album_id = ?1 AND coalesce(series, '') <> ''
+                     ORDER BY disc, track_no, id LIMIT 1",
+                    [album],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
     /// A book's series and position in it.
     pub fn book_series(&self, album: AlbumId) -> Option<(String, Option<u32>)> {
         self.series_list().into_iter().find_map(|se| {
@@ -529,6 +546,39 @@ mod tests {
         assert_eq!(Library::book_locate(&parts, 5999), (2, 2999));
         assert_eq!(Library::book_locate(&parts, 9999), (2, 0));
         assert_eq!(hms(4_212_000), "1:10:12");
+    }
+
+    #[test]
+    fn series_for_the_editor_come_from_the_database() {
+        let dir = std::env::temp_dir().join(format!("trill-series-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = Library::open(&dir.join("lib.db")).unwrap();
+        let book = |author: &str, title: &str, series: &str, part: &str, n: u16| super::scan::RawTrack {
+            kind: Some(Kind::Audiobook),
+            path: PathBuf::from(format!("/books/{author}/{title}/{n:02}.mp3")),
+            title: format!("Part {n}"),
+            artists: vec![author.into()],
+            album_artists: vec![author.into()],
+            album: title.into(),
+            track_no: n,
+            series: series.into(),
+            series_part: part.into(),
+            ..Default::default()
+        };
+        let raws = vec![
+            book("Terry Pratchett", "Mort", "", "", 1),
+            book("Terry Pratchett", "Mort", "Discworld", "4", 2),
+            book("Terry Pratchett", "Sourcery", "discworld ", "5", 1),
+            book("Mick Herron", "Slow Horses", "Slough House", "1", 1),
+            book("Roald Dahl", "Matilda", "", "", 1),
+        ];
+        let roots = vec![(PathBuf::from("/books"), Kind::Audiobook)];
+        lib.db.write(|c| super::scan::apply(c, &roots, raws, &[])).unwrap();
+        let album = |title: &str| lib.db.read(|c| c.query_row("SELECT id FROM albums WHERE title = ?1", [title], |r| r.get::<_, AlbumId>(0))).unwrap();
+        assert_eq!(lib.tagged_series(album("Mort")), ("Discworld".to_string(), "4".to_string()));
+        assert_eq!(lib.tagged_series(album("Matilda")), (String::new(), String::new()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

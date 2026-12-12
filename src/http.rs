@@ -664,43 +664,39 @@ async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     }
 }
 
-/// An album's tags as they are in its files (first file for album fields).
+/// An album's details for the editor, from the library database: the files
+/// are only read when they are saved (the database is kept in step with
+/// them, `Server::refresh_files`). Values the scanner filled in when a tag
+/// was missing (a title from the file name) are shown as they are; the
+/// editor only writes fields that were changed.
 async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
     let lib = server.lib.clone();
     let r = tokio::task::spawn_blocking(move || -> Option<Value> {
-        use lofty::file::TaggedFileExt;
-        use lofty::tag::{Accessor, ItemKey};
         let al = lib.album(id)?;
-        let infos = lib.tracks_info(&lib.album_track_ids(id));
-        let mut album = json!({"title": al.title, "album_artist": "", "year": if al.year > 0 { al.year.to_string() } else { String::new() },
-            "genre": "", "compilation": al.compilation, "kind": if al.kind == crate::library::Kind::Audiobook { "audiobook" } else { "music" },
+        let ids = lib.album_track_ids(id);
+        let infos = lib.tracks_info(&ids);
+        let book = al.kind == crate::library::Kind::Audiobook;
+        let first = infos.first();
+        let (series, series_part) = if book { lib.tagged_series(id) } else { Default::default() };
+        let mut album = json!({"title": al.title,
+            "album_artist": first.and_then(|t| t.album_artist.as_ref()).map(|a| a.1.clone()).or_else(|| al_artist(&al)).unwrap_or_default(),
+            "year": if al.year > 0 { al.year.to_string() } else { String::new() },
+            "genre": first.map(|t| t.genres.iter().map(|g| g.1.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default(),
+            "series": series, "series_part": series_part,
+            "compilation": al.compilation, "kind": if book { "audiobook" } else { "music" },
             "shared_folder": lib.album_folder_shared(id),
             "has_previous_cover": album_cover_path(&lib, id).map(|c| c.with_file_name("cover.previous.jpg").exists()).unwrap_or(false)});
-        if al.kind == crate::library::Kind::Audiobook {
+        if book {
             album["age_rating"] = json!(lib.book_age_rating(id));
             album["child_safe"] = json!(lib.book_child_safe(id));
         }
-        let mut tracks = vec![];
-        for (i, t) in infos.iter().enumerate() {
-            let tf = lofty::read_from_path(&t.path).ok();
-            let tag = tf.as_ref().and_then(|f| f.primary_tag().or(f.first_tag()));
-            let text = |k: ItemKey| tag.and_then(|t| t.get_string(&k)).map(|s| s.to_string());
-            if i == 0 {
-                album["album_artist"] = json!(text(ItemKey::AlbumArtist).or(al_artist(&al)).unwrap_or_default());
-                album["genre"] = json!(tag.and_then(|t| t.genre()).map(|g| g.to_string()).unwrap_or_default());
-                album["series"] = json!(text(ItemKey::Movement).unwrap_or_default());
-                album["series_part"] = json!(text(ItemKey::MovementNumber).unwrap_or_default());
-                if let Some(a) = text(ItemKey::AlbumTitle) {
-                    album["title"] = json!(a);
-                }
-            }
+        let tracks: Vec<Value> = infos.iter().map(|t| {
             let mark = lib.explicit_mark(t);
-            tracks.push(json!({"id": t.id, "file": t.path.file_name().map(|f| f.to_string_lossy().to_string()),
-                "title": tag.and_then(|g| g.title()).map(|s| s.to_string()).unwrap_or_else(|| t.title.clone()),
-                "artist": text(ItemKey::TrackArtist).unwrap_or_else(|| t.artist_names()),
+            json!({"id": t.id, "file": t.path.file_name().map(|f| f.to_string_lossy().to_string()),
+                "title": t.title, "artist": t.artist_names(),
                 "track": t.track_no, "disc": t.disc, "explicit": t.explicit(), "explicit_mark": mark,
-                "explicit_reason": crate::library::explicit::reason(t.flags, mark)}));
-        }
+                "explicit_reason": crate::library::explicit::reason(t.flags, mark)})
+        }).collect();
         Some(json!({"album": album, "tracks": tracks}))
     })
     .await

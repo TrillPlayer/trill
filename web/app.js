@@ -2498,8 +2498,10 @@ function explicitBox(t) {
     auto ? null : h("button", { type: "button", class: "linkish", name: "explicit-auto", title: "Go back to the tags and lyrics", onclick: (e) => { e.preventDefault(); e.currentTarget.dataset.reset = "1"; e.currentTarget.textContent = "Auto on save"; } }, "Auto"));
 }
 
-// Edits the tags in the files themselves (then the library rescans them),
-// and uploads cover art.
+// Edits the tags in the files themselves (the library is updated from the
+// files written), and uploads cover art. The details come from the library,
+// so opening the editor reads no files; the Series field suggests the series
+// already in the library.
 async function editAlbum(id) {
   const d = await api("GET", `/api/albums/${id}/details`);
   if (d.error) throw new Error(d.error);
