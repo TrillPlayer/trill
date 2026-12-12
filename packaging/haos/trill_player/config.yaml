@@ -1,0 +1,26 @@
+name: Trill Player
+slug: trill_player
+version: "0.1.0"
+description: Play Trill through Home Assistant audio outputs, with a separate player for each room.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+stage: experimental
+audio: true
+host_network: true
+# The process supervising the rooms receives stop signals directly.
+init: false
+tmpfs: true
+options:
+  name: Home Assistant
+  extra_players: []
+schema:
+  name: str
+  server: "str?"
+  sink: "str?"
+  extra_players:
+    - id: str
+      name: str
+      sink: str

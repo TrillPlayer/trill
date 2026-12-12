@@ -205,6 +205,10 @@ SqueezePlay devices and menu-driven apps.
 
 ### Home Assistant
 
+To use the audio outputs on an HAOS machine, install the
+[Trill Player app for amd64 and arm64](packaging/haos/README.md).
+Each output can have its own room name and queue.
+
 Home Assistant's Squeezebox integration talks to the server, not to the
 players: it finds Trill by UDP discovery on port 3483, then polls JSON-RPC
 (`/jsonrpc.js`) on the web port. Trill appears as a server device named after
