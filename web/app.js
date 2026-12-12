@@ -5361,18 +5361,20 @@ function bbcAccount(plugin, onSaved) {
 }
 
 // Which data providers Trill asks for each kind of data, in order; the
-// first with an answer wins. A provider left unticked is never asked.
+// first with an answer wins. A provider left out is never asked.
 // Notes for the kinds where the order means a little more than that.
 const KIND_NOTES = {
-  artwork: "The first sure match is used. When you choose a cover yourself, every ticked plugin offers its covers.",
-  album_details: "Plugins lower down fill in facts the ones above don't have, but never replace them.",
+  artwork: "The first sure match is used. When you choose a cover yourself, every plugin listed offers its covers.",
+  album_details: "Plugins further along fill in facts the earlier ones don't have, but never replace them.",
 };
+// One dense table: a row per kind, its plugins as chips in the order they're
+// asked. Click a chip to switch it on or off; ‹ asks it earlier.
 function dataProvidersCard(data, plugins, onChange) {
   let settings = structuredClone(data.settings);
   const card = h("section", { class: "card data-providers" });
   const save = act(async () => {
     const r = await api("PUT", "/api/data-providers", settings);
-    if (!r.ok) throw new Error(r.error || "Couldn't save the data providers");
+    if (!r.ok) throw new Error(r.error || "Couldn't save the lookup order");
     settings = structuredClone(r.data.settings);
     onChange?.(r.data);
     draw();
@@ -5381,42 +5383,37 @@ function dataProvidersCard(data, plugins, onChange) {
   function kindRow(kind) {
     const order = settings.order[kind.id] || [];
     const all = providersFor(kind.id);
-    const listed = [...order.map((id) => all.find((p) => p.id === id)).filter(Boolean), ...all.filter((p) => !order.includes(p.id))];
-    const move = (id, by) => {
-      const i = order.indexOf(id), j = i + by;
-      if (i < 0 || j < 0 || j >= order.length) return;
-      [order[i], order[j]] = [order[j], order[i]];
-      settings.order[kind.id] = order;
-      save();
+    const asked = order.map((id) => all.find((p) => p.id === id)).filter(Boolean);
+    const spare = all.filter((p) => !order.includes(p.id));
+    const set = (next) => { settings.order[kind.id] = next; save(); };
+    const earlier = (id) => {
+      const i = order.indexOf(id);
+      if (i > 0) set([...order.slice(0, i - 1), id, order[i - 1], ...order.slice(i + 1)]);
     };
-    return h("div", { class: "data-kind" }, h("h3", {}, kind.label),
-      KIND_NOTES[kind.id] ? h("p", { class: "muted" }, KIND_NOTES[kind.id]) : null,
-      listed.length ? h("ol", { class: "list data-order" }, listed.map((p) => {
-        const on = order.includes(p.id);
-        return h("li", {},
-          h("label", { class: "switch main-col" }, h("input", { type: "checkbox", checked: on ? true : null, onchange: (e) => {
-            settings.order[kind.id] = e.target.checked ? [...order, p.id] : order.filter((id) => id !== p.id);
-            save();
-          } }), h("span", {}, h("b", {}, p.name), h("small", {}, !p.installed ? "Not installed" : !p.active ? "Disabled" : on ? `Asked ${ordinal(order.indexOf(p.id) + 1)}` : "Not asked"))),
-          on && order.length > 1 ? h("span", { class: "bar-row" },
-            h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === 0 ? true : null, "aria-label": `Ask ${p.name} earlier`, onclick: () => move(p.id, -1) }, "↑"),
-            h("button", { class: "mini", type: "button", disabled: order.indexOf(p.id) === order.length - 1 ? true : null, "aria-label": `Ask ${p.name} later`, onclick: () => move(p.id, 1) }, "↓")) : null);
-      })) : h("p", { class: "muted" }, "No plugin provides this yet."),
-      kind.id === "lyrics" ? h("label", { class: "field" },
-        h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music are always used first, and are never removed.")),
-        h("select", { class: "inp", onchange: (e) => { settings.lyrics_storage = e.target.value; save(); } },
-          h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
-          h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))) : null,
-      kind.id === "lyrics" && !(settings.online && order.some((id) => plugins.find((p) => p.id === id)?.active))
-        ? h("p", { class: "warn" }, "Nothing is looking up lyrics. Songs only count as explicit from their tags and lyrics you already have, so parental controls and baby mode miss songs with explicit words.") : null);
+    const why = (p) => !p.installed ? "not installed" : !p.active ? "switched off in Plugins" : "";
+    const chip = (p, n) => h("span", { class: `lookup-chip${n ? " on" : ""}${why(p) ? " idle" : ""}` },
+      n > 1 ? h("button", { class: "lookup-earlier", type: "button", title: `Ask ${p.name} earlier`, "aria-label": `Ask ${p.name} earlier`, onclick: () => earlier(p.id) }, "‹") : null,
+      h("button", { type: "button", "aria-pressed": String(!!n), title: n ? `Asked ${ordinal(n)}${why(p) ? `, but ${why(p)}` : ""}. Click to stop asking ${p.name}.` : `Not asked${why(p) ? ` (${why(p)})` : ""}. Click to ask ${p.name} last.`,
+        onclick: () => set(n ? order.filter((id) => id !== p.id) : [...order, p.id]) }, n ? h("b", {}, n) : "+", " ", p.name));
+    const noLyrics = kind.id === "lyrics" && !(settings.online && order.some((id) => plugins.find((p) => p.id === id)?.active));
+    return h("tr", {},
+      h("th", { scope: "row" }, kind.label, KIND_NOTES[kind.id] ? h("small", {}, KIND_NOTES[kind.id]) : null,
+        noLyrics ? h("small", { class: "warn" }, "Nothing looks up lyrics, so parental controls and baby mode miss explicit words in songs without lyrics.") : null),
+      h("td", {}, all.length ? h("span", { class: "lookup-chips" }, asked.map((p, i) => chip(p, i + 1)), spare.map((p) => chip(p, 0)))
+        : h("span", { class: "muted" }, "No plugin provides this yet.")));
   }
   function draw() {
     fill(card,
-      h("p", { class: "muted" }, "Tags and files in your music folders always come first. When something is missing, Trill asks the ticked plugins for that kind of information from the top down: if the first has no answer, it asks the next. Unticked plugins are never asked."),
-      h("div", { class: "field" },
-        h("span", {}, "Online lookups", h("small", {}, "When this is off, no plugin is asked anything. What Trill already has still shows.")),
+      h("div", { class: "head" }, h("h2", {}, "Where Trill looks things up"), h("span", { class: "grow" }),
         h("label", { class: "switch" }, h("input", { type: "checkbox", checked: settings.online ? true : null, onchange: (e) => { settings.online = e.target.checked; save(); } }), "Look things up online")),
-      h("div", { class: settings.online ? "data-kinds" : "data-kinds offline" }, data.kinds.map(kindRow)));
+      h("p", { class: "muted" }, "Tags and files in your music folders always come first. For anything missing, Trill asks the numbered plugins in order and stops at the first answer. Click a plugin to add or remove it; ‹ asks it earlier.",
+        settings.online ? null : h("b", {}, " Online lookups are off, so no plugin is asked anything.")),
+      h("table", { class: `lookup-table${settings.online ? "" : " offline"}` }, h("tbody", {}, data.kinds.map(kindRow))),
+      h("label", { class: "field" },
+        h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music are always used first, and are never removed.")),
+        h("select", { class: "inp", onchange: (e) => { settings.lyrics_storage = e.target.value; save(); } },
+          h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
+          h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))));
   }
   draw();
   return card;
@@ -5426,7 +5423,6 @@ const ordinal = (n) => n === 1 ? "first" : n === 2 ? "second" : n === 3 ? "third
 async function pluginsView() {
   const catalogue = await api("GET", "/api/plugins");
   let plugins = catalogue.plugins || [];
-  let dataCard = null;
   // One list, like Lyrion's: everything, or only what's installed or not.
   const SHOW = [["all", "All"], ["installed", "Installed"], ["available", "Not installed"]];
   let tab = "all";
@@ -5442,8 +5438,6 @@ async function pluginsView() {
   async function update(saved) {
     plugins = plugins.map((item) => item.id === saved.id ? saved : item);
     await refreshPluginNavigation();
-    draw();
-    dataCard = dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; });
     draw();
   }
   function draw() {
@@ -5505,17 +5499,16 @@ async function pluginsView() {
         h("div", { class: "plugin-list" }, info.map(card))] : null,
       !matching.length ? empty(term ? "No plugins match this search" : tab === "installed" ? "No plugins installed" : "Every plugin is installed",
         term ? "Try a different name." : tab === "installed" ? "Choose Not installed to see what's available." : "") : null,
-      dataCard && !term ? h("details", { class: "card data-providers-wrap" }, h("summary", {}, h("b", {}, "Where Trill looks things up"),
-        h("small", { class: "muted" }, "Which of the plugins above are asked for lyrics, covers, genres and more, and in what order.")), dataCard) : null);
+      info.length && !term ? h("p", { class: "muted plugin-lookup-note" }, "Which of these are asked for each kind of information, and in what order, is set in ",
+        h("a", { href: "#/settings/library" }, "Library → Where Trill looks things up"), ".") : null);
   }
-  dataCard = catalogue.data ? dataProvidersCard(catalogue.data, plugins, (d) => { catalogue.data = d; }) : null;
   draw();
   return h("section", {}, h("div", { class: "head plugin-head" }, h("h2", {}, "Plugins"),
     h("div", { class: "seg", role: "group", "aria-label": "Show plugins" }, tabs), search), entries);
 }
 
 async function libraryTab(house) {
-  const [scan, intake] = await Promise.all([webFetch("/api/scan").then((r) => r.json()), api("GET", "/api/intake").catch(() => null)]);
+  const [scan, intake, catalogue] = await Promise.all([webFetch("/api/scan").then((r) => r.json()), api("GET", "/api/intake").catch(() => null), api("GET", "/api/plugins").catch(() => null)]);
   const reviews = intake?.entries?.filter((entry) => entry.status === "review").length || 0;
   const pending = (intake?.entries?.length || 0) - reviews;
   const importStatus = [pending ? `${pending} pending` : null, reviews ? `${reviews} to review` : null].filter(Boolean).join(" · ") || "No imports waiting.";
@@ -5536,6 +5529,7 @@ async function libraryTab(house) {
         h("span", { class: "grow" }),
         h("button", { class: "btn quiet", onclick: act(async () => { await api("POST", "/api/scan"); toast("Looking for new and changed files"); setTimeout(route, 1200); }) }, "Scan for changes"),
         h("button", { class: "btn quiet", onclick: act(async () => { if (!confirm("Re-read every file? This takes much longer.")) return; await api("POST", "/api/scan?full=1"); toast("Full rescan started"); }) }, "Full rescan"))),
+    catalogue?.data ? dataProvidersCard(catalogue.data, catalogue.plugins || []) : null,
     configCard(house, "Lyrics, radio and caches", null, [
       ["Look up missing lyrics", (c) => (c.lyrics.fetch ? "Yes, from lrclib.net" : "No"), "lyrics"],
       ["Lyrics for radio songs", () => house.lyrics_cache_dir, "lyrics"],
