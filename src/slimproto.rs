@@ -474,22 +474,29 @@ async fn discovery_loop(server: Arc<Server>, sock: Arc<UdpSocket>, reply: Arc<Ud
     }
 }
 
+/// The tags a TLV discovery request asks for. The last one may come without
+/// its length byte (Home Assistant ends with a bare `VERS`); LMS answers it.
+fn discovery_tags(body: &[u8]) -> Vec<[u8; 4]> {
+    let mut tags = Vec::new();
+    let mut i = 0;
+    while let Some(tag) = body.get(i..i + 4) {
+        tags.push(tag.try_into().unwrap());
+        i += 5 + body.get(i + 4).copied().unwrap_or(0) as usize;
+    }
+    tags
+}
+
 pub fn discovery_response(server: &Server, req: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
     match req.first()? {
         b'e' => {
             let mut out = vec![b'E'];
-            let mut i = 1;
-            while i + 5 <= req.len() {
-                let tag: [u8; 4] = req[i..i + 4].try_into().ok()?;
-                let l = req[i + 4] as usize;
-                i += 5 + l;
+            for tag in discovery_tags(&req[1..]) {
                 let val: Option<String> = match &tag {
                     b"NAME" => Some(server.cfg.name.clone()),
                     b"JSON" => Some(server.cfg.network.http_port.to_string()),
                     b"VERS" => Some(crate::LMS_VERSION.to_string()),
                     b"UUID" => Some(server.uuid.clone()),
                     b"IPAD" => server.cfg.network.advertise.or_else(|| local_ip_for(peer)).map(|ip| ip.to_string()),
-                    b"JVID" => None,
                     _ => None,
                 };
                 if let Some(v) = val {
@@ -527,6 +534,14 @@ mod tests {
         assert_eq!(h.mac, "aa:bb:cc:dd:ee:ff");
         assert_eq!(h.cap("MaxSampleRate"), Some("192000"));
         assert_eq!(h.caps, vec!["flc", "pcm", "mp3"]);
+    }
+    #[test]
+    fn discovery_request_tags() {
+        // Home Assistant's request: the last tag has no length byte.
+        assert_eq!(discovery_tags(b"IPAD\0NAME\0JSON\0UUID\0VERS"), [*b"IPAD", *b"NAME", *b"JSON", *b"UUID", *b"VERS"]);
+        // A SqueezePlay request, with a value on one tag.
+        assert_eq!(discovery_tags(b"IPAD\0JVID\x06abcdefNAME\0"), [*b"IPAD", *b"JVID", *b"NAME"]);
+        assert!(discovery_tags(b"").is_empty());
     }
     #[test]
     fn strm_len() {

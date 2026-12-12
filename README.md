@@ -155,8 +155,24 @@ SqueezePlay devices and menu-driven apps.
 | Squeezebox Receiver | Streaming, sync and volume |
 | Orange Squeeze | In daily use |
 | Squeezer, iPeng, Squeeze Ctrl | Should work via JSON-RPC/Cometd/Jive; not individually verified |
-| Home Assistant (Squeezebox integration) | In daily use |
+| Home Assistant (Squeezebox integration) | In daily use. Found by discovery; the server device takes Trill's name and each player is a media player with full controls (see below) |
 | Material Skin | Not supported (it's an LMS plugin) — use the built-in web UI |
+
+### Home Assistant
+
+Home Assistant's Squeezebox integration talks to the server, not to the
+players: it finds Trill by UDP discovery on port 3483, then polls JSON-RPC
+(`/jsonrpc.js`) on the web port. Trill appears as a server device named after
+`name` in the config (HA still labels its model "Lyrion Music Server", and
+titles the integration entry with the server's address). Each connected player
+becomes a media player with power, play/pause/stop, next/previous, seek,
+volume, mute, shuffle, repeat, grouping and library browsing, plus the server's
+library-count sensors.
+
+If Trill took over an old Lyrion server's address, HA may keep two Squeezebox
+entries for it, one under the old server's UUID. Both load, and players are
+split between them. Keep one (Settings > Devices & services > Squeezebox) and
+delete the other, then reload.
 
 ### Not implemented yet
 
