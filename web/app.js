@@ -4927,12 +4927,13 @@ function configCard(house, title, intro, rows, section) {
 }
 const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
-const LIBRARY_TABS = [["library", "Overview"], ["medic", "Medic"], ["intake", "Imports"]];
+const LIBRARY_TABS = [["library", "Overview"], ["issues", "Issues"]];
 async function settingsView(tab, player) {
   // Artwork and genres now live in the Medic.
   if (tab === "artwork" || tab === "genres") tab = "medic";
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic"].includes(tab)) tab = "devices";
-  const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : null;
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic", "issues"].includes(tab)) tab = "devices";
+  // The Medic and Imports pages still open from links; they sit under Issues.
+  const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : ["medic", "intake"].includes(tab) ? "issues" : null;
   const house = ["devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
   if (tab === "devices") {
@@ -4950,6 +4951,7 @@ async function settingsView(tab, player) {
     body = h("div", {}, await peopleTab(house), parentalTab(house), securityTab(house));
     tab = "security";
   }
+  else if (tab === "issues") body = issuesTab();
   else if (tab === "intake") body = intakeTab();
   else if (tab === "medic") body = medicTab();
   else if (tab === "plugins") body = await pluginsView();
@@ -5618,7 +5620,7 @@ async function libraryTab(house) {
     await librarySettingsCard(),
     intake?.enabled ? h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Imports"),
       h("span", { class: reviews ? "warn" : "muted" }, importStatus), h("span", { class: "grow" }),
-      h("a", { href: "#/settings/intake", class: "btn quiet" }, "View imports")),
+      h("a", { href: "#/settings/issues", class: "btn quiet" }, "View issues")),
       h("p", {}, "Drop an audiobook or music release into an incoming folder to add it to the library.")) : null,
     h("section", { class: "card" }, h("h2", {}, "Scanning"),
       h("div", { class: "stats", style: "margin:10px 0 14px" }, stat(scan.tracks, "songs"), stat(scan.albums, "albums"), stat(scan.artists, "artists"), stat(scan.audiobooks ?? 0, "audiobooks"), stat(`${(scan.rss_kib / 1024).toFixed(0)} MB`, "server memory")),
@@ -5843,6 +5845,111 @@ function medicTab() {
     if (force || at !== shownAt || r.running !== wasRunning) { shownAt = at; wasRunning = r.running; draw(r); }
     timer = setTimeout(() => refresh(false), r.running ? 3000 : 20000);
   };
+  refresh(true);
+  return box;
+}
+
+// Issues: everything in the library that needs doing, as one dense table.
+// The Medic's findings and the imports are rows; each row has its own
+// remedy where there is one, and choosing a kind shows its fix for all of
+// them and its tools (cover and genre lookups).
+const ISSUE_KINDS = {
+  damaged_tags: "Damaged tags", missing_covers: "No cover", missing_genres: "No genre", copies: "Songs in twice",
+  unnumbered_discs: "Unnumbered discs", track_numbers: "Track numbers", books_without_year: "No year", bins: "Bin in library",
+  empty_folders: "Empty folder", orphan_lyrics: "Lyrics without a song", disk: "Disk space", import: "Import",
+};
+const IMPORT_STATES = { settling: "Waiting for files to finish", researching: "Checking metadata", queued: "Queued", importing: "Importing", review: "Needs review" };
+function issuesTab() {
+  const box = h("div", { class: "issues" });
+  const head = h("section", { class: "card issues-head" });
+  const tools = h("div", {});
+  const table = h("div", { class: "card issues-table-wrap" });
+  box.append(head, tools, table);
+  const art = artworkJob(), genres = genresTab();
+  const search = h("input", { class: "inp", type: "search", placeholder: "Find", "aria-label": "Find an issue", oninput: () => drawTable() });
+  let medic = null, intake = null, kind = "", everything = false, timer;
+  const kindLabel = (f) => ISSUE_KINDS[f.id] || f.title.replace(/^\d+\s+/, "").split(" · ")[0];
+  const rowsFor = () => {
+    const rows = [];
+    for (const f of medic?.report?.findings || []) {
+      if (f.id === "imports") continue; // the imports themselves are rows
+      const base = { kind: f.id, label: kindLabel(f), severity: f.severity, finding: f };
+      if (!f.items.length) rows.push({ ...base, item: f.title, note: f.explain });
+      for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, audio: i.audio });
+      if (f.total > f.items.length) rows.push({ ...base, item: `${f.total - f.items.length} more not listed`, more: true });
+    }
+    for (const e of intake?.entries || []) {
+      const review = e.status === "review";
+      rows.push({ kind: "import", label: "Import", severity: review ? "tidy" : "info", entry: e,
+        item: e.review?.metadata?.title || e.path.split("/").at(-1),
+        note: [IMPORT_STATES[e.status] || e.status, e.review?.issues?.[0], e.kind === "Audiobook" ? "Audiobook" : "Music"].filter(Boolean).join(" · ") });
+    }
+    return rows;
+  };
+  const remedy = (r) => {
+    if (r.entry?.status === "review") return h("button", { class: "mini", type: "button", onclick: () => intakeReview(r.entry, refresh) }, "Review");
+    if (r.kind === "missing_covers" && r.album) return h("button", { class: "mini", type: "button", onclick: pickCover(r.album, () => refresh(true)) }, "Choose cover");
+    if (r.audio) return h("a", { class: "mini", href: "#/settings/medic" }, "Review in Medic");
+    if (r.album) return h("a", { class: "mini", href: `#/${r.book ? "book" : "album"}/${r.album}` }, "Open");
+    return null;
+  };
+  const fix = (a) => h("button", { class: "btn", type: "button", onclick: act(async (e) => {
+    if (a.confirm && !confirm(a.confirm)) return;
+    const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
+    const r = await api("POST", `/api/medic/fix/${a.id}`);
+    if (!r.ok) throw new Error(r.error || "That didn't work");
+    toast(r.message); refresh(true);
+  }) }, a.label);
+  function drawTable() {
+    const all = rowsFor();
+    const open = all.filter((r) => everything || r.severity !== "info");
+    const counts = new Map();
+    for (const r of open) counts.set(r.kind, { label: r.label, n: (counts.get(r.kind)?.n || 0) + (r.more ? r.finding.total - r.finding.items.length : 1) });
+    if (kind && !counts.has(kind)) kind = "";
+    const term = search.value.trim().toLowerCase();
+    const shown = open.filter((r) => (!kind || r.kind === kind) && (!term || `${r.label} ${r.item} ${r.note || ""}`.toLowerCase().includes(term)));
+    const chip = (id, label, n) => h("button", { class: "chip", type: "button", "aria-pressed": String(kind === id), onclick: () => { kind = id; drawTable(); } }, label, n != null ? h("small", {}, ` ${n}`) : null);
+    const finding = kind && (medic?.report?.findings || []).find((f) => f.id === kind);
+    fill(tools, finding && (finding.actions.length || ["missing_covers", "missing_genres"].includes(kind) || finding.explain) ? h("section", { class: "card issues-kind" },
+      h("div", { class: "head" }, h("p", {}, finding.explain), h("span", { class: "grow" }), finding.actions.map(fix)),
+      kind === "missing_covers" ? art : null,
+      kind === "missing_genres" ? h("details", { class: "medic-embed" }, h("summary", {}, "Look up genres and review suggestions"), genres) : null) : null);
+    fill(table,
+      h("div", { class: "issues-bar" },
+        h("div", { class: "chips" }, chip("", "All", open.reduce((n, r) => n + (r.more ? r.finding.total - r.finding.items.length : 1), 0)), [...counts].map(([id, c]) => chip(id, c.label, c.n))),
+        h("span", { class: "grow" }),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: everything ? true : null, onchange: (e) => { everything = e.target.checked; drawTable(); } }), "Show imports in progress and notes"),
+        search),
+      shown.length ? h("table", { class: "issues-table" }, h("tbody", {}, shown.map((r) => h("tr", { class: r.severity },
+        h("td", { class: "sev", title: MEDIC_LABEL[r.severity] || "" }, h("span", { class: "dot" })),
+        h("td", { class: "kind" }, r.label),
+        h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}` }, r.item) : h("span", { class: r.more ? "muted" : "path" }, r.item),
+          r.note ? h("small", {}, r.note) : null),
+        h("td", { class: "fix" }, remedy(r))))))
+        : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."));
+  }
+  function drawHead() {
+    const rep = medic?.report;
+    fill(head, h("div", { class: "head" }, h("h2", {}, "Issues"),
+        rep ? h("span", { class: "muted" }, `Checked ${ago(rep.at)} · ${rep.files.toLocaleString()} files`) : null, h("span", { class: "grow" }),
+        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.running ? "Checking…" : "Check now")),
+      h("p", { class: "muted" }, "Things in the library that could do with your attention, and imports waiting for you. Trill checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.",
+        intake?.enabled ? ` Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them.` : ""),
+      rep?.passed?.length ? h("p", { class: "issues-passed" }, "Fine: ", rep.passed.join(" · ")) : null);
+  }
+  let shownKey = null;
+  async function refresh(force) {
+    clearTimeout(timer);
+    if (box.dataset.drawn && !box.isConnected) return;
+    box.dataset.drawn = "1";
+    const [m, i] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null)]);
+    if (m) medic = m;
+    if (i && !i.error) intake = i;
+    const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
+    if (force || key !== shownKey) { shownKey = key; drawHead(); drawTable(); }
+    const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
+    timer = setTimeout(() => refresh(false), busy ? 4000 : 20000);
+  }
   refresh(true);
   return box;
 }
