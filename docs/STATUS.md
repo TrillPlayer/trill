@@ -82,6 +82,8 @@ Beyond the LMS compatibility layer described in the README:
 * Player menu with grouping and move-here as icons, a dot showing whether the
   audio goes to the player as it is or is converted by the server (and why).
 * A sidebar showing what the server is working on (scans, artwork, lookups).
+* The expanded sidebar has a button at the right of Music that opens the random
+  album grid (also on the Music page, by Random picks).
 * A Christmas page from 1 December to 6 January, with a mix and a "best of".
 * Top tracks for artists (Deezer), with albums for tracks the library lacks.
 * Back/forward keep scroll positions and close open menus and dialogs (asking

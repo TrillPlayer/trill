@@ -1332,6 +1332,19 @@ const ICONS = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
 };
 const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
+// The album grid from the expanded sidebar: a button at the right of Music.
+{
+  const music = document.querySelector('.side a[data-sec="music"]');
+  if (music) {
+    const row = h("div", { class: "side-item" });
+    music.replaceWith(row);
+    row.append(music, h("button", {
+      type: "button", class: "side-action", title: "Random album grid",
+      "aria-label": "Random album grid", "aria-haspopup": "dialog",
+      onclick: () => openRandomGrid({ player: S.pid }),
+    }, svgIcon("grid")));
+  }
+}
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
 function tileActions(params, title, resumeLabel) {
   const b = (icon, label, mode, cls) => h("button", { class: `ta ${cls || ""}`, title: label, "aria-label": `${label}: ${title}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); play(params, mode); } }, svgIcon(icon));
