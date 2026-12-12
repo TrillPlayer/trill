@@ -300,6 +300,9 @@ class TvActivity : ComponentActivity() {
         super.onStop()
     }
 
+    // Activity.dispatchKeyEvent is the public framework callback. AndroidX lint
+    // resolves it through the restricted core superclass of ComponentActivity.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         lastKey = SystemClock.uptimeMillis()
         if (event.action == KeyEvent.ACTION_UP && event.keyCode == swallowKeyUp) {
