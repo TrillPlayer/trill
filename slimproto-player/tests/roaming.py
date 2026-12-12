@@ -54,6 +54,9 @@ class Relay:
                     while chunk := await src.read(32768):
                         if control:
                             await asyncio.sleep(0.08)
+                        elif not request:
+                            # Keep the media socket active until the handoff.
+                            await asyncio.sleep(len(chunk) / 400_000)
                         dest.write(chunk)
                         await dest.drain()
 
@@ -71,15 +74,18 @@ class Relay:
         return await asyncio.start_server(connection, "127.0.0.2", port)
 
 
-async def main():
+async def handoff(extension):
     with tempfile.TemporaryDirectory(prefix="trill-roaming-") as temp:
         root = Path(temp)
         music = root / "music"
         music.mkdir()
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=44100",
-                        "-t", "120", "-metadata", "title=Roaming test", str(music / "test.flac")], check=True)
+        # A FLAC sine can fit entirely in socket buffers before the outage.
+        # Seeded noise keeps the direct FLAC and decoded PCM transfers active.
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=sample_rate=44100:seed=523",
+                        "-sample_fmt", "s16", "-t", "120", "-metadata", "title=Roaming test",
+                        str(music / f"test.{extension}")], check=True)
         config = root / "trill.toml"
-        config.write_text("[cast]\nenabled = false\n")
+        config.write_text("[cast]\nenabled = false\n[lyrics]\nfetch = false\n")
         port, cli, slim = spare_ports()
         network = Relay()
         async with await network.serve(port, False), await network.serve(slim, True):
@@ -102,6 +108,7 @@ async def main():
                     await wait_for("player connected", player)
                     rpc(port, RUST, "playlistcontrol", "cmd:load", f"track_id:{titles[0]['id']}")
                     await wait_for("adaptive reserve", lambda: (player().get("network", {}).get("buffered_ms") or 0) >= 12_000)
+                    await wait_for("initial playback", lambda: status()["time"] > 1)
                     before = status()["time"]
                     started = time.monotonic()
                     network.disconnect()
@@ -112,7 +119,9 @@ async def main():
                     after = await wait_for("position updated", lambda: status()["time"] if status()["time"] > before + 4 else None)
                     assert abs(after - before - (time.monotonic() - started)) < 1.6, (before, after)
                     assert status()["mode"] == "play" and status()["playlist_cur_index"] == "0", status()
-                    assert network.offsets[-1] % 2 == 0, network.offsets
+                    assert network.offsets[-1] > 0, network.offsets
+                    if extension == "wav":  # Mono 16-bit PCM resumes at a frame boundary.
+                        assert network.offsets[-1] % 2 == 0, network.offsets
                 except Exception:
                     print((root / "server.log").read_text()[-5000:])
                     print((root / "player.log").read_text()[-5000:])
@@ -121,7 +130,12 @@ async def main():
                     if client is not None:
                         stop(client)
                     stop(server)
-    print("PASS: adaptive buffering and exact PCM resume after a five-second TCP outage")
+    print(f"PASS: {extension} playback resumed after a five-second TCP outage")
+
+
+async def main():
+    for extension in ("wav", "flac"):
+        await handoff(extension)
 
 
 if __name__ == "__main__":
