@@ -668,7 +668,8 @@ async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
 /// are only read when they are saved (the database is kept in step with
 /// them, `Server::refresh_files`). Values the scanner filled in when a tag
 /// was missing (a title from the file name) are shown as they are; the
-/// editor only writes fields that were changed.
+/// editor only writes fields that were changed. Books also get the series
+/// already in the library, for the Series field's suggestions.
 async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
     let lib = server.lib.clone();
     let r = tokio::task::spawn_blocking(move || -> Option<Value> {
@@ -689,6 +690,7 @@ async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
         if book {
             album["age_rating"] = json!(lib.book_age_rating(id));
             album["child_safe"] = json!(lib.book_child_safe(id));
+            album["known_series"] = json!(lib.series_names());
         }
         let tracks: Vec<Value> = infos.iter().map(|t| {
             let mark = lib.explicit_mark(t);

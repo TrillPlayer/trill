@@ -53,7 +53,9 @@ Beyond the LMS compatibility layer described in the README:
   window: online covers (Apple, Cover Art Archive) with an editable search,
   the previous cover, or a pasted, dropped or chosen image. Saves rewrite
   only files whose tags change (temp file + rename) and update the library
-  from those files directly, with no library rescan.
+  from those files directly, with no library rescan. Opening the editor
+  reads the details from the library database, not the files, and a book's
+  Series field suggests the series already in the library.
 * Artwork finder for albums without covers, plus a list of the albums that
   still have none.
 * Child-safe marks on books, kept across renames.

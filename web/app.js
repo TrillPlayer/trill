@@ -2529,7 +2529,8 @@ async function editAlbum(id) {
         book ? field("minimum_age", "Minimum listening age", a.age_rating?.minimum_age, { type: "number", min: 0, max: 18, step: 1, placeholder: "Unrated", title: "Sets the age band and the exact minimum age for playback" }) : null,
         a.age_rating?.source ? h("small", { class: "muted" }, a.age_rating.source_url
           ? h("a", { href: a.age_rating.source_url, target: "_blank", rel: "noopener noreferrer" }, a.age_rating.source) : a.age_rating.source) : null,
-        book ? h("div", { class: "ed-pair" }, field("series", "Series", a.series, { placeholder: "None" }),
+        book ? h("div", { class: "ed-pair" }, field("series", "Series", a.series, { placeholder: "None", list: "ed-series-names", autocomplete: "off" }),
+          h("datalist", { id: "ed-series-names" }, (a.known_series || []).map((name) => h("option", { value: name }))),
           field("series_part", "Number", a.series_part, { inputmode: "numeric", style: "max-width:90px" })) : null,
         book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"))),
     h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"), book ? null : h("th", {}, "Explicit"))), h("tbody", {}, rows)));

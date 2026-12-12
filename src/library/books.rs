@@ -354,6 +354,21 @@ impl Library {
             .flatten()
             .unwrap_or_default()
     }
+
+    /// Every series name books are tagged with, once each (ignoring case),
+    /// in alphabetical order: suggestions for the editor's Series field.
+    pub fn series_names(&self) -> Vec<String> {
+        self.db
+            .read(|c| {
+                let mut st = c.prepare_cached(
+                    "SELECT min(trim(series)) FROM tracks WHERE kind = 1 AND trim(coalesce(series, '')) <> ''
+                     GROUP BY lower(trim(series)) ORDER BY lower(trim(series))",
+                )?;
+                st.query_map([], |r| r.get(0))?.collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// A book's series and position in it.
     pub fn book_series(&self, album: AlbumId) -> Option<(String, Option<u32>)> {
         self.series_list().into_iter().find_map(|se| {
@@ -575,6 +590,7 @@ mod tests {
         ];
         let roots = vec![(PathBuf::from("/books"), Kind::Audiobook)];
         lib.db.write(|c| super::scan::apply(c, &roots, raws, &[])).unwrap();
+        assert_eq!(lib.series_names(), ["Discworld", "Slough House"]);
         let album = |title: &str| lib.db.read(|c| c.query_row("SELECT id FROM albums WHERE title = ?1", [title], |r| r.get::<_, AlbumId>(0))).unwrap();
         assert_eq!(lib.tagged_series(album("Mort")), ("Discworld".to_string(), "4".to_string()));
         assert_eq!(lib.tagged_series(album("Matilda")), (String::new(), String::new()));
