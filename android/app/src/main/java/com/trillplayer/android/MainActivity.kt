@@ -452,6 +452,7 @@ class MainActivity : ComponentActivity() {
             if (path == "/api/login" && method == "POST") {
                 val input = JSONObject(body)
                 val person = api.login(server, input.getLong("user_id"), input.optString("pin"))
+                runCatching { api.ensureRemote(person, freshLogin = true) }
                 downloads.refresh(person)
                 api.webRequest(server, "/api/people").use { result(it.code, it.body?.string().orEmpty()) }
             } else {

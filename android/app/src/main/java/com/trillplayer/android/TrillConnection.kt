@@ -106,7 +106,8 @@ internal class TrillConnection(private val context: Context) {
      * At home and signed in: if Trill offers remote access, pair this device
      * once so it can reach Trill through the relay when away.
      */
-    fun ensureRemote(account: Account) {
+    @Synchronized
+    fun ensureRemote(account: Account, freshLogin: Boolean = false) {
         if (account.guest || !atHome()) return
         remotePairing?.let { pairing ->
             // Keep the relay's address up to date (it can move); a server
@@ -116,9 +117,18 @@ internal class TrillConnection(private val context: Context) {
             val relay = info.optString("relay")
             val server = info.optString("server")
             val fingerprint = info.optString("fingerprint")
-            if (fingerprint.isNotEmpty() && fingerprint != pairing.fingerprint) {
+            // Only an admin receives the device list. A revoked door key never
+            // reaches the inner TLS handshake, so the tunnel cannot tell us it
+            // was revoked. Replace it only after a new sign-in at home.
+            val devices = info.optJSONArray("devices")
+            val revoked = freshLogin && !info.optBoolean("remote") && fingerprint == pairing.fingerprint &&
+                devices != null && (0 until devices.length()).none {
+                    devices.getJSONObject(it).getLong("id") == pairing.device
+                }
+            if (revoked || (fingerprint.isNotEmpty() && fingerprint != pairing.fingerprint)) {
                 prefs.edit().remove("remote").apply()
                 RemoteTunnel.configure(null)
+                if (revoked) lastPairAttempt = 0L
             } else {
                 if (relay.isNotEmpty() && server.isNotEmpty() && (relay != pairing.relay || server != pairing.server)) {
                     val moved = pairing.copy(relay = relay, server = server)
