@@ -1,21 +1,33 @@
-# Trill
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/dark/logo-horizontal-transparent.png">
+    <img src="branding/light/logo-horizontal-transparent.png" alt="Trill" width="310">
+  </picture>
+</h1>
 
-Trill is a self-hosted music server written in Rust. It serves local music
-and audiobooks to compatible Squeezebox players, browsers, and Trill clients.
-The library, user settings, and listening progress are stored in SQLite.
-Trill watches library folders and rescans only the folders that changed
-(covers, NFOs and hidden files don't count; lost events fall back to a whole
-rescan). When Trill writes tags itself it skips files whose tags are already
-right, writes each file to a hidden temporary file that is synced and renamed
-into place, updates the library from just those files, and the watcher
-ignores those writes.
+<p align="center">
+  <strong>Side B in the kitchen. One more chapter upstairs.</strong><br>
+  A self-hosted music and audiobook server for the whole house, written in Rust.
+</p>
 
-- [Web app](web/README.md)
-- [Android](android/README.md)
-- [Android TV](android-tv/README.md)
-- [Standalone Linux player](slimproto-player/README.md)
-- [Docker deployment plan and Compose examples](packaging/docker/README.md)
-- [Project website source](website/README.md)
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#compatibility">Compatible players</a> ·
+  <a href="packaging/docker/README.md">Docker plan</a> ·
+  <a href="#development">Development</a>
+</p>
+
+Trill brings your local collection to Squeezebox players, browsers, phones
+and TVs. Group rooms for a listening party, give each room its own queue,
+or turn an old Squeezebox Radio into a bedside storyteller.
+
+| From breakfast to bedtime | What Trill can do |
+| --- | --- |
+| **Morning radio** | Tune in once. Every room in the group plays from the same stream, even if it joins halfway through the show. |
+| **Album night** | Play a record gaplessly, follow the lyrics, then let DJ Mode pick the next track from your collection. |
+| **Bedtime stories** | Replay the last few minutes of last night's chapter, then listen until the sleep timer fades the story out. Trill saves each listener's place. |
+
+**Choose a player** &nbsp; [Web app](web/README.md) · [Android](android/README.md) · [Android TV](android-tv/README.md) · [Linux](slimproto-player/README.md)
 
 ## Quick start
 
@@ -24,9 +36,14 @@ cargo build --release --locked
 ./target/release/trill --music /srv/music --audiobooks /srv/audiobooks
 ```
 
-Open `http://<host>:9000/`. Squeezebox hardware and squeezelite find the
-server via discovery; apps (Squeezer, iPeng, Orange Squeeze, Squeeze Ctrl,
-SqueezePlay/Touch/Radio) connect to port 9000 as they would to LMS.
+Replace the example paths with your library folders. Omit `--audiobooks`
+if you only want music. Open [localhost:9000](http://localhost:9000/) on the
+server or `http://<host>:9000/` from another device on your home network.
+With FFmpeg installed, select **This browser** in the player picker to
+listen through the current tab.
+
+Squeezebox hardware and squeezelite discover Trill on the local network.
+Existing Squeezebox apps connect on port 9000 as they would to LMS.
 
 | Port | Purpose |
 |------|---------|
@@ -34,15 +51,19 @@ SqueezePlay/Touch/Radio) connect to port 9000 as they would to LMS.
 | 9000 TCP | Web UI, JSON-RPC (`/jsonrpc.js`), Cometd (`/cometd`), audio streams, artwork |
 | 9090 TCP | Telnet CLI |
 
-Options: `trill --help`. Settings live in a config file
-(`--config /etc/trill.toml`). If the file doesn't exist it is created
-with every setting documented and commented out at its default; uncomment only
-what you want to change, and you'll keep getting improved defaults in later
-versions. `trill --config <file> --check-config` shows every setting in
-effect, where it came from, and any typos or renamed settings;
-`trill --print-config` prints the documented file for the version you're
-running. See [`contrib/trill.toml`](contrib/trill.toml) and the systemd unit in
-[`contrib/trill.service`](contrib/trill.service).
+### Configure your server
+
+Run `trill --help` for command-line options. Pass `--config /etc/trill.toml`
+to use a settings file. If the file is missing and the location is writable,
+Trill creates a documented template. Uncomment only what you want to change
+to keep getting improved defaults in later versions.
+
+| Command | Purpose |
+| --- | --- |
+| `trill --print-config` | Print the documented defaults for your version |
+| `trill --config <file> --check-config` | Check effective settings, their sources, typos and renamed options |
+
+See the [example configuration](contrib/trill.toml) and [systemd service](contrib/trill.service).
 
 Trill can send compatible audio directly to the player or decode it with
 Symphonia. Install the external `ffmpeg` executable for browser playback,
@@ -55,7 +76,9 @@ Trill logs to standard error unless `[log] file` is set, in which case it
 writes that file and caps its size. It backs up its database once a day into
 `<data_dir>/backups` and keeps the newest seven (`[backup]`).
 
-## What's built in (no plugins)
+## Listening with Trill
+
+### People and parental controls
 
 * **Parental controls per player**: rule sets with explicit-content blocking,
   genre block/allow lists, artist blocks, maximum volume, listening schedules,
@@ -79,6 +102,9 @@ writes that file and caps its size. It backs up its database once a day into
   chosen from recent control clients. JSON-RPC, Cometd and CLI requests from
   a linked address use that person when there is no signed-in session. Admin
   permissions require sign-in.
+
+### Music and multi-room playback
+
 * **Multi-room sync** with lock-step starts, clock estimation from round
   trips, and drift correction. Groups persist across restarts, and there's a
   per-room delay for outputs with extra latency. Trill players report their
@@ -90,7 +116,13 @@ writes that file and caps its size. It backs up its database once a day into
   skips any that are queued anyway.
 * **Play counts and ratings** stored by path, so they survive rescans. The
   household's **Recently played** albums appear below Random picks in My Music.
-* **Favourites**, including internet radio (playlists `.pls`/`.m3u` resolved).
+* **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.
+  Trill can look up missing or untimed lyrics on LRCLIB and save the result
+  alongside the music.
+
+### Radio, podcasts and audiobooks
+
+* **Favourites** include internet radio stations and `.pls` or `.m3u` playlists.
 * **Internet radio** from the [Radio Browser](https://www.radio-browser.info/)
   directory, turned on by an admin under Radio → Internet Radio. Anyone allowed
   live radio can search it by name and filter by genre, country, language and
@@ -100,7 +132,7 @@ writes that file and caps its size. It backs up its database once a day into
   overview and in search alongside selected BBC live stations. Stream URLs can
   point to MP3 or AAC audio, `.pls`/`.m3u` playlists, or HLS (`.m3u8`, requires
   ffmpeg).
-* **Podcasts** supports subscriptions by RSS feed URL under Radio → Podcasts.
+* **Podcasts** can be added by RSS feed URL under Radio → Podcasts.
   Subscriptions and progress follow the listener. Apple Podcasts discovery is
   optional.
 * **Audiobooks** as a separate library (never mixed into music), grouped into
@@ -111,20 +143,19 @@ writes that file and caps its size. It backs up its database once a day into
   /iPeng home menu) replays the last 20 minutes from last time, plays on for
   100 more, then fades out and switches the player off. Both are adjustable per
   player.
-* **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.
-  Trill can look up missing or untimed lyrics on LRCLIB and save the result
-  alongside the music.
 * **BBC Sounds** is available in Settings → Plugins. It supplies live
   stations, programme details, and podcast episodes for the web app and
   compatible Squeezebox menus. See [Trill plugins](plugins/README.md).
-* **Chromecast / Google Cast devices as players**: found automatically and
+
+### Players and displays
+
+* **Chromecast and Google Cast devices** are found automatically and
   shown alongside Squeezeboxes in every app, with their own queue, volume and
   parental rules. They can't join sync groups (Cast has no sample-accurate
   timing).
 * **Shared buffering for internet sources**: a group fetches each radio
   stream or podcast once; every member plays from the same buffer, so grouped
   radio is genuinely in sync and late joiners come in at the right moment.
-* **Podcasts** from Apple's directory, subscribed per person, with progress.
 * **Play in this browser**: any browser tab can become a player.
 * **Sound settings per player** for speech (soften voices, even out the
   volume, balance), for audiobooks only or everything.
@@ -246,11 +277,19 @@ plugins/        bundled plugin guests (Rust → Wasm) and their manifests
 slimproto-player/  standalone Rust SlimProto player (Linux, and the Android engine)
 android/        Android phone app
 android-tv/     Android TV app
-website/        project website
 branding/       logos, palette and fonts
 ```
 
-Design choices for speed and memory:
+### Library updates
+
+Trill stores the library, user settings and listening progress in SQLite.
+The folder watcher rescans only changed folders, ignoring covers, NFOs and
+hidden files. If the watcher loses events, Trill falls back to a full scan.
+When editing tags, Trill skips files whose tags are already correct, writes
+each change to a hidden temporary file, syncs it and renames it into place.
+The library updates directly and the watcher ignores those writes.
+
+### Speed and memory
 
 * The library is SQLite in WAL mode: reads never wait for a scan, memory stays
   small whatever the library size, and changes are transactional.
