@@ -27,3 +27,9 @@ Parental controls always win. If the player's rule set ends listening earlier
 set), the story stops then instead, and the start message says so. A story
 started at 8:30 pm on a player that may play until 9 pm runs for 30 minutes,
 not two hours.
+
+In the player picker, rooms in a bedtime story, and rooms past their bedtime
+or listening time, sit behind a divider such as **2 players in bedtime**.
+Select the divider to show them. This stops a stray tap from switching one on,
+grouping it or moving music to it. The room you are already on always stays in
+view.

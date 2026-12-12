@@ -2179,6 +2179,8 @@ impl Core {
             "sleep_in": player.sleep_at.map(seconds_left),
             "bedtime_in": player.bedtime_end.map(seconds_left),
             "power_blocked": self.check_power_on(id).err(),
+            // Past bedtime or outside listening time, whether or not the rules switch it off.
+            "time_blocked": self.player_time_check(id).err().map(|t| t.denied.message()),
         })
     }
 

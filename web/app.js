@@ -389,6 +389,7 @@ function updatePickerTimers(root) {
   }
 }
 const pickerPowerPending = new Set();
+let pickerShowAsleep = false;
 let pickerMoving = false;
 async function movePlayback(from, name, prepare) {
   if (pickerMoving || S.pid !== from) return;
@@ -436,9 +437,19 @@ function renderPicker() {
     if (pl.playerid === master) members.unshift(pl); else members.push(pl);
   }
   const currentGroup = groupFor(from);
+  // Players at bedtime, or past their bedtime or listening time, sit behind a
+  // divider so a stray tap can't wake, join or move them. The one you're
+  // already on stays in the open with its group.
+  const asleep = (id) => pstate[id]?.bedtimeUntil != null || !!pstate[id]?.time_blocked;
   const currentFirst = players.some((pl) => pl.playerid === from) ? clusters.get(currentGroup) : null;
   currentFirst?.sort((a, b) => Number(b.playerid === from) - Number(a.playerid === from));
   if (currentFirst) clusters.delete(currentGroup);
+  const awake = [], sleeping = [];
+  for (const members of clusters.values()) (members.some((pl) => asleep(pl.playerid)) ? sleeping : awake).push(members);
+  const sleepers = sleeping.flat();
+  const counting = sleepers.filter((pl) => pstate[pl.playerid]?.bedtimeUntil != null).length;
+  const sleepLabel = `${sleepers.length} ${sleepers.length === 1 ? "player" : "players"} ${
+    counting === sleepers.length ? "in bedtime" : counting ? "in or past bedtime" : "past bedtime"}`;
   const row = (pl) => {
     const id = pl.playerid, mine = id === WP.player, cur = id === from;
     const phone = mobile?.isPhone(id), connectPhone = phone && pl.connected === 0;
@@ -517,9 +528,14 @@ function renderPicker() {
       return id;
     }))) : null;
   if (moveToBrowser && pickerMoving) moveToBrowser.setAttribute("aria-disabled", "true");
+  const cluster = (members) => members.length === 1 ? row(members[0])
+    : h("div", { class: "pick-grouped", role: "group", "aria-label": "Synced players" }, members.map(row));
   fill(list,
-    ...Array.from(currentFirst ? [currentFirst, ...clusters.values()] : clusters.values(), (members) => members.length === 1 ? row(members[0])
-      : h("div", { class: "pick-grouped", role: "group", "aria-label": "Synced players" }, members.map(row))),
+    ...(currentFirst ? [currentFirst, ...awake] : awake).map(cluster),
+    sleepers.length ? h("button", { type: "button", class: "pick-asleep", "aria-expanded": String(pickerShowAsleep),
+      "data-pick-key": "asleep", onclick: () => { pickerShowAsleep = !pickerShowAsleep; renderPicker(); } },
+    h("span", {}, sleepLabel), svgIcon("chevron")) : null,
+    ...(pickerShowAsleep ? sleeping.map(cluster) : []),
     offerBrowser ? h("div", { class: "pick-row" }, h("button", { type: "button", class: "pick-main", "data-pick-key": "browser", onclick: act(() => playHere()) },
       h("b", {}, "This browser"), pickerBadge("play", "Play through this tab's speakers")), moveToBrowser) : null,
     players.length ? null : h("p", { class: "muted", style: "padding:8px 12px" }, "Switch on a Squeezebox or start squeezelite and it appears here."));
@@ -551,6 +567,7 @@ $("#bedtime-settings").addEventListener("click", act(async () => {
   dialog.showModal();
 }));
 $("#player-chip").addEventListener("click", () => {
+  pickerShowAsleep = false;
   renderPicker();
   const r = $("#player-chip").getBoundingClientRect(), p = $("#picker");
   if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }

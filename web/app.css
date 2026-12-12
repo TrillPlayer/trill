@@ -324,6 +324,10 @@ a.chip { text-decoration: none; }
 .pick-badge.play svg { fill: currentColor; stroke: none; }
 .pick-badge.shield { color: var(--rules); }
 .pick-minutes { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.picker .pick-asleep { display: flex; align-items: center; gap: 8px; width: 100%; margin-block: 6px 2px; padding: 6px 9px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+.picker .pick-asleep::before, .picker .pick-asleep::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.picker .pick-asleep svg { width: 14px; height: 14px; transition: transform .15s; }
+.picker .pick-asleep[aria-expanded="true"] svg { transform: rotate(90deg); }
 .pick-grouped { border-inline-start: 2px solid color-mix(in srgb, var(--signal) 45%, var(--line)); border-radius: var(--r-s); background: var(--panel); margin-block: 3px; padding-inline-start: 3px; }
 .picker .pk-ico { flex: none; width: 36px; display: grid; grid-template-columns: 1fr; place-items: center; gap: 0; padding: 0; border-radius: 10px; color: var(--ink-2); cursor: pointer; }
 .picker .pk-ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
