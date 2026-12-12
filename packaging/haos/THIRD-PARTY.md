@@ -1,8 +1,18 @@
 # Trill Player dependency notices
 
-The Trill Player executable is provided under the Apache License 2.0
-(see LICENSE). The program includes third-party components with their own
-terms. See `licenses/dependencies.txt` for the compiled Rust dependency list.
+The shared Trill engine uses LGPL-2.1-only (LICENSE). The Linux frontend
+uses Apache-2.0 (LICENSE-APACHE). See licenses/dependencies.txt for crates.
+You may modify the engine and reverse engineer the program to debug changes.
+The corresponding engine and application sources are included as
+licenses/player.tar.gz. Extract the archive, edit the engine and rebuild
+with Rust 1.98 and libpulse-dev using the following command.
+
+    cargo build --locked --release --no-default-features --features pulse
+
+Replace bin/amd64/trill-player or bin/arm64/trill-player with
+target/release/slimproto-player for your architecture and rebuild the local
+app. The cross-build recipe is included as licenses/build.Dockerfile.
+Source repository at https://github.com/TrillPlayer/trill-slimproto-player
 
 ## Symphonia
 

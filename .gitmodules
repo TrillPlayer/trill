@@ -1,0 +1,3 @@
+[submodule "slimproto-player"]
+	path = slimproto-player
+	url = https://github.com/TrillPlayer/trill-slimproto-player.git

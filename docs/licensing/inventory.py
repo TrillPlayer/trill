@@ -11,7 +11,7 @@ import hashlib
 root = Path(__file__).resolve().parents[2]
 cache = Path(os.environ.get("CARGO_HOME", Path.home()/".cargo")) / "registry"
 projects = defaultdict(set)
-for path in subprocess.check_output(["git", "ls-files", "*Cargo.lock"], cwd=root, text=True).splitlines():
+for path in sorted(set(subprocess.check_output(["git", "ls-files", "*Cargo.lock"], cwd=root, text=True).splitlines()) | {"slimproto-player/Cargo.lock"}):
     lock = root / path
     for info in tomllib.loads(lock.read_text())["package"]:
         if "source" not in info:

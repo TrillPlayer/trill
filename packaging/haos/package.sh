@@ -17,10 +17,13 @@ cp THIRD-PARTY.md "$app/"
 cp repository.yaml "$stage/"
 cp ../../branding/light/app-icon-256.png "$app/icon.png"
 cp ../../branding/light/logo-horizontal-transparent.png "$app/logo.png"
-cp ../../slimproto-player/LICENSE "$app/"
+cp ../../slimproto-player/LICENSE{,-APACHE} "$app/"
 docker buildx build --platform linux/amd64 -f build.Dockerfile \
     --output "type=local,dest=$app/bin" ../../slimproto-player
 mv "$app/bin/licenses" "$app/licenses"
+git -C ../../slimproto-player diff --quiet HEAD -- src Cargo.toml Cargo.lock
+git -C ../../slimproto-player archive --format=tar.gz HEAD > "$app/licenses/player.tar.gz"
+cp build.Dockerfile "$app/licenses/"
 test -x "$app/bin/amd64/trill-player"
 test -x "$app/bin/arm64/trill-player"
 chmod -R u=rwX,go=rX "$app"

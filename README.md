@@ -31,6 +31,9 @@ or turn an old Squeezebox Radio into a bedside storyteller.
 
 ## Quick start
 
+For player, Android and HAOS builds, initialise the [player engine](https://github.com/TrillPlayer/trill-slimproto-player) with `git submodule update --init slimproto-player`.
+
+
 ```sh
 cargo build --release --locked
 ./target/release/trill --music /srv/music --audiobooks /srv/audiobooks

@@ -28,6 +28,8 @@ install -Dm644 packaging/player/trill-player.service "$d/usr/lib/systemd/user/tr
 install -Dm644 packaging/player/player.conf "$d/usr/share/doc/trill-player/player.conf.example"
 install -Dm644 packaging/player/README "$d/usr/share/doc/trill-player/README"
 install -Dm644 slimproto-player/LICENSE "$d/usr/share/doc/trill-player/copyright"
+install -Dm644 slimproto-player/LICENSE-APACHE "$d/usr/share/doc/trill-player/LICENSE-APACHE"
+git -C slimproto-player archive --format=tar.gz HEAD > "$d/usr/share/doc/trill-player/player-source.tar.gz"
 mkdir -p "$d/DEBIAN"
 cat > "$d/DEBIAN/control" <<CONTROL
 Package: trill-player
