@@ -1862,6 +1862,8 @@ impl Core {
                     if t.power_off {
                         tracing::info!("{id}: parental controls switching player off: {}", t.denied.message());
                         self.force_off(id, t.denied.message());
+                    } else if self.players[id].bedtime_end.is_some() {
+                        self.end_bedtime(id);
                     }
                 }
                 continue;
@@ -1922,8 +1924,10 @@ impl Core {
                 } else if !f.whole_group {
                     // Take just this room out of the group; the others keep playing.
                     self.cmd_unsync(id);
-                    self.end_bedtime(id);
                 }
+                // Time is up, so is any bedtime story: no timer left counting
+                // down past the parental limit.
+                self.end_bedtime(id);
                 // Restore the volume setting for next time.
                 self.send(id, slimproto::audg(self.output_volume(id), true));
                 if let Some(p) = self.players.get_mut(id) {

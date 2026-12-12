@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::library::books::hms;
-use chrono::Timelike;
+use chrono::{TimeZone, Timelike};
 
 /// Start a new listening session if the last update was this long ago.
 const SESSION_GAP: Duration = Duration::from_secs(30 * 60);
@@ -206,17 +206,41 @@ impl Core {
         let extend = lib.bedtime_tonight(&self.server.listener_key(&self.master_of(id)), album);
         let recap = recap && !extend;
         let start = if recap { last.saturating_sub(u64::from(recap_min) * 60_000) } else { last };
-        let total = Duration::from_millis(last - start + u64::from(new_min) * 60_000);
+        let story = Duration::from_millis(last - start + u64::from(new_min) * 60_000);
+        // Parental rules always win: the story ends when listening time does
+        // if that comes first.
+        let now = chrono::Utc::now().timestamp();
+        let cut = self.parental_deadline(id).filter(|until| *until - now < story.as_secs() as i64);
+        let total = cut.map_or(story, |until| Duration::from_secs(until.saturating_sub(now).max(0) as u64));
         let label = self.book_play(id, album, start, &[(id.to_string(), Instant::now() + total)])?;
         let listener = self.server.listener_key(&self.master_of(id));
         if let Err(e) = lib.set_bedtime_book(&listener, album, false) {
             tracing::error!("saving current bedtime book: {e}");
         }
-        let msg = format!("{}: {} from {label}, for {} minutes", if extend { "Bedtime extended" } else { "Bedtime story" },
+        let mut msg = format!("{}: {} from {label}, for {} minutes", if extend { "Bedtime extended" } else { "Bedtime story" },
             book.title, total.as_secs().div_ceil(60));
+        if let Some(until) = cut.and_then(|t| chrono::Local.timestamp_opt(t, 0).single()) {
+            msg.push_str(&format!(", until listening time ends at {}", until.format("%H:%M")));
+        }
         tracing::info!("{id}: {msg}");
         self.notify(id, &["bedtime", "start", &book.title]);
         Ok(msg)
+    }
+
+    /// When parental rules next stop this player (unix seconds): a parent's
+    /// stop timer, the end of its listening window or its daily limit.
+    fn parental_deadline(&self, id: &str) -> Option<i64> {
+        let now = chrono::Utc::now().timestamp();
+        let timer = self.server.state.lock().players.get(id).and_then(|p| {
+            if p.bedtime_off_until.is_some_and(|until| now < until) {
+                Some(now)
+            } else {
+                p.stop_at.filter(|_| p.resume_at.is_none_or(|r| r > now)).map(|s| s.max(now))
+            }
+        });
+        let rules = self.server.profile_for_player(id)
+            .and_then(|(_, profile)| profile.allowed_until(chrono::Local::now(), self.listened_today(id)));
+        timer.into_iter().chain(rules).min()
     }
 
     /// Called every second: end bedtime stories when their time is up.

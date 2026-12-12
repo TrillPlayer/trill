@@ -15,3 +15,15 @@ Set a sleep timer for the room. The next evening, resume the book and replay
 the end of the previous chapter if you need a reminder.
 
 ![Audiobook with its chapters and playback progress](../../assets/book.webp)
+
+## Bedtime story
+
+From 7 pm, starting a book on a player begins a bedtime story: Trill replays
+the last few minutes, plays on for the room's bedtime length (two hours by
+default), then fades out and switches the player off.
+
+Parental controls always win. If the player's rule set ends listening earlier
+(the end of its listening window, its daily limit, or a stop timer a parent
+set), the story stops then instead, and the start message says so. A story
+started at 8:30 pm on a player that may play until 9 pm runs for 30 minutes,
+not two hours.

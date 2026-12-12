@@ -152,6 +152,28 @@ impl Profile {
         self.schedule.iter().any(|w| w.contains(wd, t))
     }
 
+    /// When listening has to stop (unix seconds), looking up to two days
+    /// ahead: the end of the current listening window or the moment the
+    /// daily limit runs out, whichever comes first. `None` when neither
+    /// applies in that time.
+    pub fn allowed_until(&self, now: chrono::DateTime<Local>, listened_secs_today: u32) -> Option<i64> {
+        let limit = self.daily_limit_min
+            .map(|lim| now.timestamp() + i64::from((lim * 60).saturating_sub(listened_secs_today)));
+        let window = if self.schedule.is_empty() {
+            None
+        } else if !self.time_allowed(now) {
+            Some(now.timestamp())
+        } else {
+            // Windows start and end on whole minutes: try each one in turn.
+            let first = now.timestamp() - i64::from(now.second()) + 60;
+            (0..2 * 24 * 60).map(|m| first + m * 60).find(|&t| {
+                use chrono::TimeZone;
+                Local.timestamp_opt(t, 0).single().is_some_and(|at| !self.time_allowed(at))
+            })
+        };
+        limit.into_iter().chain(window).min()
+    }
+
     pub fn check_time(&self, listened_secs_today: u32) -> Result<(), Denied> {
         if !self.time_allowed(Local::now()) {
             return Err(Denied::Schedule);
@@ -203,6 +225,25 @@ mod tests {
         let stop = chrono::Local::now().timestamp();
         let m = next_morning(stop);
         assert!(m > stop && m - stop <= 25 * 3600);
+    }
+
+    #[test]
+    fn allowed_until() {
+        use chrono::TimeZone;
+        let at = |h, m| Local.with_ymd_and_hms(2026, 12, 12, h, m, 30).single().unwrap();
+        let kids = Profile { schedule: vec![Window { days: vec![], start: "07:00".into(), end: "21:00".into() }], ..Default::default() };
+        // Bedtime at 20:24 must stop at 21:00, not two hours later.
+        assert_eq!(kids.allowed_until(at(20, 24), 0), Some(at(21, 0).timestamp() - 30));
+        assert_eq!(kids.allowed_until(at(21, 5), 0), Some(at(21, 5).timestamp()));
+        let limited = Profile { daily_limit_min: Some(60), ..kids.clone() };
+        assert_eq!(limited.allowed_until(at(20, 0), 50 * 60), Some(at(20, 10).timestamp()));
+        assert_eq!(Profile::default().allowed_until(at(20, 0), 0), None);
+        // Back-to-back windows count as one.
+        let late = Profile { schedule: vec![
+            Window { days: vec![], start: "07:00".into(), end: "21:00".into() },
+            Window { days: vec![], start: "21:00".into(), end: "22:30".into() },
+        ], ..Default::default() };
+        assert_eq!(late.allowed_until(at(20, 24), 0), Some(at(22, 30).timestamp() - 30));
     }
 
     #[test]
