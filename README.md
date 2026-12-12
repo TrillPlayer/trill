@@ -14,6 +14,7 @@ ignores those writes.
 - [Android](android/README.md)
 - [Android TV](android-tv/README.md)
 - [Standalone Linux player](slimproto-player/README.md)
+- [Docker deployment plan and Compose examples](packaging/docker/README.md)
 - [Project website source](website/README.md)
 
 ## Quick start
