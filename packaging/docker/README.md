@@ -1,13 +1,18 @@
-# Docker deployment plan
+# Docker on Linux
 
-**Status — design and validated Compose examples for Linux.** The image names in [example.env](example.env) are placeholders. No images have been published. Keep the existing server in place until the FFmpeg isolation tests below pass.
+Tagged private [releases](https://github.com/TrillPlayer/trill/releases) include
+Docker archives for amd64 and arm64. Load each one with `docker load -i FILE`.
+Use the loaded `trillplayer/trill:0.1.2`, `trillplayer/trill-relay:0.1.2` or
+`trillplayer/trill-player:0.1.2` tag in your local .env. These are experimental
+runtime builds. The isolation requirements below still apply. The container
+tests check binary startup, not nested FFmpeg sandbox support on your host.
 
 Use three independently released images. Each Compose project runs on the machine that needs it. A desktop can run just the player. A relay on a VPS never needs access to the media or the home database. Local playback works without a relay.
 
 | Image | Runtime and entrypoint | Host access |
 |---|---|---|
 | `trill` | Slim glibc Linux, `/usr/bin/trill`, CA certificates, timezone data and isolated FFmpeg support | Read-only music, optional audiobooks, one read-only config file and private writable state |
-| `trill-relay` | Static musl `/trill-relay` in `scratch` after linkage tests | Dedicated read-only registration directory, TCP 7443 |
+| `trill-relay` | Slim glibc Linux, `/usr/bin/trill-relay` | Dedicated read-only registration directory, TCP 7443 |
 | `trill-player` | Slim glibc Linux, `/usr/bin/trill-player`, libpulse, libasound and ALSA configuration | One shared audio socket **or** a dedicated playback device. No incoming ports or media mounts |
 
 ## Keeping personal files private

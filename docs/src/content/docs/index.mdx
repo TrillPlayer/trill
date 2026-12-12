@@ -1,0 +1,29 @@
+---
+title: Trill listening guide
+description: Start a music server, find the speakers in your home and play your first track.
+template: splash
+hero:
+  title: Your library, room by room.
+  tagline: Play a record in the kitchen, group the downstairs speakers or pick up a story where you left off.
+  image:
+    dark: ../../assets/night.webp
+    light: ../../assets/library.webp
+    alt: Trill music library with albums and listening shortcuts
+  actions:
+    - text: Set up the server
+      link: /docs/server/
+      icon: right-arrow
+    - text: Connect a phone
+      link: /docs/android/
+      variant: secondary
+---
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## What would you like to do?
+
+<CardGrid>
+  <LinkCard title="Listen on the TV" href="/docs/tv/" description="Find an album with the remote and follow its lyrics." />
+  <LinkCard title="Join two rooms" href="/docs/rooms/" description="Choose speakers, share a queue and adjust volume." />
+  <LinkCard title="Finish a chapter" href="/docs/books/" description="Keep books separate and set a sleep timer." />
+  <LinkCard title="Add Home Assistant" href="/docs/home-assistant/" description="Use your HAOS speakers or put Songboard on a dashboard." />
+</CardGrid>

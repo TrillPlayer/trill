@@ -1,0 +1,37 @@
+@font-face {
+  font-family: Nunito;
+  src: url('/docs/Nunito.ttf') format('truetype');
+  font-weight: 200 1000;
+  font-display: swap;
+}
+:root {
+  --sl-font: Nunito, sans-serif;
+  --sl-color-accent-low: #563807;
+  --sl-color-accent: #fcae1f;
+  --sl-color-accent-high: #ffda90;
+  --sl-color-bg: #101d2a;
+  --sl-color-bg-nav: #122435;
+  --sl-color-bg-sidebar: #122435;
+  --sl-color-white: #fcf0df;
+  --sl-color-text: #dceff8;
+  --sl-color-text-invert: #101d2a;
+}
+:root[data-theme='light'] {
+  --sl-color-bg: #f8f5ef;
+  --sl-color-bg-nav: #fffaf1;
+  --sl-color-bg-sidebar: #f8f5ef;
+  --sl-color-white: #0d3654;
+  --sl-color-text: #193e57;
+  --sl-color-text-invert: #fff;
+  --sl-color-accent-low: #fae9bd;
+  --sl-color-accent: #0d5077;
+  --sl-color-accent-high: #0d3654;
+}
+.site-title img { width: auto; height: 2.65rem; }
+main h1, main h2 { font-weight: 900; letter-spacing: -.035em; }
+.sl-markdown-content img, .hero img { border-radius: 1rem; box-shadow: 0 .75rem 2.5rem #031a2d20; }
+.sl-markdown-content img[alt^='Phone'] { max-width: min(100%, 20rem); margin-inline:auto; }
+@media (min-width: 50rem) {
+  .hero { grid-template-columns: 1fr 1.25fr; padding-block: 3rem; gap: 3rem; }
+  .hero img { width: 100%; }
+}
