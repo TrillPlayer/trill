@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/TrillPlayer/trill/releases">Downloads</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="docs/src/content/docs/">Guides</a> ·
+  <a href="docs/README.md">Guides</a> ·
   <a href="DEVELOPING.md">Developing</a>
 </p>
 

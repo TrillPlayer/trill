@@ -289,8 +289,8 @@ src/
 web/            the web UI and menu icons (embedded in the binary; no build step)
 plugins/        bundled plugin guests (Rust → Wasm) and their manifests
 slimproto-player/  standalone Rust SlimProto player (Linux, and the Android engine)
-android/        Android phone app
-android-tv/     Android TV app
+android/        shared Android build, phone launcher and player bridge
+android-tv/     TV launcher, UI and visualiser for the same APK
 branding/       logos, palette and fonts
 ```
 
