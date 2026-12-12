@@ -24,6 +24,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4", features = ["derive"] }
 toml = "0.8"
+toml_edit = "0.22"
 notify = { version = "8", default-features = false }
 deunicode = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

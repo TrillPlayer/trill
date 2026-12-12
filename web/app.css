@@ -657,6 +657,14 @@ a.chip { text-decoration: none; }
 .lookup-chip button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .data-providers > .field { margin-top: 10px; border-top: 1px solid var(--line-2); }
 .plugin-lookup-note { margin-top: 14px; }
+.library-settings .field { grid-template-columns: 240px minmax(0, 1fr); }
+.library-settings .field small.warn { color: var(--warning); }
+.library-settings .field textarea { max-width: 420px; width: 100%; font-family: inherit; }
+.library-settings .field input:disabled, .library-settings .field textarea:disabled { opacity: .7; }
+.library-settings-save { margin-top: 12px; gap: 12px; flex-wrap: wrap; }
+.library-settings-save code { font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .library-settings .field { grid-template-columns: 1fr; } }
+.restart-note { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; padding: 10px 14px; }
 @media (max-width: 640px) {
   .lookup-table, .lookup-table tbody, .lookup-table tr, .lookup-table th, .lookup-table td { display: block; width: auto; }
   .lookup-table tr { padding: 6px 0; }

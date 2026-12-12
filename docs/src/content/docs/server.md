@@ -36,3 +36,11 @@ The default configuration lives in `~/.config/trill/trill.toml` and state in
 `~/.local/share/trill`. Back up both before moving to another machine.
 Preserve the server UUID so controllers recognise it. Run `trill --check-config`
 to validate settings. Keep the web and player ports on a trusted network.
+
+Admins can change the library folders, incoming folders, caches and explicit
+words in **Settings → Library**. Trill saves them into `trill.toml` itself,
+keeping your comments, and keeps the previous file beside it as
+`trill.toml.bak-<time>`. A setting given on the command line, such as
+`--music`, shows there read-only. Most library settings take effect when Trill
+restarts: **Restart now** waits until no bedtime story is playing, then
+restarts and players carry on where they were.

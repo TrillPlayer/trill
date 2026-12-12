@@ -41,6 +41,7 @@ mod podcasts;
 mod radio;
 mod queue;
 mod remote;
+mod restart;
 mod security;
 mod server;
 mod shared;
@@ -271,13 +272,17 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     backup::start(server.clone());
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-    }
+    let restarting = tokio::select! {
+        _ = tokio::signal::ctrl_c() => false,
+        _ = term.recv() => false,
+        _ = restart::NOW.notified() => true,
+    };
     tracing::info!("shutting down");
     server.call(|c| c.note_resume()).await; // where players are, to carry on after the restart
     server.call(|_| ()).await; // let the core flush pending prefs
     server.mark_dirty();
     server.save_state_if_dirty();
+    if restarting {
+        restart::exec_self();
+    }
 }

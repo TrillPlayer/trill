@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod mobile;
+mod settings;
 mod songboards;
 
 type S = State<Arc<Server>>;
@@ -101,6 +102,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
+        .merge(settings::routes())
         .merge(songboards::routes())
         .merge(crate::assistant::routes())
         .merge(crate::tours::routes())

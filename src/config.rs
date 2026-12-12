@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+/// Saving settings into the config file from inside Trill (web UI, setup wizard).
+pub mod edit;
+
 #[derive(Parser, Debug)]
 #[command(name = "trill", version, about = "Trill, a fast, lean Squeezebox-compatible music server")]
 pub struct Args {

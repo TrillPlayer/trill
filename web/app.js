@@ -5537,17 +5537,85 @@ async function pluginsView() {
     h("div", { class: "seg", role: "group", "aria-label": "Show plugins" }, tabs), search), entries);
 }
 
+// Library settings, saved into the config file. Settings fixed by a
+// command-line flag show read-only; ones Trill only reads at start say so,
+// with a restart that waits for bedtime stories to finish.
+const LIBRARY_FIELDS = [
+  ["library.music_dirs", "Music folders", "list", "One folder per line."],
+  ["library.audiobook_dirs", "Audiobook folders", "list", "One folder per line."],
+  ["library.watch", "Watch for changes", "bool", "Pick up new and changed files as soon as they appear."],
+  ["library.intake", "Automatic imports", "bool", "Import releases dropped into the incoming folders."],
+  ["library.music_inbox", "Incoming music", "path", "Blank: an incoming folder inside each music folder."],
+  ["library.audiobook_inbox", "Incoming audiobooks", "path", "Blank: an incoming folder inside each audiobook folder."],
+  ["library.deleted_albums_dir", "Removed albums", "path", "Where albums go when they're removed. Trill never empties it."],
+  ["library.artwork_cache_dir", "Artwork cache", "path", "Downloaded covers and photos."],
+  ["lyrics.cache_dir", "Lyrics for radio songs", "path", "Lyrics looked up for songs on the radio."],
+  ["lyrics.explicit_words", "Explicit words", "words", "One word or phrase per line. Songs whose lyrics use one count as explicit. Applies straight away."],
+];
+async function librarySettingsCard() {
+  const card = h("section", { class: "card library-settings" });
+  let data = await api("GET", "/api/settings/library");
+  const draw = () => {
+    const by = Object.fromEntries((data.settings || []).map((s) => [s.key, s]));
+    const form = h("form", { onsubmit: act(async (e) => {
+      e.preventDefault();
+      const set = {};
+      for (const [key, , type] of LIBRARY_FIELDS) {
+        const s = by[key], el = form.elements[key];
+        if (!s || s.set_by || !el) continue;
+        const v = type === "bool" ? el.checked : type === "path" ? (el.value.trim() || null) : el.value.split("\n").map((l) => l.trim()).filter(Boolean);
+        if (JSON.stringify(v) !== JSON.stringify(s.value ?? null)) set[key] = v;
+      }
+      if (!Object.keys(set).length) { toast("Nothing changed"); return; }
+      const r = await api("PUT", "/api/settings/library", { set });
+      if (!r.ok) throw new Error(r.error || "Couldn't save the settings");
+      data = r;
+      toast(r.saved?.restart ? "Saved. Takes effect when Trill restarts" : "Saved");
+      draw();
+    }) },
+      LIBRARY_FIELDS.map(([key, label, type, hint]) => {
+        const s = by[key];
+        if (!s) return null;
+        const fixed = !!s.set_by;
+        const note = fixed ? `Set by ${s.set_by} when Trill starts.` : hint;
+        const waiting = !s.live && JSON.stringify(s.value) !== JSON.stringify(s.running);
+        const control = type === "bool"
+          ? h("label", { class: "switch" }, h("input", { type: "checkbox", name: key, checked: s.value ? true : null, disabled: fixed ? true : null }), s.value ? "On" : "Off")
+          : type === "path"
+            ? h("input", { type: "text", name: key, value: s.value || "", placeholder: data.defaults?.[key] || "", disabled: fixed ? true : null, spellcheck: "false" })
+            : h("textarea", { name: key, rows: type === "words" ? 4 : Math.max(2, (s.value || []).length + 1), disabled: fixed ? true : null, spellcheck: "false" }, (s.value || []).join("\n"));
+        return h("div", { class: "field" }, h("span", {}, label, h("small", {}, note), waiting ? h("small", { class: "warn" }, "Saved; applies after a restart.") : null), control);
+      }),
+      h("div", { class: "bar-row library-settings-save" },
+        h("span", { class: "muted" }, "Saved into ", h("code", {}, data.file || "the config file"), ", keeping its comments."), h("span", { class: "grow" }),
+        h("button", { class: "btn", type: "submit" }, "Save")));
+    const restart = data.restart_pending ? h("div", { class: "card rules restart-note", role: "status" },
+      h("span", {}, data.restart_waiting
+        ? `Trill will restart when ${(data.bedtime_playing || []).join(" and ") || "it's free"} finish${(data.bedtime_playing || []).length === 1 ? "es" : ""} the bedtime story.`
+        : "Some saved settings take effect when Trill restarts."),
+      h("span", { class: "grow" }),
+      data.restart_waiting ? null : h("button", { class: "btn", type: "button", onclick: act(async () => {
+        const busy = data.bedtime_playing || [];
+        if (!confirm(busy.length ? `${busy.join(" and ")} ${busy.length === 1 ? "is" : "are"} playing a bedtime story. Restart once ${busy.length === 1 ? "it finishes" : "they finish"}?` : "Restart Trill now? Players pause for a few seconds and carry on.")) return;
+        const r = await api("POST", "/api/restart", {});
+        if (!r.ok) throw new Error(r.error || "Couldn't restart");
+        toast(r.message);
+        if (r.waiting_for?.length) { data.restart_waiting = true; draw(); } else setTimeout(() => location.reload(), 6000);
+      }) }, "Restart now")) : null;
+    fill(card, h("h2", {}, "Library settings"), restart, data.file ? form
+      : h("p", {}, "Trill was started without --config, so there's no file to save settings in. Start it with --config <file> to edit them here."));
+  };
+  draw();
+  return card;
+}
+
 async function libraryTab(house) {
   const [scan, intake, catalogue] = await Promise.all([webFetch("/api/scan").then((r) => r.json()), api("GET", "/api/intake").catch(() => null), api("GET", "/api/plugins").catch(() => null)]);
   const reviews = intake?.entries?.filter((entry) => entry.status === "review").length || 0;
   const pending = (intake?.entries?.length || 0) - reviews;
   const importStatus = [pending ? `${pending} pending` : null, reviews ? `${reviews} to review` : null].filter(Boolean).join(" · ") || "No imports waiting.";
-  const folders = [...(house.server.music_dirs || []).map((d) => ["Music", d]), ...(house.server.audiobook_dirs || []).map((d) => ["Audiobooks", d])];
   return h("div", {},
-    h("section", { class: "card" }, h("h2", {}, "Folders"),
-      folders.length ? h("ul", { class: "list folder-list" }, folders.map(([k, d]) =>
-        h("li", {}, h("span", { class: "main-col" }, h("b", {}, d), h("small", {}, k))))) : h("p", {}, "No folders configured yet."),
-      h("p", { class: "muted" }, "Folders are set in [library] in the config file, or with --music and --audiobooks. Changes inside them are picked up automatically.")),
+    await librarySettingsCard(),
     intake?.enabled ? h("section", { class: "card" }, h("div", { class: "head" }, h("h2", {}, "Imports"),
       h("span", { class: reviews ? "warn" : "muted" }, importStatus), h("span", { class: "grow" }),
       h("a", { href: "#/settings/intake", class: "btn quiet" }, "View imports")),
@@ -5560,13 +5628,8 @@ async function libraryTab(house) {
         h("button", { class: "btn quiet", onclick: act(async () => { await api("POST", "/api/scan"); toast("Looking for new and changed files"); setTimeout(route, 1200); }) }, "Scan for changes"),
         h("button", { class: "btn quiet", onclick: act(async () => { if (!confirm("Re-read every file? This takes much longer.")) return; await api("POST", "/api/scan?full=1"); toast("Full rescan started"); }) }, "Full rescan"))),
     catalogue?.data ? dataProvidersCard(catalogue.data, catalogue.plugins || []) : null,
-    configCard(house, "Lyrics, radio and caches", null, [
-      ["Look up missing lyrics", (c) => (c.lyrics.fetch ? "Yes, from lrclib.net" : "No"), "lyrics"],
-      ["Lyrics for radio songs", () => house.lyrics_cache_dir, "lyrics"],
-      ["Explicit words in lyrics", (c) => `${c.lyrics.explicit_words.length} words and phrases`, "lyrics"],
+    configCard(house, "Other settings in the file", null, [
       ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
-      ["Artwork cache", () => house.artwork_cache_dir, "library"],
-      ["Removed albums", (c) => c.library.deleted_albums_dir || `${c.data_dir}/removed-albums`, "library"],
       ["Data", (c) => c.data_dir],
     ]));
 }
