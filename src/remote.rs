@@ -26,6 +26,8 @@ use tokio::net::TcpStream;
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS remote_devices(id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
   door TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO settings(key, value)
+  SELECT 'remote.last_device', COALESCE(MAX(id), 0) FROM remote_devices;
 ";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -33,13 +35,17 @@ CREATE TABLE IF NOT EXISTS remote_devices(id INTEGER PRIMARY KEY, name TEXT NOT 
 pub struct RemoteConfig {
     /// The relay, as host:port. Unset: remote access is off.
     pub relay: Option<String>,
+    /// Optional home-side endpoint on a private tunnel. The apps still use relay.
+    pub private_relay: Option<String>,
     /// This server's name on the relay, and the token the relay knows it by.
     pub server: String,
     pub token: String,
 }
 
 pub static CONNECTED: AtomicBool = AtomicBool::new(false);
-/// Devices were paired or removed: the relay needs the new door keys.
+/// Notify existing tunnels when a device credential is revoked.
+static REVOKED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
 static DEVICES_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[derive(Serialize)]
@@ -69,12 +75,6 @@ fn hash(token: &str) -> String {
     sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random_hex(n: usize) -> String {
-    let mut b = vec![0u8; n];
-    ring::rand::SystemRandom::new().fill(&mut b).expect("random");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// What a device is given when it's paired (shown only then).
 pub struct Paired {
     pub id: i64,
@@ -86,17 +86,25 @@ pub struct Paired {
 
 /// Pair a device.
 pub fn pair(db: &crate::library::Db, name: &str) -> Result<Paired, String> {
-    let token = random_hex(32);
-    let door = random_hex(32);
+    let token = crate::security::random_hex(32);
+    let door = crate::security::random_hex(32);
     let now = chrono::Utc::now().timestamp();
     let name: String = name.trim().chars().take(80).collect();
     let id = db.write(|c| {
-        c.execute("INSERT INTO remote_devices(name, token_hash, door, created) VALUES(?1, ?2, ?3, ?4)",
-            rusqlite::params![if name.is_empty() { "A device" } else { &name }, hash(&token), door, now])?;
-        Ok(c.last_insert_rowid())
+        // A forgotten device's address may still be linked to a person.
+        // SQLite's default rowid allocator would reuse the largest deleted id.
+        let tx = c.transaction()?;
+        let id = tx.query_row(
+            "UPDATE settings SET value = MAX(CAST(value AS INTEGER), (SELECT COALESCE(MAX(id),0) FROM remote_devices)) + 1
+             WHERE key = 'remote.last_device' RETURNING CAST(value AS INTEGER)", [], |r| r.get::<_, i64>(0))?;
+        if id <= 0xffff {
+            tx.execute("INSERT INTO remote_devices(id, name, token_hash, door, created) VALUES(?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, if name.is_empty() { "A device" } else { &name }, hash(&token), door, now])?;
+            tx.commit()?;
+        }
+        Ok(id)
     }).map_err(|e| e.to_string())?;
     if id > 0xffff {
-        forget(db, id);
         return Err("Too many devices have been paired".into());
     }
     DEVICES_CHANGED.notify_one();
@@ -124,6 +132,7 @@ pub fn devices(db: &crate::library::Db) -> Vec<Device> {
 pub fn forget(db: &crate::library::Db, id: i64) -> bool {
     let gone = db.write(|c| c.execute("DELETE FROM remote_devices WHERE id = ?1", [id])).unwrap_or(0) > 0;
     if gone {
+        REVOKED.send_replace(());
         DEVICES_CHANGED.notify_one();
     }
     gone
@@ -156,6 +165,8 @@ impl Identity {
 }
 
 pub fn identity(data_dir: &std::path::Path) -> std::io::Result<Identity> {
+    static IDENTITY_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = IDENTITY_LOCK.lock();
     let (cert_path, key_path) = (data_dir.join("remote-cert.der"), data_dir.join("remote-key.pk8"));
     if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
         return Ok(Identity { cert, key });
@@ -165,7 +176,15 @@ pub fn identity(data_dir: &std::path::Path) -> std::io::Result<Identity> {
     let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(alg, &rng).map_err(|_| std::io::Error::other("key generation failed"))?;
     let pair = ring::signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).map_err(|_| std::io::Error::other("bad key"))?;
     let cert = self_signed(&pair, &rng)?;
-    std::fs::write(&key_path, pkcs8.as_ref())?;
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(&key_path)?.write_all(pkcs8.as_ref())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -250,6 +269,10 @@ pub async fn run(server: Arc<Server>) {
             return;
         }
     };
+    if cfg.private_relay.is_none() {
+        tracing::warn!("remote access: protect the relay connection with a private tunnel before sending credentials");
+    }
+    let relay = cfg.private_relay.unwrap_or(relay);
     let link = Arc::new(Link { server, relay, name: cfg.server, token: cfg.token, tls });
     let mut wait = Duration::from_secs(1);
     loop {
@@ -282,16 +305,17 @@ impl Link {
         let mut s = dial(&self.relay).await?;
         s.write_all(format!("TRILL-HOME 1 {} {}\n", self.name, self.token).as_bytes()).await?;
         let (read, mut write) = s.into_split();
-        let mut lines = BufReader::new(read).lines();
+        let mut lines = BufReader::new(read).take(256).lines();
         let first = tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await.map_err(|_| std::io::Error::other("no answer"))??;
         if first.as_deref() != Some("OK") {
-            return Err(std::io::Error::other(format!("refused: {}", first.unwrap_or_default())));
+            return Err(std::io::Error::other("relay refused registration"));
         }
+        lines.get_mut().set_limit(256);
         tracing::info!("remote access: connected to relay {} as {}", self.relay, self.name);
         CONNECTED.store(true, Ordering::Relaxed);
         write.write_all(format!("KEYS {}\n", doors(&self.server.lib.db)).as_bytes()).await?;
         for _ in 0..2 {
-            tokio::spawn(self.clone().spare());
+            self.open_spare();
         }
         loop {
             let line = tokio::select! {
@@ -302,13 +326,25 @@ impl Link {
                     continue;
                 }
             };
+            if lines.get_mut().limit() == 0 { return Err(std::io::Error::other("relay line too long")); }
+            lines.get_mut().set_limit(256);
             match line.as_deref() {
                 None => return Ok(()),
                 Some("PING") => write.write_all(b"PONG\n").await?,
-                Some("MORE") => { tokio::spawn(self.clone().spare()); }
+                Some("MORE") => { self.open_spare(); }
                 Some(_) => {}
             }
         }
+    }
+
+    fn open_spare(self: &Arc<Self>) {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
+        let Ok(slot) = SLOTS.try_acquire() else { return };
+        let link = self.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            link.spare().await;
+        });
     }
 
     /// A connection held open at the relay for the next app to use.
@@ -317,7 +353,11 @@ impl Link {
             let mut s = dial(&self.relay).await?;
             s.write_all(format!("TRILL-SPARE 1 {} {}\n", self.name, self.token).as_bytes()).await?;
             // Nothing arrives until an app is joined to it; then its TLS handshake.
-            let tls = self.tls.accept(s).await?;
+            // Waiting for an app can legitimately take days. Once the first
+            // byte arrives, bound the time allowed for its TLS handshake.
+            if s.peek(&mut [0]).await? == 0 { return Ok(()); }
+            let tls = tokio::time::timeout(Duration::from_secs(15), self.tls.accept(s)).await
+                .map_err(|_| std::io::Error::other("TLS handshake timed out"))??;
             self.serve(tls).await
         }.await;
         if let Err(e) = result {
@@ -331,6 +371,7 @@ impl Link {
         tokio::time::timeout(Duration::from_secs(10), (&mut reader).take(256).read_line(&mut line))
             .await
             .map_err(|_| std::io::Error::other("no request"))??;
+        if !line.ends_with('\n') { return Err(std::io::Error::other("truncated request")); }
         let (token, port) = line.trim().split_once(' ').ok_or_else(|| std::io::Error::other("bad request"))?;
         let net = &self.server.cfg.network;
         let port: u16 = port.parse().map_err(|_| std::io::Error::other("bad port"))?;
@@ -339,6 +380,7 @@ impl Link {
             return Ok(());
         }
         let db = &self.server.lib.db;
+        let mut revoked = REVOKED.subscribe();
         let Some(device) = device_for_token(db, token) else {
             reader.get_mut().write_all(b"ERR unknown device\n").await?;
             tracing::warn!("remote access: refused an unknown device");
@@ -346,9 +388,8 @@ impl Link {
         };
         let target: IpAddr = if net.bind.is_unspecified() { Ipv4Addr::LOCALHOST.into() } else { net.bind };
         let socket = tokio::net::TcpSocket::new_v4()?;
-        if target.is_loopback() {
-            socket.bind(SocketAddr::new(device_address(device).into(), 0))?;
-        }
+        // Never fall back to the host's own (possibly trusted proxy) address.
+        socket.bind(SocketAddr::new(device_address(device).into(), 0))?;
         let mut local = socket.connect(SocketAddr::new(target, port)).await?;
         local.set_nodelay(true)?;
         let leftover = reader.buffer().to_vec();
@@ -357,7 +398,15 @@ impl Link {
         if !leftover.is_empty() {
             local.write_all(&leftover).await?;
         }
-        tokio::io::copy_bidirectional(&mut tls, &mut local).await?;
-        Ok(())
+        let transfer = tokio::io::copy_bidirectional(&mut tls, &mut local);
+        tokio::pin!(transfer);
+        loop {
+            tokio::select! {
+                result = &mut transfer => return result.map(|_| ()),
+                _ = revoked.changed() => {
+                    if device_for_token(db, token) != Some(device) { return Ok(()); }
+                }
+            }
+        }
     }
 }

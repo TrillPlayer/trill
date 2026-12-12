@@ -56,7 +56,7 @@ pub struct Handle {
 }
 
 enum Cmd {
-    Listen(mpsc::UnboundedSender<Bytes>),
+    Listen(mpsc::Sender<Bytes>),
     Rename(String),
     /// The tab's audio is actually playing (true) or has stalled/stopped.
     Audible(bool),
@@ -88,8 +88,8 @@ impl Handle {
         }
     }
     /// Start sending the stream to a new connection (replacing any other).
-    pub fn listen(&self) -> mpsc::UnboundedReceiver<Bytes> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn listen(&self) -> mpsc::Receiver<Bytes> {
+        let (tx, rx) = mpsc::channel(256);
         let _ = self.cmd.send(Cmd::Listen(tx));
         rx
     }
@@ -109,7 +109,8 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
     }
     let name: String = name.trim().chars().take(60).collect();
     let name = if name.is_empty() { "Web browser".to_string() } else { name };
-    let h = match get(&mac) {
+    let mut reg = REG.lock();
+    let h = match reg.get(&mac).cloned() {
         Some(h) => {
             let _ = h.cmd.send(Cmd::Rename(name));
             h
@@ -117,9 +118,10 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
         None => {
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
             let (control, _) = broadcast::channel(64);
-            let token: String = (0..16).map(|_| format!("{:02x}", fastrand::u8(..))).collect();
+            let token = crate::security::random_hex(16);
             let h = Arc::new(Handle { mac: mac.clone(), token, tab: Mutex::new(String::new()), cmd: cmd_tx, control, volume: Mutex::new(1.0) });
-            REG.lock().insert(mac.clone(), h.clone());
+            if reg.len() >= 64 { return Err("Too many active browser players".into()); }
+            reg.insert(mac.clone(), h.clone());
             tokio::spawn(run(server.clone(), h.clone(), cmd_rx, name));
             h
         }
@@ -154,7 +156,7 @@ struct Seg {
 }
 
 struct Output {
-    listener: Option<mpsc::UnboundedSender<Bytes>>,
+    listener: Option<mpsc::Sender<Bytes>>,
     pending: VecDeque<Bytes>,
     pending_len: usize,
 }
@@ -162,7 +164,7 @@ struct Output {
 impl Output {
     fn push(&mut self, b: Bytes) {
         if let Some(l) = &self.listener {
-            if l.send(b.clone()).is_ok() {
+            if l.try_send(b.clone()).is_ok() {
                 return;
             }
             self.listener = None;
@@ -470,7 +472,7 @@ impl Bridge {
 
 async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, name: String) {
     let conn_id = CONN_IDS.fetch_add(1, Ordering::Relaxed);
-    let (slim_tx, mut slim_rx) = mpsc::unbounded_channel::<Bytes>();
+    let (slim_tx, mut slim_rx) = mpsc::channel::<Bytes>(256);
     let ip: std::net::IpAddr = [127, 0, 0, 1].into();
     let helo = Helo {
         device_id: 12,
@@ -520,8 +522,10 @@ async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedRec
             c = cmd_rx.recv() => match c {
                 Some(Cmd::Listen(tx)) => {
                     let mut out = b.out.lock();
-                    for chunk in out.pending.drain(..) {
-                        let _ = tx.send(chunk);
+                    if out.pending_len > 0 {
+                        let mut pending = Vec::with_capacity(out.pending_len);
+                        for chunk in out.pending.drain(..) { pending.extend_from_slice(&chunk); }
+                        let _ = tx.try_send(pending.into());
                     }
                     out.pending_len = 0;
                     out.listener = Some(tx);

@@ -587,6 +587,10 @@ impl Plugin {
                 || self.manifest.id == "bbc" && source.strip_prefix(bbc::CATCHUP).is_some_and(bbc::valid_pid))
     }
 
+    pub fn stream_allowed(&self, url: &str) -> bool {
+        runtime::allowed_url(url, &self.manifest.stream_hosts).is_some()
+    }
+
     pub fn stream_client(&self) -> Result<&reqwest::Client, String> {
         self.stream_client.as_ref().map_err(Clone::clone)
     }

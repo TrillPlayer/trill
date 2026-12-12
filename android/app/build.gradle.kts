@@ -48,6 +48,7 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.3")
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    constraints { implementation("com.google.guava:guava:33.7.2-android") { because("CVE-2026-102554") } }
     kapt("androidx.room:room-compiler:2.8.3")
 }
 

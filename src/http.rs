@@ -88,11 +88,12 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/people/{id}", put(api_person_update).delete(api_person_delete))
         .route("/api/people/{id}/favorites", get(api_person_favorites))
         .route("/api/people/{id}/favorites/{index}", axum::routing::delete(api_person_favorite_delete))
-        .route("/api/login", post(api_login))
+        .route("/api/login", post(api_login).layer(axum::extract::DefaultBodyLimit::max(8192)))
         .route("/api/mobile/v1/download/{kind}/{id}", get(mobile::manifest))
         .route("/api/mobile/v1/media/{id}", get(mobile::media))
         .route("/api/mobile/v1/books/{id}/position", put(mobile::book_position))
         .route("/api/logout", post(api_logout))
+        .route("/api/security/sessions", axum::routing::delete(api_revoke_sessions))
         .route("/api/artwork", get(api_artwork_status).post(api_artwork_start).delete(api_artwork_cancel))
         .route("/api/artwork/missing", get(api_artwork_missing))
         .route("/api/medic", get(api_medic).post(api_medic_check))
@@ -118,7 +119,18 @@ fn deny(msg: &str) -> Response {
 async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     // Behind a trusted reverse proxy, everything below (allow-list, parental
     // rules, who is asking) uses the real device's address.
+    for name in ["host", "origin", "x-forwarded-for", "x-forwarded-proto"] {
+        let mut values = req.headers().get_all(name).iter();
+        if values.next().is_some_and(|v| v.to_str().is_err()) || values.next().is_some() {
+            return deny("Invalid or duplicate request header");
+        }
+    }
+    let proxy = server.cfg.network.trusted_proxy(peer.ip());
     let xff = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    if proxy && xff.is_some_and(|v| v.split(',').any(|hop| hop.trim().parse::<std::net::IpAddr>().is_err())) {
+        return deny("Invalid forwarded address");
+    }
+    let https = proxy && req.headers().get("x-forwarded-proto").is_some_and(|v| v == "https");
     let addr = SocketAddr::new(server.cfg.network.client_ip(peer.ip(), xff), peer.port());
     if addr != peer {
         req.extensions_mut().insert(ConnectInfo(addr));
@@ -135,7 +147,7 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
         return deny("This server can't be reached by that name. Add it to allowed_hosts in the [network] section of the config file.");
     }
     let same_origin = match (&origin, &host) {
-        (Some(o), Some(h)) => o.split_once("://").map(|(_, rest)| rest.eq_ignore_ascii_case(h)).unwrap_or(false),
+        (Some(o), Some(h)) => o.strip_prefix(if https { "https://" } else { "http://" }).is_some_and(|rest| rest.eq_ignore_ascii_case(h)),
         (None, _) => true,
         _ => false,
     };
@@ -152,10 +164,21 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     if !safe && !same_origin && !cross_ok {
         return deny("Cross-site requests aren't allowed. Add the site to allowed_origins in the [network] section of the config file.");
     }
-    let (method_s, uri_s) = (method.to_string(), req.uri().to_string());
-    let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let (method_s, uri_s) = (method.to_string(), req.extensions().get::<axum::extract::MatchedPath>().map(|p| p.as_str().to_owned()).unwrap_or_default());
     let gzip_ok = accepts_gzip(req.headers());
     let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    if headers.contains_key(header::SET_COOKIE) || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim" {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if https && let Some(cookie) = headers.get_mut(header::SET_COOKIE)
+        && let Ok(s) = cookie.to_str() && let Ok(secure) = HeaderValue::from_str(&format!("{s}; Secure"))
+    {
+        *cookie = secure;
+    }
     // Big JSON answers (whole album lists, search results) go gzipped to
     // clients that take it: a tenth of the size over a phone's connection.
     if gzip_ok {
@@ -163,7 +186,7 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     }
     // What apps ask for, for debugging compatibility (`--log info,wire=debug`).
     if !uri_s.starts_with("/events") && !uri_s.starts_with("/ui/") {
-        tracing::debug!(target: "wire", "{} {method_s} {uri_s} -> {} ({ua})", addr.ip(), resp.status().as_u16());
+        tracing::debug!(target: "wire", "{} {method_s} {uri_s} -> {}", addr.ip(), resp.status().as_u16());
     }
     if cross_ok {
         cors_headers(resp.headers_mut(), origin.as_deref().unwrap());
@@ -479,7 +502,7 @@ async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
     if plays && player.is_none() {
         return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "Choose a player first"}))).into_response();
     }
-    let reply = match plugin.act(&action, r.context, r.values.clone()).await {
+    let reply = match plugin.act(&action, r.context, r.values).await {
         Ok(reply) => reply,
         Err(e) => return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": e}))).into_response(),
     };
@@ -524,7 +547,7 @@ async fn api_plugin_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
     if !choices.is_empty() {
         return axum::Json(json!({"ok": true, "message": reply["message"].as_str(), "choices": choices})).into_response();
     }
-    server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label} ({}): {message}", plugin.manifest.name, r.values));
+    server.audit("plugin.action", me.user.as_ref(), None, format!("{}: {label}", plugin.manifest.name));
     axum::Json(json!({"ok": true, "message": message})).into_response()
 }
 
@@ -1121,7 +1144,7 @@ async fn api_remote(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>
     let enabled = cfg.relay.as_deref().is_some_and(|r| !r.trim().is_empty());
     let mut out = json!({"enabled": enabled, "connected": crate::remote::CONNECTED.load(std::sync::atomic::Ordering::Relaxed),
         "relay": cfg.relay, "server": cfg.server, "remote": crate::remote::device_of(addr.ip()).is_some(),
-        "fingerprint": crate::remote::identity(&server.cfg.data_dir).ok().filter(|_| enabled).map(|i| i.fingerprint())});
+        "fingerprint": enabled.then(|| crate::remote::identity(&server.cfg.data_dir).ok()).flatten().map(|i| i.fingerprint())});
     if me.admin {
         out["devices"] = json!(crate::remote::devices(&server.lib.db));
     }
@@ -1487,24 +1510,66 @@ struct LoginReq {
     pin: String,
 }
 
-/// Sign this browser in as someone (checking their PIN, if they have one).
-/// The session lasts until signed out.
+/// Reserve attempts before hashing so concurrent requests cannot bypass the limit.
+#[derive(Default)]
+struct LoginAttempts(HashMap<i64, Vec<std::time::Instant>>);
+
+impl LoginAttempts {
+    fn allow(&mut self, user: i64, now: std::time::Instant) -> bool {
+        let attempts = self.0.entry(user).or_default();
+        attempts.retain(|at| now.duration_since(*at).as_secs() < 300);
+        if attempts.len() >= 10 { return false; }
+        attempts.push(now);
+        true
+    }
+}
+
 async fn api_login(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(r): axum::Json<LoginReq>) -> Response {
+    static ATTEMPTS: std::sync::LazyLock<parking_lot::Mutex<LoginAttempts>> = std::sync::LazyLock::new(Default::default);
+    static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     let Some(u) = crate::users::get(&server.lib.db, r.user_id) else {
         return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "unknown person"}))).into_response();
     };
-    if !u.pin_ok(&r.pin) {
-        // Slow down guessing.
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "That PIN didn't match"}))).into_response();
+    let mut upgrade = None;
+    if u.has_pin() {
+        let busy = || (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({"error": "Too many PIN attempts. Try again in five minutes."}))).into_response();
+        let Ok(slot) = CHECKS.try_acquire() else { return busy() };
+        if !ATTEMPTS.lock().allow(u.id, std::time::Instant::now()) { return busy(); }
+        let user = u.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if !user.pin_ok(&r.pin) { return None; }
+            Some(user.pin_hash.as_deref().filter(|h| h.starts_with("sha256:")).map(|_| crate::state::hash_pin(&r.pin)))
+        }).await;
+        let Ok(Some(hash)) = checked else {
+            return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "That PIN didn't match"}))).into_response();
+        };
+        upgrade = hash;
+        ATTEMPTS.lock().0.remove(&u.id);
     }
     let device = format!("{} {}", addr.ip(), headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(""));
-    match crate::users::new_session(&server.lib.db, u.id, &device) {
+    match crate::users::new_session(&server.lib.db, &u, &device, upgrade) {
         Ok(token) => {
             let cookie = format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000", crate::users::SESSION_COOKIE);
             ([(header::SET_COOKIE, cookie)], axum::Json(json!({"ok": true, "user": u}))).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// Emergency revocation after suspected cookie disclosure. Agent credentials
+/// and paired devices have independent revocation mechanisms.
+async fn api_revoke_sessions(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    match server.lib.db.write(|c| c.execute("DELETE FROM sessions", [])) {
+        Ok(count) => {
+            server.audit("sessions.revoked", me.user.as_ref(), None, format!("Revoked {count} sign-in sessions"));
+            axum::Json(json!({"revoked": count})).into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -1535,6 +1600,12 @@ async fn api_webplayer_claim(State(server): S, ConnectInfo(addr): ConnectInfo<So
         (Some(u), _) => format!("{}'s browser", u.name),
         (None, n) => n.to_string(),
     };
+    if !(8..=100).contains(&c.device.len()) || !(1..=100).contains(&c.tab.len()) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if !server.admit_player(&crate::webplayer::mac_for(&c.device), crate::webplayer::MODEL, addr.ip()) {
+        return deny("This browser player needs approval or is blocked");
+    }
     match crate::webplayer::claim(&server, &c.device, &c.tab, &name) {
         Ok(h) => {
             // Give the player time to appear before the UI selects it.
@@ -1781,7 +1852,6 @@ async fn jsonrpc(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h
         Err(e) => return (StatusCode::BAD_REQUEST, format!("bad json: {e}")).into_response(),
     };
     let caller = identify_http(&server, addr, &headers, access::Via::JsonRpc).await;
-    tracing::debug!(target: "wire", "{} jsonrpc {}", addr.ip(), req.get("params").map(|p| p.to_string()).unwrap_or_default().chars().take(300).collect::<String>());
     let started = std::time::Instant::now();
     let what = req.get("params").and_then(|p| p.get(1)).and_then(|c| c.as_array())
         .map(|a| a.iter().take(3).map(value_to_arg).collect::<Vec<_>>().join(" ")).unwrap_or_default();
@@ -2592,10 +2662,8 @@ pub fn rss_kib() -> u64 {
 pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind((server.cfg.network.bind, server.cfg.network.http_port)).await?;
     tracing::info!("http listening on http://{}", listener.local_addr()?);
-    let app = router(server);
-    // Wire debugging (`--log ...,wire=debug`): log each new connection from
-    // another machine and the first bytes it sends.
-    let wire = tracing::enabled!(target: "wire", tracing::Level::DEBUG);
+    let app = router(server.clone());
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(512);
     loop {
         let (sock, peer) = match listener.accept().await {
             Ok(x) => x,
@@ -2606,25 +2674,16 @@ pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
             }
         };
         let _ = sock.set_nodelay(true);
-        if wire && !peer.ip().is_loopback() {
-            use std::os::fd::AsFd;
-            if let Ok(fd) = sock.as_fd().try_clone_to_owned() {
-                std::thread::spawn(move || {
-                    let s = std::net::TcpStream::from(fd);
-                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                    let mut buf = [0u8; 2048];
-                    match s.peek(&mut buf) {
-                        Ok(n) => tracing::debug!(target: "wire", "{peer} new connection, first {n} bytes: {:?}", String::from_utf8_lossy(&buf[..n])),
-                        Err(e) => tracing::debug!(target: "wire", "{peer} new connection, sent nothing ({e})"),
-                    }
-                });
-            }
-        }
+        if !server.ip_allowed(peer.ip()) && !server.cfg.network.trusted_proxy(peer.ip()) { continue; }
+        let Ok(slot) = SLOTS.try_acquire() else { continue };
         let svc = app.clone().layer(axum::Extension(ConnectInfo(peer)));
         tokio::spawn(async move {
+            let _slot = slot;
             // Title-Case header names ("Content-Length"), as LMS sends:
             // Orange Squeeze's hand-written HTTP client needs them.
             let conn = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(std::time::Duration::from_secs(30))
                 .title_case_headers(true)
                 .keep_alive(true)
                 .serve_connection(hyper_util::rt::TokioIo::new(sock), hyper_util::service::TowerToHyperService::new(svc))
@@ -2634,4 +2693,15 @@ pub async fn run(server: Arc<Server>) -> std::io::Result<()> {
             }
         });
     }
+}
+
+
+#[test]
+fn login_limit_reserves_parallel_attempts() {
+    let mut limiter = LoginAttempts::default();
+    let now = std::time::Instant::now();
+    for _ in 0..10 { assert!(limiter.allow(1, now)); }
+    assert!(!limiter.allow(1, now));
+    assert!(limiter.allow(2, now));
+    assert!(limiter.allow(1, now + std::time::Duration::from_secs(300)));
 }

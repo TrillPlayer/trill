@@ -2,7 +2,9 @@
 
 use super::Plugin;
 use parking_lot::Mutex;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use crate::outbound::PublicDns;
+#[cfg(test)]
+use crate::outbound::public_ip;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -21,58 +23,6 @@ const MAX_FETCH: usize = 12 << 20;
 const MAX_REPLY: usize = 4 << 20;
 const MAX_CACHE: usize = 16 << 20;
 
-/// Resolves only to public addresses, except for the plugin's declared
-/// `lan_hosts`, which may also be on the home network.
-#[derive(Default)]
-struct PublicDns {
-    lan: Vec<String>,
-}
-
-impl Resolve for PublicDns {
-    fn resolve(&self, name: Name) -> Resolving {
-        let lan = self.lan.iter().any(|h| h == name.as_str());
-        Box::pin(async move {
-            let addrs: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                .filter(|address| public_ip(address.ip()) || lan && lan_ip(address.ip()))
-                .collect();
-            if addrs.is_empty() {
-                return Err(
-                    std::io::Error::other("plugin destination has no public address").into(),
-                );
-            }
-            Ok(Box::new(addrs.into_iter()) as Addrs)
-        })
-    }
-}
-
-/// A home-network address (never loopback: that's this machine).
-fn lan_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => ip.is_private(),
-        IpAddr::V6(ip) => ip.segments()[0] & 0xfe00 == 0xfc00,
-    }
-}
-
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || a == 0
-                || a >= 240
-                || a == 100 && (64..128).contains(&b)
-                || a == 198 && (18..20).contains(&b))
-        }
-        IpAddr::V6(ip) => ip.octets()[0] & 0xe0 == 0x20 && ip.segments()[..2] != [0x2001, 0x0db8],
-    }
-}
-
 pub(super) fn allowed_url(input: &str, hosts: &[String]) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(input).ok()?;
     if url.scheme() != "https"
@@ -87,7 +37,7 @@ pub(super) fn allowed_url(input: &str, hosts: &[String]) -> Option<reqwest::Url>
         name.strip_prefix('*')
             .map_or(host == name, |suffix| host.ends_with(suffix))
     });
-    (matches && host.parse::<IpAddr>().is_err()).then_some(url)
+    (matches && !host.starts_with('[') && host.parse::<IpAddr>().is_err()).then_some(url)
 }
 
 fn client_builder() -> reqwest::ClientBuilder {

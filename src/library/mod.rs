@@ -329,6 +329,7 @@ impl Db {
         w.execute_batch(SCHEMA)?;
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
+        crate::users::migrate_sessions(&mut w)?;
         w.execute_batch(crate::remote::SCHEMA)?;
         if !w.prepare("SELECT 1 FROM pragma_table_info('radio_progress') WHERE name = 'listened_ms'")?.exists([])? {
             w.execute_batch("ALTER TABLE radio_progress ADD COLUMN listened_ms INTEGER")?;

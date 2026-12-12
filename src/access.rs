@@ -125,7 +125,7 @@ pub async fn identify(server: &Arc<Server>, ip: IpAddr, via: Via, session: Optio
         }
         Some(u) if has_session => (u.role == crate::users::Role::Admin, None),
         Some(_) => (false, device_restriction),
-        None => (device_restriction.is_none() && crate::users::list(&server.lib.db).is_empty(), device_restriction),
+        None => (device_restriction.is_none() && crate::remote::device_of(ip).is_none() && crate::users::unconfigured(&server.lib.db), device_restriction),
     };
     let seen = Seen {
         ip: ip.to_string(),

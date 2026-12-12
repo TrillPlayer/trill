@@ -434,6 +434,16 @@ pub fn remote_format(content_type: &str) -> Option<StrmFormat> {
     })
 }
 
+pub const INTERNET_PROTOCOLS: [&str; 2] = ["-protocol_whitelist", "http,https,tcp,tls,crypto"];
+
+fn input_protocols(path: &Path) -> [&'static str; 2] {
+    if path.to_str().is_some_and(|s| s.starts_with("http://") || s.starts_with("https://")) {
+        INTERNET_PROTOCOLS
+    } else {
+        ["-protocol_whitelist", "file"]
+    }
+}
+
 const CHUNK: usize = 64 * 1024;
 
 /// (rate, bits, channels) when a plan produces raw PCM.
@@ -594,7 +604,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             if seek_ms > 0 {
                 cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
             }
-            cmd.arg("-i").arg(&path).args(["-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "adts", "-"]);
+            cmd.args(input_protocols(&path)).arg("-i").arg(&path).args(["-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "adts", "-"]);
             cmd.stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true);
             let mut child = cmd.spawn()?;
             let mut out = child.stdout.take().unwrap();
@@ -622,7 +632,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             if seek_ms > 0 {
                 cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
             }
-            cmd.arg("-i").arg(&path).args(["-map", "0:a:0", "-vn"]);
+            cmd.args(input_protocols(&path)).arg("-i").arg(&path).args(["-map", "0:a:0", "-vn"]);
             if let Some(f) = &filter {
                 cmd.args(["-af", f]);
             }
@@ -652,7 +662,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg not available"))?;
             let mut cmd = tokio::process::Command::new(bin);
             cmd.args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)])
-                .arg("-i").arg(&path).args(["-map", "0:a:0"]);
+                .args(input_protocols(&path)).arg("-i").arg(&path).args(["-map", "0:a:0"]);
             if let Some(f) = &filter {
                 cmd.args(["-af", f]);
             }
@@ -683,7 +693,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             if seek_ms > 0 {
                 cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
             }
-            cmd.arg("-i").arg(&path).args(["-map", "0:a:0", "-ac", "2"]);
+            cmd.args(input_protocols(&path)).arg("-i").arg(&path).args(["-map", "0:a:0", "-ac", "2"]);
             if let Some(f) = &filter {
                 cmd.args(["-af", f]);
             }
@@ -731,7 +741,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             if seek_ms > 0 {
                 cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
             }
-            cmd.arg("-i").arg(&url).args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args())
+            cmd.args(INTERNET_PROTOCOLS).arg("-i").arg(&url).args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args())
                 .stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).kill_on_drop(true);
             let mut child = cmd.spawn()?;
             let mut out = child.stdout.take().unwrap();
@@ -754,7 +764,7 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             use tokio::io::AsyncReadExt;
             let bin = ffmpeg.ok_or_else(|| std::io::Error::other("ffmpeg is needed for this station"))?;
             let mut cmd = tokio::process::Command::new(bin);
-            cmd.args(["-hide_banner", "-loglevel", "error", "-reconnect", "1", "-reconnect_streamed", "1", "-i"]).arg(&url).args(["-vn", "-ac", "2"]);
+            cmd.args(INTERNET_PROTOCOLS).args(["-hide_banner", "-loglevel", "error", "-reconnect", "1", "-reconnect_streamed", "1", "-i"]).arg(&url).args(["-vn", "-ac", "2"]);
             if pcm {
                 cmd.args(["-ar", "44100", "-f", "s16le", "-acodec", "pcm_s16le", "-"]);
             } else {
@@ -780,11 +790,10 @@ pub async fn open(plan: Plan, ffmpeg: Option<PathBuf>) -> std::io::Result<(Strin
             Ok((if pcm { "audio/L16".into() } else { "audio/flac".into() }, None, rx))
         }
         Plan::Remote { url } => {
-            let client = reqwest::Client::builder()
-                .user_agent(crate::USER_AGENT)
+            let client = crate::outbound::client()
                 .build()
                 .map_err(std::io::Error::other)?;
-            let resp = client.get(&url).send().await.map_err(std::io::Error::other)?;
+            let resp = client.get(crate::outbound::url(&url).map_err(std::io::Error::other)?).send().await.map_err(std::io::Error::other)?;
             let ct = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -823,7 +832,7 @@ fn ffmpeg_pcm_blocking(bin: &Path, path: &Path, seek_ms: u32, rate: u32, bits: u
         cmd.args(["-ss", &format!("{:.3}", seek_ms as f64 / 1000.0)]);
     }
     let (fmt, codec) = if bits == 24 { ("s24le", "pcm_s24le") } else { ("s16le", "pcm_s16le") };
-    cmd.arg("-i").arg(path).args(["-map", "0:a:0", "-ac", &channels.to_string(), "-ar", &rate.to_string(), "-f", fmt, "-acodec", codec, "-"]);
+    cmd.args(input_protocols(path)).arg("-i").arg(path).args(["-map", "0:a:0", "-ac", &channels.to_string(), "-ar", &rate.to_string(), "-f", fmt, "-acodec", codec, "-"]);
     cmd.stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let Ok(mut child) = cmd.spawn() else {
         tracing::warn!("couldn't start ffmpeg for {}", path.display());

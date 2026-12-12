@@ -148,13 +148,16 @@ pub async fn fetch(plugin: &Arc<Plugin>, source: &str, data_dir: &Path, cache_mb
                     .and_then(|v| v.rsplit('/').next()?.parse().ok());
             }
             let whole = reply.status() == reqwest::StatusCode::OK;
-            let bytes = reply.bytes().await.map_err(|e| e.to_string())?;
-            out.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            at += bytes.len() as u64;
-            if at > MAX_SIZE {
-                return Err("the song is too large".into());
+            let mut reply = reply;
+            let start = at;
+            while let Some(chunk) = reply.chunk().await.map_err(|e| e.to_string())? {
+                at += chunk.len() as u64;
+                if at > MAX_SIZE || (!whole && at - start > PIECE) {
+                    return Err("the song is too large".into());
+                }
+                out.write_all(&chunk).await.map_err(|e| e.to_string())?;
             }
-            if whole || bytes.is_empty() || total.is_some_and(|t| at >= t) || (total.is_none() && (bytes.len() as u64) < PIECE) {
+            if whole || at == start || total.is_some_and(|t| at >= t) || (total.is_none() && at - start < PIECE) {
                 break;
             }
         }

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub enum CoreMsg {
-    Connect { helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr },
+    Connect { helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr },
     Disconnect { mac: String, conn_id: u64, reason: String },
     Slim { mac: String, conn_id: u64, msg: ClientMsg, at: Instant },
     Call(Box<dyn FnOnce(&mut Core) + Send>),
@@ -45,7 +45,7 @@ impl Mode {
 
 pub struct Conn {
     pub id: u64,
-    pub tx: mpsc::UnboundedSender<Bytes>,
+    pub tx: mpsc::Sender<Bytes>,
     pub ip: IpAddr,
 }
 
@@ -357,7 +357,7 @@ impl Core {
 
     fn send(&self, id: &str, b: Bytes) {
         if let Some(c) = self.players.get(id).and_then(|p| p.conn.as_ref()) {
-            let _ = c.tx.send(b);
+            let _ = c.tx.try_send(b);
         }
     }
 
@@ -482,7 +482,7 @@ impl Core {
 
     // ------------------------------------------------------------ connection lifecycle
 
-    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::UnboundedSender<Bytes>, ip: IpAddr) {
+    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr) {
         let mac = helo.mac.clone();
         let (model, model_name) = device_model(helo.device_id);
         let model = helo.cap("Model").map(|s| s.to_string()).unwrap_or_else(|| model.to_string());
@@ -1306,7 +1306,7 @@ impl Core {
                     });
                 }
                 match (plugin.resolve(&url).await, plugin.stream_client()) {
-                    (Ok(resolved), Ok(client)) => resolve_remote_url(&resolved, Some(client)).await,
+                    (Ok(resolved), Ok(client)) => resolve_remote_url(&resolved, Some((client, &plugin))).await,
                     (Err(error), _) | (_, Err(error)) => Err(error),
                 }
             } else if crate::plugins::is_source(&url) {
@@ -1327,7 +1327,7 @@ impl Core {
                         c.launch(&m, &playing);
                     }
                     Err(e) => {
-                        tracing::warn!("remote stream {url}: {e}");
+                        tracing::warn!("unable to open remote stream");
                         mp.denied = Some(format!("Could not open stream: {e}"));
                         c.stop_group(&m);
                     }
@@ -3189,34 +3189,36 @@ impl Core {
 }
 
 /// Resolve a remote URL: follow playlists (.pls/.m3u) and detect the format.
-async fn resolve_remote_url(url: &str, restricted: Option<&reqwest::Client>) -> Result<(String, StrmFormat), String> {
+async fn resolve_remote_url(url: &str, restricted: Option<(&reqwest::Client, &crate::plugins::Plugin)>) -> Result<(String, StrmFormat), String> {
     let default;
-    let client = if let Some(client) = restricted { client } else {
-        default = reqwest::Client::builder().user_agent(crate::USER_AGENT)
+    let client = if let Some((client, _)) = restricted { client } else {
+        default = crate::outbound::client()
             .timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
         &default
     };
     let mut url = url.to_string();
     for _ in 0..3 {
-        if url.contains(".m3u8") {
-            return Ok((url, StrmFormat::auto(b'f'))); // HLS: handled by ffmpeg per player
+        let parsed = crate::outbound::url(&url)?;
+        if restricted.is_some_and(|(_, plugin)| !plugin.stream_allowed(parsed.as_str())) {
+            return Err("Playlist destination outside plugin permissions".into());
         }
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        if ct.contains("mpegurl") && resp.text().await.map(|t| t.contains("#EXT-X-")).unwrap_or(false) {
-            return Ok((url, StrmFormat::auto(b'f')));
+        // Probe HLS as well: the hostname must pass the public DNS policy
+        // before handing the URL to an external decoder.
+        let resp = client.get(parsed).send().await.map_err(|e| e.to_string())?;
+        let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        let final_url = resp.url().clone();
+        let lower = final_url.path().to_ascii_lowercase();
+        if lower.ends_with(".m3u8") {
+            return Ok((final_url.into(), StrmFormat::auto(b'f')));
         }
-        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-        if let Some(fmt) = crate::stream::remote_format(&ct) {
-            return Ok((resp.url().to_string(), fmt));
+        if !(ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u")) {
+            return Ok((final_url.into(), crate::stream::remote_format(&ct).unwrap_or_else(|| StrmFormat::auto(b'm'))));
         }
-        let lower = url.to_ascii_lowercase();
-        let is_playlist = ct.contains("scpls") || ct.contains("mpegurl") || ct.contains("text") || lower.ends_with(".pls") || lower.ends_with(".m3u") || lower.ends_with(".m3u8");
-        if !is_playlist {
-            // Unknown content type: assume mp3 (most common for radio).
-            return Ok((resp.url().to_string(), StrmFormat::auto(b'm')));
+        let bytes = crate::outbound::bounded(resp, 2 << 20).await?;
+        let body = String::from_utf8_lossy(&bytes);
+        if body.contains("#EXT-X-") {
+            return Ok((final_url.into(), StrmFormat::auto(b'f')));
         }
-        let body = resp.text().await.map_err(|e| e.to_string())?;
         let next = body
             .lines()
             .map(|l| l.trim())

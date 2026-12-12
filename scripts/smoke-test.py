@@ -106,7 +106,7 @@ def verify_queues(by):
     for player in (K, B):
         rpc(player, ["stop"]); rpc(player, ["playlist", "clear"])
 
-def verify_native_radio_and_podcasts(music):
+def verify_native_radio_and_podcasts(music, port):
     print("internet radio and podcasts")
     class QuietFiles(SimpleHTTPRequestHandler):
         def log_message(self, *_):
@@ -118,7 +118,7 @@ def verify_native_radio_and_podcasts(music):
             except (BrokenPipeError, ConnectionResetError):
                 pass  # The listener has read enough to identify the stream.
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietFiles, directory=music)) as media:
+    with ThreadingHTTPServer(("127.0.0.1", port), partial(QuietFiles, directory=music)) as media:
         thread = Thread(target=media.serve_forever, daemon=True)
         thread.start()
         try:
@@ -126,6 +126,8 @@ def verify_native_radio_and_podcasts(music):
             feed_url = f"http://127.0.0.1:{media.server_port}/test-feed.xml"
             with open(os.path.join(music, "test-feed.xml"), "w") as feed:
                 feed.write(f'<rss version="2.0"><channel><title>Smoke Podcast</title><item><title>Episode one</title><enclosure url="{source}" type="audio/mpeg" /></item></channel></rss>')
+            blocked = rpc(K, ["podcasts", "subscribe", f"url:http://127.0.0.1:{HTTP}/"])
+            check("reject other private feed ports", "private media address" in str(blocked))
             subscribed = res(K, ["podcasts", "subscribe", f"url:{feed_url}"])
             show = res(K, ["podcasts", "episodes", f"id:{subscribed.get('key')}"])
             check("native RSS subscription and episode list", show.get("show", {}).get("title") == "Smoke Podcast" and show.get("count") == 1)
@@ -203,7 +205,11 @@ def main():
     subprocess.run([os.path.join(ROOT, "scripts/make-test-library.sh"), music, "1" if args.quick else "12"], check=True, stdout=subprocess.DEVNULL)
     sink = os.path.join(tmp, "sink.py"); open(sink, "w").write(SINK)
     config = os.path.join(tmp, "config.toml")
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        media_port = reserved.getsockname()[1]
     with open(config, "w") as settings:
+        settings.write(f'[network]\nprivate_media = ["127.0.0.1:{media_port}"]\n')
         settings.write("[cast]\nenabled = false\n")
     procs = []
     log_path = os.path.join(tmp, "server.log")
@@ -253,7 +259,7 @@ def main():
         rpc(K, ["mixer", "volume", "55"]); check("volume", res(K, ["mixer", "volume", "?"])["_volume"] == 55)
 
         verify_queues(by)
-        verify_native_radio_and_podcasts(music)
+        verify_native_radio_and_podcasts(music, media_port)
 
         print("sync")
         rpc(K, ["stop"])

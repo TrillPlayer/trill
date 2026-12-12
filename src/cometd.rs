@@ -28,6 +28,7 @@ struct Sub {
 }
 
 struct Client {
+    ip: std::net::IpAddr,
     queue: Mutex<VecDeque<Value>>,
     notify: Notify,
     subs: Mutex<HashMap<String, Sub>>,
@@ -64,8 +65,8 @@ impl Client {
 
 static CLIENTS: LazyLock<Mutex<HashMap<String, Arc<Client>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn client(id: &str) -> Option<Arc<Client>> {
-    let c = CLIENTS.lock().get(id).cloned();
+fn client(id: &str, ip: std::net::IpAddr) -> Option<Arc<Client>> {
+    let c = CLIENTS.lock().get(id).filter(|c| c.ip == ip).cloned();
     if let Some(c) = &c {
         *c.last_seen.lock() = Instant::now();
     }
@@ -97,9 +98,7 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
         Ok(v @ Value::Object(_)) => vec![v],
         _ => return (axum::http::StatusCode::BAD_REQUEST, "bad json").into_response(),
     };
-    for m in &msgs {
-        tracing::debug!(target: "wire", "{} cometd {}", addr.ip(), m.to_string().chars().take(400).collect::<String>());
-    }
+    if msgs.len() > 64 { return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response(); }
     let mut replies: Vec<Value> = Vec::new();
     let mut spans: Vec<(usize, Value)> = Vec::new();
     let mut wait_client: Option<(Arc<Client>, bool)> = None;
@@ -128,10 +127,13 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
         }
         match channel.as_str() {
             "/meta/handshake" => {
-                let cid: String = (0..8).map(|_| format!("{:x}", fastrand::u8(0..16))).collect();
-                CLIENTS.lock().insert(
+                let cid = crate::security::random_hex(16);
+                let mut clients = CLIENTS.lock();
+                if clients.len() >= 256 { return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response(); }
+                clients.insert(
                     cid.clone(),
                     Arc::new(Client {
+                        ip: addr.ip(),
                         queue: Mutex::new(VecDeque::new()),
                         notify: Notify::new(),
                         subs: Mutex::new(HashMap::new()),
@@ -146,7 +148,7 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                 replies.push(ack);
             }
             "/meta/connect" | "/meta/reconnect" => {
-                let Some(c) = client(&client_id) else {
+                let Some(c) = client(&client_id, addr.ip()) else {
                     replies.push(json!({"channel": channel, "successful": false, "error": "402::Unknown client", "advice": {"reconnect": "handshake"}}));
                     continue;
                 };
@@ -158,7 +160,7 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                 wait_client = Some((c, streaming));
             }
             "/meta/disconnect" => {
-                CLIENTS.lock().remove(&client_id);
+                if client(&client_id, addr.ip()).is_some() { CLIENTS.lock().remove(&client_id); }
                 ack["clientId"] = json!(client_id);
                 replies.push(ack);
             }
@@ -168,7 +170,7 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                 replies.push(ack);
             }
             "/slim/subscribe" | "/slim/request" => {
-                let Some(c) = client(&client_id) else {
+                let Some(c) = client(&client_id, addr.ip()) else {
                     replies.push(json!({"channel": channel, "successful": false, "error": "402::Unknown client", "advice": {"reconnect": "handshake"}}));
                     continue;
                 };
@@ -201,12 +203,16 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                             }
                             None => None,
                         };
-                        c.subs.lock().insert(resp.clone(), Sub { caller: caller.clone(), player, cmd, interval, last_sent: Instant::now(), dirty_since: None, last_menu });
+                        let mut subs = c.subs.lock();
+                        if subs.len() >= 64 && !subs.contains_key(resp) {
+                            return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+                        }
+                        subs.insert(resp.clone(), Sub { caller: caller.clone(), player, cmd, interval, last_sent: Instant::now(), dirty_since: None, last_menu });
                     }
                 }
             }
             "/slim/unsubscribe" => {
-                if let Some(c) = client(&client_id)
+                if let Some(c) = client(&client_id, addr.ip())
                     && let Some(u) = m.get("data").and_then(|d| d.get("unsubscribe")).and_then(|u| u.as_str()) {
                         c.subs.lock().remove(u);
                     }
@@ -234,7 +240,7 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
         None => {
             // Deliver anything produced by these requests right away.
             if let Some(cid) = replies.iter().find_map(|r| r.get("clientId").and_then(|c| c.as_str()).map(|s| s.to_string()))
-                && let Some(c) = client(&cid)
+                && let Some(c) = client(&cid, addr.ip())
                 && c.streams.load(std::sync::atomic::Ordering::SeqCst) == 0
             {
                 replies.extend(c.drain());
@@ -274,9 +280,6 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                 }
                 let msgs = c.drain();
                 let b = serde_json::to_vec(&Value::Array(msgs.clone())).unwrap_or_default();
-                // What went down the stream: channel, id and size of each message.
-                tracing::debug!(target: "wire", "cometd stream -> {} bytes: {}", b.len(),
-                    msgs.iter().map(|m| format!("{}#{}", m["channel"].as_str().unwrap_or("?"), m["id"])).collect::<Vec<_>>().join(", "));
                 Some((Ok(bytes::Bytes::from(b)), (None, c, guard)))
             });
             ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-cache"), (header::PRAGMA, "no-cache"), (header::EXPIRES, "-1")], Body::from_stream(stream)).into_response()

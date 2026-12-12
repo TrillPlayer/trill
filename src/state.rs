@@ -232,18 +232,26 @@ pub struct Persisted {
     pub security: crate::security::Security,
 }
 
-/// `sha256:<salt>:<hex digest>`
+const PIN_ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(600_000).unwrap();
+
 pub fn hash_pin(pin: &str) -> String {
-    let salt: String = (0..8).map(|_| format!("{:02x}", fastrand::u8(..))).collect();
-    format!("sha256:{salt}:{}", digest(&salt, pin))
+    use ring::pbkdf2;
+    let salt = crate::security::random_hex(16);
+    let mut key = [0; 32];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, PIN_ROUNDS, salt.as_bytes(), pin.as_bytes(), &mut key);
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    format!("pbkdf2-sha256-600000:{salt}:{hex}")
 }
 
-/// Check a PIN against a stored `sha256:<salt>:<hex>` hash.
 pub fn verify_pin(hash: &str, pin: &str) -> bool {
-    match hash.strip_prefix("sha256:").and_then(|h| h.split_once(':')) {
-        Some((salt, hex)) => digest(salt, pin) == hex,
-        None => false,
+    use ring::pbkdf2;
+    if let Some((salt, hex)) = hash.strip_prefix("pbkdf2-sha256-600000:").and_then(|h| h.split_once(':')) {
+        if hex.len() != 64 || !hex.is_ascii() { return false; }
+        let Ok(key) = (0..64).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2], 16)).collect::<Result<Vec<_>, _>>() else { return false };
+        return pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, PIN_ROUNDS, salt.as_bytes(), pin.as_bytes(), &key).is_ok();
     }
+    // Legacy PINs are upgraded after a successful login.
+    hash.strip_prefix("sha256:").and_then(|h| h.split_once(':')).is_some_and(|(salt, hex)| digest(salt, pin) == hex)
 }
 
 fn digest(salt: &str, pin: &str) -> String {

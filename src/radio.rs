@@ -362,7 +362,7 @@ pub fn clean_title(raw: &str) -> String {
 }
 
 fn directory_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().user_agent(crate::USER_AGENT)
+    crate::outbound::client()
         .timeout(std::time::Duration::from_secs(8)).build().map_err(|err| err.to_string())
 }
 
@@ -373,7 +373,7 @@ async fn directory_get<T: DeserializeOwned>(client: &reqwest::Client, path: &str
             let response = client.get(format!("https://{host}/json/{path}"))
                 .query(args).send().await.and_then(reqwest::Response::error_for_status)
                 .map_err(|err| err.to_string())?;
-            let body = response.bytes().await.map_err(|err| err.to_string())?;
+            let body = crate::outbound::bounded(response, 8 << 20).await?;
             serde_json::from_slice(&body).map_err(|err| err.to_string())
         }.await;
         match result {

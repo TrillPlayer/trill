@@ -166,7 +166,7 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             // Seek in the remote file (HTTP range requests), not by decoding up to it.
             cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
         }
-        cmd.arg("-i").arg(&url);
+        cmd.args(crate::stream::INTERNET_PROTOCOLS).arg("-i").arg(&url);
         match carry {
             Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
             None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
@@ -182,7 +182,7 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
                 return;
             }
         };
-        tracing::info!("shared stream {key}: fetching {url}");
+        tracing::info!("shared stream {key}: fetching media");
         if let Some(err) = child.stderr.take() {
             let (weak, url) = (weak.clone(), url.clone());
             tokio::spawn(async move {
@@ -195,10 +195,11 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
                     }
                     let Some(seq) = opened_segment(&line) else { continue };
                     dated = true;
-                    let text = match reqwest::get(&url).await {
-                        Ok(r) => r.text().await.unwrap_or_default(),
-                        Err(_) => continue,
-                    };
+                    let Ok(addr) = crate::outbound::url(&url) else { continue };
+                    let Ok(client) = crate::outbound::client().timeout(std::time::Duration::from_secs(10)).build() else { continue };
+                    let Ok(r) = client.get(addr).send().await else { continue };
+                    let Ok(bytes) = crate::outbound::bounded(r, 2 << 20).await else { continue };
+                    let text = String::from_utf8_lossy(&bytes);
                     if let (Some(t), Some(ms)) = (weak.upgrade(), segment_time_ms(&text, seq)) {
                         t.origin_ms.store(ms, Ordering::Relaxed);
                         tracing::debug!("shared stream: starts at segment {seq}, stamped {ms}");

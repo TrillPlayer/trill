@@ -10,6 +10,7 @@ mod board;
 mod cast;
 mod webplayer;
 mod plugins;
+mod outbound;
 mod cli;
 mod cometd;
 mod commands;
@@ -112,6 +113,16 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Create the private store before opening logs, SQLite, or plugin caches.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cfg.data_dir) {
+            eprintln!("cannot create Trill data directory: {e}");
+            std::process::exit(1);
+        }
+    }
+    crate::outbound::configure(&cfg.network.private_media);
     let filter = tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into());
     let log = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
     match cfg.log_file() {

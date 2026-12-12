@@ -10,22 +10,11 @@
 
 use crate::users::{Role, User};
 use axum::http::{HeaderMap, header};
-use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 pub const FILE: &str = "agent-tokens";
-
-struct Loaded {
-    path: PathBuf,
-    modified: Option<SystemTime>,
-    /// (name, SHA-256 of the token)
-    tokens: Vec<(String, [u8; 32])>,
-}
-
-static TOKENS: Mutex<Option<Loaded>> = Mutex::new(None);
 
 fn digest(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
@@ -39,17 +28,27 @@ pub fn path(config: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn load(path: &Path) -> Vec<(String, [u8; 32])> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(md) = std::fs::metadata(path)
-            && md.permissions().mode() & 0o077 != 0
-        {
-            tracing::warn!("ignoring {}: other users can read it (chmod 600 it)", path.display());
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(path) else { return Vec::new() };
+    let Ok(md) = file.metadata() else { return Vec::new() };
+    if !md.is_file() || md.len() > 65536 { return Vec::new(); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid takes no arguments and only reads process credentials.
+        if md.mode() & 0o077 != 0 || md.uid() != unsafe { libc::geteuid() } {
             return Vec::new();
         }
     }
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut text = String::new();
+    if file.take(65537).read_to_string(&mut text).is_err() || text.len() > 65536 { return Vec::new(); }
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -68,21 +67,16 @@ fn load(path: &Path) -> Vec<(String, [u8; 32])> {
 /// The agent a request comes from, if it carries a valid token.
 pub fn agent(config: Option<&Path>, ip: IpAddr, headers: &HeaderMap) -> Option<User> {
     let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
-    if !ip.to_canonical().is_loopback() || headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded") {
+    if crate::remote::device_of(ip).is_some() || !ip.to_canonical().is_loopback() || headers.contains_key("x-forwarded-for") || headers.contains_key("forwarded") {
         return None;
     }
     let path = path(config)?;
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let mut guard = TOKENS.lock();
-    if guard.as_ref().is_none_or(|l| l.path != path || l.modified != modified) {
-        *guard = Some(Loaded { tokens: if modified.is_some() { load(&path) } else { Vec::new() }, path, modified });
-    }
     let want = digest(token);
     if INTERNAL.get().is_some_and(|(_, d)| *d == want) {
         return Some(user("Trill assistant"));
     }
-    let (name, _) = guard.as_ref()?.tokens.iter().find(|(_, d)| *d == want)?;
-    Some(user(name))
+    let (name, _) = load(&path).into_iter().find(|(_, d)| *d == want)?;
+    Some(user(&name))
 }
 
 static INTERNAL: std::sync::OnceLock<(String, [u8; 32])> = std::sync::OnceLock::new();
@@ -110,4 +104,15 @@ pub fn user(name: &str) -> User {
         pin_hash: None,
         google: None,
     }
+}
+
+#[test]
+fn relay_peers_cannot_use_local_credentials() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, format!("Bearer {}", internal_token()).parse().unwrap());
+    let config = Some(Path::new("/nonexistent/trill.toml"));
+    assert!(agent(config, "127.0.0.1".parse().unwrap(), &headers).is_some());
+    assert!(agent(config, "::ffff:127.77.0.1".parse().unwrap(), &headers).is_none());
+    headers.insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+    assert!(agent(config, "127.0.0.1".parse().unwrap(), &headers).is_none());
 }

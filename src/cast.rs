@@ -94,8 +94,8 @@ fn decode(b: &[u8]) -> Option<Msg> {
                 varint(b, &mut i)?;
             }
             2 => {
-                let len = varint(b, &mut i)? as usize;
-                let s = b.get(i..i + len)?;
+                let len = usize::try_from(varint(b, &mut i)?).ok()?;
+                let s = b.get(i..i.checked_add(len)?)?;
                 i += len;
                 match key >> 3 {
                     2 => source = String::from_utf8_lossy(s).into(),
@@ -174,7 +174,7 @@ fn mac_for(id: &str) -> String {
 }
 
 pub fn start(server: Arc<Server>) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Result<Device, String>>();
+    let (tx, mut rx) = mpsc::channel::<Result<Device, String>>(128);
     std::thread::Builder::new()
         .name("cast-mdns".into())
         .spawn(move || {
@@ -197,12 +197,12 @@ pub fn start(server: Arc<Server>) {
                             addr: SocketAddr::new(IpAddr::V4(ip), info.get_port()),
                             id,
                         };
-                        if tx.send(Ok(dev)).is_err() {
+                        if tx.blocking_send(Ok(dev)).is_err() {
                             break;
                         }
                     }
                     mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
-                        let _ = tx.send(Err(fullname));
+                        let _ = tx.blocking_send(Err(fullname));
                     }
                     _ => {}
                 }
@@ -213,6 +213,11 @@ pub fn start(server: Arc<Server>) {
         let mut running: HashMap<String, (Device, tokio::task::JoinHandle<()>)> = HashMap::new();
         while let Some(ev) = rx.recv().await {
             let Ok(dev) = ev else { continue }; // removals: the bridge notices the lost connection itself
+            let IpAddr::V4(ip) = dev.addr.ip() else { continue };
+            if !server.ip_allowed(dev.addr.ip()) || !(ip.is_private() || ip.is_link_local()) || dev.addr.port() != 8009 {
+                continue;
+            }
+            if running.len() >= 64 && !running.contains_key(&dev.id) { continue; }
             if let Some((old, h)) = running.get(&dev.id) {
                 if *old == dev && !h.is_finished() {
                     continue;
@@ -252,7 +257,7 @@ struct Bridge {
     conn_id: u64,
     epoch: Instant,
     base: String,
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::Sender<Vec<u8>>,
     req: u64,
     session: Option<String>,
     transport: Option<String>,
@@ -273,7 +278,7 @@ impl Bridge {
             self.req += 1;
             payload["requestId"] = json!(self.req);
         }
-        let _ = self.out.send(encode(dest, ns, &payload));
+        let _ = self.out.try_send(encode(dest, ns, &payload));
     }
 
     fn jiffies(&self) -> u32 {
@@ -419,7 +424,7 @@ impl Bridge {
         let ty = m.payload.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match (m.ns.as_str(), ty) {
             (NS_HEART, "PING") => {
-                let _ = self.out.send(encode(&m.source, NS_HEART, &json!({"type": "PONG"})));
+                let _ = self.out.try_send(encode(&m.source, NS_HEART, &json!({"type": "PONG"})));
             }
             (NS_CONN, "CLOSE") => {
                 if Some(&m.source) == self.transport.as_ref() {
@@ -436,7 +441,7 @@ impl Bridge {
                             self.session = app["sessionId"].as_str().map(|s| s.to_string());
                             self.transport = tid.clone();
                             if let Some(t) = tid {
-                                let _ = self.out.send(encode(&t, NS_CONN, &json!({"type": "CONNECT"})));
+                                let _ = self.out.try_send(encode(&t, NS_CONN, &json!({"type": "CONNECT"})));
                             }
                         }
                         self.launching = false;
@@ -511,9 +516,10 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
     let tcp = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(dev.addr)).await.map_err(|_| "connect timeout")?.map_err(|e| e.to_string())?;
     let local_ip = tcp.local_addr().map_err(|e| e.to_string())?.ip();
     let name = rustls::pki_types::ServerName::IpAddress(dev.addr.ip().into());
-    let tls = tokio_rustls::TlsConnector::from(tls_config()).connect(name, tcp).await.map_err(|e| e.to_string())?;
+    let tls = tokio::time::timeout(Duration::from_secs(10), tokio_rustls::TlsConnector::from(tls_config()).connect(name, tcp))
+        .await.map_err(|_| "TLS timeout")?.map_err(|e| e.to_string())?;
     let (mut rd, mut wr) = tokio::io::split(tls);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
     let writer = tokio::spawn(async move {
         while let Some(b) = out_rx.recv().await {
             if wr.write_all(&b).await.is_err() {
@@ -521,7 +527,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
             }
         }
     });
-    let (in_tx, mut in_rx) = mpsc::unbounded_channel::<Msg>();
+    let (in_tx, mut in_rx) = mpsc::channel::<Msg>(16);
     let reader = tokio::spawn(async move {
         let mut len = [0u8; 4];
         loop {
@@ -537,7 +543,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
                 break;
             }
             if let Some(m) = decode(&buf) {
-                if in_tx.send(m).is_err() {
+                if in_tx.send(m).await.is_err() {
                     break;
                 }
             }
@@ -546,7 +552,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
 
     let mac = mac_for(&dev.id);
     let conn_id = CONN_IDS.fetch_add(1, Ordering::Relaxed);
-    let (slim_tx, mut slim_rx) = mpsc::unbounded_channel::<Bytes>();
+    let (slim_tx, mut slim_rx) = mpsc::channel::<Bytes>(256);
     let mut b = Bridge {
         mac: mac.clone(),
         conn_id,
@@ -566,7 +572,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
         next: None,
         pending: None,
     };
-    let _ = b.out.send(encode("receiver-0", NS_CONN, &json!({"type": "CONNECT", "origin": {}})));
+    let _ = b.out.try_send(encode("receiver-0", NS_CONN, &json!({"type": "CONNECT", "origin": {}})));
     b.send("receiver-0", NS_RECV, json!({"type": "GET_STATUS"}));
 
     // Present the device to the core as a player.
@@ -610,7 +616,7 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
                 if last_heard.elapsed() > Duration::from_secs(20) {
                     break Err("device stopped responding".into());
                 }
-                let _ = b.out.send(encode("receiver-0", NS_HEART, &json!({"type": "PING"})));
+                let _ = b.out.try_send(encode("receiver-0", NS_HEART, &json!({"type": "PING"})));
                 if b.state == "PLAYING" || b.state == "BUFFERING" {
                     b.media(json!({"type": "GET_STATUS"}));
                 }

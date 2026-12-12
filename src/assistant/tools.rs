@@ -263,7 +263,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
-            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+            let bytes = crate::outbound::bounded(resp, 16 << 20).await?;
             let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes[..bytes.len().min(4000)])));
             if status >= 400 { return Err(format!("HTTP {status}: {body}")); }
             Ok(body)

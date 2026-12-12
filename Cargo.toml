@@ -9,7 +9,7 @@ license = "GPL-3.0-or-later"
 libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "signal", "process"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "form"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "form", "matched-path"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 lofty = "0.22"

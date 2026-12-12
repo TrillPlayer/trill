@@ -184,6 +184,7 @@ pub struct NetworkConfig {
     pub allowed_networks: Vec<String>,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
+    pub private_media: Vec<std::net::SocketAddr>,
     /// The address given to players and apps (discovery replies come from
     /// it). Default: this computer's main address.
     pub advertise: Option<IpAddr>,
@@ -201,6 +202,7 @@ impl Default for NetworkConfig {
             allowed_networks: vec!["home".into()],
             allowed_hosts: vec![],
             allowed_origins: vec![],
+            private_media: vec![],
             advertise: None,
             trusted_proxies: vec![],
         }
@@ -638,7 +640,7 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.server", "remote.token", "assistant.api_key_file"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.private_relay", "remote.server", "remote.token", "assistant.api_key_file"];
 
     #[test]
     fn template_documents_every_setting() {
@@ -654,6 +656,7 @@ mod tests {
         d.log.file = Some("/x".into());
         d.backup.dir = Some("/x".into());
         d.remote.relay = Some("x".into());
+        d.remote.private_relay = Some("x".into());
         d.assistant.api_key_file = Some("/x".into());
         let all = leaf_paths(toml::Value::try_from(&d).unwrap().as_table().unwrap(), "");
         let known = known_settings();

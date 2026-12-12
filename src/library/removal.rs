@@ -186,14 +186,46 @@ fn is_audio(path: &Path) -> bool {
         .is_some()
 }
 
+/// Restore manifests can arrive in an inbox. Validate both ends, including
+/// every existing intermediate component and dangling links.
+pub(crate) fn plain_descendant(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else { return false };
+    if relative.as_os_str().is_empty() || !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let mut current = root.to_owned();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else { return false };
+        current.push(name);
+        match current.symlink_metadata() {
+            Ok(meta) if !meta.is_symlink() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub(crate) fn read_manifest(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    const MAX: u64 = 4 << 20;
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err("Missing or unsafe restore manifest".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).and_then(|file| file.take(MAX + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX { return Err("Restore manifest too large".into()); }
+    Ok(bytes)
+}
+
 /// Put a removed album's files back where they were, from the file map in
 /// `folder` (a removed album's folder, wherever it has been moved since).
 /// Nothing moves unless every file can go back. Returns how many did.
 pub fn restore_album(cfg: &Config, folder: &Path) -> Result<usize, String> {
     let _restore = REMOVAL.lock();
-    let map = fs::read_to_string(folder.join(RESTORE)).map_err(|e| e.to_string())?;
+    let map = read_manifest(&folder.join(RESTORE))?;
     let moves: Vec<FileMove> =
-        serde_json::from_str(&map).map_err(|e| format!("{RESTORE} can't be read: {e}"))?;
+        serde_json::from_slice(&map).map_err(|e| format!("{RESTORE} can't be read: {e}"))?;
     let roots: Vec<_> = cfg
         .library
         .music_dirs
@@ -213,10 +245,13 @@ pub fn restore_album(cfg: &Config, folder: &Path) -> Result<usize, String> {
         if relative.as_os_str().is_empty() || !safe(&relative) || !safe(&file.original) {
             return Err(format!("{RESTORE} has an unexpected path: {}", file.recovered.display()));
         }
-        if !roots.iter().any(|root| file.original.starts_with(root)) {
+        if !roots.iter().any(|root| plain_descendant(root, &file.original)) {
             return Err(format!("{} isn't in a music folder", file.original.display()));
         }
         let source = folder.join(&relative);
+        if !plain_descendant(folder, &source) {
+            return Err("Unsafe path in restore folder".into());
+        }
         let here = source.symlink_metadata().is_ok_and(|m| m.is_file());
         let back = file.original.symlink_metadata().is_ok();
         match (here, back) {
@@ -252,7 +287,10 @@ fn remove_empty(dir: &Path) {
 }
 
 pub(crate) fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
-    if destination.try_exists()? {
+    if !source.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("source must be a regular file"));
+    }
+    if destination.symlink_metadata().is_ok() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "destination file already exists",
@@ -263,12 +301,15 @@ pub(crate) fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
             .parent()
             .ok_or_else(|| io::Error::other("missing destination parent"))?,
     )?;
-    match fs::rename(source, destination) {
+    match crate::intake::rename_exclusive(source, destination) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            let mut input = fs::File::open(source)?;
+            let mut output = fs::File::options().write(true).create_new(true).open(destination)?;
             let copied = (|| {
-                fs::copy(source, destination)?;
-                fs::File::open(destination)?.sync_all()?;
+                io::copy(&mut input, &mut output)?;
+                output.set_permissions(input.metadata()?.permissions())?;
+                output.sync_all()?;
                 fs::remove_file(source)
             })();
             if copied.is_err() {
@@ -277,5 +318,26 @@ pub(crate) fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
             copied
         }
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_cannot_follow_links_or_clobber_files() {
+        let root = std::env::temp_dir().join(crate::security::random_hex(16));
+        fs::create_dir(&root).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.parent().unwrap(), &link).unwrap();
+        assert!(!plain_descendant(&root, &link.join("song")));
+        assert!(!plain_descendant(&root, &root.join("missing/../song")));
+        assert!(plain_descendant(&root, &root.join("missing/song")));
+        let source = root.join("song");
+        fs::write(&source, b"audio").unwrap();
+        assert!(move_file(&source, &link).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"audio");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

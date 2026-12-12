@@ -31,8 +31,7 @@ CREATE TABLE IF NOT EXISTS podcast_progress(player TEXT NOT NULL, episode_id INT
 "#;
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(crate::USER_AGENT)
+    crate::outbound::client()
         .timeout(Duration::from_secs(20))
         .build()
         .expect("http client")
@@ -166,8 +165,8 @@ fn is_explicit(s: Option<&str>) -> bool {
 /// "1:02:03", "62:03" or "3723" -> milliseconds.
 fn duration_ms(s: &str) -> u64 {
     let parts: Vec<u64> = s.trim().split(':').filter_map(|p| p.trim().parse::<f64>().ok()).map(|f| f as u64).collect();
-    let secs = parts.iter().fold(0u64, |acc, p| acc * 60 + p);
-    secs * 1000
+    let secs = parts.iter().try_fold(0u64, |acc, p| acc.checked_mul(60)?.checked_add(*p));
+    secs.and_then(|n| n.checked_mul(1000)).filter(|n| *n <= i64::MAX as u64).unwrap_or(0)
 }
 
 /// An episode's title without its show's name, which the show page and Now
@@ -226,11 +225,12 @@ pub fn parse_feed(xml: &str) -> Feed {
 }
 
 async fn fetch_feed(url: &str) -> Result<Feed, String> {
-    let r = client().get(url).send().await.map_err(|e| e.to_string())?;
+    let r = client().get(crate::outbound::url(url)?).send().await.map_err(|e| e.to_string())?;
     if !r.status().is_success() {
         return Err(format!("the feed returned {}", r.status()));
     }
-    let text = r.text().await.map_err(|e| e.to_string())?;
+    let body = crate::outbound::bounded(r, 16 << 20).await?;
+    let text = String::from_utf8_lossy(&body);
     let f = parse_feed(&text);
     if f.title.is_empty() && f.episodes.is_empty() {
         return Err("that address isn't a podcast feed".into());
@@ -366,7 +366,7 @@ pub async fn refresh(lib: &Library, id: i64, max_age_secs: i64) {
         Ok(f) => {
             let _ = store(lib, &url, &f, false);
         }
-        Err(e) => tracing::info!("podcast feed {url}: {e}"),
+        Err(_) => tracing::info!("podcast feed {id} refresh failed"),
     }
 }
 

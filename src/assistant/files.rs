@@ -189,6 +189,8 @@ pub fn remove_files(server: &Arc<Server>, args: &Value) -> Result<Value, String>
         .split_whitespace().take(6).collect::<Vec<_>>().join(" ");
     let batch_name = format!("{} agent {}", chrono::Local::now().format("%Y-%m-%d %H%M%S"), slug);
     let batch = server.cfg.deleted_albums_dir().join(&batch_name);
+    std::fs::create_dir_all(server.cfg.deleted_albums_dir()).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&batch).map_err(|e| e.to_string())?;
     let mut moved = vec![];
     let mut failed = None;
     for (raw, path, root) in &plan {
@@ -213,12 +215,14 @@ pub fn restore_files(server: &Arc<Server>, args: &Value) -> Result<Value, String
     let name = args["batch"].as_str().map(str::trim).filter(|b| !b.is_empty()).ok_or("Which batch?")?;
     if name.contains('/') || name.contains("..") { return Err("Give the batch's name only".into()); }
     let batch = server.cfg.deleted_albums_dir().join(name);
-    let manifest: Value = serde_json::from_slice(&std::fs::read(batch.join(MANIFEST)).map_err(|_| "No such batch")?).map_err(|e| e.to_string())?;
+    use crate::library::removal::{plain_descendant, read_manifest};
+    if !plain_descendant(&server.cfg.deleted_albums_dir(), &batch) { return Err("Invalid batch folder".into()); }
+    let manifest: Value = serde_json::from_slice(&read_manifest(&batch.join(MANIFEST))?).map_err(|e| e.to_string())?;
     let roots = roots(server);
     let (mut back, mut skipped) = (0, vec![]);
     for f in manifest["files"].as_array().into_iter().flatten() {
         let (Some(from), Some(to)) = (f["from"].as_str().map(PathBuf::from), f["to"].as_str().map(PathBuf::from)) else { continue };
-        if !to.starts_with(&batch) || !roots.iter().any(|r| from.starts_with(r)) || !to.is_file() {
+        if !plain_descendant(&batch, &to) || !roots.iter().any(|r| plain_descendant(r, &from)) || !to.is_file() {
             skipped.push(json!({"file": from, "why": "not in the batch any more"}));
             continue;
         }

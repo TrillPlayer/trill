@@ -88,7 +88,9 @@ fn walk(roots: &[PathBuf], inboxes: &[PathBuf], progress: &ScanProgress) -> Vec<
                             }
                             let p = e.path();
                             if inboxes.iter().any(|inbox| &p == inbox)
-                                || e.file_type().ok().is_some_and(|t| t.is_symlink()) && p.canonicalize().ok().is_some_and(|target| inboxes.iter().any(|inbox| target.starts_with(inbox)))
+                                || e.file_type().ok().is_some_and(|t| t.is_symlink()) && p.canonicalize().ok().is_none_or(|target| {
+                                    !roots.iter().any(|root| target.starts_with(root)) || inboxes.iter().any(|inbox| target.starts_with(inbox))
+                                })
                             {
                                 continue;
                             }
@@ -532,6 +534,8 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bo
     let roots: Vec<(PathBuf, Kind)> = roots.iter().map(|(r, k)| (r.canonicalize().unwrap_or_else(|_| r.clone()), *k)).collect();
     let inboxes: Vec<_> = if intake { roots.iter().map(|(r, _)| crate::intake::inbox_of(r)).collect() } else { vec![] };
     let only = outermost(&roots, only);
+    // A watcher may pass a directory reached through a symlink.
+    let only: Vec<_> = only.into_iter().filter(|p| p.canonicalize().map_or(true, |real| real == *p)).collect();
     let partial = !only.is_empty();
     let mut files: Vec<(FileEntry, Kind)> = Vec::new();
     for kind in [Kind::Music, Kind::Audiobook] {

@@ -92,6 +92,11 @@
 # other website are refused.
 #allowed_origins = []
 
+# Trusted private HTTP media servers for radio and podcasts. Use literal
+# IP:port pairs, e.g. ["192.168.1.10:8000"]. Anyone who can request playback
+# can make GET requests there. Only add dedicated media endpoints.
+#private_media = []
+
 # The address players and apps are told to use, when this computer has more
 # than one (e.g. a second address taken over from an old server). Discovery
 # replies are sent from it. Default: this computer's main address.
@@ -206,6 +211,10 @@
 # it can't reach home directly. Apps pair themselves when used at home.
 # See packaging/relay/README. Unset: off.
 #relay = "relay.example.com:7443"
+
+# The relay registration and door keys use plain TCP. Route the home side
+# through an authenticated VPN or SSH forward. Apps still use relay above.
+#private_relay = "127.0.0.1:17443"
 
 # This server's name and token on the relay; the same pair goes on a line in
 # the relay's /etc/trill-relay/servers.
