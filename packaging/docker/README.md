@@ -2,8 +2,8 @@
 
 Tagged private [releases](https://github.com/TrillPlayer/trill/releases) include
 Docker archives for amd64 and arm64. Load each one with `docker load -i FILE`.
-Use the loaded `trillplayer/trill:0.1.2`, `trillplayer/trill-relay:0.1.2` or
-`trillplayer/trill-player:0.1.2` tag in your local .env. These are experimental
+Use the loaded `trillplayer/trill:0.1.3`, `trillplayer/trill-relay:0.1.3` or
+`trillplayer/trill-player:0.1.3` tag in your local .env. These are experimental
 runtime builds. The isolation requirements below still apply. The container
 tests check binary startup, not nested FFmpeg sandbox support on your host.
 

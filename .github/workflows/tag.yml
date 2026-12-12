@@ -51,10 +51,14 @@ jobs:
           java-version: '21'
       - name: Prepare both ARM targets
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          sdkmanager=$(find -L "$ANDROID_HOME/cmdline-tools" -name sdkmanager -print | sort -V | tail -1)
+          test -x "$sdkmanager"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo fetch --locked --manifest-path android/rust-player/Cargo.toml
           android/scripts/prepare-projectm.sh
+          echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
       - name: Build and verify the universal debug APK
         run: |
           android/gradlew -p android --no-daemon --max-workers=2 :app:assembleDebug
