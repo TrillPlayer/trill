@@ -1,6 +1,6 @@
 # Trill SlimProto Player
 
-A standalone Rust client for Trill, with a portable library, a Linux desktop executable, and an Android AAudio backend in [android/rust-player](../android/rust-player). This crate has no Rust dependencies and is licensed under [Apache 2.0](LICENSE).
+A standalone Rust client for Trill, with a portable library, a Linux desktop executable, and an Android AAudio backend in [android/rust-player](../android/rust-player). The player declares [Apache 2.0](LICENSE) and uses Symphonia (MPL-2.0) for compressed audio. The default build includes AAC. Use `--no-default-features --features pulse` to leave AAC decoding to the server.
 
 The first milestone covers server-decoded PCM, up to 48 kHz, using SlimProto control messages and an HTTP media connection to the paired server. It accepts signed 16-bit, packed 24-bit, and 32-bit mono or stereo streams. The engine buffers audio on a separate worker, stages the next track, reports playback at the device cursor, and applies scheduled starts and pause/skip corrections. Each output backend supplies a nonblocking write and a count of frames still queued for presentation. The implementation uses the public packet descriptions and Trill interoperability tests. [SlimProto reference](https://lyrion.org/reference/slimproto-protocol/)
 

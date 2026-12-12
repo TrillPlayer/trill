@@ -67,6 +67,7 @@ fn decode(codec: Codec, reader: PipeReader, send: &SyncSender<Part>) -> io::Resu
     hint.with_extension(match codec {
         Codec::Flac => "flac",
         Codec::Mp3 => "mp3",
+        #[cfg(feature = "aac")]
         Codec::Aac => "aac",
         Codec::Ogg => "ogg",
         Codec::Pcm => unreachable!("PCM isn't decoded"),

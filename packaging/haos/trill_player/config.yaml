@@ -1,6 +1,7 @@
 name: Trill Player
 slug: trill_player
-version: "0.1.0"
+version: "0.1.1"
+url: https://github.com/TrillPlayer/home-assistant-apps
 description: Play Trill through Home Assistant audio outputs, with a separate player for each room.
 arch:
   - amd64

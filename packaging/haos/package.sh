@@ -11,12 +11,16 @@ app="$stage/trill_player"
 mkdir -p "$app/translations"
 cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,DOCS.md,CHANGELOG.md} "$app/"
 cp trill_player/translations/en.yaml "$app/translations/"
+# Updating the lockfile requires a fresh review of distribution terms.
+echo "a4a151f3e4332165f1891e3de5ed12fa750a83622bf1c8f83573f0c9c6ca31bc  ../../slimproto-player/Cargo.lock" | sha256sum --check
+cp THIRD-PARTY.md "$app/"
 cp repository.yaml "$stage/"
 cp ../../branding/light/app-icon-256.png "$app/icon.png"
 cp ../../branding/light/logo-horizontal-transparent.png "$app/logo.png"
 cp ../../slimproto-player/LICENSE "$app/"
 docker buildx build --platform linux/amd64 -f build.Dockerfile \
     --output "type=local,dest=$app/bin" ../../slimproto-player
+mv "$app/bin/licenses" "$app/licenses"
 test -x "$app/bin/amd64/trill-player"
 test -x "$app/bin/arm64/trill-player"
 chmod -R u=rwX,go=rX "$app"

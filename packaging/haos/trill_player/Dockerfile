@@ -8,7 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 65530 --user-group --home-dir /data/players --no-create-home --shell /usr/sbin/nologin trill
 COPY --from=select /trill-player /usr/local/bin/trill-player
-COPY LICENSE /usr/share/doc/trill-player/LICENSE
+COPY LICENSE THIRD-PARTY.md /usr/share/doc/trill-player/
+COPY licenses/ /usr/share/doc/trill-player/licenses/
 COPY start.sh players.sh players.jq /opt/trill/
 RUN trill-player --help >/dev/null && command -v setpriv
 ENTRYPOINT ["/bin/sh", "/opt/trill/start.sh"]

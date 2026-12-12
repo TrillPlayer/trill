@@ -6,9 +6,16 @@ For a dashboard controlling existing players, the
 [Squeezebox integration](https://www.home-assistant.io/integrations/squeezebox/)
 alone is enough.
 
-## Install privately
+## Repository installation
 
-1. Extract `trill-player-haos-0.1.0.tar.gz` on your computer. Copy the whole
+The app repository is [TrillPlayer/home-assistant-apps](https://github.com/TrillPlayer/home-assistant-apps).
+Once published, add its URL under **Settings → Apps → Install app → Repositories**.
+The repository ships compiled players and [distribution notices](THIRD-PARTY.md).
+Trill decodes AAC for the HAOS build. See the [distribution review](../../docs/licensing/README.md).
+
+## Install a local build
+
+1. Extract `trill-player-haos-0.1.1.tar.gz` on your computer. Copy the whole
    extracted `trill_player` directory, including `bin`, into Home Assistant's
    `local_apps` share. On older installations the share may be called `addons`.
    Check that you have `/local_apps/trill_player/config.yaml`. The source
@@ -53,18 +60,8 @@ permissions and mounts no library or host devices. Startup prepares storage
 and opens the options file as root. Players run as UID 65530 with no extra
 groups, capabilities or inherited Supervisor credentials.
 
-## Proposed Songboard dashboard
+## Songboard dashboard
 
-A read-only integration and a [custom dashboard card](https://developers.home-assistant.io/docs/frontend/custom-ui/custom-card/)
-could follow any existing Trill player, including a radio in another room.
-Keep transport and grouping on the existing Squeezebox entities.
-
-- Resolve a permitted player on the configured Trill server. Share one
-  [board event stream](../../src/board.rs) per watched player. Fetch timed
-  lyrics when the song key changes and discard stale responses.
-- Deliver updates through authenticated HA WebSockets. Advance lines on the
-  display between position updates and resync on pause, seek and reconnect.
-  Avoid sending every lyric line or position tick through HA's recorder.
-- Highlight the current line with the previous and next lines for context.
-  Offer a timing adjustment per display and dim the screen at night.
-  Fall back to artwork, station or chapter information when lyrics are absent.
+[TrillPlayer/ha-songboard](https://github.com/TrillPlayer/ha-songboard)
+bundles the integration and card together. Use the Squeezebox media player
+entity to follow any Trill room. It works independently of this HAOS app.

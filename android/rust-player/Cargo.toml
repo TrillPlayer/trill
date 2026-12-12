@@ -9,4 +9,4 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-trill-slimproto-player = { path = "../../slimproto-player", default-features = false }
+trill-slimproto-player = { path = "../../slimproto-player", default-features = false, features = ["aac"] }

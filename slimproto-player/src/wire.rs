@@ -75,7 +75,10 @@ pub fn hello(id: [u8; 6], local_volume: bool, session: u64, resume: Option<u32>)
     payload[0] = 12;
     payload[1] = 1;
     payload[2..8].copy_from_slice(&id);
-    payload.extend_from_slice(b"Model=trill-player,ModelName=Trill Rust Player,MaxSampleRate=48000,AccuratePlayPoints=1,TrillSync=1,flc,mp3,aac,ogg,pcm");
+    payload.extend_from_slice(b"Model=trill-player,ModelName=Trill Rust Player,MaxSampleRate=48000,AccuratePlayPoints=1,TrillSync=1,flc,mp3");
+    #[cfg(feature = "aac")]
+    payload.extend_from_slice(b",aac");
+    payload.extend_from_slice(b",ogg,pcm");
     if local_volume {
         payload.extend_from_slice(b",LocalVolume=1");
     }
@@ -106,6 +109,7 @@ pub enum Codec {
     Pcm,
     Flac,
     Mp3,
+    #[cfg(feature = "aac")]
     Aac,
     Ogg,
 }
@@ -132,6 +136,7 @@ impl Start {
             Some(b'p') => Codec::Pcm,
             Some(b'f') => Codec::Flac,
             Some(b'm') => Codec::Mp3,
+            #[cfg(feature = "aac")]
             Some(b'a') => Codec::Aac,
             Some(b'o') => Codec::Ogg,
             _ => return Err(invalid("the player can't play this stream's format")),
