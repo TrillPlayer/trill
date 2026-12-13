@@ -5,8 +5,7 @@ description: Personal settings that follow each person from player to player.
 
 Everyone in the household has their own preferences. Open **Settings**: for
 most people that is all Settings shows, and for admins **Preferences** is the
-first tab, ahead of the household settings. You can also reach it from
-**My preferences** at the foot of the player list.
+first tab, ahead of the household settings.
 
 Preferences are kept on the server for each person, so they apply on every
 device and player you use. Changes save as soon as you make them. For DJ mode

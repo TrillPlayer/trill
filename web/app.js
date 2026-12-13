@@ -557,7 +557,6 @@ function renderPicker() {
   if (focusKey) Array.from(list.querySelectorAll("button")).find((b) => b.dataset.pickKey === focusKey)?.focus({ preventScroll: true });
 }
 $("#picker .who button").addEventListener("click", () => { closePicker(); switchPerson(); });
-$("#picker .foot a").addEventListener("click", closePicker);
 // On a phone with the mini player showing, the players list grows up out of
 // it: the sheet opens from the player's own place, with the playing card
 // still at its foot, and shrinks back into it when it closes.
