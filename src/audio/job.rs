@@ -35,6 +35,9 @@ pub enum Output {
     Mp3,
     /// FLAC at the source's own resolution, into the bound output file.
     Flac { bits: u8 },
+    /// Decoded audio as FLAC on standard output, for a player: like `Pcm`,
+    /// but a half to a third of the size, for players on slow Wi-Fi.
+    FlacStream { rate: u32, bits: u8, channels: u8 },
     /// An MP4 file's chapters, as JSON.
     Chapters,
     /// The AAC of an MP4 (even a fragmented one) as a plain MP4, not decoded.
@@ -436,6 +439,82 @@ impl Resampler {
 enum Sink {
     Pcm { bits: u8, buf: Vec<u8> },
     Aac { encoder: Box<rusty_aac::AacEncoder>, rate: u32 },
+    Flac(Box<FlacStream>),
+}
+
+/// FLAC written as it's made, for a player: the stream info goes first,
+/// with the length and MD5 left unknown, as the format allows.
+struct FlacStream {
+    bits: u8,
+    info: flacenc::component::StreamInfo,
+    config: flacenc::error::Verified<flacenc::config::Encoder>,
+    ctx: (flacenc::source::FrameBuf, flacenc::source::Context),
+    pending: Vec<i32>,
+    started: bool,
+}
+
+const FLAC_BLOCK: usize = 4096;
+
+fn flac_bytes(write: &dyn Fn(&mut flacenc::bitsink::ByteSink) -> Result<(), String>) -> Result<Vec<u8>, Error> {
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    write(&mut sink)?;
+    Ok(sink.into_inner())
+}
+
+impl FlacStream {
+    fn new(rate: u32, bits: u8, channels: usize) -> Result<FlacStream, Error> {
+        use flacenc::error::Verify;
+        let mut info = flacenc::component::StreamInfo::new(rate as usize, channels, bits as usize).map_err(|e| format!("{e:?}"))?;
+        info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK).map_err(|e| format!("{e:?}"))?;
+        Ok(FlacStream {
+            bits,
+            info,
+            config: flacenc::config::Encoder::default().into_verified().map_err(|e| format!("{e:?}"))?,
+            ctx: (flacenc::source::FrameBuf::with_size(channels, FLAC_BLOCK).map_err(|e| format!("{e:?}"))?, flacenc::source::Context::new(bits as usize, channels)),
+            pending: Vec::with_capacity(FLAC_BLOCK * channels * 2),
+            started: false,
+        })
+    }
+
+    fn push(&mut self, samples: &[f32], channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        use flacenc::component::BitRepr;
+        if !self.started {
+            // The stream info is the last (and only) metadata block.
+            out.write_all(b"fLaC\x80\x00\x00\x22")?;
+            let info = &self.info;
+            out.write_all(&flac_bytes(&|s| info.write(s).map_err(|e| format!("{e:?}")))?)?;
+            self.started = true;
+        }
+        let max = ((1i64 << (self.bits - 1)) - 1) as f64;
+        self.pending.extend(samples.iter().map(|&s| (s.clamp(-1.0, 1.0) as f64 * max).round() as i32));
+        while self.pending.len() >= FLAC_BLOCK * channels {
+            let rest = self.pending.split_off(FLAC_BLOCK * channels);
+            let block = std::mem::replace(&mut self.pending, rest);
+            self.encode(&block, channels, out)?;
+        }
+        Ok(())
+    }
+
+    fn encode(&mut self, samples: &[i32], channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        use flacenc::component::BitRepr;
+        use flacenc::source::Fill;
+        if samples.len() / channels < FLAC_BLOCK {
+            self.ctx.0.resize(samples.len() / channels);
+        }
+        self.ctx.fill_interleaved(samples).map_err(|e| format!("{e:?}"))?;
+        let n = self.ctx.1.current_frame_number().unwrap_or(0);
+        let frame = flacenc::encode_fixed_size_frame(&self.config, &self.ctx.0, n, &self.info).map_err(|e| format!("{e:?}"))?;
+        out.write_all(&flac_bytes(&|s| frame.write(s).map_err(|e| format!("{e:?}")))?)?;
+        Ok(())
+    }
+
+    fn finish(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        if !self.pending.is_empty() {
+            let block = std::mem::take(&mut self.pending);
+            self.encode(&block, channels, out)?;
+        }
+        Ok(())
+    }
 }
 
 impl Sink {
@@ -460,6 +539,7 @@ impl Sink {
                 encoder.push_pcm(samples, channels as u16, *rate).map_err(|e| format!("AAC encoder: {e:?}"))?;
                 Self::packets(encoder, *rate, channels, out)?;
             }
+            Sink::Flac(flac) => flac.push(samples, channels, out)?,
         }
         Ok(())
     }
@@ -479,6 +559,7 @@ impl Sink {
                 encoder.finish();
                 Self::packets(encoder, *rate, channels, out)?;
             }
+            Sink::Flac(flac) => flac.finish(channels, out)?,
         }
         Ok(())
     }
@@ -493,6 +574,11 @@ pub fn render(src: &mut dyn Source, job: &Job, out: &mut dyn Write) -> Result<()
             // Sound settings work in stereo, as they always have.
             let channels = if job.sound.is_some() { 2 } else { channels.clamp(1, 2) as usize };
             (rate, channels, Sink::Pcm { bits, buf: Vec::with_capacity(CHUNK + 8192) })
+        }
+        Output::FlacStream { rate, bits, channels } => {
+            let bits = if bits == 24 { 24 } else { 16 };
+            let channels = if job.sound.is_some() { 2 } else { channels.clamp(1, 2) as usize };
+            (rate, channels, Sink::Flac(Box::new(FlacStream::new(rate, bits, channels)?)))
         }
         Output::Aac { rate, bitrate } => {
             let mut encoder = rusty_aac::AacEncoder::new(rusty_aac::AacEncoderConfig { bitrate_bps: bitrate.clamp(32_000, 320_000), ..Default::default() });

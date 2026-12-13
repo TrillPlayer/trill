@@ -1129,13 +1129,13 @@ impl Core {
         // The lightweight browser encoder accepts only 44.1 kHz stereo s16le.
         let (plan, fmt) = match plan {
             Plan::Pcm { path, sound, .. } if p.model == crate::webplayer::MODEL => {
-                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound },
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound, flac: false },
                     StrmFormat::pcm(44100, 16, 2))
             }
             Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Adts { path, .. } | Plan::LowBandwidth { path, .. }
                 if p.model == crate::webplayer::MODEL =>
             {
-                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound: None },
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound: None, flac: false },
                     StrmFormat::pcm(44100, 16, 2))
             }
             plan => (plan, fmt),

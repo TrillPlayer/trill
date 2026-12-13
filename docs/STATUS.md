@@ -151,8 +151,9 @@ Roughly in order of how much they matter.
 4. **Transporter display and menus are pending.**
 5. **Keep queue + shuffle**: things added while nothing plays are queued but
    not started.
-6. **MP3/Ogg started part-way through** are still decoded to PCM (only FLAC
-   and AAC are passed through).
+6. **Ogg started part-way through** is still decoded (FLAC, AAC and MP3 are
+   passed through). Decoded audio goes to players as FLAC when they take it,
+   raw PCM otherwise.
 7. **Christmas detection is a heuristic**: genre, album title, or a list of
    title words. It will miss some songs and may catch the odd non-Christmas
    one.

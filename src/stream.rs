@@ -48,8 +48,10 @@ pub enum Plan {
     /// AAC in an MP4 file (.m4a), taken out of the MP4 wrapper as plain AAC
     /// frames (ADTS) for players that decode AAC: nothing is decoded.
     Adts { path: PathBuf, seek_ms: u32 },
-    /// Decoded, with the player's sound settings if it has any.
-    Pcm { path: PathBuf, seek_ms: u32, out_rate: u32, bits: u8, channels: u8, sound: Option<Sound> },
+    /// Decoded, with the player's sound settings if it has any. Sent as
+    /// FLAC (`flac`) to players that take it: raw PCM is 1.4 Mbit/s, more
+    /// than a player on poor Wi-Fi can always get.
+    Pcm { path: PathBuf, seek_ms: u32, out_rate: u32, bits: u8, channels: u8, sound: Option<Sound>, flac: bool },
     LowBandwidth { path: PathBuf, seek_ms: u32, sound: Option<Sound> },
     /// Lossless audio as AAC, for a player reached through the relay.
     Aac { path: PathBuf, seek_ms: u32, sound: Option<Sound> },
@@ -145,7 +147,20 @@ pub fn sound(soften: u8, even_out: u8, balance: i8) -> Option<Sound> {
 /// A file with sound settings: always decoded, in stereo.
 pub fn sound_plan(path: &Path, src: SourceInfo, caps: &Caps, seek_ms: u32, sound: Sound) -> (Plan, StrmFormat) {
     let rate = best_rate(src.sample_rate, caps.max_rate);
-    (Plan::Pcm { path: path.to_path_buf(), seek_ms, out_rate: rate, bits: 16, channels: 2, sound: Some(sound) }, StrmFormat::pcm(rate, 16, 2))
+    decoded(Plan::Pcm { path: path.to_path_buf(), seek_ms, out_rate: rate, bits: 16, channels: 2, sound: Some(sound), flac: false }, caps)
+}
+
+/// Decoded audio as FLAC for a player that takes it, else raw PCM.
+fn decoded(plan: Plan, caps: &Caps) -> (Plan, StrmFormat) {
+    match plan {
+        Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound, .. } if caps.has("flc") =>
+            (Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound, flac: true }, StrmFormat::auto(b'f')),
+        Plan::Pcm { out_rate, bits, channels, .. } => {
+            let fmt = StrmFormat::pcm(out_rate, bits, channels);
+            (plan, fmt)
+        }
+        plan => unreachable!("not a decoded plan: {plan:?}"),
+    }
 }
 
 /// How a stream reaches the player, for people: ("direct" | "decoded" |
@@ -208,10 +223,7 @@ pub fn plan(path: &Path, src: SourceInfo, caps: &Caps, seek_ms: u32) -> Option<(
     if decodes(src.format) {
         let channels = src.channels.clamp(1, 2);
         let bits = if src.bits > 16 && caps.max_bits >= 24 && src.format.lossless() { 24 } else { 16 };
-        return Some((
-            Plan::Pcm { path: path.to_path_buf(), seek_ms, out_rate, bits, channels, sound: None },
-            StrmFormat::pcm(out_rate, bits, channels),
-        ));
+        return Some(decoded(Plan::Pcm { path: path.to_path_buf(), seek_ms, out_rate, bits, channels, sound: None, flac: false }, caps));
     }
     None
 }
@@ -403,7 +415,7 @@ const CHUNK: usize = 64 * 1024;
 /// (rate, bits, channels) when a plan produces raw PCM.
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
-        Plan::Pcm { out_rate, bits, channels, .. } => Some((*out_rate, *bits, *channels)),
+        Plan::Pcm { out_rate, bits, channels, flac: false, .. } => Some((*out_rate, *bits, *channels)),
         Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         _ => None,
     }
@@ -530,7 +542,10 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
             });
             Ok(("audio/flac".into(), Some(header_end + len.saturating_sub(offset)), rx))
         }
-        Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound } => {
+        Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound, flac: true } => {
+            Ok(("audio/flac".into(), None, job::file(&path, Output::FlacStream { rate: out_rate, bits, channels }, seek_ms, sound, "decoder failed")?))
+        }
+        Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound, flac: false } => {
             let mime = format!("audio/L{bits};rate={out_rate};channels={channels}");
             Ok((mime, None, job::file(&path, Output::Pcm { rate: out_rate, bits, channels }, seek_ms, sound, "decoder failed")?))
         }
@@ -602,8 +617,9 @@ mod tests {
         assert!(matches!(pl, Plan::Direct { .. }));
         assert_eq!(f.format, b'f');
         let (pl, f) = plan(p, flac, &caps(&["flc", "pcm"], 192000), 5000).unwrap();
-        assert!(matches!(pl, Plan::Pcm { seek_ms: 5000, out_rate: 44100, bits: 16, .. }));
-        assert_eq!(f.sample_rate, b'3');
+        assert!(matches!(pl, Plan::Pcm { seek_ms: 5000, out_rate: 44100, bits: 16, flac: true, .. }));
+        // Decoded audio goes to the player as FLAC, not 1.4 Mbit/s of PCM.
+        assert_eq!(f.format, b'f');
         let hires = SourceInfo { format: Format::Flac, sample_rate: 96000, bits: 24, channels: 2 };
         let (pl, _) = plan(p, hires, &caps(&["flc", "pcm"], 48000), 0).unwrap();
         assert!(matches!(pl, Plan::Pcm { out_rate: 48000, bits: 24, .. }));
@@ -613,11 +629,14 @@ mod tests {
         let wv = SourceInfo { format: Format::WavPack, sample_rate: 44100, bits: 16, channels: 2 };
         // WavPack and APE are decoded in Trill's own worker.
         let (pl, f) = plan(p, wv, &caps(&["flc", "pcm"], 48000), 0).unwrap();
-        assert!(matches!(pl, Plan::Pcm { out_rate: 44100, sound: None, .. }));
-        assert_eq!(f.format, b'p');
+        assert!(matches!(pl, Plan::Pcm { out_rate: 44100, sound: None, flac: true, .. }));
+        assert_eq!(f.format, b'f');
         let (pl, f) = sound_plan(p, wv, &caps(&["pcm"], 48000), 0, Sound { balance: 20, ..Default::default() });
-        assert!(matches!(pl, Plan::Pcm { channels: 2, sound: Some(_), .. }));
+        assert!(matches!(pl, Plan::Pcm { channels: 2, sound: Some(_), flac: false, .. }));
         assert_eq!(f.format, b'p');
+        let (pl, f) = sound_plan(p, wv, &caps(&["flc", "pcm"], 48000), 0, Sound { balance: 100, ..Default::default() });
+        assert!(matches!(pl, Plan::Pcm { channels: 2, sound: Some(_), flac: true, .. }));
+        assert_eq!(f.format, b'f');
         assert_eq!(best_rate(176400, 96000), 88200);
         assert_eq!(best_rate(192000, 48000), 48000);
     }
