@@ -875,7 +875,7 @@ a.chip { text-decoration: none; }
 .book-chapter h2 { margin: 4px 0 10px; font-size: 18px; overflow-wrap: anywhere; }
 /* As with music, the bar at the bottom carries the controls; a phone has its own. */
 .book-player { display: none; }
-.book-player input { display: block; margin: 8px 0 3px; }
+.book-player .scrubber { margin: 4px 0 0; }
 .book-chapter + .book-player, .book-identity + .book-player { margin-top: 14px; }
 .book-times { display: flex; justify-content: space-between; gap: 8px; color: var(--glass-ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .book-transport { display: flex; justify-content: center; align-items: center; margin: 18px 0; }
@@ -893,10 +893,11 @@ a.chip { text-decoration: none; }
 .book-identity a { color: inherit; text-decoration: none; }
 .book-identity a:hover { text-decoration: underline; }
 .book-identity p.book-series { margin-top: 3px; font-size: 14px; }
-.book-overall progress { display: block; width: 100%; height: 5px; margin-top: 8px; border: 0; border-radius: 99px; overflow: hidden; background: var(--glass-2); color: var(--phosphor); }
+/* Information, not a control: slimmer and quieter than the slider. */
+.book-overall progress { display: block; width: 100%; height: 3px; margin-top: 8px; border: 0; border-radius: 99px; overflow: hidden; background: var(--glass-2); color: var(--glass-ink-2); }
 .book-overall progress::-webkit-progress-bar { background: var(--glass-2); }
-.book-overall progress::-webkit-progress-value { background: var(--phosphor); }
-.book-overall progress::-moz-progress-bar { background: var(--phosphor); }
+.book-overall progress::-webkit-progress-value { background: var(--glass-ink-2); }
+.book-overall progress::-moz-progress-bar { background: var(--glass-ink-2); }
 .book-navigation { min-width: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); border-left: 1px solid var(--glass-2); background: var(--glass); }
 .book-navigation .seg { margin: 14px 14px 6px; }
 .book-chapters { overflow-y: auto; padding: 4px 0 16px; }
@@ -1010,10 +1011,30 @@ a.chip { text-decoration: none; }
 .progress { justify-content: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .progress .sep { opacity: .5; }
 .progress:focus-visible { outline: 2px solid var(--phosphor); outline-offset: 3px; border-radius: 4px; }
-.scrub { height: 14px; border-radius: 7px; background: var(--glass-2); overflow: hidden; touch-action: none; }
-.scrub span { display: block; height: 100%; width: 100%; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
-#now-ctl.prog-run .scrub span { animation: prog-fill var(--remain) linear forwards; }
-#now-ctl.seekable .scrub { cursor: ew-resize; }
+/* The Now Playing slider (music, books, podcasts): a 6px track with a
+   handle, in a 32px strip whose ::before reaches 6px further each way, so
+   a finger has 44px to land on. Press and drag at once, or tap to jump. */
+.scrubber { position: relative; height: 32px; display: flex; align-items: center; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.scrubber::before { content: ""; position: absolute; inset: -6px 0; }
+.scrubber.seekable { cursor: pointer; }
+.scrubber:focus-visible { outline: none; }
+.scrubber:focus-visible .scrub-knob::before { outline: 2px solid var(--glass-ink); outline-offset: 2px; }
+.scrub-track { position: relative; width: 100%; height: 6px; container-type: inline-size; transition: height .12s; }
+.scrubber.scrubbing .scrub-track { height: 8px; }
+.scrub-rail { position: absolute; inset: 0; border-radius: 99px; background: var(--glass-2); overflow: hidden; }
+.scrub-fill { position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
+.scrub-knob { position: absolute; top: 50%; left: -9px; width: 18px; height: 18px; margin-top: -9px; transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; }
+.scrub-knob::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .4); transition: scale .12s; }
+.scrubber.seekable .scrub-knob { display: block; }
+.scrubber.scrubbing .scrub-knob::before { scale: 1.35; }
+.scrubber.prog-run .scrub-fill { animation: prog-fill var(--remain) linear forwards; }
+.scrubber.prog-run .scrub-knob { animation: prog-knob var(--remain) linear forwards; }
+/* Live radio: how far through the programme, but nothing to grab. */
+.scrubber:not(.seekable) .scrub-fill, .bar:not(.seekable) .bar-track::before { opacity: .5; }
+/* While dragging: the time being picked, above the handle. */
+.scrub-tip { position: absolute; bottom: calc(100% + 4px); left: clamp(24px, calc(var(--prog, 0) * 100%), calc(100% - 24px)); translate: -50% 0; display: none; padding: 3px 8px; border-radius: 6px;
+  background: var(--phosphor); color: var(--glass); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.scrubber.scrubbing .scrub-tip:not(:empty) { display: block; }
 .now-controls .progress { justify-content: space-between; }
 .prog-info { margin-top: 14px; max-width: 46ch; }
 .prog-info .prog-when { display: block; font-size: 13px; color: var(--glass-muted); margin-bottom: 4px; }
@@ -1037,7 +1058,8 @@ a.chip { text-decoration: none; }
 .ico.station-catchup svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .ico.station-favourite[aria-pressed="true"],
 .btn.favourite-toggle[aria-pressed="true"] { color: var(--signal); }
-.bar .skip-seconds:disabled { opacity: .35; cursor: default; }
+.bar .skip-seconds:disabled, .bar .ico:disabled, .now-controls .ico:disabled { opacity: .35; cursor: default; }
+.ico:disabled:hover { background: transparent; }
 .ico.main { width: 46px; height: 46px; background: var(--phosphor); color: var(--glass); }
 .ico.main:hover { background: color-mix(in srgb, var(--phosphor) 75%, var(--brand-cream)); }
 .progress { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 560px; }
@@ -1104,7 +1126,10 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
   .seg button { flex: none; }
   .bar-time { display: block; font-size: 12px; color: var(--glass-ink-2); font-variant-numeric: tabular-nums; }
-  .bar { cursor: pointer; touch-action: pan-x pinch-zoom; }
+  .bar, .bar.seekable { cursor: pointer; touch-action: pan-x pinch-zoom; }
+  /* The mini player shows the position; Now Playing has the slider. */
+  .bar.seekable .bar-knob { display: none; }
+  .bar-track { height: 3px; }
   .christmas-head { gap: 10px 16px; }
   .christmas-head .bar-row { margin-inline-start: 0; }
   /* search gets the room; the player chip shrinks to its name, or its icon while searching */
@@ -1148,8 +1173,8 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .view.now.show-queue .lyrics, .view.now.show-words .queue { display: none; }
   .lyrics, .queue { grid-column: 1; }
   .now-controls { display: contents; }
-  .now-controls .scrub { grid-row: 3; grid-column: 1 / -1; height: 10px; margin: 10px 16px 0; }
-  .now-controls .progress { grid-row: 4; grid-column: 1 / -1; padding: 4px 16px 0; box-sizing: border-box; }
+  .now-controls .scrubber { grid-row: 3; grid-column: 1 / -1; margin: 6px 16px 0; }
+  .now-controls .progress { grid-row: 4; grid-column: 1 / -1; padding: 0 16px; box-sizing: border-box; }
   .now-controls .now-control-row { grid-row: 5; grid-column: 1 / -1; padding: 0 16px 12px; z-index: 1; }
   .now-control-row > .now-pane-toggle { grid-column: 1; justify-self: start; }
   .now-pane-toggle[aria-pressed="true"] { color: var(--phosphor); }
@@ -1164,8 +1189,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   /* Placed and sized as the music controls are. */
   .now-listening .book-player { display: block; order: 2; position: sticky; bottom: 0; z-index: 2; box-sizing: border-box; width: 100%; margin: 0;
     padding: 10px 16px 12px; background: var(--glass); }
-  .now-listening .book-player input { margin: 0; }
-  .now-listening .book-player .book-times { padding-top: 4px; }
+  .now-listening .book-player .scrubber { margin: 0; }
   .now-listening .book-chapter { box-sizing: border-box; width: 100%; max-width: 536px; margin: 12px auto 0; padding: 0 18px; }
   .book-transport { margin: 0; }
   .book-transport .buttons { gap: 3px; }

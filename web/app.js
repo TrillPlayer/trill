@@ -730,6 +730,7 @@ function renderBar() {
   const volume = volumeAvailable();
   $(".app").classList.toggle("remote-volume-unavailable", !volume);
   if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
+  paintSkips();
   if (mobile?.paintBar()) return;
   const st = S.status, cur = st?.playlist_loop?.[0];
   $("#bar-title").textContent = cur ? cur.title : S.pid ? "Nothing playing" : "No player selected";
@@ -752,7 +753,6 @@ function renderBar() {
   const playing = st?.mode === "play";
   const spoken = !!(st?.audiobook || podcastOf(st));
   $("#b-prev").hidden = $("#b-next").hidden = spoken;
-  $("#b-next").disabled = !S.pid;
   for (const button of barSkipButtons) {
     button.hidden = !spoken;
     button.disabled = !st?.audiobook && !st?.can_seek;
@@ -785,6 +785,19 @@ setInterval(() => {
   tickListening();
   S.bookPage?.();
 }, 250);
+// Previous and Next, in the bar and on Now Playing: off when there's nothing
+// before or after in the queue (a live station on its own, say), unless the
+// queue repeats or DJ mode will add more.
+function paintSkips() {
+  const st = S.status, local = mobile?.local;
+  const i = Number(st?.playlist_cur_index ?? -1), n = Number(st?.playlist_tracks || 0);
+  const loops = Number(st?.["playlist repeat"] || 0) === 2;
+  // (Previous on the first track restarts it, if it can be restarted.)
+  const prev = !local && (!st || n === 0 || (i <= 0 && !loops && !st.can_seek));
+  const next = !local && (!st || n === 0 || (i + 1 >= n && !loops && st["playlist mode"] !== "on"));
+  for (const b of [$("#b-prev"), $("#now-ctl [data-bind=prev]")]) if (b) b.disabled = !S.pid || prev;
+  for (const b of [$("#b-next"), $("#now-ctl [data-bind=next]")]) if (b) b.disabled = !S.pid || next;
+}
 // Play/pause: show the new state at once; the server confirms a moment later.
 function togglePlay() {
   if (mobile?.local) return act(() => mobile.control("toggle"))();
@@ -825,7 +838,7 @@ function progressInfo() {
   return { pos: liveTime(), dur, seekable: !!st.can_seek && dur > 0 };
 }
 // The time labels: written only when the text actually changes.
-let clockText = "";
+let clockText = "", clockFor = null;
 function paintClock(preview) {
   const p = progressInfo();
   const at = preview != null && p ? preview * p.dur : p?.pos || 0;
@@ -835,15 +848,19 @@ function paintClock(preview) {
   const a = stopped ? "" : p?.live ? (p.dur ? fmt(at) : "Live") : fmt(at);
   const b = stopped ? "" : p?.live ? (p.dur ? fmt(p.dur) : "") : fmt(p?.dur || 0);
   const nc = $("#now-ctl");
-  if (`${a}|${b}|${!!nc}` === clockText) return;
-  clockText = `${a}|${b}|${!!nc}`;
+  // Keyed on the Now Playing controls too: a freshly drawn one starts at 0:00.
+  for (const tip of document.querySelectorAll(".scrub-tip")) tip.textContent = preview != null ? fmt(at) : "";
+  if (`${a}|${b}` === clockText && nc === clockFor) return;
+  clockText = `${a}|${b}`; clockFor = nc;
   document.querySelectorAll(".progress .sep").forEach((x) => (x.hidden = !a || !b));
   $("#b-time").textContent = a; $("#b-dur").textContent = b;
   $("#bar-time").textContent = a && b ? `${a} / ${b}` : a;
   if (nc) { nc.querySelector("[data-bind=time]").textContent = a; nc.querySelector("[data-bind=dur]").textContent = b; }
-  const sl = $("#b-prog");
-  sl.setAttribute("aria-valuemin", "0"); sl.setAttribute("aria-valuemax", String(Math.round(p?.dur || 0)));
-  sl.setAttribute("aria-valuenow", String(Math.round(at))); sl.setAttribute("aria-valuetext", b ? `${a} of ${b}` : a || "Stopped");
+  for (const sl of [$("#b-prog"), ...document.querySelectorAll(".scrubber")]) {
+    sl.setAttribute("aria-valuemin", "0"); sl.setAttribute("aria-valuemax", String(Math.round(p?.dur || 0)));
+    sl.setAttribute("aria-valuenow", String(Math.round(at))); sl.setAttribute("aria-valuetext", b ? `${a} of ${b}` : a || "Stopped");
+    sl.setAttribute("aria-disabled", String(!p?.seekable));
+  }
 }
 // The progress fill. While playing it's one CSS animation from here to the
 // end of the track (the browser draws it; no script per frame), restarted
@@ -855,8 +872,7 @@ function runFill(preview) {
   const frac = preview != null ? preview : p && p.dur ? Math.min(1, Math.max(0, p.pos / p.dur)) : 0;
   const remain = preview == null && playing && p?.dur ? Math.max(0, p.dur - p.pos) : 0;
   const end = remain ? Date.now() + remain * 1000 : null;
-  for (const el of [$("#bar"), $("#now-ctl")]) {
-    if (!el) continue;
+  for (const el of [$("#bar"), ...document.querySelectorAll(".scrubber")]) {
     el.classList.toggle("seekable", !!p?.seekable);
     el.classList.toggle("timed", !!p?.dur);
     // Already heading for the same finish: leave the animation alone.
@@ -872,19 +888,47 @@ function runFill(preview) {
   }
 }
 function paintProgress(preview) { paintClock(preview); runFill(preview); }
-// Mouse: drag horizontally anywhere on `el` to seek. Touch: tap as normal,
-// press and hold to pick the bar up, then slide to seek. A plain click
-// still works either way, except on the bar itself (all of a slim `el`,
-// or the strip along the top of the player bar), where it seeks there.
-function attachScrub(el, { tapSeeks = false } = {}) {
+// The position slider on Now Playing (music, books and podcasts alike): a
+// track with a handle and a finger-sized strip around it to grab.
+function scrubber(label) {
+  const el = h("div", { class: "scrubber", role: "slider", tabindex: "0", "aria-label": label },
+    h("div", { class: "scrub-track" }, h("span", { class: "scrub-rail" }, h("span", { class: "scrub-fill" })), h("i", { class: "scrub-knob" })),
+    h("span", { class: "scrub-tip", "aria-hidden": "true" }));
+  attachScrub(el, { slider: true });
+  el.addEventListener("keydown", seekKeys);
+  return el;
+}
+function seekKeys(e) {
+  if (!progressInfo()?.seekable) return;
+  const by = { ArrowRight: "+10", ArrowUp: "+10", ArrowLeft: "-10", ArrowDown: "-10" }[e.key];
+  if (by) { e.preventDefault(); cmd(["time", by]); }
+}
+// A slider (`slider`): press anywhere on it and drag, or tap to jump there,
+// with a finger or a mouse. The player bar: with a mouse, drag across it
+// anywhere, or click the strip along its top. With a finger it seeks only on
+// larger screens, after pressing and holding; on a phone it just shows the
+// position (Now Playing, a tap away, has the slider).
+const phone = () => matchMedia("(max-width: 860px)").matches;
+function attachScrub(el, { slider = false } = {}) {
   let start = null, dragging = false, frac = 0, hold = null;
   let startY = 0;
-  const fracAt = (x) => { const r = el.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
-  const begin = (e) => { dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); paintProgress(frac); };
+  const fracAt = (x) => { const r = (el.querySelector(".scrub-track") || el).getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
+  const show = (f) => { S.scrubPreview = f; paintProgress(f); tickListening(); };
+  const begin = (e) => { dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); show(frac); };
+  const seekTo = (f) => {
+    const dur = progressInfo()?.dur || 0;
+    // Not right at the end, which would skip to the next track or chapter.
+    cmd(["time", Math.max(0, Math.min(f * dur, dur - .5)).toFixed(1)]);
+    // Swallow the click that ends a drag (e.g. over the track's link).
+    el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
+    setTimeout(() => (S.seeking = false), 600);
+  };
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button, input, select, [data-noscrub]")) return;
     if (!progressInfo()?.seekable) return;
+    if (!slider && e.pointerType !== "mouse" && phone()) return;
     start = e.clientX; startY = e.clientY; dragging = false;
+    if (slider) { e.preventDefault(); begin(e); return; }
     if (e.pointerType !== "mouse") {
       clearTimeout(hold);
       hold = setTimeout(() => { if (start != null) { navigator.vibrate?.(10); begin(e); } }, 380);
@@ -893,31 +937,24 @@ function attachScrub(el, { tapSeeks = false } = {}) {
   el.addEventListener("contextmenu", (e) => { if (dragging) e.preventDefault(); });
   el.addEventListener("pointermove", (e) => {
     if (start == null) return;
-    if (e.pointerType !== "mouse") {
+    if (!dragging && e.pointerType !== "mouse") {
       // Moving before the hold completes is a scroll or swipe: let it be.
-      if (!dragging) { if (Math.hypot(e.clientX - start, e.clientY - startY) > 10) { clearTimeout(hold); start = null; } return; }
-    } else if (!dragging && Math.abs(e.clientX - start) > 8) begin(e);
-    if (dragging) { frac = fracAt(e.clientX); paintProgress(frac); }
+      if (Math.hypot(e.clientX - start, e.clientY - startY) > 10) { clearTimeout(hold); start = null; }
+      return;
+    }
+    if (!dragging && Math.abs(e.clientX - start) > 8) begin(e);
+    if (dragging) { frac = fracAt(e.clientX); show(frac); }
   });
   const end = (e) => {
     clearTimeout(hold);
     if (start == null) return;
-    if (dragging) {
-      const p = progressInfo();
-      cmd(["time", (frac * (p?.dur || 0)).toFixed(1)]);
-      // Swallow the click that ends a drag (e.g. over the track's link).
-      el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
-      setTimeout(() => (S.seeking = false), 600);
-    }
-    else if (e.type === "pointerup" && (tapSeeks || e.clientY - el.getBoundingClientRect().top <= 14) && progressInfo()?.seekable) {
-      const p = progressInfo();
-      S.seeking = true;
-      paintProgress(fracAt(e.clientX));
-      cmd(["time", (fracAt(e.clientX) * p.dur).toFixed(1)]);
-      el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
-      setTimeout(() => (S.seeking = false), 600);
+    if (dragging && e.type === "pointerup") seekTo(frac);
+    else if (dragging) setTimeout(() => (S.seeking = false), 0);
+    else if (e.type === "pointerup" && e.pointerType === "mouse" && e.clientY - el.getBoundingClientRect().top <= 16 && progressInfo()?.seekable) {
+      S.seeking = true; show(fracAt(e.clientX)); seekTo(fracAt(e.clientX));
     }
     start = null; dragging = false; el.classList.remove("scrubbing");
+    if (S.scrubPreview != null) { S.scrubPreview = null; if (!S.seeking) { paintProgress(); tickListening(); } }
   };
   el.addEventListener("pointerup", end);
   el.addEventListener("pointercancel", end);
@@ -925,7 +962,7 @@ function attachScrub(el, { tapSeeks = false } = {}) {
 attachScrub($("#bar"));
 let barTouch = null;
 $("#bar").addEventListener("touchstart", (e) => {
-  barTouch = e.touches.length === 1 && matchMedia("(max-width: 860px)").matches ? e.touches[0] : null;
+  barTouch = e.touches.length === 1 && phone() ? e.touches[0] : null;
 }, { passive: true });
 $("#bar").addEventListener("touchcancel", () => { barTouch = null; });
 $("#bar").addEventListener("touchend", (e) => {
@@ -945,11 +982,7 @@ $("#bar").addEventListener("click", (e) => {
   if (e.composedPath().some((el) => el instanceof Element && el.matches("button, input, a, select, label"))) return;
   location.hash = "#/now";
 });
-$("#b-prog").addEventListener("keydown", (e) => {
-  if (!progressInfo()?.seekable) return;
-  if (e.key === "ArrowRight") { e.preventDefault(); cmd(["time", "+10"]); }
-  if (e.key === "ArrowLeft") { e.preventDefault(); cmd(["time", "-10"]); }
-});
+$("#b-prog").addEventListener("keydown", seekKeys);
 // Artist and album links inside the player bar (itself a link to Now Playing).
 $("#bar-sub").addEventListener("click", (e) => {
   const l = e.target.closest("[data-href]"); if (!l) return;
@@ -4117,7 +4150,7 @@ view.addEventListener("touchstart", (event) => {
   const inPane = !view.classList.contains("now-listening") && target.closest("#lyrics, #queue .queue-items");
   const onHeader = view.scrollTop === 0 && target.closest(".now-text, .book-cover, .book-identity")
     && !target.closest("button, a, input");
-  if ((!inPane && !onHeader) || target.closest(".queue-drag, .x, input, .scrub")) return;
+  if ((!inPane && !onHeader) || target.closest(".queue-drag, .x, input, .scrubber")) return;
   const { identifier, clientX, clientY } = event.touches[0];
   nowTouch = { identifier, clientX, clientY, at: performance.now(), inPane };
 }, { passive: true });
@@ -4151,12 +4184,12 @@ function renderNow() {
     () => showNowPane(view.classList.contains("show-queue") ? "words" : "queue"),
     { class: "ico now-pane-toggle", "aria-controls": "queue lyrics", "aria-pressed": String(pane === "queue") });
   const controls = h("div", { class: "now-controls", id: "now-ctl" },
-    h("div", { class: "scrub", "aria-hidden": "true" }, h("span")),
+    scrubber("Position"),
     h("div", { class: "progress" }, h("span", { class: "t", "data-bind": "time" }, "0:00"), h("span", { class: "t", "data-bind": "dur" }, "0:00")),
     h("div", { class: "now-control-row" }, h("div", { class: "buttons" },
-      nowButton("previous", "Previous", () => cmd(["playlist", "index", "-1"])),
+      nowButton("previous", "Previous", () => cmd(["playlist", "index", "-1"]), { "data-bind": "prev" }),
       nowPlayButton(),
-      nowButton("nextTrack", "Next", () => cmd(["playlist", "index", "+1"]))),
+      nowButton("nextTrack", "Next", () => cmd(["playlist", "index", "+1"]), { "data-bind": "next" })),
       paneToggle, nowVolumeButton("vol-btn")));
   fill(view,
     h("section", { class: "now-main" },
@@ -4178,7 +4211,7 @@ function renderNow() {
       h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
       controls),
     h("aside", { class: "queue", id: "queue", "aria-label": "Queue" }));
-  attachScrub($("#now-ctl").querySelector(".scrub"), { tapSeeks: true }); paintProgress();
+  paintProgress(); paintSkips();
   loadLyrics(cur);
   loadQueue();
   loadDjNote();
@@ -4262,17 +4295,7 @@ function renderListeningNow(book, podcast) {
     if (!queue.hidden && queue.dataset.timestamp !== String(S.status.playlist_timestamp)) loadQueue();
     return;
   }
-  const scrub = h("input", { id: "chapter-scrub", type: "range", min: 0, max: 0, step: "any", "aria-label": book ? "Chapter position" : "Episode position",
-    oninput: () => { scrub.dataset.preview = ""; tickListening(); },
-    onchange: act(async () => {
-      try {
-        await rpc(player, ["time", String(Math.min(Number(scrub.value), Math.max(0, Number(scrub.max) - .001)))]);
-        await refreshStatus();
-      } finally {
-        delete scrub.dataset.preview;
-        tickListening();
-      }
-    }) });
+  const scrub = scrubber(book ? "Chapter position" : "Episode position");
   const chapters = book ? h("div", { class: "book-chapters", id: "book-chapters" }, h("p", {}, "Loading chapters…")) : null;
   const queue = h(book ? "div" : "aside", { class: "queue", id: "queue", "aria-label": "Queue", hidden: !!book });
   const tabs = book ? h("div", { class: "seg", role: "group", "aria-label": "Audiobook navigation" },
@@ -4360,11 +4383,9 @@ function renderListeningNow(book, podcast) {
 function tickListening() {
   const st = S.status, book = st?.audiobook, panel = $("#book-now");
   if (!panel || !(book || podcastOf(st))) return;
-  const scrub = $("#chapter-scrub");
   const segment = String(book ? book.chapter : st.playlist_cur_index);
   if (panel.dataset.chapter !== segment) {
     panel.dataset.chapter = segment;
-    delete scrub.dataset.preview;
     if (book) {
       $("#chapter-number").textContent = `Chapter ${book.chapter} of ${book.chapters}`;
       panel.updateChapters(book.chapter);
@@ -4379,11 +4400,7 @@ function tickListening() {
   panel.updateTransport(st);
   const duration = st.duration || 0;
   const elapsed = Math.min(duration, liveTime());
-  scrub.disabled = !st.can_seek || !duration;
-  if (Number(scrub.max) !== duration) scrub.max = duration;
-  const preview = "preview" in scrub.dataset;
-  if (!preview) scrub.value = elapsed;
-  const position = preview ? Number(scrub.value) : elapsed;
+  const position = S.scrubPreview != null ? S.scrubPreview * duration : elapsed;
   $("#chapter-elapsed").textContent = fmt(position);
   $("#chapter-left").textContent = duration ? `${fmt(Math.max(0, duration - position))} left in ${book ? "chapter" : "episode"}` : "";
   if (!book) return;
