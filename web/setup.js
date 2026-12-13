@@ -221,7 +221,7 @@ export async function runSetup(info) {
       tick("playlists", `${f.playlists.length} saved playlists`, "(they'll be yours)"),
       tick("queues", `What was in each player's queue`, `(${queued} players)`),
       tick("stats", `Play counts and ratings`, `(${f.played.toLocaleString()} played, ${f.rated.toLocaleString()} rated; only where Trill has none)`),
-      h("h3", {}, `${f.players.length} players`, groups ? h("small", { class: "muted" }, ` in ${groups} sync groups`) : null),
+      h("h3", {}, `${f.players.length} players`, groups ? h("small", { class: "muted" }, ` in ${groups} sync group${groups === 1 ? "" : "s"}`) : null),
       h("p", { class: "muted" }, "Their names, volumes and sync groups come too. Players connected to Trill right now just take their Lyrion name."),
       players,
       h("p", {}, `Lyrion's ${f.folders.length} library folders are filled in on the next page.`));

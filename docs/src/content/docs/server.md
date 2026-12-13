@@ -22,6 +22,65 @@ into an empty directory and run `./trill --music "$HOME/Music"`.
 From the next release, each archive includes the server, player and relay.
 For an isolated library mount see [Containers](/docs/containers/).
 
+## Set it up in the browser
+
+Start Trill without `--music` and open [localhost:9000](http://localhost:9000).
+A new server opens a setup wizard: name the server, add yourself as the first
+admin with a PIN, and choose your music and audiobook folders with the folder
+picker. Trill saves them into `trill.toml` and restarts itself to start reading
+them. Folders given with `--music` or `--audiobooks` show in the wizard but
+aren't changed there. You can skip the rest of the wizard once you've added
+yourself, and change everything later in **Settings**.
+
+## Move from Lyrion
+
+Choose **Move from Lyrion** on the wizard's first page to bring over a Lyrion
+(or Logitech Media Server) install. Trill reads either:
+
+- **Lyrion's files**, its `prefs` folder holding `server.prefs`. Trill looks in
+  the usual places and offers what it finds. For a Docker install, give the
+  folder mounted at `/config`; Trill reads the compose file beside it
+  (`docker-compose.yml`, `compose.yaml` or `lms.yaml`) to turn the paths Lyrion
+  saw inside the container into real ones.
+- **A running Lyrion**, by its address, such as `192.168.1.5` or
+  `lyrion.local:9000`. Use this when Lyrion is on another computer. It can't
+  share last-played dates or player presets.
+
+You choose what comes over:
+
+- **Lyrion's server identity**, so Squeezebox Radios, Touches, Booms and
+  Controllers treat Trill as the server they already know. It's saved as `uuid`
+  in `trill.toml`.
+- **Players**: names, volumes, sync groups and what was in each queue. Players
+  that Lyrion's UPnP, AirPlay and Chromecast bridge plugins made up start
+  unticked, because Trill finds those devices itself. A player already
+  connected to Trill only takes its Lyrion name.
+- **Favourites and presets.** BBC stations become Trill's BBC stations; streams
+  from services Trill doesn't have are left out and counted. A preset several
+  players share becomes everyone's favourite; one player's own stays theirs.
+- **Saved playlists**, which become yours.
+- **Play counts, ratings and last-played dates.** These only fill gaps, so
+  running the import again never counts a play twice. Ratings saved as 1 to 5
+  stars become Trill's 0 to 100.
+
+Lyrion's folders are filled in on the library page. Check each one: a folder
+Lyrion knew by another path shows where Lyrion had it, so you can say where it
+is on this computer. Only tracks inside the folders you keep are brought over.
+
+Some steps happen outside Trill. The wizard lists them before you start and
+again at the end:
+
+1. Stop Lyrion and turn off its automatic start (`docker stop` and drop its
+   restart policy, or `sudo systemctl disable --now lyrionmusicserver`). Two
+   servers answering at once confuse players. If Lyrion ran on the same
+   computer, Trill needs ports 9000, 3483 and 9090 to itself.
+2. Squeezebox hardware finds a server by itself, but squeezelite (`-s`),
+   piCorePlayer and control apps such as Material or iPeng may have Lyrion's
+   address saved. Give them Trill's address, or give Trill's computer Lyrion's
+   old address.
+3. A Squeezebox Radio or Touch may need turning off and on again to find Trill
+   under Lyrion's identity.
+
 ## Play something
 
 Open [localhost:9000](http://localhost:9000) on the server. On another device,
