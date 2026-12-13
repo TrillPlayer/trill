@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub mod audio;
+pub mod identify;
+
 /// Items listed per finding (the count is always the full number).
 const MAX_ITEMS: usize = 500;
 const AUDIO: &[&str] = &["mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff", "wma", "ape", "wv", "mpc", "dsf", "alac"];
@@ -30,6 +33,8 @@ pub struct Item {
     pub book: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<audio::Review>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -79,6 +84,11 @@ pub fn check(server: Arc<Server>) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return false;
     }
+    finish_check(server);
+    true
+}
+
+fn finish_check(server: Arc<Server>) {
     tokio::task::spawn_blocking(move || {
         let generation = server.lib.generation();
         let start = std::time::Instant::now();
@@ -92,7 +102,6 @@ pub fn check(server: Arc<Server>) -> bool {
         CHECKED_GENERATION.store(generation, Ordering::SeqCst);
         RUNNING.store(false, Ordering::SeqCst);
     });
-    true
 }
 
 /// Re-check after the library changes (once things have been quiet a few
@@ -134,10 +143,10 @@ fn run(server: &Server) -> Report {
         Some(f) => report.findings.push(f),
         None => report.passed.push(name.to_string()),
     };
-    let (damaged, files) = damaged_tags(lib);
-    add("Tags read cleanly", damaged);
+    add("Tags read cleanly", damaged_tags(lib));
     add("Every album has a cover", missing_covers(lib));
     add("Every album has a genre", missing_genres(lib));
+    add("Music has album tags", identify::missing_albums(lib));
     let songs = album_songs(lib);
     // Albums the fixes sort out completely leave the muddled list; an album
     // whose numbers clash even without its copies stays on it.
@@ -158,7 +167,8 @@ fn run(server: &Server) -> Report {
     add("No lyrics files without songs", orphan_lyrics(&walk));
     add("Room on the disk", disk(&roots));
     add("No imports waiting", imports(server));
-    report.files = files;
+    audio::findings(lib, &songs, &mut report);
+    report.files = songs.values().map(Vec::len).sum();
     let order = |s: &str| match s { "problem" => 0, "tidy" => 1, _ => 2 };
     report.findings.sort_by_key(|f| order(&f.severity));
     report
@@ -172,6 +182,7 @@ fn album_item(lib: &Library, id: u32, note: String) -> Item {
         album_id: Some(id),
         book: al.is_some_and(|a| a.kind == Kind::Audiobook),
         path: None,
+        audio: None,
     }
 }
 
@@ -179,12 +190,11 @@ fn album_item(lib: &Library, id: u32, note: String) -> Item {
 
 /// MP3s whose MP3Gain (APE) tag says it holds more items than it does: the
 /// tag reader gives up on them, so their tags can't be changed.
-fn damaged_tags(lib: &Library) -> (Option<Finding>, usize) {
+fn damaged_tags(lib: &Library) -> Option<Finding> {
     let files: Vec<(u32, String, i64, i64)> = lib.db.read(|c| {
         let mut st = c.prepare("SELECT t.album_id, d.path || '/' || t.file, t.size, t.mtime FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE lower(t.file) LIKE '%.mp3'")?;
         st.query_map([], |r| Ok((r.get::<_, Option<u32>>(0)?.unwrap_or(0), r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
     }).unwrap_or_default();
-    let count = files.len();
     // Files are only read again when they change.
     let known: HashMap<String, (i64, i64, bool)> = crate::toplists::with(|c| {
         let mut st = c.prepare("SELECT path, size, mtime, ape_bad FROM file_checks")?;
@@ -218,7 +228,7 @@ fn damaged_tags(lib: &Library) -> (Option<Finding>, usize) {
         });
     }
     if bad.is_empty() {
-        return (None, count);
+        return None;
     }
     let mut per_album: HashMap<u32, usize> = HashMap::new();
     for (al, _) in &bad {
@@ -226,7 +236,7 @@ fn damaged_tags(lib: &Library) -> (Option<Finding>, usize) {
     }
     let mut items: Vec<Item> = per_album.iter().map(|(al, n)| album_item(lib, *al, format!("{n} file{}", if *n == 1 { "" } else { "s" }))).collect();
     items.sort_by(|a, b| a.label.cmp(&b.label));
-    (Some(Finding {
+    Some(Finding {
         id: "damaged_tags".into(),
         severity: "problem".into(),
         title: format!("{} file{} with damaged tags", bad.len(), if bad.len() == 1 { "" } else { "s" }),
@@ -234,7 +244,7 @@ fn damaged_tags(lib: &Library) -> (Option<Finding>, usize) {
         total: bad.len(),
         items,
         actions: vec![Action { id: "repair_tags".into(), label: "Repair them".into(), confirm: Some(format!("Repair the tags in {} files?", bad.len())) }],
-    }), count)
+    })
 }
 
 fn missing_covers(lib: &Library) -> Option<Finding> {
@@ -254,6 +264,7 @@ fn missing_covers(lib: &Library) -> Option<Finding> {
             album_id: Some(*id),
             book: *kind == Kind::Audiobook,
             path: None,
+            audio: None,
         }).collect(),
         actions: vec![],
     })
@@ -280,9 +291,15 @@ fn missing_genres(lib: &Library) -> Option<Finding> {
     })
 }
 
-/// A song on an album, for spotting copies and unnumbered discs.
+/// An indexed file, for spotting copies, unnumbered discs and large releases.
+#[derive(Default)]
 struct Song {
+    id: u32,
     path: PathBuf,
+    mtime: i64,
+    rate: u32,
+    bits: u8,
+    channels: u8,
     title: String,
     duration_ms: i64,
     format: u8,
@@ -294,12 +311,18 @@ struct Song {
 }
 
 fn album_songs(lib: &Library) -> HashMap<u32, Vec<Song>> {
+    songs_for(lib, None)
+}
+
+fn songs_for(lib: &Library, album: Option<u32>) -> HashMap<u32, Vec<Song>> {
     let rows: Vec<(u32, Song)> = lib.db.read(|c| {
-        let mut st = c.prepare("SELECT t.album_id, d.path, t.file, t.title, t.duration_ms, t.format, t.bitrate, t.size, t.disc, t.track_no, t.kind
-            FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE t.album_id IS NOT NULL")?;
-        st.query_map([], |r| Ok((r.get(0)?, Song {
+        let filter = if album.is_some() { "= ?1" } else { "IS NOT NULL" };
+        let mut st = c.prepare(&format!("SELECT t.album_id, d.path, t.file, t.title, t.duration_ms, t.format, t.bitrate, t.size, t.disc, t.track_no, t.kind,
+            t.id, t.mtime, t.sample_rate, t.bits, t.channels FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE t.album_id {filter}"))?;
+        st.query_map(rusqlite::params_from_iter(album), |r| Ok((r.get(0)?, Song {
             path: Path::new(&r.get::<_, String>(1)?).join(r.get::<_, String>(2)?), title: r.get(3)?, duration_ms: r.get(4)?,
             format: r.get(5)?, bitrate: r.get(6)?, size: r.get(7)?, disc: r.get(8)?, track: r.get(9)?, book: r.get::<_, i64>(10)? != 0,
+            id: r.get(11)?, mtime: r.get(12)?, rate: r.get(13)?, bits: r.get(14)?, channels: r.get(15)?,
         })))?.collect()
     }).unwrap_or_default();
     let mut out: HashMap<u32, Vec<Song>> = HashMap::new();
@@ -407,7 +430,8 @@ fn album_copies(songs: &HashMap<u32, Vec<Song>>) -> Vec<(u32, Vec<&Song>, Vec<&S
 
 fn format_name(f: u8) -> &'static str {
     use crate::library::Format;
-    match Format::from_u8(f) { Format::Flac => "FLAC", Format::Mp3 => "MP3", Format::Aac => "AAC", Format::Alac => "ALAC", Format::Vorbis => "Ogg", Format::Opus => "Opus", _ => "other" }
+    match Format::from_u8(f) { Format::Flac => "FLAC", Format::Mp3 => "MP3", Format::Aac => "AAC", Format::Alac => "ALAC", Format::Vorbis => "Ogg",
+        Format::Opus => "Opus", Format::Wav => "WAV", Format::Aiff => "AIFF", Format::Ape => "APE", Format::WavPack => "WavPack", _ => "other" }
 }
 
 fn copies(lib: &Library, songs: &HashMap<u32, Vec<Song>>) -> Option<Finding> {
@@ -640,7 +664,7 @@ fn walk(roots: &[(PathBuf, Kind)], skip: &[PathBuf]) -> Walk {
 
 fn path_item(path: &Path, roots: &[(PathBuf, Kind)], note: String) -> Item {
     let shown = roots.iter().find_map(|(r, _)| path.strip_prefix(r).ok()).unwrap_or(path);
-    Item { label: shown.display().to_string(), note, album_id: None, book: false, path: Some(path.display().to_string()) }
+    Item { label: shown.display().to_string(), note, path: Some(path.display().to_string()), ..Default::default() }
 }
 
 /// Desktop bins (`.Trash-1000`) inside a library folder.
@@ -955,7 +979,7 @@ mod tests {
     }
 
     fn song(title: &str, secs: i64) -> Song {
-        Song { path: PathBuf::from(format!("/x/{title}.mp3")), title: title.into(), duration_ms: secs * 1000, format: 1, bitrate: 320, size: 1, disc: 0, track: 1, book: false }
+        Song { path: PathBuf::from(format!("/x/{title}.mp3")), title: title.into(), duration_ms: secs * 1000, format: 1, bitrate: 320, size: 1, track: 1, ..Default::default() }
     }
 
     #[test]

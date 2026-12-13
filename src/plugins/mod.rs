@@ -137,7 +137,7 @@ pub struct Field {
 }
 
 /// The value of a key built into Trill, if this build has it.
-fn built_in_key(name: &str) -> Option<&'static str> {
+pub(crate) fn built_in_key(name: &str) -> Option<&'static str> {
     env!("TRILL_BUILT_IN_KEYS").split(';').filter_map(|kv| kv.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v)
 }
 

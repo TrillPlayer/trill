@@ -1671,7 +1671,7 @@ function mdLite(text) {
 const ASK_STARTERS = [
   ["DJ a mood", () => `Be my DJ on ${$("#chip-name").textContent || "this player"}. The mood: `],
   ["Take me on a tour", () => `Take me on a guided tour of discovery through my library on ${$("#chip-name").textContent || "this player"}. Start from `],
-  ["Check the library", () => "Go through the Medic report and tell me what needs attention."],
+  ["Check the library", () => "Go through the library issues and tell me what needs attention."],
 ];
 async function askRender(keepScroll, listOnly) {
   const panel = $("#ask");
@@ -1702,7 +1702,7 @@ async function askRender(keepScroll, listOnly) {
     if (convo.running) log.append(h("div", { class: "ask-msg working" }, h("span", {}, "Working"), h("i", {}, ".", h("i", {}, "."), h("i", {}, "."))));
   } else {
     log.append(h("div", { class: "ask-intro" },
-      h("p", {}, "Ask Trill to play something, be your DJ for a mood, take you on a tour of your own library, or look after it: tags, genres, covers and the Medic's findings."),
+      h("p", {}, "Ask Trill to play something, be your DJ for a mood, take you on a tour of your own library, or look after it: tags, genres, covers and library issues."),
       h("div", { class: "chips" }, ASK_STARTERS.map(([label, text]) => h("button", { class: "chip", type: "button", onclick: () => {
         const box = panel.querySelector("textarea");
         box.value = text(); box.focus(); box.setSelectionRange(box.value.length, box.value.length);
@@ -2502,6 +2502,109 @@ function explicitBox(t) {
 // files written), and uploads cover art. The details come from the library,
 // so opening the editor reads no files; the Series field suggests the series
 // already in the library.
+// Each fingerprint may have several conflicting recording credits. No defaults.
+async function fileSingletons(id, saved) {
+  const d = await api("GET", `/api/albums/${id}/details`);
+  if (d.error) throw new Error(d.error);
+  if (d.album.kind !== "music") throw new Error("Only music can be filed as singletons");
+  if (!confirm(`File all ${d.tracks.length} songs from “${d.album.title}” as singletons?\n\nThis clears album, disc and track numbers and sets the album artist to Various Artists. Each song keeps its title, artist and year. Files stay in place.`)) return;
+  const result = await api("PUT", `/api/albums/${id}/details`, {
+    album: { album: "", album_artist: "Various Artists", track: 0, disc: 0 },
+  });
+  if (!result.ok) throw new Error(result.error || "Could not update the files");
+  toast(`Filed ${result.files} songs as singletons`);
+  await saved(result.album_id);
+}
+
+async function identifyAlbum(id, saved) {
+  const d = await api("GET", `/api/albums/${id}/details`);
+  if (d.error) throw new Error(d.error);
+  const changes = new Map(), scans = [], buttons = [];
+  const summary = h("small", { class: "muted", role: "status" });
+  const save = h("button", { type: "button", class: "btn", disabled: true }, "Save selected");
+  const scan = h("button", { type: "button", class: "btn quiet" }, "Identify all");
+  const list = h("div", { class: "dlg-body" });
+  const dialog = h("dialog", { class: "dlg dlg-wide identify", "aria-label": "Identify by audio",
+    onclose: () => { list.querySelectorAll("audio").forEach((a) => a.pause()); dialog.remove(); } },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Identify by audio"), h("small", {}, d.album.title, " · ", d.tracks.length, " tracks")),
+    list, h("div", { class: "dlg-foot" }, summary, h("button", { class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save));
+  list.append(h("p", {}, "Trill sends a fingerprint and duration to AcoustID. Audio stays here. A high score can still have conflicting credits. Choose the recordings you recognise."),
+    h("div", { class: "bar-row" }, scan, h("small", { class: "muted" }, "Saving writes only selected artist and title tags.")));
+  let busy = false;
+  function update() {
+    save.disabled = busy || !changes.size;
+    buttons.forEach((b) => b.disabled = busy);
+    if (changes.size) dialog.dataset.dirty = "1"; else delete dialog.dataset.dirty;
+    if (!busy) summary.textContent = changes.size + " selected";
+  }
+  async function run(tasks) {
+    busy = true; update(); scan.textContent = "Stop";
+    try {
+      for (const [i, task] of tasks.entries()) {
+        if (!dialog.open || scan.dataset.stop) break;
+        summary.textContent = `Identifying ${i + 1} of ${tasks.length}…`;
+        if (!await task()) break;
+      }
+    } finally {
+      busy = false; delete scan.dataset.stop; scan.textContent = "Identify all"; update();
+    }
+  }
+  for (const t of d.tracks) {
+    const choices = h("div", { class: "identify-options" });
+    const audio = h("audio", { controls: true, preload: "none", src: `/api/mobile/v1/media/${t.id}`,
+      onplay: () => list.querySelectorAll("audio").forEach((other) => { if (other !== audio) other.pause(); }) });
+    const identify = h("button", { type: "button", class: "mini", onclick: () => run([lookup]) }, "Identify");
+    buttons.push(identify);
+    const error = h("small", { role: "status" });
+    list.append(h("section", {}, h("div", { class: "bar-row" }, h("div", { class: "grow" },
+      h("b", {}, t.title), h("small", { class: "muted" }, t.artist)), identify),
+      h("details", {}, h("summary", {}, "Listen · ", t.file), audio), error, choices));
+    async function lookup() {
+      if (choices.childElementCount) return true;
+      error.textContent = "Identifying…";
+      try {
+        const r = await api("POST", `/api/medic/identify/${t.id}`);
+        if (r.error) throw new Error(r.error);
+        if (!r.matches.length) { error.textContent = "No matching recording found."; return true; }
+        error.textContent = `${fmt(r.seconds)} · ${r.matches.length === 1 ? "One candidate" : r.matches.length + " candidates · check the artist"}`;
+        const option = (m) => h("label", {}, h("input", { type: "radio", name: "match-" + t.id, checked: !m,
+          onchange: () => {
+            if (m) changes.set(t.id, { id: t.id, title: m.title, artist: m.artist });
+            else changes.delete(t.id);
+            update();
+          } }), m ? h("span", {}, h("b", {}, m.artist, " — ", m.title),
+          h("small", { class: "muted" }, [`${(100 * m.score).toFixed(1)}% audio match`, m.sources && `${m.sources} source${m.sources === 1 ? "" : "s"}`, m.seconds && fmt(m.seconds), ...m.releases].filter(Boolean).join(" · "))) : "Keep current tags");
+        choices.append(option(null));
+        for (const m of r.matches) choices.append(h("div", { class: "bar-row" }, option(m),
+          h("a", { href: "https://musicbrainz.org/recording/" + enc(m.id), target: "_blank", rel: "noopener noreferrer" }, "MusicBrainz ↗")));
+        identify.hidden = true;
+        return true;
+      } catch (e) {
+        error.textContent = e.message;
+        if (e.message.includes("TRILL_ACOUSTID_")) error.append(" ", h("a", {
+          href: e.message.includes("USER_KEY") ? "https://acoustid.org/api-key" : "https://acoustid.org/new-application",
+          target: "_blank", rel: "noopener noreferrer" }, "Get an AcoustID key ↗"));
+        return !/key|AcoustID|install|fpcalc/i.test(e.message);
+      }
+    }
+    scans.push(lookup);
+  }
+  scan.onclick = () => { if (busy) { scan.dataset.stop = "1"; scan.textContent = "Stopping…"; } else run(scans); };
+  save.onclick = act(async () => {
+    const tracks = [...changes.values()];
+    if (!tracks.length || !confirm(`Write artist and title tags to ${tracks.length} selected file${tracks.length === 1 ? "" : "s"}?`)) return;
+    dialog.inert = true;
+    try {
+      const result = await api("PUT", `/api/albums/${id}/details`, { tracks });
+      if (!result.ok) throw new Error(result.error || "Could not save changes");
+      dialog.close(); toast(`Updated ${result.files} file${result.files === 1 ? "" : "s"}`); saved();
+    } finally { dialog.inert = false; }
+  });
+  update();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function editAlbum(id, onSaved) {
   const d = await api("GET", `/api/albums/${id}/details`);
   if (d.error) throw new Error(d.error);
@@ -2741,11 +2844,16 @@ async function albumView(id, onlyArtist, showAll) {
           favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet icon-only favourite-toggle" }),
           mobile?.downloadButton("album", id, a.album),
           moreButton(a.album, async (close) => [
-            h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
+            !a.singletons && h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
+            S.admin && !a.singletons && !filtered && h("button", { onclick: act(async () => {
+              close();
+              await fileSingletons(id, (next) => location.replace(`#/album/${next}`));
+            }) }, "File as singletons…"),
+            S.admin && h("button", { onclick: act(async () => { close(); await identifyAlbum(id, route); }) }, "Identify by audio"),
             ...(await placeActions("album")).map((pa) => h("button", { title: `${pa.label} (${pa.plugin_name})`,
               onclick: () => { close(); runPluginAction(pa, { artist: a.artist, album: a.album, album_id: id, year: a.year || "" }); } },
               pa.label, h("small", {}, `${pa.plugin_name} plugin`))),
-            S.admin ? [h("hr"), h("button", { onclick: act(async () => {
+            S.admin && !a.singletons ? [h("hr"), h("button", { onclick: act(async () => {
               close();
               if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
               const entry = entryKey();
@@ -4942,11 +5050,14 @@ const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins
 const LIBRARY_TABS = [["library", "Overview"], ["issues", "Issues"]];
 async function settingsView(tab, player) {
   if (tab === "intake") { tab = "issues"; history.replaceState(history.state, "", "#/settings/issues"); }
-  // Artwork and genres now live in the Medic.
-  if (tab === "artwork" || tab === "genres") tab = "medic";
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic", "issues"].includes(tab)) tab = "devices";
-  // The Medic and Imports pages still open from links; they sit under Issues.
-  const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : ["medic", "intake"].includes(tab) ? "issues" : null;
+  const issueKind = tab === "artwork" ? "missing_covers" : tab === "genres" ? "missing_genres" : "";
+  if (issueKind || tab === "medic") {
+    tab = "issues";
+    history.replaceState(history.state, "", "#/settings/issues");
+    lastHash = location.hash;
+  }
+  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "issues"].includes(tab)) tab = "devices";
+  const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : tab === "intake" ? "issues" : null;
   const house = ["devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
   if (tab === "devices") {
@@ -4964,8 +5075,7 @@ async function settingsView(tab, player) {
     body = h("div", {}, await peopleTab(house), parentalTab(house), securityTab(house));
     tab = "security";
   }
-  else if (tab === "issues") body = issuesTab();
-  else if (tab === "medic") body = medicTab();
+  else if (tab === "issues") body = issuesTab(issueKind);
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
   else body = await libraryTab(house);
@@ -4983,7 +5093,7 @@ const ACTIVITY_KINDS = [
   ["", "All events"],
   ["player.command", "Playback"],
   ["player.connected,player.disconnected,player.forgotten", "Connections"],
-  ["album.removed,album.remove_failed,album.restored", "Library"],
+  ["album.removed,album.remove_failed,album.restored,medic.audio", "Library"],
 ];
 const ACTIVITY_RANGES = [["1h", "Hour", 3600e3], ["24h", "24 hours", 86400e3], ["7d", "7 days", 7 * 86400e3],
   ["30d", "30 days", 30 * 86400e3], ["all", "All", 0]];
@@ -4997,7 +5107,7 @@ const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or 
   "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
 const ACTIVITY_EVENT = { "player.command": ["Playback", "play"], "player.connected": ["Connected", "good"],
   "player.disconnected": ["Disconnected", "quiet"], "player.forgotten": ["Forgotten", "quiet"], "album.removed": ["Album removed", "library"],
-  "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
+  "medic.audio": ["Audio review", "library"], "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
 
 function activityWhat(event) {
   switch (event.kind) {
@@ -5770,88 +5880,105 @@ const pickCover = (id, after) => act(async () => {
   coverDialog(id, d.album, after, null, true);
 });
 
-// The Medic: what needs attention in the library, each with an
-// explanation and a fix. The cover and genre lookups live in its cards.
-const MEDIC_LABEL = { problem: "Needs fixing", tidy: "Worth tidying", info: "For your information" };
-function medicTab() {
-  const box = h("div", {});
-  const head = h("section", { class: "card medic-head" });
-  const list = h("div", {});
-  box.append(head, list);
-  // Kept between redraws so their state (and typing) survives.
-  const art = artworkJob();
-  const genres = genresTab();
-  let timer, shownAt = null, wasRunning = null, showAll = new Set();
-  const itemRow = (i, f) => h("li", {}, h("span", { class: "n" }),
-    i.album_id ? h("a", { class: "main-col", href: `#/${i.book ? "book" : "album"}/${i.album_id}` }, h("b", {}, i.label), i.note ? h("small", {}, i.note) : null)
-      : h("span", { class: "main-col" }, h("b", { class: "medic-path" }, i.label), i.note ? h("small", {}, i.note) : null),
-    f.id === "missing_covers" && i.album_id ? h("button", { class: "mini", type: "button", onclick: pickCover(i.album_id, () => refresh(true)) }, "Choose…") : null,
-    h("span"));
-  const card = (f) => {
-    const all = showAll.has(f.id);
-    const items = all ? f.items : f.items.slice(0, 12);
-    return h("section", { class: `card medic-finding ${f.severity}` },
-      h("div", { class: "head" }, h("div", {}, h("small", { class: "medic-sev" }, MEDIC_LABEL[f.severity] || ""), h("h2", {}, f.title)), h("span", { class: "grow" }),
-        f.actions.map((a) => h("button", { class: "btn", type: "button", onclick: act(async (e) => {
-          if (a.confirm && !confirm(a.confirm)) return;
-          const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
-          const r = await api("POST", `/api/medic/fix/${a.id}`);
-          if (!r.ok) throw new Error(r.error || "That didn't work");
-          toast(r.message); refresh(true);
-        }) }, a.label))),
-      h("p", {}, f.explain),
-      f.id === "missing_covers" ? art : null,
-      f.id === "missing_genres" ? h("details", { class: "medic-embed" }, h("summary", {}, "Look up genres and review suggestions"), genres) : null,
-      items.length ? h("ul", { class: "list medic-items" }, items.map((i) => itemRow(i, f))) : null,
-      f.total > items.length ? h("button", { class: "linkish", type: "button", onclick: () => { all ? showAll.delete(f.id) : showAll.add(f.id); draw(last); } },
-        all || f.items.length <= items.length ? `${f.total - f.items.length} more not listed` : `Show all ${f.total}`) : null);
-  };
-  let last = null;
-  const draw = (r) => {
-    last = r;
-    const rep = r.report;
-    const n = rep ? rep.findings.filter((f) => f.severity !== "info").length : 0;
-    fill(head, h("div", { class: "head" }, h("h2", {}, "Medic"), h("span", { class: "grow" }),
-        h("button", { class: "btn quiet", type: "button", disabled: r.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, r.running ? "Checking…" : "Check now")),
-      h("p", {}, !rep ? "Looking over the library for the first time. Reading every file's tags takes a few minutes; later checks only read what changed."
-        : n ? `${n} thing${n === 1 ? "" : "s"} could do with your attention.` : "All good: nothing needs fixing."),
-      rep ? h("p", { class: "muted" }, `Checked ${ago(rep.at)}, ${rep.files.toLocaleString()} files, in ${(rep.took_ms / 1000).toFixed(1)} s. The Medic checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.`) : null);
-    fill(list, rep ? [rep.findings.map(card),
-      rep.passed.length ? h("section", { class: "card" }, h("h2", {}, "Fine"), h("ul", { class: "medic-passed" }, rep.passed.map((p) => h("li", {}, "✓ ", p)))) : null] : null);
-  };
-  const refresh = async (force) => {
-    clearTimeout(timer);
-    if (box.dataset.drawn && !box.isConnected) return;
-    box.dataset.drawn = "1";
-    const r = await api("GET", "/api/medic").catch(() => null);
-    if (!r) return;
-    const at = r.report?.at ?? null;
-    if (force || at !== shownAt || r.running !== wasRunning) { shownAt = at; wasRunning = r.running; draw(r); }
-    timer = setTimeout(() => refresh(false), r.running ? 3000 : 20000);
-  };
-  refresh(true);
-  return box;
+const audioSize = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
+
+function audioSavings(bytes, low, high = low) {
+  if (high <= 0) return "No saving expected";
+  const amount = (n) => n === 0 ? "0" : n < 100000 ? "<0.1 MB" : audioSize(n);
+  const percent = (n) => Math.round(100 * n / bytes) || (n ? "<1" : "0");
+  if (low === high) return `Save ≈${amount(low)} (${percent(low)}%) · ≈${audioSize(bytes - low)} after`;
+  return `Save ≈${amount(low)}–${amount(high)} (${percent(low)}–${percent(high)}%)`;
 }
 
+function audioDialog(item, canEncode, submit) {
+  const { files, lossless, bytes, duration_ms, audio_bytes, flac_savings } = item.audio;
+  const options = h("div", { class: "audio-options", role: "radiogroup", "aria-label": "Audio format" });
+  const apply = h("button", { class: "btn", type: "button", disabled: true }, "Choose an option");
+  const notice = h("small", { class: "audio-notice", "aria-live": "polite" });
+  let choice;
+  const option = (value, title, text, button, savings) => {
+    const input = h("input", { type: "radio", name: "audio-choice", value, onchange: () => {
+      choice = value;
+      apply.textContent = button;
+      const lossy = value !== "flac" && lossless < files ? "Re-encoding lossy audio can reduce quality further. " : "";
+      notice.textContent = value === "keep" ? "" : lossy + "Only smaller files replace originals. Trill keeps originals in the removed-albums folder until you empty it.";
+      apply.disabled = false;
+    } });
+    const estimate = savings && h("small", { class: "audio-savings" }, savings);
+    options.append(h("label", {}, input, h("span", {}, h("b", {}, title), estimate, h("small", {}, text))));
+  };
+  option("keep", "Keep original", "Remember this choice for later review.", "Keep original");
+  const mp3 = (value, kbps, format) => {
+    const saved = (audio_bytes || bytes) - duration_ms * kbps / 8;
+    option(value, `MP3 · ${kbps} kbps · lossy`, format, `Make ${kbps} kbps MP3`, audioSavings(bytes, saved));
+  };
+  if (canEncode) {
+    if (lossless) {
+      const scope = lossless < files ? `Only ${lossless} of ${files} files qualify. ` : "";
+      option("flac", "FLAC · lossless", scope + "Original resolution and channels. Verified by SHA-256 and sample count.",
+        "Compress to FLAC", flac_savings ? audioSavings(bytes, ...flac_savings) : "Run Check now to update the estimate.");
+    }
+    if (item.book) {
+      mp3("speech", 64, "Mono at 24 kHz for narration.");
+      mp3("drama", 96, "Up to stereo at 32 kHz for a full cast.");
+    } else {
+      mp3("mp3", 320, "Up to stereo at 48 kHz for music.");
+    }
+  }
+  const dialog = h("dialog", { class: "dlg audio-dialog", "aria-label": "Review audio", onclose: () => dialog.remove() },
+    h("div", { class: "dlg-head" }, h("h2", {}, item.label), h("small", { class: "muted" }, item.note, " · ", fmtMs(duration_ms))),
+    h("div", { class: "dlg-body" },
+      !canEncode && h("p", {}, "Install FFmpeg on the server to enable compression."),
+      options,
+      canEncode && h("small", { class: "muted" }, lossless ? "Rough estimates use the source format and MP3 target bitrate. " : "FLAC needs a lossless source. ",
+        "MP3 discards detail. Trill checks playback and length.")),
+    h("div", { class: "dlg-foot" }, notice, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"), apply));
+  apply.addEventListener("click", act(async () => {
+    apply.disabled = true;
+    try { await submit(choice); dialog.close(); } finally { apply.disabled = false; }
+  }));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function audioProgress(job) {
+  const checks = job.checks;
+  const lossless = !!checks[0]?.pcm_sha256;
+  const title = job.running ? `Checking audio · ${checks.length} of ${job.total}` : job.error ? "Conversion stopped" : "Last audio conversion";
+  return h("section", { class: "card audio-progress" },
+    h("div", { role: "status" }, h("small", { class: "medic-sev" }, title), h("h2", {}, job.title),
+      job.running && h("progress", { max: job.total, value: checks.length, "aria-label": "Files checked" }),
+      h("p", { class: job.error ? "audio-error" : "muted" }, job.message)),
+    !job.running && checks.length > 0 && h("details", { class: "medic-embed" },
+      h("summary", {}, lossless ? `Matching PCM hashes and sample counts (${checks.length})` : `MP3 playback and duration checks (${checks.length})`),
+      checks.map((c) => h("div", { class: "audio-check" },
+        h("b", {}, c.file),
+        h("small", {}, `${audioSize(c.original_bytes)} → ${audioSize(c.encoded_bytes)}`, c.encoded_kbps ? ` at ${c.encoded_kbps} kbps` : "", c.encoded_bytes >= c.original_bytes ? " · no saving" : "",
+          ` · ${c.frames.toLocaleString()} source frames at ${c.sample_rate.toLocaleString()} Hz · ${c.channels} ch`),
+        c.pcm_sha256 ? h("code", {}, "Source and FLAC · SHA-256 ", c.pcm_sha256) : h("small", {}, "Full decode and length passed · lossy")))));
+}
+
+const MEDIC_LABEL = { problem: "Needs fixing", tidy: "Worth tidying", info: "For your information" };
 // Issues: everything in the library that needs doing, as one dense table.
 // The Medic's findings and the imports are rows; each row has its own
 // remedy where there is one, and choosing a kind shows its fix for all of
 // them and its tools (cover and genre lookups).
 const ISSUE_KINDS = {
-  damaged_tags: "Damaged tags", missing_covers: "No cover", missing_genres: "No genre", copies: "Songs in twice",
+  unknown_release: "Missing album tags", damaged_tags: "Damaged tags", missing_covers: "No cover", missing_genres: "No genre", copies: "Songs in twice",
   unnumbered_discs: "Unnumbered discs", track_numbers: "Track numbers", books_without_year: "No year", bins: "Bin in library",
   empty_folders: "Empty folder", orphan_lyrics: "Lyrics without a song", disk: "Disk space", import: "Import",
 };
 const IMPORT_STATES = { settling: "Waiting for files to finish", researching: "Checking metadata", queued: "Queued", importing: "Importing", review: "Needs review" };
-function issuesTab() {
+function issuesTab(initialKind = "") {
   const box = h("div", { class: "issues" });
   const head = h("section", { class: "card issues-head" });
   const tools = h("div", {});
   const table = h("div", { class: "card issues-table-wrap" });
-  box.append(head, tools, table);
+  const progress = h("div", {});
+  box.append(head, progress, tools, table);
   const art = artworkJob(), genres = genresTab();
   const search = h("input", { class: "inp", type: "search", placeholder: "Find", "aria-label": "Find an issue", oninput: () => drawTable() });
-  let medic = null, intake = null, kind = "", everything = false, timer;
+  let medic = null, intake = null, kind = initialKind, everything = false, timer;
   const kindLabel = (f) => ISSUE_KINDS[f.id] || f.title.replace(/^\d+\s+/, "").split(" · ")[0];
   const rowsFor = () => {
     const rows = [];
@@ -5876,7 +6003,22 @@ function issuesTab() {
   const remedy = (r) => {
     if (r.entry?.status === "review") return h("button", { class: "mini", type: "button", onclick: () => intakeReview(r.entry, refresh) }, "Review");
     if (r.kind === "missing_covers" && r.album) return h("button", { class: "mini", type: "button", onclick: pickCover(r.album, () => refresh(true)) }, "Choose cover");
-    if (r.audio) return h("a", { class: "mini", href: "#/settings/medic" }, "Review in Medic");
+    if (r.kind === "unknown_release" && r.album) return h("div", { class: "bar-row" },
+      h("button", { class: "mini", type: "button", onclick: act(() => identifyAlbum(r.album, () => refresh(true))) }, "Identify by audio"),
+      h("button", { class: "mini", type: "button", onclick: act(() => fileSingletons(r.album, async () => { await api("POST", "/api/medic"); await refresh(true); })) }, "File as singletons…"));
+    if (r.audio && r.album) {
+      const kept = r.kind === "kept_audio";
+      const submit = async (action) => {
+        const result = await api("POST", `/api/medic/audio/${r.album}`, { action, fingerprint: r.audio.fingerprint });
+        if (!result.ok) throw new Error(result.error || "Could not review audio");
+        toast(result.message);
+        await refresh(true);
+        if (!["keep", "review"].includes(action)) progress.scrollIntoView({ block: "nearest" });
+      };
+      return h("button", { class: "mini", type: "button", disabled: medic.running || medic.audio?.running,
+        onclick: act(() => kept ? submit("review") : audioDialog({ ...r, label: r.item }, medic.can_encode, submit)) },
+        kept ? "Review again" : "Review audio");
+    }
     return inPlace(r);
     return null;
   };
@@ -5924,7 +6066,7 @@ function issuesTab() {
     const open = all.filter((r) => everything || r.severity !== "info");
     const counts = new Map();
     for (const r of open) counts.set(r.kind, { label: r.label, n: (counts.get(r.kind)?.n || 0) + (r.more ? r.finding.total - r.finding.items.length : 1) });
-    if (kind && !counts.has(kind)) kind = "";
+    if (medic?.report && kind && !counts.has(kind)) kind = "";
     const term = search.value.trim().toLowerCase();
     const shown = open.filter((r) => !fixed.has(rowKey(r))).filter((r) => (!kind || r.kind === kind) && (!term || `${r.label} ${r.item} ${r.note || ""}`.toLowerCase().includes(term)));
     const chip = (id, label, n) => h("button", { class: "chip", type: "button", "aria-pressed": String(kind === id), onclick: () => { kind = id; drawTable(); } }, label, n != null ? h("small", {}, ` ${n}`) : null);
@@ -5951,7 +6093,7 @@ function issuesTab() {
     const rep = medic?.report;
     fill(head, h("div", { class: "head" }, h("h2", {}, "Issues"),
         rep ? h("span", { class: "muted" }, `Checked ${ago(rep.at)} · ${rep.files.toLocaleString()} files`) : null, h("span", { class: "grow" }),
-        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.running ? "Checking…" : "Check now")),
+        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.audio?.running ? "Converting…" : medic?.running ? "Checking…" : "Check now")),
       h("p", { class: "muted" }, "Things in the library that could do with your attention, and imports waiting for you. Trill checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.",
         intake?.enabled ? ` Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them.` : ""),
       rep?.passed?.length ? h("p", { class: "issues-passed" }, "Fine: ", rep.passed.join(" · ")) : null);
@@ -5962,13 +6104,18 @@ function issuesTab() {
     if (box.dataset.drawn && !box.isConnected) return;
     box.dataset.drawn = "1";
     const [m, i] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null)]);
-    if (m) medic = m;
+    if (m) {
+      if (m.audio && (m.audio.running || m.audio.message !== medic?.audio?.message || m.audio.title !== medic?.audio?.title || m.audio.running !== medic?.audio?.running))
+        fill(progress, audioProgress(m.audio));
+      else if (!m.audio) fill(progress);
+      medic = m;
+    }
     if (i && !i.error) intake = i;
     // Rows fixed here stay hidden until the next check has looked again.
     if (fixed.size && medic?.report?.at !== fixedFor) fixed.clear();
-    const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
+    const key = JSON.stringify([medic?.report?.at, medic?.running, medic?.audio?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
     if (force || key !== shownKey) { shownKey = key; drawHead(); drawTable(); }
-    const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
+    const busy = medic?.running || medic?.audio?.running || (intake?.entries || []).some((e) => e.status !== "review");
     timer = setTimeout(() => refresh(false), busy ? 4000 : 20000);
   }
   refresh(true);

@@ -16,6 +16,8 @@ use std::time::{Instant, UNIX_EPOCH};
 
 #[derive(Default)]
 pub struct ScanProgress {
+    /// A scan must never see a partially published audio conversion.
+    pub(crate) file_changes: Mutex<()>,
     pub running: AtomicBool,
     pub found: AtomicU32,
     pub read: AtomicU32,
@@ -530,6 +532,7 @@ pub fn refresh(lib: &Library, roots: &[(PathBuf, Kind)], paths: &[PathBuf]) -> b
 /// are not re-read unless `full`. With `only` (folders inside the roots),
 /// just those folders are walked and only their tracks can be removed.
 pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bool, intake: bool, progress: &ScanProgress) -> ScanSummary {
+    let _files = progress.file_changes.lock();
     let t0 = Instant::now();
     progress.found.store(0, Ordering::Relaxed);
     progress.read.store(0, Ordering::Relaxed);

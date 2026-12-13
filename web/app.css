@@ -1352,7 +1352,19 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .plugin-group { margin: 22px 0 8px; font-size: 17px; }
 .plugin-group + .muted { margin: -4px 0 10px; }
 
-/* Medic */
+/* Audio identification and library issues */
+.identify .dlg-body { overflow-wrap: anywhere; }
+.identify section { border-top: 1px solid var(--line-2); margin-top: 14px; padding-top: 12px; }
+.identify small { display: block; }
+.identify summary { color: var(--ink-2); font-size: 13px; cursor: pointer; margin: 6px 0; }
+.identify audio { max-width: 100%; height: 36px; }
+.identify-options { display: grid; gap: 4px; margin-top: 6px; }
+.identify-options .bar-row { gap: 4px 12px; margin: 0; }
+.identify-options label { display: flex; align-items: center; gap: 10px; flex: 1 1 280px; padding: 8px; border-radius: 8px; cursor: pointer; }
+.identify-options label:has(:checked) { background: var(--line-2); }
+.identify-options a { font-size: 13px; }
+.identify .dlg-foot { flex-wrap: wrap; }
+.identify .dlg-foot small { margin-right: auto; }
 /* Issues: one dense, filterable table */
 .issues-head p { margin: 4px 0 0; }
 .issues-passed { color: var(--ink-2); font-size: 13px; }
@@ -1394,18 +1406,33 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .issues-table .what small { display: block; margin: 0; }
   .issues-table .fix { grid-column: 3; grid-row: 1 / 3; padding: 0; }
 }
-.medic-finding { border-left: 4px solid var(--line, #ccc); }
-.medic-finding.problem { border-left-color: #c0392b; }
-.medic-finding.tidy { border-left-color: #d4a017; }
-.medic-finding.info { border-left-color: #6b8fb3; }
 .medic-sev { text-transform: uppercase; letter-spacing: .06em; font-size: 11px; color: var(--ink-2); }
-.medic-finding h2 { margin: 2px 0 0; }
-.medic-items { margin-top: 10px; }
-.medic-path { font-weight: 500; word-break: break-all; }
 .medic-embed { margin: 10px 0; }
 .medic-embed > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
-.medic-passed { list-style: none; padding: 0; margin: 0; columns: 2; }
-.medic-passed li { padding: 3px 0; color: var(--ink-2); }
+.audio-dialog, .audio-progress { overflow-wrap: anywhere; }
+.audio-options { display: grid; gap: 8px; margin: 6px 0 10px; }
+.audio-options label { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px; cursor: pointer; }
+.audio-options label:has(:checked) { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 8%, transparent); }
+.audio-options input { margin: 4px 0 0; accent-color: var(--signal); }
+.audio-options small, .audio-check small { display: block; margin-top: 3px; color: var(--ink-2); }
+.audio-options .audio-savings { color: var(--ink); font-weight: 750; font-variant-numeric: tabular-nums; }
+.audio-dialog .dlg-foot { padding-inline: 12px; flex-wrap: wrap; }
+.audio-dialog .btn { padding-inline: 10px; }
+.audio-notice { flex-basis: 100%; }
+.audio-notice:empty { display: none; }
+@media (max-width: 600px) {
+  .audio-dialog { max-height: 92dvh; width: calc(100vw - 16px); }
+  .audio-dialog .dlg-head { padding: 12px; max-height: 25dvh; overflow-y: auto; }
+  .audio-dialog .dlg-head h2 { font-size: 18px; }
+  .audio-dialog .dlg-body { padding: 4px 12px 12px; }
+  .audio-options label { padding: 8px; }
+  .audio-dialog .dlg-foot { padding: 10px; gap: 8px; font-size: 14px; }
+}
+.audio-progress h2 { margin-top: 3px; }
+.audio-progress progress { width: 100%; accent-color: var(--signal); }
+.audio-error { color: var(--danger); }
+.audio-check { padding: 10px 0; border-top: 1px solid var(--line); }
+.audio-check code { font-size: 12px; }
 
 /* Plugin action slots */
 .plugin-acts { display: contents; }
