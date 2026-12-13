@@ -4820,11 +4820,11 @@ async function songboardsView(players) {
 
   if (!result.boards.length) section.append(h("p", { class: "muted" }, "No Songboards added."));
   const serialProblem = !window.isSecureContext ? "Open Trill over HTTPS, or at localhost on this computer, to set up a Songboard over USB."
-    : !("serial" in navigator) ? "Setting up a Songboard over USB needs Chrome, Edge or Firefox 151 or later on a computer." : null;
+    : !("serial" in navigator && "usb" in navigator) ? "Setting up a Songboard over USB needs Chrome or Edge on a computer." : null;
   section.append(h("div", { class: "form-actions" },
     h("button", { class: "btn", type: "button", disabled: !!serialProblem, onclick: act(async () => {
       const { openSongboardInstaller } = await import("/ui/songboard-install.js");
-      openSongboardInstaller({ players, api, done: route });
+      openSongboardInstaller({ players, api, webFetch, done: route });
     }) }, "Set up a Songboard")));
   if (serialProblem) section.append(h("small", { class: "muted" }, serialProblem));
   const name = h("input", { required: true, maxlength: 80, autocomplete: "off" });

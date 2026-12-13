@@ -21,10 +21,11 @@ use std::{
 
 const MAX_UPLOAD: usize = 96 * 1024;
 const OTA_PORT: u16 = 8080;
-/// What the browser installer writes to a board. A copy in the data folder's
-/// `songboard` directory wins over the published firmware.
-const FIRMWARE: [&str; 4] = ["boot.py", "main.py", "ota.py", "app.py"];
-const FIRMWARE_URL: &str = "https://raw.githubusercontent.com/TrillPlayer/songboard/main";
+/// The image the browser installer flashes: MicroPython with Songboard on its
+/// filesystem. `songboard/songboard.uf2` in the data folder wins over the
+/// published release.
+const IMAGE_URL: &str = "https://github.com/TrillPlayer/songboard/releases/latest/download/songboard.uf2";
+const MAX_IMAGE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Board {
@@ -79,7 +80,8 @@ fn storage(error: impl std::fmt::Display) -> ApiError {
 pub(super) fn routes() -> Router<std::sync::Arc<crate::server::Server>> {
     Router::new()
         .route("/api/songboards", get(list).post(adopt))
-        .route("/api/songboards/install", get(firmware).post(install_board))
+        .route("/api/songboards/install", get(install_info).post(install_board))
+        .route("/api/songboards/image", get(image))
         .route("/api/songboards/{board}", axum::routing::delete(forget))
         .route("/board/songboard/{id}/hello", get(hello))
         .route(
@@ -535,9 +537,27 @@ async fn control(
     }
 }
 
-/// The firmware the browser installer writes, and the address the board
-/// should use to reach Trill: plain HTTP on the LAN, as the board can't do TLS.
-async fn firmware(
+/// The address the board should use to reach Trill: plain HTTP on the LAN,
+/// as the board can't do TLS.
+async fn install_info(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = check_admin(&server, addr, &headers).await {
+        return error;
+    }
+    let host = server
+        .cfg
+        .network
+        .advertise
+        .or_else(|| crate::slimproto::local_ip_for(addr).filter(|ip| !ip.is_loopback()))
+        .map(|ip| ip.to_string());
+    Json(json!({"host": host, "port": server.cfg.network.http_port})).into_response()
+}
+
+/// The Songboard image, for the browser to flash.
+async fn image(
     State(server): S,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -546,42 +566,23 @@ async fn firmware(
         return error;
     }
     let result = async {
-        let local = server.cfg.data_dir.join("songboard");
-        let mut files = serde_json::Map::new();
-        let web = Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(storage)?;
-        for name in FIRMWARE {
-            let text = match std::fs::read_to_string(local.join(name)) {
-                Ok(text) => text,
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    let reply = web
-                        .get(format!("{FIRMWARE_URL}/{name}"))
-                        .send()
-                        .await
-                        .and_then(|reply| reply.error_for_status())
-                        .map_err(|_| gateway("Couldn’t download the Songboard firmware from GitHub."))?;
-                    reply
-                        .text()
-                        .await
-                        .map_err(|_| gateway("Couldn’t download the Songboard firmware from GitHub."))?
+        let bytes = match std::fs::read(server.cfg.data_dir.join("songboard").join("songboard.uf2")) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let failed = || gateway("Couldn’t download the Songboard image from GitHub.");
+                let web = Client::builder().timeout(Duration::from_secs(60)).build().map_err(storage)?;
+                let reply = web.get(IMAGE_URL).send().await.and_then(|r| r.error_for_status()).map_err(|_| failed())?;
+                if reply.content_length().is_some_and(|n| n as usize > MAX_IMAGE) {
+                    return Err(failed());
                 }
-                Err(e) => return Err(storage(e)),
-            };
-            files.insert(name.into(), text.into());
+                reply.bytes().await.map_err(|_| failed())?
+            }
+            Err(e) => return Err(storage(e)),
+        };
+        if bytes.len() > MAX_IMAGE || bytes.len() % 512 != 0 || !bytes.starts_with(b"UF2\n") {
+            return Err(gateway("The Songboard image isn’t a valid UF2 file."));
         }
-        let host = server
-            .cfg
-            .network
-            .advertise
-            .or_else(|| crate::slimproto::local_ip_for(addr).filter(|ip| !ip.is_loopback()))
-            .map(|ip| ip.to_string());
-        Ok::<_, ApiError>(Json(json!({
-            "files": files,
-            "host": host,
-            "port": server.cfg.network.http_port,
-        })))
+        Ok::<_, ApiError>(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes))
     }
     .await;
     result.into_response()
