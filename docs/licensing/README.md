@@ -25,7 +25,7 @@ over the code and assets before distribution. Preserve any existing grants.
 | Relay and Android Rust wrapper | Apache-2.0 in their manifests | Include notices and text in their own releases. The wrapper's declaration does not settle the entire Android app. |
 | HAOS packaging | New launcher, metadata and recipes | Apache-2.0. Publish only the app files and binaries with notices. System packages are installed by the user's local Docker build. |
 | HA Songboard | New Python and browser code. No firmware, font file, Python wheels or JavaScript libraries vendored | Apache-2.0. The card uses an original pixel alphabet. Home Assistant Core 2026.12.2 and yarl declare Apache-2.0. aiohttp declares Apache-2.0 AND MIT. They are supplied by HA. |
-| Hardware Songboard | No licence found in the private checkout at 58b1e15 | Keep the firmware private. Decide terms separately before publishing firmware or binaries. |
+| Hardware Songboard | New MicroPython code and tools, Apache-2.0 since v0.1.0 (TrillPlayer/songboard) | Releases publish only `songboard-fs.uf2`, Songboard's own files. Trill downloads Pimoroni's MicroPython (MIT and BSD components, and BTstack under Raspberry Pi's Pico W licence) from Pimoroni's release when an admin installs a board, and never redistributes it. |
 | Plugins, website and mobile applications | Separate manifests, bundled WASM, Gradle, font and web assets | Separate release reviews needed. Confirm plugin and artwork provenance, service and content rights, and transitive Android and web distribution notices. |
 
 ## Dependency evidence
