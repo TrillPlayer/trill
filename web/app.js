@@ -989,7 +989,8 @@ attachScrub($("#bar"));
 // Phones: swipe the mini player up to open Now Playing, or, for music,
 // sideways to skip. The whole card (cover, title, controls) slides with the
 // finger and the song it would go to slides in alongside, as its own card;
-// it skips only past a third of the bar's width (else it springs back).
+// it skips past a fifth of the bar's width or on a quick flick (else it
+// springs back).
 // Books and podcasts don't skip this way: a slip would lose the listener's
 // place. The seek strip along the top is left to the handle.
 let barTouch = null, barSkipped = null;
@@ -1074,7 +1075,12 @@ $("#bar").addEventListener("touchmove", (e) => {
   // Nowhere to go that way: it only gives a little, and nothing comes in.
   barPeek.hidden = target == null;
   slideBar(target == null ? Math.sign(dx) * Math.min(24, Math.abs(dx) / 4) : dx, dir, b.width);
-  b.go = target != null && Math.abs(dx) > b.width / 3 ? dir : null;
+  // Far enough (a fifth of the bar), or a quick flick of any real length.
+  const now = performance.now();
+  b.v = b.t ? (t.clientX - b.lx) / Math.max(1, now - b.t) : 0;
+  b.t = now; b.lx = t.clientX;
+  b.go = target != null && Math.abs(dx) > b.width / 5 ? dir : null;
+  b.flick = target != null && Math.abs(dx) > 24 && Math.sign(b.v) === Math.sign(dx) && Math.abs(b.v) > .45 ? dir : null;
 }, { passive: false });
 $("#bar").addEventListener("touchcancel", () => { if (barTouch?.mode === "skip") settleBar(null, barTouch.width); barTouch = null; });
 $("#bar").addEventListener("touchend", (e) => {
@@ -1083,6 +1089,8 @@ $("#bar").addEventListener("touchend", (e) => {
   const end = Array.from(e.changedTouches).find((touch) => touch.identifier === b.id);
   if (b.mode === "skip") {
     e.preventDefault();
+    // A flick still moving when the finger lifts counts too.
+    if (!b.go && b.flick && performance.now() - b.t < 80) b.go = b.flick;
     settleBar(b.go, b.width);
     barTouch = null;
     if (!b.go) return;
