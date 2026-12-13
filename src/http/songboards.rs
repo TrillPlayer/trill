@@ -21,9 +21,16 @@ use std::{
 
 const MAX_UPLOAD: usize = 96 * 1024;
 const OTA_PORT: u16 = 8080;
+/// What the browser installer writes to a board. A copy in the data folder's
+/// `songboard` directory wins over the published firmware.
+const FIRMWARE: [&str; 4] = ["boot.py", "main.py", "ota.py", "app.py"];
+const FIRMWARE_URL: &str = "https://raw.githubusercontent.com/TrillPlayer/songboard/main";
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Board {
+    /// The board's hardware ID. Older registrations only have an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     name: String,
     address: Ipv4Addr,
     player: String,
@@ -36,6 +43,13 @@ struct Adopt {
     address: Ipv4Addr,
     player: Option<String>,
     key: String,
+}
+
+#[derive(Deserialize)]
+struct Install {
+    id: String,
+    name: String,
+    player: String,
 }
 
 struct ApiError(StatusCode, String);
@@ -65,9 +79,11 @@ fn storage(error: impl std::fmt::Display) -> ApiError {
 pub(super) fn routes() -> Router<std::sync::Arc<crate::server::Server>> {
     Router::new()
         .route("/api/songboards", get(list).post(adopt))
-        .route("/api/songboards/{address}", axum::routing::delete(forget))
+        .route("/api/songboards/install", get(firmware).post(install_board))
+        .route("/api/songboards/{board}", axum::routing::delete(forget))
+        .route("/board/songboard/{id}/hello", get(hello))
         .route(
-            "/api/songboards/{address}/{action}",
+            "/api/songboards/{board}/{action}",
             post(control).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
 }
@@ -95,6 +111,19 @@ fn save(server: &crate::server::Server, boards: &[Board]) -> Result<(), ApiError
     file.flush().map_err(storage)?;
     file.sync_all().map_err(storage)?;
     std::fs::rename(&temp, &path).map_err(storage)
+}
+
+fn valid_id(id: &str) -> bool {
+    (8..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Board {
+    /// A board is named in URLs by its hardware ID, or by its address if it
+    /// was added before boards reported one.
+    fn is(&self, reference: &str) -> bool {
+        self.id.as_deref() == Some(reference)
+            || (self.address != Ipv4Addr::UNSPECIFIED && self.address.to_string() == reference)
+    }
 }
 
 fn client() -> Result<Client, ApiError> {
@@ -139,6 +168,9 @@ impl Board {
         signed: Option<String>,
         body: Bytes,
     ) -> Result<Bytes, ApiError> {
+        if self.address == Ipv4Addr::UNSPECIFIED {
+            return Err(gateway("Songboard hasn’t connected to Trill yet."));
+        }
         if !self.address.is_private() {
             return Err(bad("Enter the Songboard’s private IPv4 address."));
         }
@@ -303,8 +335,11 @@ async fn list(
             let status = board.status(client).await.ok();
             let reported = status.as_ref().and_then(|value| value["songboard"]["player"].as_str());
             let player = reported.unwrap_or(&board.player);
+            let waiting = board.address == Ipv4Addr::UNSPECIFIED;
             json!({
-                "name": board.name, "address": board.address, "player": player,
+                "id": board.id, "ref": board.id.clone().unwrap_or_else(|| board.address.to_string()),
+                "waiting": waiting, "name": board.name,
+                "address": (!waiting).then_some(board.address), "player": player,
                 "player_name": existing_players.get(player), "reported_player": reported.is_some(),
                 "online": status.is_some(), "status": status.as_ref().and_then(|value| value["ota"]["status"].as_str()),
                 "micropython": status.as_ref().map(|value| &value["version"]),
@@ -333,6 +368,7 @@ async fn adopt(
             return Err(bad("Enter a board name and OTA key."));
         }
         let mut board = Board {
+            id: None,
             name: name.into(),
             key: input.key,
             address: input.address,
@@ -348,6 +384,12 @@ async fn adopt(
         }
         let client = client()?;
         let status = board.status(&client).await?;
+        board.id = status["id"].as_str().filter(|id| valid_id(id)).map(str::to_ascii_lowercase);
+        if let Some(id) = &board.id
+            && boards.iter().any(|existing| existing.id.as_ref() == Some(id))
+        {
+            return Err(bad("That Songboard is already listed."));
+        }
         if status["songboard"].is_object() {
             board
                 .signed(&client, Method::POST, "/check", Bytes::new())
@@ -400,7 +442,7 @@ async fn forget(
     State(server): S,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Path(address): Path<Ipv4Addr>,
+    Path(reference): Path<String>,
 ) -> Response {
     if let Err(error) = check_admin(&server, addr, &headers).await {
         return error;
@@ -408,7 +450,7 @@ async fn forget(
     let result = async {
         let _write = server.songboard_write.lock().await;
         let mut boards = load(&server)?;
-        boards.retain(|board| board.address != address);
+        boards.retain(|board| !board.is(&reference));
         save(&server, &boards)?;
         Ok::<_, ApiError>(Json(json!({"ok": true})))
     }
@@ -420,7 +462,7 @@ async fn control(
     State(server): S,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Path((address, action)): Path<(Ipv4Addr, String)>,
+    Path((reference, action)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
     let me = match check_admin(&server, addr, &headers).await {
@@ -438,7 +480,7 @@ async fn control(
         let mut boards = load(&server)?;
         let board = boards
             .iter_mut()
-            .find(|board| board.address == address)
+            .find(|board| board.is(&reference))
             .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Songboard is not listed.".into()))?;
         let client = client()?;
         match action.as_str() {
@@ -491,4 +533,167 @@ async fn control(
         Ok(result) => result.into_response(),
         Err(error) => storage(error).into_response(),
     }
+}
+
+/// The firmware the browser installer writes, and the address the board
+/// should use to reach Trill: plain HTTP on the LAN, as the board can't do TLS.
+async fn firmware(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = check_admin(&server, addr, &headers).await {
+        return error;
+    }
+    let result = async {
+        let local = server.cfg.data_dir.join("songboard");
+        let mut files = serde_json::Map::new();
+        let web = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(storage)?;
+        for name in FIRMWARE {
+            let text = match std::fs::read_to_string(local.join(name)) {
+                Ok(text) => text,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    let reply = web
+                        .get(format!("{FIRMWARE_URL}/{name}"))
+                        .send()
+                        .await
+                        .and_then(|reply| reply.error_for_status())
+                        .map_err(|_| gateway("Couldn’t download the Songboard firmware from GitHub."))?;
+                    reply
+                        .text()
+                        .await
+                        .map_err(|_| gateway("Couldn’t download the Songboard firmware from GitHub."))?
+                }
+                Err(e) => return Err(storage(e)),
+            };
+            files.insert(name.into(), text.into());
+        }
+        let host = server
+            .cfg
+            .network
+            .advertise
+            .or_else(|| crate::slimproto::local_ip_for(addr).filter(|ip| !ip.is_loopback()))
+            .map(|ip| ip.to_string());
+        Ok::<_, ApiError>(Json(json!({
+            "files": files,
+            "host": host,
+            "port": server.cfg.network.http_port,
+        })))
+    }
+    .await;
+    result.into_response()
+}
+
+/// Registers a board the browser is about to install, and gives it a new key.
+/// The board connects with its address when it starts.
+async fn install_board(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    input: Result<Json<Install>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(error) => return error,
+    };
+    let result = async {
+        let Json(input) = input.map_err(|_| bad("Choose a name and a player."))?;
+        let id = input.id.to_ascii_lowercase();
+        let name = input.name.trim();
+        if !valid_id(&id) {
+            return Err(bad("The board didn’t report a valid hardware ID."));
+        }
+        if name.is_empty() || name.len() > 80 {
+            return Err(bad("Give the Songboard a name."));
+        }
+        verify_player(&server, &input.player).await?;
+        let mut key = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key).map_err(|_| storage("no randomness"))?;
+        let key = hex(&key);
+        let _write = server.songboard_write.lock().await;
+        let mut boards = load(&server)?;
+        // Reinstalling a board replaces its old registration and key.
+        boards.retain(|board| board.id.as_deref() != Some(&id));
+        boards.push(Board {
+            id: Some(id),
+            name: name.into(),
+            address: Ipv4Addr::UNSPECIFIED,
+            player: input.player,
+            key: key.clone(),
+        });
+        save(&server, &boards)?;
+        server.audit("songboard.installed", me.user.as_ref(), None, name);
+        Ok::<_, ApiError>(Json(json!({"key": key})))
+    }
+    .await;
+    result.into_response()
+}
+
+/// A board says where it is. Trill believes it only once the board at that
+/// address proves it holds the board's key.
+async fn hello(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+) -> StatusCode {
+    static RECENT: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let id = id.to_ascii_lowercase();
+    let std::net::IpAddr::V4(address) = addr.ip().to_canonical() else {
+        return StatusCode::NO_CONTENT;
+    };
+    if !valid_id(&id) || !address.is_private() {
+        return StatusCode::NO_CONTENT;
+    }
+    {
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        recent.retain(|(_, at)| at.elapsed() < Duration::from_secs(30));
+        if recent.iter().any(|(seen, _)| *seen == id) || recent.len() > 32 {
+            return StatusCode::NO_CONTENT;
+        }
+        recent.push((id.clone(), std::time::Instant::now()));
+    }
+    tokio::spawn(async move {
+        let Ok(boards) = load(&server) else { return };
+        let Some(known) = boards.into_iter().find(|board| board.id.as_deref() == Some(&id)) else {
+            return;
+        };
+        if known.address == address {
+            return;
+        }
+        let candidate = Board { address, ..known };
+        let Ok(client) = client() else { return };
+        let proven = match candidate.status(&client).await {
+            Ok(status) => {
+                status["id"].as_str() == Some(&id)
+                    && candidate
+                        .signed(&client, Method::POST, "/check", Bytes::new())
+                        .await
+                        .is_ok()
+            }
+            Err(_) => false,
+        };
+        if !proven {
+            tracing::warn!(%address, %id, "Songboard check-in did not prove its key");
+            return;
+        }
+        let _write = server.songboard_write.lock().await;
+        let Ok(mut boards) = load(&server) else { return };
+        let mut changed = false;
+        for board in &mut boards {
+            if board.id.as_deref() == Some(&id) && board.address != address {
+                board.address = address;
+                changed = true;
+            } else if board.id.is_some() && board.address == address {
+                // Another board's old address, now taken by this one.
+                board.address = Ipv4Addr::UNSPECIFIED;
+            }
+        }
+        if changed && save(&server, &boards).is_ok() {
+            tracing::info!(%address, name = %candidate.name, "Songboard checked in");
+        }
+    });
+    StatusCode::NO_CONTENT
 }

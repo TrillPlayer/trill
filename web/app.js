@@ -4761,11 +4761,11 @@ async function songboardsView(players) {
   };
 
   for (const board of result.boards) {
-    const path = `/api/songboards/${enc(board.address)}`;
+    const path = `/api/songboards/${enc(board.ref)}`;
     const linked = board.player_name || players.find((p) => p.playerid === board.player)?.name || board.player;
     const micropython = Array.isArray(board.micropython) ? `MicroPython ${board.micropython.join(".")}` : null;
     const changing = board.status === "pending" || board.status === "applying";
-    const availability = changing ? "Updating" : !board.online ? "Offline" : board.status === "rolled_back" ? "Update rolled back" : "Online";
+    const availability = changing ? "Updating" : board.waiting ? "Waiting for it to connect" : !board.online ? "Offline" : board.status === "rolled_back" ? "Update rolled back" : "Online";
     const controls = h("fieldset", { class: "songboard-controls", disabled: changing });
     const run = (status, success, work) => act(async () => {
       controls.disabled = true;
@@ -4818,12 +4818,20 @@ async function songboardsView(players) {
   }
 
   if (!result.boards.length) section.append(h("p", { class: "muted" }, "No Songboards added."));
+  const serialProblem = !window.isSecureContext ? "Open Trill over HTTPS, or at localhost on this computer, to set up a Songboard over USB."
+    : !("serial" in navigator) ? "Setting up a Songboard over USB needs Chrome, Edge or Firefox 151 or later on a computer." : null;
+  section.append(h("div", { class: "form-actions" },
+    h("button", { class: "btn", type: "button", disabled: !!serialProblem, onclick: act(async () => {
+      const { openSongboardInstaller } = await import("/ui/songboard-install.js");
+      openSongboardInstaller({ players, api, done: route });
+    }) }, "Set up a Songboard")));
+  if (serialProblem) section.append(h("small", { class: "muted" }, serialProblem));
   const name = h("input", { required: true, maxlength: 80, autocomplete: "off" });
   const address = h("input", { required: true, inputmode: "decimal", autocomplete: "off", placeholder: "192.168.1.40" });
   const key = h("input", { required: true, type: "password", autocomplete: "new-password" });
   const player = h("select", {}, playerOptions(null, "Read from Songboard"));
   const submit = h("button", { class: "btn", type: "submit" }, "Add Songboard");
-  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a Songboard"),
+  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a board set up with the command-line installer"),
     h("form", { onsubmit: act(async (event) => {
       event.preventDefault();
       submit.disabled = true;

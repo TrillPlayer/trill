@@ -767,6 +767,14 @@ a.chip { text-decoration: none; }
 .songboard-add { margin-top: 16px; }
 .songboard-add summary { cursor: pointer; }
 .songboard-add form { margin-top: 12px; }
+.songboard-install { width: min(560px, calc(100vw - 24px)); }
+.songboard-install .dlg-body { padding: 12px 24px 20px; }
+.songboard-install .err { color: var(--danger); }
+.songboard-steps { padding-left: 20px; }
+.songboard-steps li { margin: 6px 0; color: var(--ink-2); }
+.songboard-steps li.on { color: inherit; font-weight: 600; }
+.songboard-steps li.done { color: var(--success); }
+.songboard-steps li.failed { color: var(--danger); }
 .room-row.current { background: color-mix(in srgb, var(--brand-gold) 9%, var(--panel)); box-shadow: inset 3px 0 var(--brand-gold); }
 .room-icon { grid-area: icon; display: grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-s); overflow: hidden; background: var(--alloy); color: var(--ink); }
 .room-icon img { width: 100%; height: 100%; object-fit: cover; }
