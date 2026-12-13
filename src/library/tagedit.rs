@@ -16,7 +16,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::{Accessor, ItemKey, Tag};
 
 /// Changes to one file. `None` leaves a field alone; `Some("")` clears it.
-#[derive(Default, Debug, Clone, serde::Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct TagChanges {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -154,6 +154,7 @@ fn ape_miscount(path: &Path, fix: bool) -> std::io::Result<bool> {
 /// Write `c` into the file at `path`. False when the file already said all
 /// that, and was left alone.
 pub fn write_tags(path: &Path, c: &TagChanges) -> Result<bool, String> {
+    if c == &TagChanges::default() { return Ok(false); }
     let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
@@ -199,10 +200,10 @@ pub fn write_tags(path: &Path, c: &TagChanges) -> Result<bool, String> {
         }
     }
     if let Some(n) = c.track {
-        if n == 0 { tag.remove_track() } else { tag.set_track(n) }
+        if n == 0 { tag.remove_track(); tag.remove_track_total() } else { tag.set_track(n) }
     }
     if let Some(n) = c.disc {
-        if n == 0 { tag.remove_disk() } else { tag.set_disk(n) }
+        if n == 0 { tag.remove_disk(); tag.remove_disk_total() } else { tag.set_disk(n) }
     }
     if let Some(v) = &c.series {
         set_text(tag, ItemKey::Movement, v);
@@ -366,7 +367,7 @@ impl Library {
         self.db
             .read(|c| {
                 c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tracks t WHERE t.album_id <> ?1 AND t.dir_id IN (SELECT dir_id FROM tracks WHERE album_id = ?1))",
+                    "SELECT EXISTS(SELECT 1 FROM albums WHERE id = ?1 AND dir_id IS NULL) OR EXISTS(SELECT 1 FROM tracks t WHERE t.album_id <> ?1 AND t.dir_id IN (SELECT dir_id FROM tracks WHERE album_id = ?1))",
                     [album],
                     |r| r.get::<_, bool>(0),
                 )

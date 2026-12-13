@@ -447,7 +447,7 @@ impl Library {
         let mut natural = "t.sort";
         if let Some(a) = q.album {
             w.and("t.album_id = ?", [Value::Integer(a as i64)]);
-            natural = "t.disc, t.track_no, t.file";
+            natural = "t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END, t.file, t.id";
         }
         if let Some(a) = q.artist {
             w.and(
@@ -455,13 +455,13 @@ impl Library {
                 [Value::Integer(a as i64), Value::Integer(a as i64)],
             );
             if q.album.is_none() {
-                natural = "al.year, al.sort, t.album_id, t.disc, t.track_no";
+                natural = "al.year, al.sort, t.album_id, t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END";
             }
         }
         if let Some(g) = q.genre {
             w.and("t.id IN (SELECT track_id FROM track_genres WHERE genre_id = ?)", [Value::Integer(g as i64)]);
             if q.album.is_none() && q.artist.is_none() {
-                natural = "al.sort, t.album_id, t.disc, t.track_no";
+                natural = "al.sort, t.album_id, t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END";
             }
         }
         if let Some(y) = q.year {
@@ -469,7 +469,7 @@ impl Library {
         }
         if let Some(d) = q.dir {
             w.and("t.dir_id = ?", [Value::Integer(d as i64)]);
-            natural = "t.disc, t.track_no, t.file";
+            natural = "t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END, t.file, t.id";
         }
         let mut order_vals = Vec::new();
         let mut exact_order = None;
@@ -492,8 +492,8 @@ impl Library {
         let order = match q.sort {
             None => natural,
             Some(TrackSort::Title) => "t.sort",
-            Some(TrackSort::AlbumTrack) => "al.year, al.sort, t.album_id, t.disc, t.track_no",
-            Some(TrackSort::TrackNum) => "t.disc, t.track_no, t.file",
+            Some(TrackSort::AlbumTrack) => "al.year, al.sort, t.album_id, t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END",
+            Some(TrackSort::TrackNum) => "t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END, t.file, t.id",
             Some(TrackSort::Random) => "random()",
             Some(TrackSort::New) => "t.added DESC",
         };

@@ -800,7 +800,14 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
                     r.artists = vec![author];
                 }
             }
-            let (title, from_tag) = if r.album.trim().is_empty() {
+            // A deliberate blank Various Artists release spans folders. Keep
+            // numbered compilations and ordinary incomplete albums separate.
+            let singleton = kind == Kind::Music && r.album.trim().is_empty()
+                && r.album_artists.len() == 1 && r.album_artists[0].trim().eq_ignore_ascii_case("Various Artists")
+                && r.track_no == 0 && r.disc == 0;
+            let (title, from_tag) = if singleton {
+                ("Singletons".to_string(), false)
+            } else if r.album.trim().is_empty() {
                 let name = root_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "No Album".into());
                 (if kind == Kind::Audiobook { strip_year_prefix(&name) } else { name }, false)
             } else {
@@ -808,8 +815,12 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
             };
             // "David Guetta feat. Sia" as an album artist files under David Guetta.
             let aa = r.album_artists.first().map(|s| split_credit(s, &groups).into_iter().next().unwrap_or_default()).unwrap_or_default();
-            let key = format!("{}\0{}\0{}", if from_tag { fold(&title) } else { String::new() }, fold(&aa), root_dir.display());
-            let album_dir = ids.dir(&root_dir, kind)?;
+            let (key, album_dir) = if singleton {
+                ("trill:singletons".to_string(), None)
+            } else {
+                let key = format!("{}\0{}\0{}", if from_tag { fold(&title) } else { String::new() }, fold(&aa), root_dir.display());
+                (key, Some(ids.dir(&root_dir, kind)?))
+            };
             tx.execute(
                 "INSERT OR IGNORE INTO albums(key, kind, title, sort, title_from_tag, dir_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
                 params![key, kind as i64, title, sort_key(&title), from_tag as i64, album_dir],
@@ -977,7 +988,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
     let explicit = rows.iter().filter(|r| r.flags as u8 & flags::EXPLICIT != 0).count();
     let added = rows.iter().map(|r| r.added).max().unwrap_or(0);
     tx.execute(
-        "UPDATE albums SET artist_id = ?2, aa_from_tag = ?3, compilation = ?4, year = ?5, discs = ?6, duration_ms = ?7, explicit = ?8, \
+        "UPDATE albums SET artist_id = ?2, aa_from_tag = ?3, compilation = ?4, year = CASE WHEN dir_id IS NULL THEN 0 ELSE ?5 END, discs = ?6, duration_ms = ?7, explicit = ?8, \
          added = ?9, art_track = ?10, tracks = ?11 WHERE id = ?1",
         params![id, artist, from_tag as i64, compilation as i64, year, discs, dur, explicit as i64, added, rows[0].id, rows.len() as i64],
     )?;
@@ -989,6 +1000,30 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn singletons_span_folders_without_absorbing_untagged_albums() {
+        let path = std::env::temp_dir().join(format!("trill-singletons-{}.db", fastrand::u64(..)));
+        let lib = Library::open(&path).unwrap();
+        let song = RawTrack {
+            path: "/music/a/1.mp3".into(), title: "Zulu".into(), year: 1990,
+            album_artists: vec!["Various Artists".into()], artists: vec!["A".into()],
+            ..Default::default()
+        };
+        let other = RawTrack { path: "/music/b/2.mp3".into(), title: "Alpha".into(), ..song.clone() };
+        let numbered = RawTrack { path: "/music/b/3.mp3".into(), track_no: 1, ..song.clone() };
+        let unknown = RawTrack { path: "/music/a/4.mp3".into(), album_artists: vec![], ..song.clone() };
+        lib.db.write(|db| apply(db, &[("/music".into(), Kind::Music)], vec![song, other, numbered, unknown], &[])).unwrap();
+        let id = lib.find_track_by_path(Path::new("/music/a/1.mp3")).unwrap();
+        let album = lib.track(id).unwrap().album_id.unwrap();
+        let al = lib.album(album).unwrap();
+        assert!(al.dir_id.is_none() && al.compilation && al.year == 0);
+        assert_eq!(al.title, "Singletons");
+        let alpha = lib.find_track_by_path(Path::new("/music/b/2.mp3")).unwrap();
+        assert_eq!(lib.album_track_ids(album), [alpha, id]);
+        drop(lib);
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn parsers() {
         assert_eq!(parse_year("2001-05-03"), 2001);

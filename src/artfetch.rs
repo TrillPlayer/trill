@@ -69,7 +69,7 @@ pub fn missing(lib: &Library) -> Vec<(AlbumId, String, String, Kind, u32)> {
     let rows: Vec<(AlbumId, Option<u32>)> = lib
         .db
         .read(|c| {
-            let mut st = c.prepare("SELECT id, art_track FROM albums WHERE tracks > 0 ORDER BY kind, sort")?;
+            let mut st = c.prepare("SELECT id, art_track FROM albums WHERE tracks > 0 AND dir_id IS NOT NULL ORDER BY kind, sort")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         })
         .unwrap_or_default();
@@ -189,11 +189,8 @@ fn shared_folder(lib: &Library, album: AlbumId) -> bool {
 /// Where an album's folder art lives.
 fn album_dir(lib: &Library, album: AlbumId) -> Option<PathBuf> {
     let al = lib.album(album)?;
-    if let Some(d) = al.dir_id.and_then(|d| lib.dir(d)) {
-        return Some(d.path);
-    }
-    let t = lib.track(al.art_track?)?;
-    t.path.parent().map(|p| p.to_path_buf())
+    // A virtual album spans folders. Never write art to its first song's directory.
+    lib.dir(al.dir_id?).map(|d| d.path)
 }
 
 fn save(dir: &std::path::Path, bytes: &[u8], upgrading: bool) -> std::io::Result<()> {
@@ -241,7 +238,7 @@ async fn run(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) {
     let ids: Vec<AlbumId> = lib
         .db
         .read(|c| {
-            let mut st = c.prepare("SELECT id FROM albums WHERE tracks > 0 ORDER BY kind, sort")?;
+            let mut st = c.prepare("SELECT id FROM albums WHERE tracks > 0 AND dir_id IS NOT NULL ORDER BY kind, sort")?;
             st.query_map([], |r| r.get(0))?.collect()
         })
         .unwrap_or_default();

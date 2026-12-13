@@ -186,6 +186,9 @@ pub fn track(t: &TrackInfo, tags: &str, stats: Option<(u32, u8)>) -> Map<String,
 /// Render an album as an LMS result map (`albums` command tags).
 pub fn album(a: &AlbumInfo, tags: &str) -> Map<String, Value> {
     let mut m = Map::new();
+    if a.dir_id.is_none() {
+        m.insert("singletons".into(), json!(true));
+    }
     m.insert("id".into(), json!(a.id));
     for c in tags.chars() {
         match c {

@@ -601,7 +601,8 @@ impl Library {
     pub fn album_track_ids(&self, id: AlbumId) -> Vec<TrackId> {
         self.db
             .read(|c| {
-                let mut st = c.prepare_cached("SELECT id FROM tracks WHERE album_id = ?1 ORDER BY disc, track_no, file")?;
+                let mut st = c.prepare_cached("SELECT t.id FROM tracks t JOIN albums al ON al.id=t.album_id WHERE t.album_id = ?1
+                    ORDER BY t.disc, t.track_no, CASE WHEN al.dir_id IS NULL THEN t.sort END, t.file, t.id")?;
                 st.query_map([id], |r| r.get(0))?.collect()
             })
             .unwrap_or_default()

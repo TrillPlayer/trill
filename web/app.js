@@ -2685,16 +2685,16 @@ async function albumView(id, onlyArtist, showAll) {
   const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
   // Admins change the cover by clicking it.
   const heroImg = h("img", { src: cover(a.artwork_track_id, 440), alt: "" });
-  const heroCover = S.admin ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
+  const heroCover = S.admin && !a.singletons ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
     const d = await api("GET", `/api/albums/${id}/details`);
     if (d.error) throw new Error(d.error);
     coverDialog(id, d.album, () => { S.coverBust = Date.now(); heroImg.src = cover(a.artwork_track_id, 440); });
   }) }, heroImg, h("span", {}, "Change cover")) : heroImg;
-  const songs = trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null });
-  rpc(P, ["albumpopularity", `album_id:${id}`]).then((r) => popularityBars(songs, r?.tracks)).catch(() => {});
+  const songs = trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { numbers: !a.singletons, meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null });
+  if (!a.singletons) rpc(P, ["albumpopularity", `album_id:${id}`]).then((r) => popularityBars(songs, r?.tracks)).catch(() => {});
   // An introduction (album.nfo, else a data provider), filled in when it arrives.
   const about = h("div", { class: "album-about" });
-  rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
+  if (!a.singletons) rpc(P, ["albuminfo", `album_id:${id}`]).then((r) => {
     if (!r?.text) return;
     // Whole articles mark their sections with "## Heading" lines.
     about.replaceChildren(h("h2", {}, "About this album"),
@@ -2707,7 +2707,7 @@ async function albumView(id, onlyArtist, showAll) {
   // Facts and credits, put together from the providers in the order set in Plugins.
   const facts = h("div", { class: "album-facts" });
   const credits = h("div", { class: "album-credits" });
-  rpc(P, ["albumdetails", `album_id:${id}`]).then((d) => {
+  if (!a.singletons) rpc(P, ["albumdetails", `album_id:${id}`]).then((d) => {
     if (!d || !Object.keys(d).length) return;
     const longDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T12:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : s;
     const rows = [

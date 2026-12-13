@@ -30,6 +30,9 @@ pub fn move_album(
         .album(id)
         .filter(|a| a.kind == Kind::Music)
         .ok_or("Music album not found")?;
+    if album.dir_id.is_none() {
+        return Err("Singletons cannot be removed as one album".into());
+    }
     let mut tracks = lib.tracks_info(&lib.album_track_ids(id));
     if tracks.is_empty() {
         return Err("This album has no indexed files".into());

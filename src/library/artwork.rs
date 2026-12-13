@@ -153,6 +153,16 @@ pub fn parse_spec(name: &str) -> Spec {
     spec
 }
 
+fn artwork_key(lib: &Library, t: &TrackInfo) -> String {
+    let id = t.album_id.unwrap_or(0);
+    // Batch edits can give every singleton the same modification time.
+    if t.album == "Singletons" && lib.album(id).is_some_and(|a| a.dir_id.is_none()) {
+        format!("{id}_track_{}", t.id)
+    } else {
+        id.to_string()
+    }
+}
+
 /// Fetch artwork, resized per spec, using `cache_dir` for resized results.
 /// The cover at this size if it has been resized before (or the original,
 /// which needs no resizing): what `get` returns without decoding anything.
@@ -162,13 +172,13 @@ pub fn cached(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Op
     }
     let t = lib.track(track)?;
     let ext = if spec.png { "png" } else { "jpg" };
-    let cache = cache_dir.join(format!("{}_{}_{}x{}.{}", t.album_id.unwrap_or(0), t.mtime, spec.w, spec.h, ext));
+    let cache = cache_dir.join(format!("{}_{}_{}x{}.{}", artwork_key(lib, &t), t.mtime, spec.w, spec.h, ext));
     read_cover(&cache).map(|b| (b, if spec.png { "image/png" } else { "image/jpeg" }))
 }
 
 pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Option<(Vec<u8>, &'static str)> {
     let t = lib.track(track)?;
-    let album_key = t.album_id.unwrap_or(0);
+    let album_key = artwork_key(lib, &t);
     if spec.w == 0 {
         return original(lib, track);
     }

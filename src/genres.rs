@@ -122,7 +122,7 @@ async fn named(lib: &Arc<Library>, album: AlbumId, title: String, artist: String
 pub fn albums_without_genres(lib: &Library) -> Vec<(AlbumId, String)> {
     lib.db.read(|c| {
         let mut st = c.prepare(
-            "SELECT al.id, al.key FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id WHERE al.kind = 0 AND al.tracks > 0
+            "SELECT al.id, al.key FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id WHERE al.kind = 0 AND al.tracks > 0 AND al.dir_id IS NOT NULL
                AND NOT EXISTS(SELECT 1 FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE t.album_id = al.id)
              ORDER BY ar.sort, al.sort",
         )?;
