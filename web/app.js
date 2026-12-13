@@ -240,7 +240,16 @@ function groupLabel(st) {
   return ids.map(playerName).join(" + ");
 }
 const pickerOpen = () => $("#picker").open;
-function closePicker() { if (pickerOpen()) $("#picker").close(); }
+function closePicker() {
+  const p = $("#picker");
+  if (!pickerOpen() || p.classList.contains("closing")) return;
+  if (!p.classList.contains("from-bar") || matchMedia("(prefers-reduced-motion: reduce)").matches) { p.close(); return; }
+  // Shrink back into the player first.
+  p.classList.add("closing");
+  const done = () => { p.classList.remove("closing"); p.close(); };
+  p.addEventListener("animationend", done, { once: true });
+  setTimeout(() => p.open && p.classList.contains("closing") && done(), 400);
+}
 // How the audio reaches a player: straight from the file, or worked on by
 // the server first (and why).
 function streamText(sr, name = "the player") {
@@ -566,15 +575,49 @@ $("#bedtime-settings").addEventListener("click", act(async () => {
   document.body.append(dialog);
   dialog.showModal();
 }));
-$("#player-chip").addEventListener("click", () => {
+// On a phone with the mini player showing, the players list grows up out of
+// it: the sheet opens from the player's own place, with the playing card
+// still at its foot, and shrinks back into it when it closes.
+function openPicker() {
   pickerShowAsleep = false;
   renderPicker();
-  const r = $("#player-chip").getBoundingClientRect(), p = $("#picker");
-  if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
-  else { p.style.top = ""; p.style.right = ""; }
+  const r = $("#player-chip").getBoundingClientRect(), p = $("#picker"), bar = $("#bar");
+  const fromBar = phone() && bar.offsetParent !== null;
+  p.classList.toggle("from-bar", fromBar);
+  p.classList.remove("closing");
+  p.style.top = p.style.right = "";
+  if (fromBar) {
+    const b = bar.getBoundingClientRect();
+    p.style.setProperty("--bar-h", `${b.height}px`);
+    p.style.setProperty("--bar-bottom", `${window.innerHeight - b.bottom}px`);
+    paintPickerCard();
+  } else if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
   p.showModal();
   $(".picker-players").scrollTop = 0;
-});
+}
+$("#player-chip").addEventListener("click", openPicker);
+const pickerCard = h("div", { class: "picker-card", "aria-hidden": "true" });
+$("#picker").append(pickerCard);
+pickerCard.addEventListener("click", () => closePicker());
+function paintPickerCard() {
+  const p = $("#picker"); if (!p.classList.contains("from-bar")) return;
+  pickerCard.replaceChildren(
+    h("span", { class: "np" }, h("img", { src: $("#bar-art").getAttribute("src"), alt: "" }),
+      h("span", { class: "np-text" }, h("b", {}, $("#bar-title").textContent), h("small", {}, $("#chip-name").textContent))),
+    h("span", { class: "ico bar-players on" }, $("#b-players").firstElementChild.cloneNode(true)));
+}
+// Swipe the sheet down to put it away.
+{
+  let y0 = null;
+  $("#picker").addEventListener("touchstart", (e) => {
+    const list = $(".picker-players");
+    y0 = $("#picker").classList.contains("from-bar") && e.touches.length === 1 && (list.scrollTop <= 0 || !e.target.closest(".picker-players")) ? e.touches[0].clientY : null;
+  }, { passive: true });
+  $("#picker").addEventListener("touchend", (e) => {
+    if (y0 != null && e.changedTouches[0].clientY - y0 > 70) closePicker();
+    y0 = null;
+  }, { passive: true });
+}
 $("#picker").addEventListener("click", (e) => {
   if (e.target !== e.currentTarget) return;
   const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
@@ -732,6 +775,7 @@ function renderBar() {
   if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
   paintSkips();
   if (barSkipped && S.status?.playlist_cur_index !== barSkipped.from) resetBar();
+  if (pickerOpen()) queueMicrotask(paintPickerCard);
   if (mobile?.paintBar()) return;
   const st = S.status, cur = st?.playlist_loop?.[0];
   $("#bar-title").textContent = cur ? cur.title : S.pid ? "Nothing playing" : "No player selected";
@@ -973,7 +1017,7 @@ const peekTitle = h("b"), peekSub = h("small");
 const peekPlay = h("span", { class: "ico main" });
 const barPeek = h("div", { class: "bar-peek", "aria-hidden": "true" },
   h("span", { class: "np" }, peekArt, h("span", { class: "np-text" }, peekTitle, peekSub)),
-  h("span", { class: "buttons" }, peekPlay, h("span", { class: "ico open-now" }, $("#b-open").firstElementChild.cloneNode(true))));
+  h("span", { class: "buttons" }, h("span", { class: "ico bar-players" }, $("#b-players").firstElementChild.cloneNode(true)), peekPlay));
 $("#bar").append(barPeek);
 // Where a swipe could go: the queue index before and after (-1: somewhere,
 // but not known which song), or null.
@@ -1071,7 +1115,25 @@ $("#bar").addEventListener("touchend", (e) => {
     location.hash = "#/now";
   }
 }, { passive: false });
-$("#b-open").onclick = () => { location.hash = "#/now"; };
+$("#b-players").onclick = () => openPicker();
+// The floating mini player takes a deep shade of the cover's colour.
+$("#bar-art").addEventListener("load", (e) => {
+  let tint = "";
+  try {
+    const c = document.createElement("canvas"); c.width = c.height = 8;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(e.target, 0, 0, 8, 8);
+    const d = g.getImageData(0, 0, 8, 8).data;
+    let r = 0, gr = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      // Lean towards the colourful pixels, not greys.
+      const w = 1 + (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 32;
+      r += d[i] * w; gr += d[i + 1] * w; b += d[i + 2] * w; n += w;
+    }
+    tint = `rgb(${Math.round(r / n)} ${Math.round(gr / n)} ${Math.round(b / n)})`;
+  } catch {} // cross-origin art (the phone app): no tint
+  $(".app").style.setProperty("--bar-tint", tint || "var(--glass)");
+});
 // Tapping anywhere on the player bar (not a button) opens Now Playing.
 // (The path is checked, not e.target: pressing play swaps the icon, so the
 // element tapped may no longer be inside its button by now.)

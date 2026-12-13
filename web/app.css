@@ -990,7 +990,7 @@ a.chip { text-decoration: none; }
 /* A finger-sized strip over the top edge (half above the bar) to grab the
    handle by; it doesn't scroll the page, so the slide starts at once. */
 .bar.seekable .bar-track { pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
-.bar-peek, .open-now { display: none; }
+.bar-peek, .bar-players, .picker-card { display: none; }
 .bar-track::after { content: ""; position: absolute; left: 0; right: 0; top: -16px; height: 36px; }
 .bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
 /* The knob moves; its circle (::before) grows, so growing doesn't move it. */
@@ -1123,30 +1123,69 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .stations { grid-template-columns: minmax(0, 1fr); }
   .station-card { --station-art: 84px; --station-gap: 12px; }
 
-  .bar { grid-column: 1; margin: 0; border-radius: 0; padding: 8px 12px; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-  .bar .np img { width: 44px; height: 44px; }
+  /* The mini player floats over the page, just above the tabs: a rounded
+     card in a deep shade of the cover, with a thin line along its foot for
+     the position (it shows, it doesn't seek). Tap or swipe up for Now
+     Playing, swipe sideways to skip; players and play/pause on the right. */
+  .bar { grid-column: 1; grid-row: 2; align-self: end; z-index: 5; margin: 0 8px 8px; border-radius: 12px; padding: 8px 6px 8px 8px;
+    grid-template-columns: minmax(0, 1fr) auto; gap: 8px; overflow: clip;
+    background: color-mix(in srgb, var(--bar-tint, var(--glass)) 42%, var(--glass)); transition: background-color .4s;
+    box-shadow: 0 10px 28px rgb(8 14 22 / .38), 0 1px 0 rgb(255 255 255 / .06) inset; }
+  .bar .np { gap: 10px; }
+  .bar .np img { width: 44px; height: 44px; border-radius: 6px; }
+  .np-text b { font-size: 15px; }
+  .app > .view { grid-row: 2; grid-column: 1; }
+  .app > .tabs { grid-row: 3; }
+  .view:not(.now) { padding-bottom: 92px; }
+  .bar::before, .bar::after, .bar-knob { display: none !important; }
+  .bar-track, .bar.seekable .bar-track { inset: auto 10px 0; height: 2px; border-radius: 2px; pointer-events: none; background: rgb(220 239 248 / .2); }
+  .bar-track::after { display: none; }
+  .bar-track::before { background: var(--glass-ink); border-radius: inherit; }
+  .bar .skip-seconds, .bar-time { display: none !important; }
+  .bar .ico.main { width: 40px; height: 40px; background: none; color: var(--glass-ink); }
+  .bar .ico.main svg { width: 26px; height: 26px; }
+  .bar .ico.main:hover { background: none; }
+  .bar .buttons { gap: 2px; }
+  .bar-players { display: grid; color: var(--glass-ink-2); }
+  .bar-players svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; }
   .transport .progress, .extras, .bar #b-prev { display: none !important; }
   .bar #b-volbtn { display: none; }
   .bar .buttons:has(.skip-seconds:not([hidden])) { gap: 2px; }
   .seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
   .seg button { flex: none; }
-  .bar-time { display: block; font-size: 12px; color: var(--glass-ink-2); font-variant-numeric: tabular-nums; }
   .bar, .bar.seekable { cursor: pointer; touch-action: pinch-zoom; }
-  /* No Next on the mini player (swipe instead); a way into Now Playing. */
+  /* No Next on the mini player: swipe instead. */
   .bar #b-next { display: none; }
-  .bar .open-now { display: grid; color: var(--glass-ink-2); margin-right: -6px; }
-  .bar .open-now svg { width: 24px; height: 24px; }
   /* Swipe to skip: the next song's card slides in beside this one. */
   .bar-peek:not([hidden]) { display: grid; }
-  .bar-peek { position: absolute; inset: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 12px; z-index: 2; pointer-events: none; background: var(--glass); }
-  .bar-peek .np { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .bar-peek { position: absolute; inset: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 6px 8px 8px; z-index: 2; pointer-events: none;
+    background: color-mix(in srgb, var(--bar-tint, var(--glass)) 42%, var(--glass)); }
+  .bar-peek .np { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .bar-peek .buttons { display: flex; gap: 2px; }
   .bar-peek img { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--glass-2); }
   .bar:not(.swiping) .bar-peek { display: none; }
   /* While the cards move, the position strip and fill belong to neither. */
   .bar.swiping .bar-track, .bar.swiping::before, .bar.swiping::after { opacity: 0; }
-  /* A bigger handle to put a thumb on. */
-  .bar-knob { left: -8px; top: -5.5px; width: 16px; height: 16px; }
-  .bar.scrubbing .bar-knob::before { scale: 1.5; }
+  /* The players list, grown up out of the mini player (see openPicker). */
+  .picker.from-bar { inset: auto 8px var(--bar-bottom) 8px; width: auto; max-height: calc(100dvh - var(--bar-bottom) - 72px); border: 0; border-radius: 12px;
+    padding: 6px 8px calc(var(--bar-h) + 6px); background: var(--glass); color: var(--glass-ink); box-shadow: 0 16px 40px rgb(8 14 22 / .45);
+    --card: var(--glass-2); --ink: var(--glass-ink); --ink-2: var(--glass-ink-2); --line: var(--glass-line);
+    --line-2: color-mix(in srgb, var(--brand-ice) 15%, var(--brand-night)); --alloy: var(--glass-2);
+    --signal: var(--brand-gold); --signal-ink: var(--brand-night);
+    animation: sheet-grow .32s cubic-bezier(.2, .8, .25, 1); transform-origin: bottom; }
+  .picker.from-bar.closing { animation: sheet-shrink .22s cubic-bezier(.4, 0, .8, .4) forwards; }
+  .picker.from-bar::backdrop { background: rgb(8 14 22 / .45); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+  /* A grip: it can be swiped back down. */
+  .picker.from-bar::before { content: ""; flex: none; align-self: center; width: 36px; height: 4px; margin: 2px 0 8px; border-radius: 2px; background: var(--glass-line); }
+  .picker.from-bar .picker-card { display: grid; }
+  .picker-card { display: none; position: absolute; inset: auto 0 0; height: var(--bar-h); box-sizing: border-box; padding: 8px 6px 8px 8px; grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center; gap: 8px; background: color-mix(in srgb, var(--bar-tint, var(--glass)) 42%, var(--glass)); border-top: 1px solid rgb(220 239 248 / .08); }
+  .picker-card .np { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .picker-card img { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--glass-2); }
+  .picker-card .np-text small { color: var(--phosphor); }
+  .picker-card .bar-players { color: var(--phosphor); width: 38px; }
+  @keyframes sheet-grow { from { clip-path: inset(calc(100% - var(--bar-h)) 0 0 0 round 12px); } to { clip-path: inset(0 0 0 0 round 12px); } }
+  @keyframes sheet-shrink { from { clip-path: inset(0 0 0 0 round 12px); } to { clip-path: inset(calc(100% - var(--bar-h)) 0 0 0 round 12px); } }
   .christmas-head { gap: 10px 16px; }
   .christmas-head .bar-row { margin-inline-start: 0; }
   /* search gets the room; the player chip shrinks to its name, or its icon while searching */
