@@ -951,6 +951,10 @@ a.chip { text-decoration: none; }
 .keepq { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--glass-line); border-radius: 99px; color: var(--glass-ink); font-size: 13px; white-space: nowrap; }
 .keepq svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .keepq[aria-checked="true"] { color: var(--phosphor); border-color: var(--phosphor); }
+.sleepq { display: inline-flex; align-items: center; gap: 4px; width: auto; min-width: 36px; padding: 0 6px; }
+.sleepq .sleep-left { font-size: 13px; font-variant-numeric: tabular-nums; }
+.sleepq .sleep-left:empty { display: none; }
+.sleepq[aria-pressed="true"] { color: var(--phosphor); }
 .keepq[aria-checked="true"] svg { fill: color-mix(in srgb, var(--phosphor) 25%, transparent); }
 .moremenu { position: fixed; inset: auto; margin: 0; width: min(260px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); box-shadow: 0 12px 32px rgba(0, 0, 0, .3); }
 .moremenu hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }

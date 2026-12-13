@@ -93,8 +93,11 @@ pub struct PlayerPrefs {
     /// Daily listening accounting for quotas: (yyyy-mm-dd, seconds).
     pub listened: (String, u32),
     pub crossfade_secs: u8,
-    /// Bedtime story: minutes replayed from last time, then new minutes.
+    /// Bedtime story minutes, once a player setting: now each person's
+    /// preference. Read only to carry old values over (prefs::migrate_player_bedtime).
+    #[serde(skip_serializing)]
     pub bedtime_recap_min: u32,
+    #[serde(skip_serializing)]
     pub bedtime_new_min: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bedtime_volume: Option<u8>,

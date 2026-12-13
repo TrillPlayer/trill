@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// What a client hears when baby mode refuses an explicit song.
+/// A sleep timer fades the player out over its last seconds.
+const SLEEP_FADE_SECS: f32 = 20.0;
 pub const BABY_MODE_REFUSAL: &str = "Explicit songs are off in baby mode";
 
 pub enum CoreMsg {
@@ -1617,7 +1619,13 @@ impl Core {
         self.server.set_adult_in_charge(&members, user);
     }
 
+    /// No explicit songs here: baby mode is on in the group, or whoever is
+    /// listening has chosen to leave them out (their preferences).
     pub fn baby_mode(&self, id: &str) -> bool {
+        self.player_baby_mode(id) || self.server.listener_prefs(&self.master_of(id)).is_some_and(|p| p.hide_explicit)
+    }
+
+    fn player_baby_mode(&self, id: &str) -> bool {
         let master = self.master_of(id);
         self.group(&master).iter().any(|id| self.players.get(id).is_some_and(|p| {
             p.prefs.baby_mode && (*id == master || p.power && p.conn.is_some())
@@ -1817,14 +1825,27 @@ impl Core {
         if n.is_multiple_of(4) {
             self.sync_tick();
         }
-        // sleep timers
+        // Sleep timers: fade out over the last seconds, then switch off.
         for id in &ids {
-            if let Some(t) = self.players[id].sleep_at
-                && now >= t {
-                    self.players.get_mut(id).unwrap().sleep_at = None;
-                    self.mark(id);
-                    let _ = self.cmd_power(id, false);
+            let Some(t) = self.players[id].sleep_at else { continue };
+            if now >= t {
+                self.players.get_mut(id).unwrap().sleep_at = None;
+                self.mark(id);
+                let _ = self.cmd_power(id, false);
+                // Back to its own volume for next time.
+                if !self.players[id].local_volume() {
+                    self.send(id, slimproto::audg(self.output_volume(id), true));
                 }
+                continue;
+            }
+            let left = t.saturating_duration_since(now).as_secs_f32();
+            let m = self.master_of(id);
+            if left < SLEEP_FADE_SECS && !self.players[id].local_volume() && !self.fades.contains_key(&m)
+                && self.players.get(&m).is_some_and(|p| p.mode == Mode::Play)
+            {
+                let v = (f32::from(self.output_volume(id)) * left / SLEEP_FADE_SECS).round().max(1.0);
+                self.send(id, slimproto::audg(v as u8, true));
+            }
         }
         // Players left on but not playing switch off after a while.
         if n.is_multiple_of(4) {
@@ -2080,8 +2101,6 @@ impl Core {
             p.prefs.dstm = shared.dstm;
             p.prefs.replay_gain = shared.replay_gain;
             p.prefs.crossfade_secs = shared.crossfade_secs;
-            p.prefs.bedtime_recap_min = shared.bedtime_recap_min;
-            p.prefs.bedtime_new_min = shared.bedtime_new_min;
             p.prefs.soften = shared.soften;
             p.prefs.even_out = shared.even_out;
             p.prefs.balance = shared.balance;
@@ -2125,8 +2144,6 @@ impl Core {
             }
             p.prefs.replay_gain = pr.replay_gain;
             p.prefs.crossfade_secs = pr.crossfade_secs;
-            p.prefs.bedtime_recap_min = pr.bedtime_recap_min;
-            p.prefs.bedtime_new_min = pr.bedtime_new_min;
             p.prefs.soften = pr.soften;
             p.prefs.even_out = pr.even_out;
             p.prefs.balance = pr.balance;
@@ -2942,8 +2959,14 @@ impl Core {
     }
 
     pub fn cmd_sleep(&mut self, id: &str, secs: u32) {
+        let fading = self.players.get(id).and_then(|p| p.sleep_at)
+            .is_some_and(|t| t.saturating_duration_since(Instant::now()).as_secs_f32() < SLEEP_FADE_SECS);
         if let Some(p) = self.players.get_mut(id) {
             p.sleep_at = if secs == 0 { None } else { Some(Instant::now() + Duration::from_secs(secs as u64)) };
+        }
+        // Cancelled or put back mid-fade: the volume comes back up.
+        if fading && self.players.get(id).is_some_and(|p| !p.local_volume()) {
+            self.send(id, slimproto::audg(self.output_volume(id), true));
         }
         self.mark(id);
         self.notify(id, &["sleep", &secs.to_string()]);
@@ -3096,7 +3119,7 @@ impl Core {
         }
         let is_explicit = |i: &Item| matches!(i, Item::Track(t) if explicit.contains(t));
         if items.get(start).is_some_and(is_explicit) || items.iter().all(is_explicit) {
-            return Err(BABY_MODE_REFUSAL.into());
+            return Err(if self.player_baby_mode(id) { BABY_MODE_REFUSAL } else { "You've chosen to leave out explicit songs" }.into());
         }
         let start = items[..start.min(items.len())].iter().filter(|i| !is_explicit(i)).count();
         Ok((items.into_iter().filter(|i| !is_explicit(i)).collect(), start))

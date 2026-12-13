@@ -2375,7 +2375,6 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
                 k.clone(),
                 json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model,
                        "profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
-                       "bedtime_recap_min": v.bedtime_recap_min, "bedtime_new_min": v.bedtime_new_min,
                        "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue,
                        "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
                        "assumed_user": v.assumed_user, "stop_at": if active { v.stop_at } else { None }, "resume_at": if active { v.resume_at } else { None },
@@ -2547,8 +2546,6 @@ struct PrefsPatch {
     replay_gain: Option<u8>,
     dstm: Option<bool>,
     crossfade_secs: Option<u8>,
-    bedtime_recap_min: Option<u32>,
-    bedtime_new_min: Option<u32>,
     soften: Option<u8>,
     even_out: Option<u8>,
     balance: Option<i8>,
@@ -2577,7 +2574,6 @@ async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<S
     };
     axum::Json(json!({
         "name": p.name.or(p.last_name), "modelname": p.last_model, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
-        "bedtime_recap_min": p.bedtime_recap_min, "bedtime_new_min": p.bedtime_new_min,
         "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue,
         "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
     })).into_response()
@@ -2617,12 +2613,6 @@ async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         }
         if let Some(v) = p.crossfade_secs {
             e.crossfade_secs = v.min(15);
-        }
-        if let Some(v) = p.bedtime_recap_min {
-            e.bedtime_recap_min = v.min(120);
-        }
-        if let Some(v) = p.bedtime_new_min {
-            e.bedtime_new_min = v.clamp(1, 600);
         }
         if let Some(u) = p.assumed_user {
             e.assumed_user = (u > 0).then_some(u);

@@ -3,6 +3,7 @@
 //!
 //! Bedtime: replay the last `recap` minutes of what this player listened to
 //! last time, carry on for `new` more minutes, then fade out and switch off.
+//! The minutes are the listener's own preferences (src/prefs.rs).
 
 use super::*;
 use crate::library::books::hms;
@@ -201,8 +202,7 @@ impl Core {
     fn start_bedtime(&mut self, id: &str, album: u32, last: u64, recap: bool) -> Result<String, String> {
         let lib = self.lib();
         let book = lib.album(album).filter(|a| a.kind == crate::library::Kind::Audiobook).ok_or("Unknown book")?;
-        let (recap_min, new_min) = self.players.get(id).map(|p| (p.prefs.bedtime_recap_min, p.prefs.bedtime_new_min)).unwrap_or((20, 100));
-        let (recap_min, new_min) = self.server.bedtime_minutes(&self.master_of(id), recap_min, new_min);
+        let (recap_min, new_min) = self.server.bedtime_minutes(&self.master_of(id));
         // A second go tonight carries on where the last one stopped.
         let extend = lib.bedtime_tonight(&self.server.listener_key(&self.master_of(id)), album);
         let recap = recap && !extend;

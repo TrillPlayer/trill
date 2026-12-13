@@ -424,7 +424,6 @@ async function movePlayback(from, name, prepare) {
 }
 function renderPicker() {
   const p = $("#picker");
-  $("#my-prefs").hidden = !S.me || mobile?.online === false;
   if (mobile && !mobile.online) return mobile.offlinePicker(p);
   const who = $(".who", p);
   who.hidden = !S.me;
@@ -559,7 +558,6 @@ function renderPicker() {
 }
 $("#picker .who button").addEventListener("click", () => { closePicker(); switchPerson(); });
 $("#picker .foot a").addEventListener("click", closePicker);
-$("#my-prefs").addEventListener("click", closePicker);
 // On a phone with the mini player showing, the players list grows up out of
 // it: the sheet opens from the player's own place, with the playing card
 // still at its foot, and shrinks back into it when it closes.
@@ -2057,7 +2055,8 @@ function trackList(tracks, playFrom, opts = {}) {
   if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
   const onplay = opts.chapters ? playFrom : (t, i, e) => trackClick(t, i, playFrom, e?.currentTarget);
   const numbered = opts.numbers !== false;
-  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
+  const hideExplicit = !opts.chapters && S.prefs?.hide_explicit;
+  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => (opts.only && !opts.only.has(t.id)) || (hideExplicit && t.explicit == 1) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
     numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
     opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
       h("small", {}, ...[artistLinks(t), t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
@@ -3485,7 +3484,7 @@ async function bookView(id) {
             }) },
             pos ? { label: "Start over", run: () => play([`album_id:${id}`, "restart:1"], "load", "Playing from the beginning") } : null,
             pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
-            canEditPlayer(P) ? { label: "Bedtime minutes…", run: () => (location.hash = playerSettingsUrl(P)) } : null,
+            S.me ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
           ]),
           mobile?.downloadButton("album", id, b.title),
           pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
@@ -4752,7 +4751,7 @@ async function loadQueue() {
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
     h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, h("span", { class: "bar-row" }, earlier, clear)));
+    items, h("footer", { class: "queue-footer" }, keepButton, h("span", { class: "bar-row" }, sleepButton(player, st), earlier, clear)));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;
@@ -4834,6 +4833,39 @@ function openMoreMenu(anchor, content) {
   const r = anchor.getBoundingClientRect(), mh = menu.offsetHeight, mw = menu.offsetWidth;
   menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - mh - 8))}px`;
   menu.style.left = `${Math.max(8, Math.min(r.right - mw, innerWidth - mw - 8))}px`;
+}
+// Sleep timer, from the queue: the server fades the player out and switches
+// it off when the time is up, so it works with this device closed.
+function sleepButton(player, st) {
+  const secs = Number(st.will_sleep_in ?? st.sleep ?? 0);
+  const deadline = secs > 0 ? Date.now() + secs * 1000 : null;
+  const left = h("span", { class: "sleep-left" });
+  const button = h("button", { type: "button", class: "ico sleepq", title: "Sleep timer", "aria-label": "Sleep timer", "aria-pressed": String(!!deadline),
+    "aria-expanded": "false", onclick: (e) => openMoreMenu(e.currentTarget, (close) => {
+      const set = (seconds, message) => h("button", { type: "button", onclick: act(async () => {
+        close();
+        await rpc(player, ["sleep", Math.max(0, Math.round(seconds))]);
+        toast(message);
+        await refreshStatus();
+        if ($("#queue")) await loadQueue();
+      }) }, message);
+      const cur = S.pid === player ? S.status : st;
+      const toEnd = Number(cur?.duration) > 0 ? Number(cur.duration) - Number(cur.time || 0) : 0;
+      return [h("p", {}, h("b", {}, "Sleep timer"), deadline ? h("small", {}, ` · ${left.textContent} left`) : null),
+        ...[15, 30, 45, 60, 90].map((m) => set(m * 60, `Stop in ${m} minutes`)),
+        // A book in one file has no chapter end to stop at.
+        toEnd > 5 && !(cur?.audiobook?.chapters <= 1) ? set(toEnd + 1, cur?.audiobook ? "Stop at the end of this chapter" : "Stop at the end of this song") : null,
+        deadline ? [h("hr"), set(0, "Sleep timer off")] : null];
+    }) }, svgIcon("moon"), left);
+  const tick = () => {
+    if (!button.isConnected) return clearInterval(timer);
+    const ms = deadline ? deadline - Date.now() : 0;
+    left.textContent = ms > 0 ? (ms >= 60_000 ? `${Math.ceil(ms / 60_000)}m` : `${Math.ceil(ms / 1000)}s`) : "";
+    button.title = ms > 0 ? `Sleep timer: ${left.textContent} left` : "Sleep timer";
+  };
+  const timer = deadline ? setInterval(tick, 1000) : null;
+  tick();
+  return button;
 }
 function moreMenu(anchor, it, player) {
   openMoreMenu(anchor, (close) => {
@@ -5182,9 +5214,6 @@ async function playerView(id) {
       })(),
       h("label", { class: "field" }, h("span", {}, "Use for"), h("select", { onchange: (e) => save({ sound_all: e.target.value === "1" }) },
         h("option", { value: "0", selected: pr.sound_all ? null : true }, "Audiobooks only"), h("option", { value: "1", selected: pr.sound_all ? true : null }, "Everything")))),
-    h("section", { class: "card" }, h("h2", {}, "Bedtime story"), h("p", {}, "For audiobooks: replay a little of what played last time, carry on, then fade out and switch off. Whoever is listening can choose their own in ", h("a", { href: "#/settings/preferences/bedtime" }, "Preferences"), "."),
-      h("label", { class: "field" }, h("span", {}, "Replay from last time"), h("select", { onchange: (e) => save({ bedtime_recap_min: Number(e.target.value) }) }, [0, 5, 10, 15, 20, 30].map((m) => h("option", { value: m, selected: (pr.bedtime_recap_min ?? 20) === m ? true : null }, m ? `${m} minutes` : "Nothing")))),
-      h("label", { class: "field" }, h("span", {}, "Then play for"), h("select", { onchange: (e) => save({ bedtime_new_min: Number(e.target.value) }) }, [15, 30, 45, 60, 90, 100, 120, 180].map((m) => h("option", { value: m, selected: (pr.bedtime_new_min ?? 100) === m ? true : null }, `${m} minutes`))))),
     house ? h("section", { class: "card rules" }, h("h2", {}, "Parental rules"), h("p", {}, "Rules are enforced by the server for this player, whichever app controls it."),
       (house.people || []).length ? h("label", { class: "field" }, h("span", {}, "Usually listened to by", h("small", {}, "Their audiobook places and podcasts are used when someone plays from this player itself or an app.")),
         h("select", { onchange: (e) => save({ assumed_user: Number(e.target.value) || 0 }, "Saved") },
@@ -5332,25 +5361,20 @@ async function preferencesView(section) {
       field("DJ mode for new queues", "Keeps adding similar music when a queue you start runs out.", tri("new_queue_dj", "On", "Off")),
       field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
       h("div", { class: "field" }, h("span", {}, "Replacing a queue"), check("confirm_replace", "Ask before replacing a queue that has music in it")),
+      h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs")),
       soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
-      soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes")),
-      soon("Sleep timer", "The length the sleep timer offers first.", pick("sleep_timer_min", [15, 30, 45, 60, 90].map((m) => [m, minutes(m)]), Number))),
+      soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes"))),
     h("section", { class: "card", id: "prefs-bedtime" }, h("h2", {}, "Bedtime"),
       h("p", {}, "A bedtime story replays a little of last night's book, plays on for a while, then fades out and switches the player off."),
       field("Show the bedtime reminder from", "The bedtime book banner appears from this time until morning.", reminder),
       field("Audiobooks become bedtime stories", "From this time until 6am, playing a book starts a bedtime story.",
         pick("bedtime_from_hour", [...hours.map(([hr, label]) => [hr, `From ${label}`]), [null, "Only when I choose Bedtime story"]], Number)),
-      field("Go back", "How much of last time to replay first.", pick("bedtime_recap_min", [[null, "As each player is set"], [0, "Don't go back"], ...[5, 10, 15, 20, 30].map((m) => [m, minutes(m)])], Number)),
-      field("Then play for", null, pick("bedtime_new_min", [[null, "As each player is set"], ...[15, 30, 45, 60, 90, 100, 120, 180].map((m) => [m, minutes(m)])], Number))),
+      field("Go back", "How much of last time to replay first.", pick("bedtime_recap_min", [[0, "Don't go back"], ...[5, 10, 15, 20, 30].map((m) => [m, minutes(m)])], Number)),
+      field("Then play for", null, pick("bedtime_new_min", [...[15, 30, 45, 60, 90, 100, 120, 180].map((m) => [m, minutes(m)])], Number))),
     h("section", { class: "card", id: "prefs-app" }, h("h2", {}, "This app"),
       field("Theme", null, pick("theme", [["auto", "Same as this device"], ["light", "Light"], ["dark", "Dark"]])),
       field("Open at", "When Trill opens without a page to go to.", pick("start_page", [["music", "Music"], ["books", "Audiobooks"], ["radio", "Radio"], ["now", "Now playing"]])),
-      field("Player to control", "Which player Trill picks when it opens.", pick("home_player", [[null, "The last one used on this device"], ...players.map((p) => [p.playerid, p.name])])),
-      soon("Clock", null, pick("clock", [["auto", "Same as this device"], ["12", "12-hour"], ["24", "24-hour"]]))),
-    h("section", { class: "card", id: "prefs-library" }, h("h2", {}, "Library"),
-      soon("Explicit songs", null, check("hide_explicit", "Hide explicit songs from me")),
-      soon("Sorting", null, check("sort_ignore_articles", "Ignore “The” and “A” when sorting artists and albums")),
-      soon("Last.fm", null, check("scrobble", "Send what I play to Last.fm"))));
+      field("Player to control", "Which player Trill picks when it opens.", pick("home_player", [[null, "The last one used on this device"], ...players.map((p) => [p.playerid, p.name])]))));
   if (section) requestAnimationFrame(() => $(`#prefs-${section}`, page)?.scrollIntoView({ block: "start" }));
   return page;
 }

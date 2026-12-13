@@ -1712,11 +1712,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 .iter()
                 .map(|s| json!({"start_ms": s.start_ms, "end_ms": s.end_ms, "started": s.started, "ended": s.ended}))
                 .collect();
-            let (recap, new) = {
-                let st = server.state.lock();
-                st.players.get(&pid).map(|p| (p.bedtime_recap_min, p.bedtime_new_min)).unwrap_or((20, 100))
-            };
-            let (recap, new) = server.bedtime_minutes(&pid, recap, new);
+            let (recap, new) = server.bedtime_minutes(&pid);
             Ok(json!({
                 "album_id": al.id, "title": al.title, "author": al.artist, "duration_ms": al.duration_ms,
                 "artwork_track_id": al.art_track, "parts": parts,

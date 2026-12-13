@@ -11,7 +11,9 @@ trill --music "$HOME/Music" --audiobooks "$HOME/Audiobooks"
 
 Open **Audiobooks**, choose a book and select the bedroom player. Check the
 listener before you start so Trill saves progress for the right person.
-Set a sleep timer for the room. The next evening, resume the book and replay
+Set a sleep timer from the moon button under the queue: it fades the room
+out and switches it off after 15 to 90 minutes, or at the end of the song or
+chapter, even with your phone closed. The next evening, resume the book and replay
 the end of the previous chapter if you need a reminder.
 
 ![Audiobook with its chapters and playback progress](../../assets/book.webp)
@@ -19,14 +21,15 @@ the end of the previous chapter if you need a reminder.
 ## Bedtime story
 
 From 7 pm, starting a book on a player begins a bedtime story: Trill replays
-the last few minutes, plays on for the room's bedtime length (two hours by
-default), then fades out and switches the player off.
+the last 20 minutes, plays on for 100 minutes, then fades out and switches
+the player off.
 
-Each person can change these in **Settings → Preferences → Bedtime**: when
-books become bedtime stories (or only when you choose **Bedtime story**), how
-far back to go, how long to play, and when the bedtime reminder appears.
-Their choices apply whenever they're the one listening; otherwise the room's
-own bedtime settings do.
+Bedtime is personal. Each person sets it in **Settings → Preferences →
+Bedtime**: when books become bedtime stories (or only when you choose
+**Bedtime story**), how far back to go, how long to play, and when the
+bedtime reminder appears. The settings of whoever is listening apply: the
+person who started the story, or the player's **Usually listened to by**
+person when it starts from the player itself.
 
 Parental controls always win. If the player's rule set ends listening earlier
 (the end of its listening window, its daily limit, or a stop timer a parent

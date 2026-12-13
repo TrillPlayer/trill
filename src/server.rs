@@ -56,6 +56,7 @@ impl Server {
             }
         };
         let state = Persisted::load(&lib.db);
+        crate::prefs::migrate_player_bedtime(&lib.db, &state.players);
         let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir, cfg.lyrics.fetch);
         let c = lib.counts(Kind::Music);
         tracing::info!("library: {} tracks, {} albums, {} audiobooks", c.tracks, c.albums, c.books);
@@ -293,13 +294,11 @@ impl Server {
         from.is_some_and(|hour| crate::core::books::bedtime_hours(u32::from(hour)))
     }
 
-    /// Bedtime story minutes on `player` (replay, then new): the listener's
-    /// own choice where they made one, else the player's setting.
-    pub fn bedtime_minutes(&self, player: &str, recap: u32, new: u32) -> (u32, u32) {
-        match self.listener_prefs(player) {
-            Some(p) => (p.bedtime_recap_min.unwrap_or(recap), p.bedtime_new_min.unwrap_or(new)),
-            None => (recap, new),
-        }
+    /// Bedtime story minutes on `player` (replay, then new): the
+    /// listener's own, else the defaults.
+    pub fn bedtime_minutes(&self, player: &str) -> (u32, u32) {
+        self.listener_prefs(player).map_or((crate::prefs::BEDTIME_RECAP_MIN, crate::prefs::BEDTIME_NEW_MIN),
+            |p| (p.bedtime_recap_min, p.bedtime_new_min))
     }
 
     /// Playback is starting on `player`: the signed-in person who started it

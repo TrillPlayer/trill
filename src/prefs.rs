@@ -15,6 +15,9 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS user_prefs(user_id INTEGER 
 
 /// The default hour audiobooks turn into bedtime stories.
 pub const BEDTIME_FROM_HOUR: u8 = 19;
+/// Bedtime story defaults: minutes replayed from last time, then new minutes.
+pub const BEDTIME_RECAP_MIN: u32 = 20;
+pub const BEDTIME_NEW_MIN: u32 = 100;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -37,10 +40,9 @@ pub struct Prefs {
     /// From this hour (until 6am) playing an audiobook starts a bedtime
     /// story; `None` = never by itself, only from "Bedtime story".
     pub bedtime_from_hour: Option<u8>,
-    /// Bedtime story minutes: how far back to start, and how long to play
-    /// on. `None` = the player's setting.
-    pub bedtime_recap_min: Option<u32>,
-    pub bedtime_new_min: Option<u32>,
+    /// Bedtime story minutes: how far back to start, and how long to play on.
+    pub bedtime_recap_min: u32,
+    pub bedtime_new_min: u32,
 
     // ---- This app
     /// "auto", "light" or "dark".
@@ -51,14 +53,13 @@ pub struct Prefs {
     /// on that device.
     pub home_player: Option<String>,
 
+    /// Leave out explicit songs: hidden from song lists, and skipped on any
+    /// player while this person is listening (as baby mode does).
+    pub hide_explicit: bool,
+
     // ---- Coming soon: stored, not used yet.
     pub max_volume: Option<u8>,
-    pub sleep_timer_min: u32,
     pub fade_in: bool,
-    pub hide_explicit: bool,
-    pub sort_ignore_articles: bool,
-    pub clock: String,
-    pub scrobble: bool,
 }
 
 impl Default for Prefs {
@@ -70,18 +71,14 @@ impl Default for Prefs {
             confirm_replace: false,
             bedtime_reminder: None,
             bedtime_from_hour: Some(BEDTIME_FROM_HOUR),
-            bedtime_recap_min: None,
-            bedtime_new_min: None,
+            bedtime_recap_min: BEDTIME_RECAP_MIN,
+            bedtime_new_min: BEDTIME_NEW_MIN,
             theme: "auto".into(),
             start_page: "music".into(),
             home_player: None,
-            max_volume: None,
-            sleep_timer_min: 30,
-            fade_in: false,
             hide_explicit: false,
-            sort_ignore_articles: true,
-            clock: "auto".into(),
-            scrobble: false,
+            max_volume: None,
+            fade_in: false,
         }
     }
 }
@@ -94,7 +91,6 @@ impl Prefs {
         one_of("track_click", &self.track_click, &["play", "play_one", "next", "add", "menu"])?;
         one_of("theme", &self.theme, &["auto", "light", "dark"])?;
         one_of("start_page", &self.start_page, &["music", "books", "radio", "now"])?;
-        one_of("clock", &self.clock, &["auto", "12", "24"])?;
         if let Some(t) = &self.bedtime_reminder
             && chrono::NaiveTime::parse_from_str(t, "%H:%M").is_err()
         {
@@ -103,17 +99,14 @@ impl Prefs {
         if self.bedtime_from_hour.is_some_and(|h| !(12..=23).contains(&h)) {
             return Err("bedtime_from_hour must be between 12 and 23".into());
         }
-        if self.bedtime_recap_min.is_some_and(|m| m > 60) {
+        if self.bedtime_recap_min > 60 {
             return Err("bedtime_recap_min must be 60 or less".into());
         }
-        if self.bedtime_new_min.is_some_and(|m| !(5..=240).contains(&m)) {
+        if !(5..=240).contains(&self.bedtime_new_min) {
             return Err("bedtime_new_min must be between 5 and 240".into());
         }
         if self.max_volume.is_some_and(|v| !(10..=100).contains(&v)) {
             return Err("max_volume must be between 10 and 100".into());
-        }
-        if self.sleep_timer_min > 240 {
-            return Err("sleep_timer_min must be 240 or less".into());
         }
         if self.home_player.as_ref().is_some_and(|p| p.is_empty() || p.len() > 64) {
             return Err("home_player must be a player id".into());
@@ -128,7 +121,13 @@ pub fn get(db: &Db, user: i64) -> Prefs {
         .read(|c| c.query_row("SELECT prefs FROM user_prefs WHERE user_id = ?1", [user], |r| r.get(0)).optional())
         .ok()
         .flatten();
-    let mut prefs = stored.and_then(|s| serde_json::from_str::<Prefs>(&s).ok()).unwrap_or_default();
+    let mut prefs = stored.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|mut v| {
+        // Bedtime minutes could once be unset (null, "as the player is set").
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|key, value| !(value.is_null() && key.starts_with("bedtime_") && key.ends_with("_min")));
+        }
+        serde_json::from_value::<Prefs>(v).ok()
+    }).unwrap_or_default();
     // The bedtime reminder time used to be kept as a setting of its own.
     if prefs.bedtime_reminder.is_none() {
         prefs.bedtime_reminder = db.get_setting(&format!("bedtime:start:{}", crate::users::user_key(user)));
@@ -171,6 +170,37 @@ pub fn save(db: &Db, user: i64, prefs: &Prefs) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Bedtime minutes used to be a player setting. Once, carry any player's
+/// own values over to the person who uses it: its "usually listened to by"
+/// person, else its last listener, else the person it's named after.
+pub fn migrate_player_bedtime(db: &Db, players: &std::collections::BTreeMap<String, crate::state::PlayerPrefs>) {
+    const DONE: &str = "prefs:bedtime_from_players";
+    if db.get_setting(DONE).is_some() {
+        return;
+    }
+    let people = crate::users::list(db);
+    for p in players.values() {
+        let (recap, new) = (p.bedtime_recap_min, p.bedtime_new_min);
+        if (recap, new) == (BEDTIME_RECAP_MIN, BEDTIME_NEW_MIN) {
+            continue;
+        }
+        let named = || p.name.as_deref().and_then(|n| people.iter().find(|u| u.name.eq_ignore_ascii_case(n.trim()))).map(|u| u.id);
+        let Some(user) = p.assumed_user.or(p.listener).or_else(named) else { continue };
+        let mut prefs = get(db, user);
+        if prefs.bedtime_recap_min == BEDTIME_RECAP_MIN {
+            prefs.bedtime_recap_min = recap.min(60);
+        }
+        if prefs.bedtime_new_min == BEDTIME_NEW_MIN {
+            prefs.bedtime_new_min = new.clamp(5, 240);
+        }
+        match save(db, user, &prefs) {
+            Ok(()) => tracing::info!("bedtime minutes {recap}+{new} from player {:?} are now user {user}'s preference", p.name),
+            Err(e) => tracing::error!("moving bedtime minutes to user {user}: {e}"),
+        }
+    }
+    db.set_setting(DONE, Some("1"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,9 +225,11 @@ mod tests {
         assert_eq!(get(&db, 1), Prefs::default());
         let p = update(&db, 1, &serde_json::json!({"track_click": "next", "bedtime_new_min": 45})).unwrap();
         assert_eq!(p.track_click, "next");
-        assert_eq!(get(&db, 1).bedtime_new_min, Some(45));
-        let p = update(&db, 1, &serde_json::json!({"bedtime_new_min": null})).unwrap();
-        assert_eq!(p.bedtime_new_min, None);
+        assert_eq!(get(&db, 1).bedtime_new_min, 45);
+        let p = update(&db, 1, &serde_json::json!({"bedtime_from_hour": null})).unwrap();
+        assert_eq!(p.bedtime_from_hour, None);
+        assert_eq!(get(&db, 1).bedtime_from_hour, None);
+        assert!(update(&db, 1, &serde_json::json!({"bedtime_new_min": null})).is_err());
         assert_eq!(p.track_click, "next");
         assert_eq!(get(&db, 2), Prefs::default());
     }

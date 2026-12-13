@@ -9,9 +9,9 @@ first tab, ahead of the household settings. You can also reach it from
 **My preferences** at the foot of the player list.
 
 Preferences are kept on the server for each person, so they apply on every
-device and player you use. Changes save as soon as you make them. Where a
-choice says **As each player is set**, the player's own setting (under
-**Settings → Devices**) applies until you choose otherwise.
+device and player you use. Changes save as soon as you make them. For DJ mode
+and protection, **As each player is set** leaves the player's own setting
+(under **Settings → Devices**) in charge.
 
 ## Playing music
 
@@ -24,6 +24,10 @@ choice says **As each player is set**, the player's own setting (under
   next goes on the end of it. Use **Protect** beside the queue to turn it off.
 * **Replacing a queue**: ask before playing something would replace a queue
   that has music in it.
+* **Explicit songs**: leave them out. They're hidden from song lists, and
+  skipped on any player while you're the one listening, as in baby mode.
+  Songs count as explicit when their advisory tag says so, or their lyrics
+  use a word from `lyrics.explicit_words`.
 
 ## Bedtime
 
@@ -33,7 +37,8 @@ choice says **As each player is set**, the player's own setting (under
   book starts a [bedtime story](/docs/books/#bedtime-story). Choose **Only
   when I choose Bedtime story** to play books normally in the evening.
 * **Go back** and **Then play for**: how much of last time a bedtime story
-  replays, and how long it then plays.
+  replays (20 minutes unless you change it), and how long it then plays
+  (100 minutes).
 
 These follow the person listening: the one who started the story, or the
 player's **Usually listened to by** person when it starts from the player
@@ -46,5 +51,8 @@ itself.
 * **Player to control**: the player Trill picks when it opens, rather than
   the last one used on that device.
 
-Settings marked **Coming soon** are shown so you can see what's planned.
-They can't be changed yet.
+Settings marked **Coming soon** (a volume limit and fading in) are shown so
+you can see what's planned. They can't be changed yet.
+
+There's no sleep timer setting: set one from the moon button under the queue
+when you need it.
