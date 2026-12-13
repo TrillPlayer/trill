@@ -905,12 +905,12 @@ function seekKeys(e) {
 }
 // A slider (`slider`): press anywhere on it and drag, or tap to jump there,
 // with a finger or a mouse. The player bar: with a mouse, drag across it
-// anywhere, or click the strip along its top. With a finger it seeks only on
-// larger screens, after pressing and holding; on a phone it just shows the
-// position (Now Playing, a tap away, has the slider).
+// anywhere, or click the strip along its top. With a finger, grab the handle
+// (anywhere on the strip along the top edge) and slide; a plain tap there
+// still opens Now Playing, so it can't seek by accident.
 const phone = () => matchMedia("(max-width: 860px)").matches;
 function attachScrub(el, { slider = false } = {}) {
-  let start = null, dragging = false, frac = 0, hold = null;
+  let start = null, dragging = false, frac = 0;
   let startY = 0;
   const fracAt = (x) => { const r = (el.querySelector(".scrub-track") || el).getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
   const show = (f) => { S.scrubPreview = f; paintProgress(f); tickListening(); };
@@ -919,34 +919,33 @@ function attachScrub(el, { slider = false } = {}) {
     const dur = progressInfo()?.dur || 0;
     // Not right at the end, which would skip to the next track or chapter.
     cmd(["time", Math.max(0, Math.min(f * dur, dur - .5)).toFixed(1)]);
-    // Swallow the click that ends a drag (e.g. over the track's link).
-    el.addEventListener("click", (c) => { c.preventDefault(); c.stopPropagation(); }, { capture: true, once: true });
+    // Swallow the click that ends a drag (e.g. over the track's link), if
+    // one comes: a finger's drag often ends without one, and the next tap
+    // must still work.
+    const swallow = (c) => { c.preventDefault(); c.stopPropagation(); };
+    el.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => el.removeEventListener("click", swallow, { capture: true }), 400);
     setTimeout(() => (S.seeking = false), 600);
   };
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button, input, select, [data-noscrub]")) return;
     if (!progressInfo()?.seekable) return;
-    if (!slider && e.pointerType !== "mouse" && phone()) return;
+    if (!slider && e.pointerType !== "mouse" && !e.target.closest(".bar-track")) return;
     start = e.clientX; startY = e.clientY; dragging = false;
-    if (slider) { e.preventDefault(); begin(e); return; }
-    if (e.pointerType !== "mouse") {
-      clearTimeout(hold);
-      hold = setTimeout(() => { if (start != null) { navigator.vibrate?.(10); begin(e); } }, 380);
-    }
+    if (slider) { e.preventDefault(); begin(e); }
   });
   el.addEventListener("contextmenu", (e) => { if (dragging) e.preventDefault(); });
   el.addEventListener("pointermove", (e) => {
     if (start == null) return;
-    if (!dragging && e.pointerType !== "mouse") {
-      // Moving before the hold completes is a scroll or swipe: let it be.
-      if (Math.hypot(e.clientX - start, e.clientY - startY) > 10) { clearTimeout(hold); start = null; }
-      return;
+    if (!dragging) {
+      const dx = Math.abs(e.clientX - start), dy = Math.abs(e.clientY - startY);
+      // A finger heading up the bar is a swipe to Now Playing: let it be.
+      if (e.pointerType !== "mouse" && dy > 8 && dy > dx) { start = null; return; }
+      if (dx > (e.pointerType === "mouse" ? 8 : 4)) begin(e);
     }
-    if (!dragging && Math.abs(e.clientX - start) > 8) begin(e);
     if (dragging) { frac = fracAt(e.clientX); show(frac); }
   });
   const end = (e) => {
-    clearTimeout(hold);
     if (start == null) return;
     if (dragging && e.type === "pointerup") seekTo(frac);
     else if (dragging) setTimeout(() => (S.seeking = false), 0);

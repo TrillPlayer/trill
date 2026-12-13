@@ -987,6 +987,10 @@ a.chip { text-decoration: none; }
    and a handle to grab when the track can be scrubbed. */
 .bar-track { position: absolute; left: 0; right: 0; top: 0; height: 5px; z-index: 1; pointer-events: none; container-type: inline-size; background: color-mix(in srgb, var(--phosphor) 16%, transparent); display: none; }
 .bar.timed .bar-track { display: block; }
+/* A finger-sized strip over the top edge (half above the bar) to grab the
+   handle by; it doesn't scroll the page, so the slide starts at once. */
+.bar.seekable .bar-track { pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
+.bar-track::after { content: ""; position: absolute; left: 0; right: 0; top: -16px; height: 36px; }
 .bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
 /* The knob moves; its circle (::before) grows, so growing doesn't move it. */
 .bar-knob { position: absolute; left: -6px; top: -3.5px; width: 12px; height: 12px; transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; }
@@ -1127,9 +1131,9 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .seg button { flex: none; }
   .bar-time { display: block; font-size: 12px; color: var(--glass-ink-2); font-variant-numeric: tabular-nums; }
   .bar, .bar.seekable { cursor: pointer; touch-action: pan-x pinch-zoom; }
-  /* The mini player shows the position; Now Playing has the slider. */
-  .bar.seekable .bar-knob { display: none; }
-  .bar-track { height: 3px; }
+  /* A bigger handle to put a thumb on. */
+  .bar-knob { left: -8px; top: -5.5px; width: 16px; height: 16px; }
+  .bar.scrubbing .bar-knob::before { scale: 1.5; }
   .christmas-head { gap: 10px 16px; }
   .christmas-head .bar-row { margin-inline-start: 0; }
   /* search gets the room; the player chip shrinks to its name, or its icon while searching */
