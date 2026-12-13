@@ -441,16 +441,30 @@ async fn api_medic_check(State(server): S, ConnectInfo(addr): ConnectInfo<Socket
     axum::Json(json!({"ok": true, "started": started})).into_response()
 }
 
-async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(action): Path<String>) -> Response {
+/// One item of a finding to fix, instead of all of them.
+#[derive(Deserialize, Default)]
+struct FixTarget {
+    album: Option<u32>,
+    path: Option<String>,
+}
+
+async fn api_medic_fix(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(action): Path<String>,
+    Query(only): Query<FixTarget>,
+) -> Response {
     let me = match check_admin(&server, addr, &headers).await {
         Ok(me) => me,
         Err(r) => return r,
+    };
+    let target = match (only.album, only.path) {
+        (Some(id), _) => crate::medic::Target::Album(id),
+        (None, Some(p)) => crate::medic::Target::Path(std::path::PathBuf::from(p)),
+        (None, None) => crate::medic::Target::All,
     };
     // Its own task, so the fix and the rescan after it finish even if the page goes away.
     let job = tokio::spawn(async move {
         let host = server.clone();
         let a = action.clone();
-        let result = tokio::task::spawn_blocking(move || crate::medic::fix(&host, &a)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let result = tokio::task::spawn_blocking(move || crate::medic::fix_for(&host, &a, &target)).await.unwrap_or_else(|e| Err(e.to_string()));
         if let Ok(done) = &result {
             server.audit("medic.fix", me.user.as_ref(), None, format!("{action}: {done}"));
             // Tag fixes update the library themselves; moves need a scan.

@@ -774,7 +774,7 @@ fn imports(server: &Server) -> Option<Finding> {
         id: "imports".into(),
         severity: "info".into(),
         title: format!("{} import{} waiting for you", waiting.len(), if waiting.len() == 1 { "" } else { "s" }),
-        explain: "Trill couldn't be sure what these are. Check them on the Imports page.".into(),
+        explain: "Trill couldn't be sure what these are. Review each one in Settings → Library → Issues.".into(),
         total: waiting.len(),
         items: waiting.iter().take(MAX_ITEMS).map(|e| Item { label: e["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string(), ..Default::default() }).collect(),
         actions: vec![],
@@ -783,15 +783,59 @@ fn imports(server: &Server) -> Option<Finding> {
 
 // ------------------------------------------------------------------ fixes
 
-/// Carry out a finding's fix. Returns a sentence saying what was done.
-pub fn fix(server: &Server, action: &str) -> Result<String, String> {
+/// What a fix applies to: everything the finding lists, or one of its items.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    All,
+    /// An item that names an album or book.
+    Album(u32),
+    /// An item that names a file or folder.
+    Path(PathBuf),
+}
+
+impl Target {
+    fn album(&self, id: u32) -> bool {
+        matches!(self, Target::All) || *self == Target::Album(id)
+    }
+
+    fn path(&self, p: &Path) -> bool {
+        match self {
+            Target::All => true,
+            Target::Path(t) => t == p,
+            Target::Album(_) => false,
+        }
+    }
+}
+
+/// Carry out a finding's fix, for all of it or for one item. Returns a
+/// sentence saying what was done. A single item is only ever one the Medic
+/// found: anything else matches nothing.
+pub fn fix_for(server: &Server, action: &str, target: &Target) -> Result<String, String> {
+    let result = fix_inner(server, action, target)?;
+    if *target != Target::All && result.starts_with("Nothing:") {
+        return Err("That's already been dealt with. Check again to refresh the list.".into());
+    }
+    Ok(if result == "Nothing:" { "Nothing to do".into() } else { result })
+}
+
+fn fix_inner(server: &Server, action: &str, target: &Target) -> Result<String, String> {
     let roots = roots(server);
     match action {
         "repair_tags" => {
-            let files: Vec<PathBuf> = crate::toplists::with(|c| {
+            let mut files: Vec<PathBuf> = crate::toplists::with(|c| {
                 let mut st = c.prepare("SELECT path FROM file_checks WHERE ape_bad = 1")?;
                 st.query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?.collect()
             }).unwrap_or_default();
+            if let Target::Album(id) = target {
+                let songs = album_songs(&server.lib);
+                let mine: HashSet<&Path> = songs.get(id).into_iter().flatten().map(|s| s.path.as_path()).collect();
+                files.retain(|p| mine.contains(p.as_path()));
+            } else if *target != Target::All {
+                files.clear();
+            }
+            if files.is_empty() {
+                return Ok("Nothing:".into());
+            }
             let (mut fixed, mut failed) = (0, 0);
             for p in files.iter().filter(|p| crate::library::tagedit::ape_miscounted(p)) {
                 match crate::library::tagedit::repair_ape_count(p) {
@@ -805,27 +849,34 @@ pub fn fix(server: &Server, action: &str) -> Result<String, String> {
             let w = walk(&roots, &skip_dirs(&roots));
             // Deepest first, so a folder emptied by removing its children goes too.
             let mut n = 0;
-            for d in w.empty.iter().rev() {
+            for d in w.empty.iter().rev().filter(|d| target.path(d)) {
                 if std::fs::remove_dir(d).is_ok() {
                     n += 1;
                 }
             }
-            Ok(format!("Removed {n} empty folders"))
+            Ok(if n == 0 { "Nothing:".into() } else if n == 1 { "Removed the empty folder".into() } else { format!("Removed {n} empty folders") })
         }
         "move_orphans" => {
             let w = walk(&roots, &skip_dirs(&roots));
-            let n = move_away(server, &roots, &w.orphans, "lyrics without songs")?;
+            let found: Vec<PathBuf> = w.orphans.into_iter().filter(|p| target.path(p)).collect();
+            if found.is_empty() {
+                return Ok("Nothing:".into());
+            }
+            let n = move_away(server, &roots, &found, "lyrics without songs")?;
             Ok(format!("Moved {n} lyrics files to the removed-albums folder"))
         }
         "move_bins" => {
-            let found: Vec<PathBuf> = bins(&roots).map(|f| f.items.iter().filter_map(|i| i.path.clone().map(PathBuf::from)).collect()).unwrap_or_default();
+            let found: Vec<PathBuf> = bins(&roots).map(|f| f.items.iter().filter_map(|i| i.path.clone().map(PathBuf::from)).filter(|p| target.path(p)).collect()).unwrap_or_default();
+            if found.is_empty() {
+                return Ok("Nothing:".into());
+            }
             let n = move_away(server, &roots, &found, "bins")?;
             Ok(format!("Moved {n} bins to the removed-albums folder"))
         }
         "move_copies" => {
             let songs = album_songs(&server.lib);
             let mut paths: Vec<PathBuf> = Vec::new();
-            for (_, _, away) in album_copies(&songs) {
+            for (_, _, away) in album_copies(&songs).into_iter().filter(|(al, _, _)| target.album(*al)) {
                 for s in away {
                     // Its lyrics go with it.
                     for ext in ["lrc", "txt"] {
@@ -838,6 +889,9 @@ pub fn fix(server: &Server, action: &str) -> Result<String, String> {
                 }
             }
             let songs_moved = paths.iter().filter(|p| !matches!(p.extension().and_then(|e| e.to_str()), Some("lrc" | "txt"))).count();
+            if songs_moved == 0 {
+                return Ok("Nothing:".into());
+            }
             move_away(server, &roots, &paths, "copies")?;
             Ok(format!("Moved {songs_moved} copies to the removed-albums folder"))
         }
@@ -845,7 +899,11 @@ pub fn fix(server: &Server, action: &str) -> Result<String, String> {
             let songs = album_songs(&server.lib);
             let (mut written, mut failed) = (0, 0);
             let mut paths = Vec::new();
-            for (_, files) in album_discs(&songs) {
+            let found: Vec<_> = album_discs(&songs).into_iter().filter(|(al, _)| target.album(*al)).collect();
+            if found.is_empty() {
+                return Ok("Nothing:".into());
+            }
+            for (_, files) in found {
                 for (path, disc) in files {
                     let change = crate::library::tagedit::TagChanges { disc: Some(disc), ..Default::default() };
                     match crate::library::tagedit::write_tags(&path, &change) {
@@ -887,6 +945,14 @@ fn move_away(server: &Server, roots: &[(PathBuf, Kind)], paths: &[PathBuf], what
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_picks_one_item() {
+        let p = PathBuf::from("/m/a/Thumbs.db");
+        assert!(Target::All.album(3) && Target::All.path(&p));
+        assert!(Target::Album(3).album(3) && !Target::Album(3).album(4) && !Target::Album(3).path(&p));
+        assert!(Target::Path(p.clone()).path(&p) && !Target::Path(p.clone()).path(Path::new("/m/b")) && !Target::Path(p).album(3));
+    }
 
     fn song(title: &str, secs: i64) -> Song {
         Song { path: PathBuf::from(format!("/x/{title}.mp3")), title: title.into(), duration_ms: secs * 1000, format: 1, bitrate: 320, size: 1, disc: 0, track: 1, book: false }

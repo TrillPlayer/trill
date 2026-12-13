@@ -29,8 +29,8 @@ Beyond the LMS compatibility layer described in the README:
 * A plugin system: Wasm guests with a permission-checked HTTP broker. BBC
   Sounds and Apple Podcasts are bundled. A Spotify plugin was tried and
   removed on 5 December 2026; it's in the git history. See [plugins/README.md](../plugins/README.md).
-* Automatic intake from `incoming/` folders, with an Imports page for
-  resolving metadata, and album removal with a restore map. A nested drop
+* Automatic intake from `incoming/` folders, with imports needing a look
+  reviewed from the Issues table, and album removal with a restore map. A nested drop
   (`Author/Series/NN - Title/`) becomes one import per book, with the
   creator, series, book number and year read from the folder names.
 * Podcasts are known by Apple's collection id (`id<n>`), or `feed:<url>`,

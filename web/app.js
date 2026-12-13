@@ -2502,7 +2502,7 @@ function explicitBox(t) {
 // files written), and uploads cover art. The details come from the library,
 // so opening the editor reads no files; the Series field suggests the series
 // already in the library.
-async function editAlbum(id) {
+async function editAlbum(id, onSaved) {
   const d = await api("GET", `/api/albums/${id}/details`);
   if (d.error) throw new Error(d.error);
   const a = d.album, book = a.kind === "audiobook";
@@ -2579,6 +2579,7 @@ async function editAlbum(id) {
             if (!r.ok) throw new Error(r.error || "Couldn't save the age rating");
           }
           delete dlg.dataset.dirty; dlg.close(); toast("Saved");
+          if (onSaved) { await onSaved(albumId); return; }
           location.hash = `#/${book ? "book" : "album"}/${albumId}`;
           route();
         } catch (err) { status.textContent = ""; btn.disabled = false; throw err; }
@@ -4940,6 +4941,7 @@ const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"], ["issues", "Issues"]];
 async function settingsView(tab, player) {
+  if (tab === "intake") { tab = "issues"; history.replaceState(history.state, "", "#/settings/issues"); }
   // Artwork and genres now live in the Medic.
   if (tab === "artwork" || tab === "genres") tab = "medic";
   if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "medic", "issues"].includes(tab)) tab = "devices";
@@ -4963,7 +4965,6 @@ async function settingsView(tab, player) {
     tab = "security";
   }
   else if (tab === "issues") body = issuesTab();
-  else if (tab === "intake") body = intakeTab();
   else if (tab === "medic") body = medicTab();
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
@@ -5647,34 +5648,6 @@ async function libraryTab(house) {
     ]));
 }
 
-function intakeTab() {
-  const box = h("section", { class: "card intake" }, h("h2", {}, "Incoming media"), h("p", { class: "muted" }, "Loading imports…"));
-  let timer;
-  const draw = async () => {
-    clearTimeout(timer);
-    try {
-      const intake = await api("GET", "/api/intake");
-      if (intake.error) throw new Error(intake.error);
-      const labels = { settling: "Waiting for files to finish", researching: "Checking metadata", queued: "Queued", importing: "Importing", review: "Needs review" };
-      fill(box, h("h2", {}, "Incoming media"), intake.enabled ? [
-        h("p", {}, `Place each book or release in its own folder, or drop in a single audio file. Trill waits for ${intake.quiet_seconds} seconds of quiet before importing.`),
-        h("ul", { class: "list folder-list" }, intake.inboxes.map((inbox) => h("li", {}, h("span", { class: "main-col" }, h("b", {}, inbox.path), h("small", {}, inbox.error || (inbox.kind === "Audiobook" ? "Audiobooks" : "Music")))))),
-        intake.entries.length ? h("ul", { class: "list folder-list" }, intake.entries.map((entry) => h("li", {},
-          h("span", { class: "main-col" }, h("b", {}, entry.review?.metadata?.title || entry.path.split("/").at(-1)),
-            h("small", {}, `${labels[entry.status] || entry.status}${entry.review?.issues?.length ? ` · ${entry.review.issues[0]}` : ""}`)),
-          entry.status === "review" ? h("button", { class: "btn quiet", type: "button", onclick: () => intakeReview(entry, draw) }, "Review") : null)))
-          : h("p", { class: "muted" }, "No imports waiting."),
-      ] : h("p", {}, "Automatic imports are turned off in the server configuration."));
-    } catch (e) {
-      fill(box, h("h2", {}, "Incoming media"), h("p", { role: "alert" }, e.message));
-    } finally {
-      if (box.isConnected) timer = setTimeout(draw, 5000);
-    }
-  };
-  timer = setTimeout(draw, 0);
-  return box;
-}
-
 function intakeReview(entry, refresh) {
   const review = entry.review;
   const book = entry.kind === "Audiobook";
@@ -5886,8 +5859,11 @@ function issuesTab() {
       if (f.id === "imports") continue; // the imports themselves are rows
       const base = { kind: f.id, label: kindLabel(f), severity: f.severity, finding: f };
       if (!f.items.length) rows.push({ ...base, item: f.title, note: f.explain });
-      for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, audio: i.audio });
+      for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, audio: i.audio, path: i.path });
       if (f.total > f.items.length) rows.push({ ...base, item: `${f.total - f.items.length} more not listed`, more: true });
+    }
+    for (const inbox of intake?.inboxes || []) {
+      if (inbox.error) rows.push({ kind: "import", label: "Import", severity: "problem", item: inbox.path, note: inbox.error });
     }
     for (const e of intake?.entries || []) {
       const review = e.status === "review";
@@ -5901,8 +5877,40 @@ function issuesTab() {
     if (r.entry?.status === "review") return h("button", { class: "mini", type: "button", onclick: () => intakeReview(r.entry, refresh) }, "Review");
     if (r.kind === "missing_covers" && r.album) return h("button", { class: "mini", type: "button", onclick: pickCover(r.album, () => refresh(true)) }, "Choose cover");
     if (r.audio) return h("a", { class: "mini", href: "#/settings/medic" }, "Review in Medic");
-    if (r.album) return h("a", { class: "mini", href: `#/${r.book ? "book" : "album"}/${r.album}` }, "Open");
+    return inPlace(r);
     return null;
+  };
+  // Every other row is fixed here: an action for just that item, or the
+  // album or book editor in a dialog. Nothing leaves the page.
+  const fixed = new Set();
+  const rowKey = (r) => `${r.kind}:${r.album ?? r.path ?? r.item}`;
+  let fixedFor = null;
+  const done = (r) => { fixedFor = medic?.report?.at; fixed.add(rowKey(r)); drawTable(); };
+  const recheck = async () => { await api("POST", "/api/medic"); await refresh(true); };
+  const one = (r, label, action, ask) => h("button", { class: "mini", type: "button", onclick: act(async (e) => {
+    if (ask && !confirm(ask)) return;
+    const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
+    const where = r.album != null ? `album=${r.album}` : `path=${enc(r.path || "")}`;
+    const res = await api("POST", `/api/medic/fix/${action}?${where}`).catch((err) => ({ error: err.message }));
+    if (!res.ok) { b.disabled = false; b.textContent = label; throw new Error(res.error || "That didn't work"); }
+    toast(res.message); done(r); refresh(true);
+  }) }, label);
+  const editor = (r, label = "Edit…") => h("button", { class: "mini", type: "button", onclick: act(() => editAlbum(r.album, async () => { done(r); await recheck(); })) }, label);
+  const inPlace = (r) => {
+    if (r.more) return null;
+    const album = r.album != null && r.path == null;
+    switch (r.kind) {
+      case "damaged_tags": return album ? one(r, "Repair", "repair_tags") : null;
+      case "copies": return album ? h("span", { class: "bar-row" }, one(r, "Move copies away", "move_copies", `Move the copies on ${r.item} to the removed-albums folder?`), editor(r)) : null;
+      case "unnumbered_discs": return album ? h("span", { class: "bar-row" }, one(r, "Number discs", "number_discs"), editor(r)) : null;
+      case "bins": return r.path ? one(r, "Move away", "move_bins", `Move ${r.item} to the removed-albums folder?`) : null;
+      case "empty_folders": return r.path ? one(r, "Remove", "remove_empty") : null;
+      case "orphan_lyrics": return r.path ? one(r, "Move away", "move_orphans") : null;
+      case "track_numbers": return r.album != null ? editor(r, "Fix numbers…") : null;
+      case "missing_genres": return r.album != null ? editor(r, "Add genre…") : null;
+      case "books_without_year": return r.album != null ? editor(r, "Add year…") : null;
+      default: return r.album != null ? editor(r) : null;
+    }
   };
   const fix = (a) => h("button", { class: "btn", type: "button", onclick: act(async (e) => {
     if (a.confirm && !confirm(a.confirm)) return;
@@ -5918,7 +5926,7 @@ function issuesTab() {
     for (const r of open) counts.set(r.kind, { label: r.label, n: (counts.get(r.kind)?.n || 0) + (r.more ? r.finding.total - r.finding.items.length : 1) });
     if (kind && !counts.has(kind)) kind = "";
     const term = search.value.trim().toLowerCase();
-    const shown = open.filter((r) => (!kind || r.kind === kind) && (!term || `${r.label} ${r.item} ${r.note || ""}`.toLowerCase().includes(term)));
+    const shown = open.filter((r) => !fixed.has(rowKey(r))).filter((r) => (!kind || r.kind === kind) && (!term || `${r.label} ${r.item} ${r.note || ""}`.toLowerCase().includes(term)));
     const chip = (id, label, n) => h("button", { class: "chip", type: "button", "aria-pressed": String(kind === id), onclick: () => { kind = id; drawTable(); } }, label, n != null ? h("small", {}, ` ${n}`) : null);
     const finding = kind && (medic?.report?.findings || []).find((f) => f.id === kind);
     fill(tools, finding && (finding.actions.length || ["missing_covers", "missing_genres"].includes(kind) || finding.explain) ? h("section", { class: "card issues-kind" },
@@ -5956,6 +5964,8 @@ function issuesTab() {
     const [m, i] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null)]);
     if (m) medic = m;
     if (i && !i.error) intake = i;
+    // Rows fixed here stay hidden until the next check has looked again.
+    if (fixed.size && medic?.report?.at !== fixedFor) fixed.clear();
     const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
     if (force || key !== shownKey) { shownKey = key; drawHead(); drawTable(); }
     const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
