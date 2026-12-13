@@ -6084,7 +6084,9 @@ function issuesTab(initialKind = "") {
       shown.length ? h("table", { class: "issues-table" }, h("tbody", {}, shown.map((r) => h("tr", { class: r.severity },
         h("td", { class: "sev", title: MEDIC_LABEL[r.severity] || "" }, h("span", { class: "dot" })),
         h("td", { class: "kind" }, r.label),
-        h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}` }, r.item) : h("span", { class: r.more ? "muted" : "path" }, r.item),
+        h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}`, title: `Edit ${r.book ? "this book" : "this album"} (Ctrl-click opens its page)`,
+          // A plain click edits it here; Ctrl, Cmd, Shift or middle click still opens its page.
+          onclick: (e) => { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return; e.preventDefault(); act(() => editAlbum(r.album, async () => { done(r); await recheck(); }))(); } }, r.item) : h("span", { class: r.more ? "muted" : "path" }, r.item),
           r.note ? h("small", {}, r.note) : null),
         h("td", { class: "fix" }, remedy(r))))))
         : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."));
