@@ -14,16 +14,45 @@ fn deezer(url: &str) -> Result<Option<Value>, String> {
     Ok(v)
 }
 
-/// Deezer's id for an artist: an exact name match, else the most popular result.
-fn artist_id(name: &str) -> Result<Option<i64>, String> {
-    let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=5", enc(name)))? else { return Ok(None) };
-    let want = fold(name);
-    let hits = found["data"].as_array().cloned().unwrap_or_default();
-    Ok(hits.iter().find(|a| a["name"].as_str().map(fold).as_deref() == Some(want.as_str())).or(hits.first()).and_then(|a| a["id"].as_i64()))
+/// Deezer's id for an artist. Of the results named like the artist (or one
+/// of the `aliases` Trill sends), the one with the most fans: Deezer can hold
+/// a tiny namesake ("Korn", 108 fans) beside the band itself ("KoЯn").
+/// Else the most popular result.
+fn artist_id(input: &Value) -> Result<Option<i64>, String> {
+    let name = input_text(input, "artist");
+    let aliases: Vec<String> = input["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(str::to_string).collect();
+    let wanted: Vec<String> = std::iter::once(&name).chain(&aliases).map(|n| loose(n)).filter(|n| !n.is_empty()).collect();
+    let mut first = None;
+    // Search by the artist's name, then by each other name until one is found.
+    for q in std::iter::once(&name).chain(&aliases) {
+        let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=10", enc(q)))? else { continue };
+        let hits = found["data"].as_array().cloned().unwrap_or_default();
+        first = first.or_else(|| hits.first().and_then(|a| a["id"].as_i64()));
+        let best = hits.iter()
+            .filter(|a| a["name"].as_str().is_some_and(|n| wanted.contains(&loose(n))))
+            .max_by_key(|a| a["nb_fan"].as_u64().unwrap_or(0))
+            .and_then(|a| a["id"].as_i64());
+        if best.is_some() {
+            return Ok(best);
+        }
+    }
+    Ok(first)
+}
+
+/// A name folded for comparison. In a Latin name, Cyrillic letters used for
+/// their looks count as the letter they stand for ("KoЯn" is "Korn").
+fn loose(name: &str) -> String {
+    let latin = name.chars().any(|c| c.is_ascii_alphabetic());
+    let name: String = name.chars().map(|c| match c {
+        'Я' | 'я' if latin => 'r',
+        'И' | 'и' if latin => 'n',
+        c => c,
+    }).collect();
+    fold(&name)
 }
 
 fn top_tracks(input: &Value) -> Result<Value, String> {
-    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(id) = artist_id(input)? else { return Ok(Value::Null) };
     let Some(top) = deezer(&format!("https://api.deezer.com/artist/{id}/top?limit=40"))? else { return Ok(Value::Null) };
     let tracks: Vec<Value> = top["data"].as_array().into_iter().flatten().filter_map(|t| {
         Some(json!({"title": t["title"].as_str()?, "plays": t["rank"].as_u64(), "album": t["album"]["title"].as_str(), "explicit": t["explicit_lyrics"].as_bool()}))
@@ -32,7 +61,7 @@ fn top_tracks(input: &Value) -> Result<Value, String> {
 }
 
 fn related(input: &Value) -> Result<Value, String> {
-    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(id) = artist_id(input)? else { return Ok(Value::Null) };
     let Some(v) = deezer(&format!("https://api.deezer.com/artist/{id}/related?limit=25"))? else { return Ok(Value::Null) };
     let names: Vec<&str> = v["data"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
     Ok(if names.is_empty() { Value::Null } else { json!({"artists": names}) })
@@ -90,7 +119,7 @@ fn artist_search(input: &Value) -> Result<Value, String> {
 
 /// An artist's releases, newest first: albums, EPs, singles, compilations.
 fn artist_albums(input: &Value) -> Result<Value, String> {
-    let Some(id) = artist_id(&input_text(input, "artist"))? else { return Ok(Value::Null) };
+    let Some(id) = artist_id(input)? else { return Ok(Value::Null) };
     let Some(v) = deezer(&format!("https://api.deezer.com/artist/{id}/albums?limit=150"))? else { return Ok(Value::Null) };
     let albums: Vec<Value> = v["data"].as_array().into_iter().flatten().filter_map(|a| {
         Some(json!({

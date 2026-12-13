@@ -1,6 +1,8 @@
 //! Other names for an artist ("Belle and Sebastian" for our "Belle &
 //! Sebastian"), so names from outside services find the library's artist:
-//! similar and related artists, top tracks, tours.
+//! similar and related artists, top tracks, tours. They are also sent to data
+//! providers with the artist's name, so a service with two artists of that
+//! name ("Korn" and the band "KoЯn") can pick the right one.
 //!
 //! Aliases live in the `artist_aliases` table, keyed by the artist's folded
 //! name (it survives a rescan that renumbers artists), and in the artist's

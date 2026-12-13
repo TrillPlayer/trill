@@ -1,7 +1,7 @@
 {
   "id": "deezer",
   "name": "Deezer",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "api": 1,
   "publisher": "Trill",
   "description": "Artists' popular songs and records, how popular each song on an album is, related artists and album genres from Deezer's public catalogue. No account needed.",

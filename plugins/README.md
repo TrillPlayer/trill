@@ -127,9 +127,9 @@ Kinds of data, and what each answer looks like:
 | `lyrics` | `artist`, `title`, `album`, `duration_ms`, `loose` | `{"lrc", "plain", "instrumental"}` |
 | `genres` | `artist`, `album` | `{"genres": [names, most fitting first]}` |
 | `artwork` | `title`, `artist`, `book`, `query` | `{"options": [{"title", "artist", "year", "thumb", "url", "score"?}]}` |
-| `top_tracks` | `artist` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
-| `related_artists` | `artist` | `{"artists": [names]}` |
-| `artist_albums` | `artist` | `{"albums": [{"title", "released", "type" (album, ep, single, compilation), "cover", "url", "explicit"}]}` |
+| `top_tracks` | `artist`, `aliases` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
+| `related_artists` | `artist`, `aliases` | `{"artists": [names]}` |
+| `artist_albums` | `artist`, `aliases` | `{"albums": [{"title", "released", "type" (album, ep, single, compilation), "cover", "url", "explicit"}]}` |
 | `artist_search` | `query` | `{"artists": [{"name", "image", "fans", "url"}]}` |
 | `artist_bio` | `artist`, `author` | `{"text", "url", "image"?}` |
 | `artist_photo` | `artist`, `author` | `{"image", "url"}` |
@@ -137,6 +137,11 @@ Kinds of data, and what each answer looks like:
 | `album_details` | `artist`, `album` | `{"released", "label", "catalogue", "country", "format", "type", "genres", "styles", "credits": [{"role", "names"}], "rating": {"average", "votes", "of"}, "url"}`, any of them |
 | `series_info` | `name` | `{"text", "url"}` |
 | `catalogue` | `media` (`music` or `audiobook`), `term` | `{"editions": [{"title", "artist", "year", "narrator", "description", "url"}]}` |
+
+`aliases` lists the artist's other names, set by hand or learnt earlier
+("KoЯn" for the library's "Korn"). Use them to pick the right artist when a
+service has several with similar names: Deezer, for example, holds a little
+known "Korn" beside the band.
 
 Return null when there is nothing. Trill decides which covers and editions
 match; a provider only reports what its service found. Image URLs must be on

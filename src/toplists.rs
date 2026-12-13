@@ -249,11 +249,44 @@ fn bare_title(t: &str) -> &str {
     ["the ", "a ", "an "].iter().find_map(|a| t.strip_prefix(a).filter(|r| !r.is_empty())).unwrap_or(t)
 }
 
+/// What providers are told about one of the library's artists: its name
+/// and its other names ("KoЯn" for "Korn"), so they find the right artist.
+/// Lookups are cached under `key`, which changes when the aliases do.
+#[derive(Clone)]
+struct Who {
+    name: String,
+    aliases: Vec<String>,
+    key: String,
+}
+
+impl Who {
+    fn named(name: &str) -> Who {
+        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name) }
+    }
+
+    fn artist(lib: &Library, artist_id: u32) -> Option<Who> {
+        let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
+        let aliases: Vec<String> = crate::library::aliases::aliases(lib, artist_id).into_iter().map(|a| a.name).collect();
+        let mut key = fold(&name);
+        let mut folded: Vec<String> = aliases.iter().map(|a| fold(a)).collect();
+        folded.sort();
+        for a in folded {
+            key.push('|');
+            key.push_str(&a);
+        }
+        Some(Who { name, aliases, key })
+    }
+
+    fn input(&self) -> Value {
+        json!({"artist": self.name, "aliases": self.aliases})
+    }
+}
+
 /// Ask the providers and cache. `recent`: the artist has a release in the
 /// last two years (refresh weekly rather than monthly).
-async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
-    let _busy = crate::activity::begin("lookup", "Fetching top tracks", artist);
-    let (source, answer) = crate::plugins::ask("top_tracks", json!({"artist": artist})).await?;
+async fn refresh_top(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
+    let _busy = crate::activity::begin("lookup", "Fetching top tracks", who.name.clone());
+    let (source, answer) = crate::plugins::ask("top_tracks", who.input()).await?;
     let tracks: Vec<TopTrack> = answer["tracks"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some(TopTrack {
         rank: i + 1,
         title: t["title"].as_str()?.to_string(),
@@ -265,7 +298,7 @@ async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack
     let days = if recent && !tracks.is_empty() { 7 } else { 30 };
     with(|c| c.execute(
         "INSERT OR REPLACE INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![fold(artist), source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
+        rusqlite::params![who.key, source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
     ));
     Some((source, tracks))
 }
@@ -273,25 +306,25 @@ async fn refresh_top(artist: &str, recent: bool) -> Option<(String, Vec<TopTrack
 /// The artist's top tracks: cached if fresh; stale ones are returned and
 /// refreshed in the background; fetched now if never seen.
 pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<(String, Vec<Item>)> {
-    let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
+    let l2 = lib.clone();
+    let who = tokio::task::spawn_blocking(move || Who::artist(&l2, artist_id)).await.ok()??;
     let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
     let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
     let recent = newest >= this_year - 2;
-    let (source, list) = top_list(&name, recent).await?;
+    let (source, list) = top_list(&who, recent).await?;
     let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
     Some((source, matched))
 }
 
 /// Top tracks of an artist the library doesn't have (none of them matched).
 pub async fn top_tracks_named(name: &str) -> Option<(String, Vec<Item>)> {
-    let (source, list) = top_list(name, false).await?;
+    let (source, list) = top_list(&Who::named(name), false).await?;
     Some((source, list.into_iter().map(|t| Item { top: t, track_id: None, album_id: None, local_album: None, duration: None }).collect()))
 }
 
 /// The cached list (refreshed in the background when stale), else fetched now.
-async fn top_list(name: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
-    let name = name.to_string();
-    let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [fold(&name)], |r| {
+async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
+    let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [&who.key], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
     }).optional()).flatten().and_then(|(src, j, after)| {
         let list = serde_json::from_str::<Vec<TopTrack>>(&j).ok()?;
@@ -302,12 +335,12 @@ async fn top_list(name: &str, recent: bool) -> Option<(String, Vec<TopTrack>)> {
     let (source, list) = match row {
         Some((src, list, stale)) => {
             if stale {
-                let n2 = name.clone();
-                tokio::spawn(async move { refresh_top(&n2, recent).await; });
+                let w2 = who.clone();
+                tokio::spawn(async move { refresh_top(&w2, recent).await; });
             }
             (src, list)
         }
-        None => refresh_top(&name, recent).await?,
+        None => refresh_top(who, recent).await?,
     };
     Some((source, list))
 }
@@ -403,10 +436,11 @@ pub(crate) fn strip_tags(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-async fn fetch_info(artist: &str, author: bool, need_bio: bool) -> Info {
-    let _busy = crate::activity::begin("lookup", if author { "Looking up an author" } else { "Looking up an artist" }, artist);
+async fn fetch_info(who: &Who, author: bool, need_bio: bool) -> Info {
+    let _busy = crate::activity::begin("lookup", if author { "Looking up an author" } else { "Looking up an artist" }, who.name.clone());
     let mut info = Info { v: INFO_VERSION, ..Default::default() };
-    let input = json!({"artist": artist, "author": author});
+    let mut input = who.input();
+    input["author"] = json!(author);
     if need_bio && let Some((source, a)) = crate::plugins::ask("artist_bio", input.clone()).await {
         info.bio = a["text"].as_str().map(str::to_string);
         info.bio_url = a["url"].as_str().map(str::to_string);
@@ -425,8 +459,8 @@ async fn fetch_info(artist: &str, author: bool, need_bio: bool) -> Info {
 
 /// Similar-artist names already fetched for an artist (no lookup).
 pub fn cached_related(lib: &Library, artist_id: u32) -> Vec<String> {
-    let Ok(name) = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get::<_, String>(0))) else { return Vec::new() };
-    cached("artist_info", "artist_fold", &fold(&name))
+    let Some(who) = Who::artist(lib, artist_id) else { return Vec::new() };
+    cached("artist_info", "artist_fold", &who.key)
         .and_then(|(v, _)| serde_json::from_value::<Info>(v).ok())
         .map(|i| i.related)
         .unwrap_or_default()
@@ -464,9 +498,11 @@ fn save_bio(dir: Option<&Path>, name: &str, info: &Info) {
 /// An artist's introduction and similar artists (similar artists we have
 /// are linked). The artist's NFO wins; other details are cached for a month.
 pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: bool) -> Option<(Info, Vec<Related>)> {
-    let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
+    let l2 = lib.clone();
+    let who = tokio::task::spawn_blocking(move || Who::artist(&l2, artist_id)).await.ok()??;
+    let name = who.name.clone();
     // Authors are cached separately ("Stephen Fry" the writer vs the narrator's credits).
-    let cache_name = fold(&if author { format!("author:{name}") } else { name.clone() });
+    let cache_name = if author { fold(&format!("author:{name}")) } else { who.key.clone() };
     let l2 = lib.clone();
     let dir = tokio::task::spawn_blocking(move || artist_dir(&l2, artist_id)).await.ok().flatten();
     let from_nfo = nfo_bio(dir.as_deref());
@@ -476,9 +512,9 @@ pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: b
     let mut info = match cached {
         Some((info, stale)) => {
             if stale || info.v < INFO_VERSION {
-                let (n2, c2, need) = (name.clone(), cache_name.clone(), from_nfo.is_none());
+                let (w2, c2, need) = (who.clone(), cache_name.clone(), from_nfo.is_none());
                 tokio::spawn(async move {
-                    let mut fresh = fetch_info(&n2, author, need).await;
+                    let mut fresh = fetch_info(&w2, author, need).await;
                     fresh.v = INFO_VERSION;
                     keep("artist_info", "artist_fold", &c2, &json!(fresh), 30);
                 });
@@ -486,7 +522,7 @@ pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: b
             info
         }
         None => {
-            let fresh = fetch_info(&name, author, from_nfo.is_none()).await;
+            let fresh = fetch_info(&who, author, from_nfo.is_none()).await;
             keep("artist_info", "artist_fold", &cache_name, &json!(fresh), 30);
             fresh
         }
@@ -522,14 +558,14 @@ pub async fn outside_artist_info(lib: std::sync::Arc<Library>, name: &str) -> (I
             if stale || info.v < INFO_VERSION {
                 let (n2, k2) = (name.to_string(), key.clone());
                 tokio::spawn(async move {
-                    let fresh = fetch_info(&n2, false, true).await;
+                    let fresh = fetch_info(&Who::named(&n2), false, true).await;
                     keep("artist_info", "artist_fold", &k2, &json!(fresh), 30);
                 });
             }
             info
         }
         None => {
-            let fresh = fetch_info(name, false, true).await;
+            let fresh = fetch_info(&Who::named(name), false, true).await;
             keep("artist_info", "artist_fold", &key, &json!(fresh), 30);
             fresh
         }
@@ -562,9 +598,14 @@ pub struct Release {
 /// (the original, unless it's only a single), each matched to the library's
 /// copy when there's an `artist_id`. Cached for a fortnight.
 pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: Option<u32>) -> Option<(String, Vec<Release>)> {
-    let key = fold(name);
-    let fetch = |name: String, key: String| async move {
-        let found = crate::plugins::ask("artist_albums", json!({"artist": name})).await;
+    let l2 = lib.clone();
+    let who = match artist_id {
+        Some(id) => tokio::task::spawn_blocking(move || Who::artist(&l2, id)).await.ok().flatten().unwrap_or_else(|| Who::named(name)),
+        None => Who::named(name),
+    };
+    let key = who.key.clone();
+    let fetch = |who: Who, key: String| async move {
+        let found = crate::plugins::ask("artist_albums", who.input()).await;
         let v = match &found {
             Some((source, a)) => json!({"source": source, "albums": a["albums"]}),
             None => json!({}),
@@ -575,14 +616,14 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
     let v = match cached("artist_albums", "artist_fold", &key) {
         Some((v, stale)) => {
             if stale {
-                let (n2, k2) = (name.to_string(), key.clone());
-                tokio::spawn(async move { fetch(n2, k2).await; });
+                let (w2, k2) = (who.clone(), key.clone());
+                tokio::spawn(async move { fetch(w2, k2).await; });
             }
             v
         }
         None => {
             let _busy = crate::activity::begin("lookup", "Looking up an artist's records", name.to_string());
-            fetch(name.to_string(), key).await
+            fetch(who, key).await
         }
     };
     let source = v["source"].as_str()?.to_string();
