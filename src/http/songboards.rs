@@ -21,10 +21,14 @@ use std::{
 
 const MAX_UPLOAD: usize = 96 * 1024;
 const OTA_PORT: u16 = 8080;
-/// The image the browser installer flashes: MicroPython with Songboard on its
-/// filesystem. `songboard/songboard.uf2` in the data folder wins over the
-/// published release.
-const IMAGE_URL: &str = "https://github.com/TrillPlayer/songboard/releases/latest/download/songboard.uf2";
+/// The image the browser installer flashes: Pimoroni's MicroPython, from
+/// Pimoroni, plus Songboard's filesystem, from Songboard's releases. We don't
+/// redistribute Pimoroni's binary. `songboard/songboard.uf2` in the data
+/// folder (a local build of both) wins.
+const MICROPYTHON_URL: &str =
+    "https://github.com/pimoroni/interstate75/releases/download/v0.0.5/i75w_rp2040-v0.0.5-micropython.uf2";
+const SONGBOARD_URL: &str =
+    "https://github.com/TrillPlayer/songboard/releases/latest/download/songboard-fs.uf2";
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -567,25 +571,57 @@ async fn image(
     }
     let result = async {
         let bytes = match std::fs::read(server.cfg.data_dir.join("songboard").join("songboard.uf2")) {
-            Ok(bytes) => Bytes::from(bytes),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let failed = || gateway("Couldn’t download the Songboard image from GitHub.");
-                let web = Client::builder().timeout(Duration::from_secs(60)).build().map_err(storage)?;
-                let reply = web.get(IMAGE_URL).send().await.and_then(|r| r.error_for_status()).map_err(|_| failed())?;
-                if reply.content_length().is_some_and(|n| n as usize > MAX_IMAGE) {
-                    return Err(failed());
+            Ok(bytes) => {
+                if !is_uf2(&bytes) {
+                    return Err(gateway("The local Songboard image isn’t a valid UF2 file."));
                 }
-                reply.bytes().await.map_err(|_| failed())?
+                Bytes::from(bytes)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let web = Client::builder().timeout(Duration::from_secs(60)).build().map_err(storage)?;
+                let firmware = download(&web, MICROPYTHON_URL, "MicroPython from Pimoroni").await?;
+                let songboard = download(&web, SONGBOARD_URL, "Songboard from GitHub").await?;
+                Bytes::from(join_uf2(&[&firmware, &songboard]))
             }
             Err(e) => return Err(storage(e)),
         };
-        if bytes.len() > MAX_IMAGE || bytes.len() % 512 != 0 || !bytes.starts_with(b"UF2\n") {
-            return Err(gateway("The Songboard image isn’t a valid UF2 file."));
-        }
         Ok::<_, ApiError>(([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], bytes))
     }
     .await;
     result.into_response()
+}
+
+fn is_uf2(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.len() <= MAX_IMAGE
+        && bytes.len().is_multiple_of(512)
+        && bytes.chunks(512).all(|block| {
+            block.starts_with(b"UF2\n\x57\x51\x5d\x9e") && block.ends_with(&0x0AB1_6F30u32.to_le_bytes())
+        })
+}
+
+async fn download(web: &Client, url: &str, what: &str) -> Result<Vec<u8>, ApiError> {
+    let failed = || gateway(format!("Couldn’t download {what}."));
+    let reply = web.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|_| failed())?;
+    if reply.content_length().is_some_and(|n| n as usize > MAX_IMAGE) {
+        return Err(failed());
+    }
+    let bytes = reply.bytes().await.map_err(|_| failed())?;
+    if !is_uf2(&bytes) {
+        return Err(gateway(format!("{what} isn’t a valid UF2 file.")));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// One UF2 from several, numbered as one file so the RP2040's drive accepts it.
+fn join_uf2(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out: Vec<u8> = parts.concat();
+    let total = (out.len() / 512) as u32;
+    for (number, block) in out.chunks_mut(512).enumerate() {
+        block[20..24].copy_from_slice(&(number as u32).to_le_bytes());
+        block[24..28].copy_from_slice(&total.to_le_bytes());
+    }
+    out
 }
 
 /// Registers a board the browser is about to install, and gives it a new key.
@@ -697,4 +733,38 @@ async fn hello(
         }
     });
     StatusCode::NO_CONTENT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(addr: u32, number: u32, total: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 512];
+        for (at, v) in [(0, 0x0A32_4655u32), (4, 0x9E5D_5157), (8, 0x2000), (12, addr), (16, 256), (20, number), (24, total), (28, 0xE48B_FF56)] {
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[508..].copy_from_slice(&0x0AB1_6F30u32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn joined_images_are_numbered_as_one() {
+        let a = [block(0x1000_0000, 0, 2), block(0x1000_0100, 1, 2)].concat();
+        let b = block(0x1016_0000, 0, 1);
+        assert!(is_uf2(&a) && is_uf2(&b) && !is_uf2(&a[..511]));
+        let joined = join_uf2(&[&a, &b]);
+        assert!(is_uf2(&joined));
+        for (n, chunk) in joined.chunks(512).enumerate() {
+            assert_eq!(u32::from_le_bytes(chunk[20..24].try_into().unwrap()), n as u32);
+            assert_eq!(u32::from_le_bytes(chunk[24..28].try_into().unwrap()), 3);
+        }
+    }
+
+    #[test]
+    fn boards_are_named_by_id_or_address() {
+        let board = Board { id: Some("e6614103e7452d2f".into()), name: "x".into(), address: Ipv4Addr::UNSPECIFIED, player: String::new(), key: String::new() };
+        assert!(board.is("e6614103e7452d2f") && !board.is("0.0.0.0"));
+        assert!(valid_id("e6614103e7452d2f") && !valid_id("../etc") && !valid_id("abc"));
+    }
 }
