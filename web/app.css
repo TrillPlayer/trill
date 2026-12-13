@@ -1148,14 +1148,11 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .bar .buttons { gap: 2px; }
   .bar-players { display: grid; color: var(--glass-ink-2); }
   .bar-player-name { display: none; }
-  /* The players button replaces the header's player chip, except on Now
-     Playing, where the mini player steps aside. */
-  .app:not(:has(.view.now)) .top .player-chip { display: none; }
-  @media (min-width: 480px) {
-    .bar #b-players { display: flex; align-items: center; gap: 6px; width: auto; max-width: 180px; padding: 0 12px 0 9px; border-radius: 99px; }
-    .bar #b-players svg { flex: none; }
-    .bar-player-name { display: block; min-width: 0; font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  }
+  /* Narrow phones: the players button replaces the header's player chip
+     (which stays on Now Playing, where the mini player steps aside). With
+     room, the header keeps its chip and the mini player has no button. */
+  @media (max-width: 479px) { .app:not(:has(.view.now)) .top .player-chip { display: none; } }
+  @media (min-width: 480px) { .bar .bar-players { display: none; } }
   .bar-players svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; }
   .transport .progress, .extras, .bar #b-prev { display: none !important; }
   .bar #b-volbtn { display: none; }
