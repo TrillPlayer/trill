@@ -53,6 +53,7 @@ window.TrillAndroid = (() => {
     try {
       const next = await call("context");
       const changed = context.online !== next.online || context.address !== next.address;
+      const otherServer = context.address !== next.address;
       if (context.online && !next.online && !location.hash.startsWith("#/downloads")) {
         returnTo = location.hash;
         history.replaceState(null, "", "#/downloads");
@@ -63,7 +64,9 @@ window.TrillAndroid = (() => {
       context = next;
       root.classList.toggle("android-offline", !next.online);
       if (changed) {
-        S.me = null;
+        // Another server means someone else may be signed in there; the same
+        // one reached another way (home or the relay) keeps who's listening.
+        if (otherServer) S.me = null;
         await load();
       }
     } finally {

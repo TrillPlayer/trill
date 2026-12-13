@@ -2450,7 +2450,10 @@ function setAdmin(admin) {
 }
 
 async function whoIsListening(force) {
-  const r = await webFetch("/api/people", { cache: "no-store" }).then((x) => x.json()).catch(() => ({ people: [] }));
+  const r = await webFetch("/api/people", { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+  // Unreachable for a moment (a restart, or the phone moving between home
+  // and the relay): keep whoever was signed in rather than signing them out.
+  if (!r) { S.people ??= []; return; }
   if (r.server_name) $("#server-name").textContent = r.server_name;
   S.canSetPlayers = r.player_settings;
   setAdmin(r.admin);
@@ -5297,10 +5300,13 @@ async function settingsView(tab, player) {
 // device to device (see src/prefs.rs). Signed out, there's nobody to keep
 // them for.
 async function loadPrefs() {
-  S.prefs = null;
-  if (S.me) {
-    const r = await webFetch("/api/me/prefs", { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
-    S.prefs = r?.prefs || null;
+  if (!S.me) S.prefs = null;
+  else {
+    const res = await webFetch("/api/me/prefs", { cache: "no-store" }).catch(() => null);
+    // A signed-in person's preferences stay put if the server can't be asked
+    // just now; only an answer from the server replaces them.
+    if (res?.ok) S.prefs = (await res.json().catch(() => null))?.prefs || null;
+    else if (res && (res.status === 401 || res.status === 403)) S.prefs = null;
   }
   applyTheme();
 }
