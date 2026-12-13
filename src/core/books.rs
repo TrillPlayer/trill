@@ -287,7 +287,7 @@ impl Core {
 
     fn send_bedtime_volume(&mut self, id: &str) {
         if !self.players[id].local_volume() {
-            self.send(id, slimproto::audg(self.output_volume(id), true));
+            self.send_volume(id, self.output_volume(id));
             self.notify(id, &["mixer", "volume"]);
         }
     }

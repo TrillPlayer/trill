@@ -186,6 +186,9 @@ pub struct PlayerRt {
     pub tr: Transport,
     pub plans: VecDeque<(u32, Plan)>,
     pub sleep_at: Option<Instant>,
+    /// The balance the player itself applies through its left and right
+    /// volumes (see [`Core::send_volume`]), for what it's playing now.
+    pub balance_live: std::cell::Cell<i8>,
     /// When this player (on, connected) last stopped playing; it switches
     /// itself off after IDLE_OFF.
     pub idle_since: Option<Instant>,
@@ -563,6 +566,7 @@ impl Core {
                 tr: Transport::new(),
                 plans: VecDeque::new(),
                 sleep_at,
+                balance_live: Default::default(),
                 idle_since: None,
                 seq_no: 0,
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
@@ -648,7 +652,7 @@ impl Core {
         if !(power && self.players[&mac].helo.reconnect) {
             self.send(&mac, slimproto::aude(power));
         }
-        self.send(&mac, slimproto::audg(vol, true));
+        self.send_volume(&mac, vol);
         // A saved name is authoritative. Don't rewrite device settings in standby.
         if power && let Some(name) = name {
             self.send(&mac, slimproto::setd_name(&name));
@@ -1076,10 +1080,17 @@ impl Core {
                 let Some(tr) = lib.track(*t) else { return false };
                 let path = tr.path.clone();
                 let src = SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels };
-                // Sound settings (speech softening, balance) mean decoding.
-                let sound = (p.prefs.sound_all || tr.kind == crate::library::Kind::Audiobook)
-                    .then(|| crate::stream::sound(p.prefs.soften, p.prefs.even_out, p.prefs.balance))
+                // Sound settings (speech softening, balance) mean decoding,
+                // except a balance the player applies with its own volumes.
+                let applies = p.prefs.sound_all || tr.kind == crate::library::Kind::Audiobook;
+                let own_balance = self.player_balances(id);
+                let balance_live = if applies && own_balance { p.prefs.balance } else { 0 };
+                let sound = applies
+                    .then(|| crate::stream::sound(p.prefs.soften, p.prefs.even_out, if own_balance { 0 } else { p.prefs.balance }))
                     .flatten();
+                if p.balance_live.replace(balance_live) != balance_live {
+                    self.send_volume(id, self.output_volume(id));
+                }
                 let planned = match sound {
                     sound if self.use_low_bandwidth(id) => Some((
                         Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, sound },
@@ -1834,7 +1845,7 @@ impl Core {
                 let _ = self.cmd_power(id, false);
                 // Back to its own volume for next time.
                 if !self.players[id].local_volume() {
-                    self.send(id, slimproto::audg(self.output_volume(id), true));
+                    self.send_volume(id, self.output_volume(id));
                 }
                 continue;
             }
@@ -1844,7 +1855,7 @@ impl Core {
                 && self.players.get(&m).is_some_and(|p| p.mode == Mode::Play)
             {
                 let v = (f32::from(self.output_volume(id)) * left / SLEEP_FADE_SECS).round().max(1.0);
-                self.send(id, slimproto::audg(v as u8, true));
+                self.send_volume(id, v as u8);
             }
         }
         // Players left on but not playing switch off after a while.
@@ -2015,7 +2026,7 @@ impl Core {
             let k = (1.0 - f.start.elapsed().as_secs_f32() / f.secs).clamp(0.0, 1.0);
             for (id, vol) in &f.targets {
                 let v = (*vol as f32 * k).round().max(if k > 0.0 { 1.0 } else { 0.0 });
-                self.send(id, slimproto::audg(v as u8, true));
+                self.send_volume(id, v as u8);
             }
         }
         for m in done {
@@ -2034,7 +2045,7 @@ impl Core {
                 // down past the parental limit.
                 self.end_bedtime(id);
                 // Restore the volume setting for next time.
-                self.send(id, slimproto::audg(self.output_volume(id), true));
+                self.send_volume(id, self.output_volume(id));
                 if let Some(p) = self.players.get_mut(id) {
                     p.denied = Some(f.msg.clone());
                 }
@@ -2128,6 +2139,7 @@ impl Core {
         let mut baby_change = None;
         let mut sync_delay_changed = false;
         let mut renamed = None;
+        let mut balance_change = false;
         if let (Some(p), Some(pr)) = (self.players.get_mut(id), prefs) {
             if let Some(name) = pr.name.filter(|name| *name != p.name) {
                 p.name = name.clone();
@@ -2146,6 +2158,12 @@ impl Core {
             p.prefs.crossfade_secs = pr.crossfade_secs;
             p.prefs.soften = pr.soften;
             p.prefs.even_out = pr.even_out;
+            if p.prefs.balance != pr.balance && p.balance_live.get() != 0 {
+                // Takes effect at once through the volume; the next stream
+                // starts with the new value.
+                p.balance_live.set(pr.balance);
+                balance_change = true;
+            }
             p.prefs.balance = pr.balance;
             p.prefs.sound_all = pr.sound_all;
             p.prefs.keep_queue = pr.keep_queue;
@@ -2190,10 +2208,13 @@ impl Core {
         if dj_change {
             self.dj_mode_changed(id);
         }
+        if balance_change {
+            self.send_volume(id, self.output_volume(id));
+        }
         // Re-apply volume clamp.
         if let Some(p) = self.players.get(id) {
             if p.local_volume() {
-                self.send(id, slimproto::audg(self.output_volume(id), true));
+                self.send_volume(id, self.output_volume(id));
             } else {
                 self.cmd_volume(id, p.listening_volume() as i32);
             }
@@ -2689,6 +2710,18 @@ impl Core {
 
     /// Output gain before transient fades. Local-volume clients still honour
     /// an assigned parental volume ceiling and stop timers.
+    /// Does this player apply a balance itself, with separate left and
+    /// right volumes? Then a balance alone needs no decoding.
+    pub fn player_balances(&self, id: &str) -> bool {
+        self.players.get(id).is_some_and(|p| p.model == "squeezelite")
+    }
+
+    /// Send the volume `vol`, with the player's own balance where it applies one.
+    pub fn send_volume(&self, id: &str, vol: u8) {
+        let balance = self.players.get(id).map_or(0, |p| p.balance_live.get());
+        self.send(id, slimproto::audg_balanced(vol, balance, true));
+    }
+
     pub fn output_volume(&self, id: &str) -> u8 {
         let Some(p) = self.players.get(id) else { return 0 };
         let volume = if p.local_volume() { 100 } else if p.muted { 0 } else { p.listening_volume() };
@@ -2713,7 +2746,7 @@ impl Core {
             p.volume = v;
         }
         p.muted = false;
-        self.send(id, slimproto::audg(v, true));
+        self.send_volume(id, v);
         self.mark(id);
         self.notify(id, &["mixer", "volume", &v.to_string()]);
     }
@@ -2728,7 +2761,7 @@ impl Core {
         if p.local_volume() { return }
         let on = on.unwrap_or(!p.muted);
         p.muted = on;
-        self.send(id, slimproto::audg(self.output_volume(id), true));
+        self.send_volume(id, self.output_volume(id));
         self.mark(id);
         self.notify(id, &["mixer", "muting", if on { "1" } else { "0" }]);
     }
@@ -2966,7 +2999,7 @@ impl Core {
         }
         // Cancelled or put back mid-fade: the volume comes back up.
         if fading && self.players.get(id).is_some_and(|p| !p.local_volume()) {
-            self.send(id, slimproto::audg(self.output_volume(id), true));
+            self.send_volume(id, self.output_volume(id));
         }
         self.mark(id);
         self.notify(id, &["sleep", &secs.to_string()]);

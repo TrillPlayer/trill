@@ -67,7 +67,9 @@ Beyond the LMS compatibility layer described in the README:
   decoding. Everything else that a player can't take is decoded.
 * Per-player sound settings for speech: soften voices, even out the volume
   (slow compressor and limiter) and left/right balance, for audiobooks only or
-  everything.
+  everything. Squeezelite players apply the balance themselves through their
+  left and right volumes, so a balance alone sends the file untouched; soften
+  and even out (and balance on other players) decode it.
 * "Play in this browser": the server makes a browser tab a player and streams
   its queue as one MP3 stream.
 * Keep queue (party mode): playing something adds it to the end instead of
