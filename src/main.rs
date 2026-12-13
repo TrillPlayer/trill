@@ -174,6 +174,10 @@ fn main() {
         .build()
         .expect("runtime");
     rt.block_on(async_main(cfg, args.rescan));
+    // Don't wait for long blocking work (a library check, a scan) to finish
+    // before exiting: a restart waited a minute on one, with nothing
+    // playing. State is saved by now; a few seconds let short writes end.
+    rt.shutdown_timeout(std::time::Duration::from_secs(5));
 }
 
 async fn async_main(cfg: config::Config, force_rescan: bool) {
