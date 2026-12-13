@@ -52,7 +52,9 @@ pub enum Plan {
     /// FLAC (`flac`) to players that take it: raw PCM is 1.4 Mbit/s, more
     /// than a player on poor Wi-Fi can always get.
     Pcm { path: PathBuf, seek_ms: u32, out_rate: u32, bits: u8, channels: u8, sound: Option<Sound>, flac: bool },
-    LowBandwidth { path: PathBuf, seek_ms: u32, sound: Option<Sound> },
+    /// Re-encoded as MP3 at `kbps`, for a player whose connection can't
+    /// carry the audio as it is (mono at 48 kbit/s and below).
+    LowBandwidth { path: PathBuf, seek_ms: u32, sound: Option<Sound>, kbps: u32 },
     /// Lossless audio as AAC, for a player reached through the relay.
     Aac { path: PathBuf, seek_ms: u32, sound: Option<Sound> },
     /// An internet source fetched once per group into a shared buffer: PCM,
@@ -177,7 +179,7 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
                 .or_else(|| (!fmt.is_empty()).then(|| format!("this player can't play {fmt}")));
             ("decoded", why)
         }
-        Plan::LowBandwidth { .. } => ("converted", Some("this player is using low-bandwidth audio".into())),
+        Plan::LowBandwidth { kbps, .. } => ("converted", Some(format!("this player's connection is slow, so it gets {kbps} kbit/s MP3"))),
         Plan::Aac { .. } => ("converted", Some("the player is away from home, so it gets compressed audio".into())),
         Plan::Passthrough { input: Input::File(_), .. } => ("direct", None),
         Plan::Shared { carry: Some(Carry::Aac), .. } | Plan::Passthrough { carry: Carry::Aac, .. } =>
@@ -412,6 +414,25 @@ pub fn remote_format(content_type: &str) -> Option<StrmFormat> {
 
 const CHUNK: usize = 64 * 1024;
 
+/// About how many kbit/s a plan for a library file sends, given the
+/// file's own bitrate (0 if unknown): what a slow link has to carry.
+pub fn estimated_kbps(plan: &Plan, file_kbps: u32) -> u32 {
+    let file = if file_kbps > 0 { file_kbps } else { 320 };
+    match plan {
+        Plan::Direct { .. } | Plan::FlacFrom { .. } | Plan::Adts { .. } | Plan::Passthrough { .. } => file,
+        Plan::LowBandwidth { kbps, .. } => *kbps,
+        Plan::Aac { .. } => 192,
+        // Lossless FLAC of decoded audio: about half of raw PCM for music,
+        // less for speech. Never less than the file itself.
+        Plan::Pcm { out_rate, bits, channels, flac: true, .. } => (out_rate * u32::from(*bits) * u32::from(*channels) / 2000).max(file),
+        Plan::Pcm { out_rate, bits, channels, flac: false, .. } => out_rate * u32::from(*bits) * u32::from(*channels) / 1000,
+        Plan::Shared { .. } => 1411,
+    }
+}
+
+/// The MP3 bitrates a slow player steps down through.
+pub const LOW_BANDWIDTH_KBPS: [u32; 6] = [192, 128, 96, 64, 48, 32];
+
 /// (rate, bits, channels) when a plan produces raw PCM.
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
@@ -555,7 +576,7 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
         Plan::Aac { path, seek_ms, sound } => {
             Ok(("audio/aac".into(), None, job::file(&path, Output::Aac { rate: 44100, bitrate: 192_000 }, seek_ms, sound, "AAC encoder failed")?))
         }
-        Plan::LowBandwidth { path, seek_ms, sound } => Ok(("audio/mpeg".into(), None, job::mp3(&path, seek_ms, sound, 128)?)),
+        Plan::LowBandwidth { path, seek_ms, sound, kbps } => Ok(("audio/mpeg".into(), None, job::mp3(&path, seek_ms, sound, kbps)?)),
         Plan::Shared { key, url, start, from_ms, on_demand, carry } => {
             drop(tx);
             let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry);

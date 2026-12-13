@@ -783,7 +783,9 @@ pub fn mp3(path: &Path, seek_ms: u32, sound: Option<Sound>, kbps: u32) -> std::i
     let mut decoder = spawn(&job, Some(path))?;
     let pcm: std::process::Stdio = decoder.stdout.take().ok_or_else(|| std::io::Error::other("no decoder output"))?.try_into()?;
     let mut lame = crate::media_worker::pipe(Path::new(crate::media_worker::LAME))?;
-    lame.args(["--silent", "-r", "-s", "44.1", "--bitwidth", "16", "--signed", "--little-endian", "-m", "j", "-b", &kbps.to_string(), "-t", "-", "-"])
+    // Low bitrates go mono: speech stays clear where stereo would smear.
+    let mode = if kbps <= 48 { "m" } else { "j" };
+    lame.args(["--silent", "-r", "-s", "44.1", "--bitwidth", "16", "--signed", "--little-endian", "-m", mode, "-b", &kbps.to_string(), "-t", "-", "-"])
         .stdin(pcm)
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true);

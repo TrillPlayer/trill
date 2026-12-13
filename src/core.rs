@@ -879,7 +879,10 @@ impl Core {
                     self.skip_forward(&m);
                 }
             }
-            "STMo" => tracing::debug!("{mac}: output underrun (rebuffering)"),
+            "STMo" => {
+                tracing::debug!("{mac}: output underrun (rebuffering)");
+                self.on_stall(mac);
+            }
             _ => {}
         }
         if fresh && matches!(ev.as_str(), "STMt" | "STMs") {
@@ -1092,12 +1095,14 @@ impl Core {
                     self.send_volume(id, self.output_volume(id));
                 }
                 let planned = match sound {
-                    sound if self.use_low_bandwidth(id) => Some((
-                        Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, sound },
-                        StrmFormat::auto(b'm'),
-                    )),
                     Some(sound) => Some(crate::stream::sound_plan(&path, src, &p.caps, playing.offset_ms, sound)),
                     None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms),
+                };
+                // A connection too slow for that gets MP3 at a rate it can carry.
+                let natural = planned.as_ref().map_or(0, |(plan, _)| crate::stream::estimated_kbps(plan, u32::from(tr.bitrate_kbps)));
+                let planned = match self.low_bandwidth_kbps(id, natural) {
+                    Some(kbps) => Some((Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, sound, kbps }, StrmFormat::auto(b'm'))),
+                    None => planned,
                 };
                 let Some((plan, fmt)) = planned else {
                     tracing::warn!("{id}: no way to play {}", path.display());
@@ -1174,7 +1179,9 @@ impl Core {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Shared { .. }) { 64 } else { 128 },
+            // A player on a slow link gathers more before it starts, to
+            // ride out the gaps.
+            threshold_kb: if matches!(plan, Plan::Shared { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1800,6 +1807,9 @@ impl Core {
 
     fn tick(&mut self, n: u64) {
         let now = Instant::now();
+        if n.is_multiple_of(240) {
+            self.relax_bandwidth_caps();
+        }
         let ids: Vec<String> = self.players.keys().cloned().collect();
         let now32 = server_ms32(&self.server, now);
         for id in &ids {
@@ -2708,8 +2718,6 @@ impl Core {
         let _ = self.start_item(&m, pos, ms);
     }
 
-    /// Output gain before transient fades. Local-volume clients still honour
-    /// an assigned parental volume ceiling and stop timers.
     /// Does this player apply a balance itself, with separate left and
     /// right volumes? Then a balance alone needs no decoding.
     pub fn player_balances(&self, id: &str) -> bool {
@@ -2722,6 +2730,8 @@ impl Core {
         self.send(id, slimproto::audg_balanced(vol, balance, true));
     }
 
+    /// Output gain before transient fades. Local-volume clients still honour
+    /// an assigned parental volume ceiling and stop timers.
     pub fn output_volume(&self, id: &str) -> u8 {
         let Some(p) = self.players.get(id) else { return 0 };
         let volume = if p.local_volume() { 100 } else if p.muted { 0 } else { p.listening_volume() };

@@ -9,6 +9,23 @@ pub(super) struct LinkHealth {
     last_rtt: Option<(Instant, u32)>,
     weak_until: Option<Instant>,
     low_samples: u8,
+    /// The most a stream to this player may carry, in kbit/s, after it
+    /// stalled: it steps down on each stall and back up after a quiet spell.
+    cap_kbps: Option<u32>,
+    last_stall: Option<Instant>,
+    last_step: Option<Instant>,
+}
+
+/// How long after the last stall before the cap goes up a step.
+const QUIET_BEFORE_STEP_UP: Duration = Duration::from_secs(15 * 60);
+/// The least time between two step-downs (each restarts the stream).
+const BETWEEN_STEP_DOWNS: Duration = Duration::from_secs(20);
+
+impl LinkHealth {
+    /// Is the link slow enough that streams are being held down?
+    pub(super) fn slow(&self) -> bool {
+        self.cap_kbps.is_some() || self.weak_until.is_some_and(|t| t > Instant::now())
+    }
 }
 
 pub(super) struct NativeReport {
@@ -104,16 +121,96 @@ impl Core {
         self.send(id, slimproto::frame(b"nset", &[hi, lo, u8::from(handshake), rtt_hi, rtt_lo]));
     }
 
+    /// Can Trill send this player smaller MP3 instead? Trill's own apps
+    /// buffer for themselves; the browser player is fed separately.
     fn can_lower_bandwidth(&self, p: &PlayerRt) -> bool {
-        p.hardware_network() && p.caps.has("mp3") && std::path::Path::new(crate::media_worker::LAME).is_file()
+        p.native_session().is_none() && p.model != crate::webplayer::MODEL
+            && p.caps.has("mp3") && std::path::Path::new(crate::media_worker::LAME).is_file()
     }
 
-    pub(super) fn use_low_bandwidth(&self, id: &str) -> bool {
+    /// The MP3 bitrate to send instead of a stream of `natural` kbit/s, if
+    /// this player's connection can't carry that.
+    pub(super) fn low_bandwidth_kbps(&self, id: &str, natural: u32) -> Option<u32> {
         let p = &self.players[id];
-        self.can_lower_bandwidth(p) && match p.prefs.network_mode {
-            2 => true,
-            1 => p.tr.network.weak_until.is_some_and(|t| t > Instant::now()),
-            _ => false,
+        if !self.can_lower_bandwidth(p) {
+            return None;
+        }
+        let link = &p.tr.network;
+        let cap = match p.prefs.network_mode {
+            2 => Some(link.cap_kbps.unwrap_or(128).min(128)),
+            1 => link.cap_kbps.or_else(|| link.weak_until.is_some_and(|t| t > Instant::now()).then_some(128)),
+            _ => None,
+        }?;
+        (natural > cap).then_some(cap)
+    }
+
+    /// What the stream now playing on `id` carries, in kbit/s.
+    fn current_kbps(&self, id: &str) -> Option<u32> {
+        let p = self.players.get(id)?;
+        let seq = p.tr.playing_seq?;
+        let plan = p.plans.iter().find(|(s, _)| *s == seq).map(|(_, plan)| plan)?;
+        let file = match self.players.get(&self.master_of(id)).and_then(|mp| mp.cur.as_ref()).map(|cur| &cur.item) {
+            Some(Item::Track(t)) => self.lib().track(*t).map_or(0, |tr| u32::from(tr.bitrate_kbps)),
+            _ => 0,
+        };
+        Some(crate::stream::estimated_kbps(plan, file))
+    }
+
+    /// The player ran out of audio while playing. If its link is what's
+    /// short, cut what it's sent (about in half) and restart the stream
+    /// where it is: a moment's gap now, instead of stalling again and again.
+    pub(super) fn on_stall(&mut self, id: &str) {
+        let now = Instant::now();
+        let alone = self.master_of(id) == id && self.group(id).len() <= 1;
+        let Some(p) = self.players.get_mut(id) else { return };
+        if p.mode != Mode::Play || p.tr.paused || p.tr.playing_seq.is_none() {
+            return;
+        }
+        p.tr.network.last_stall = Some(now);
+        if !alone || p.prefs.network_mode == 0
+            || p.tr.network.last_step.is_some_and(|t| now.duration_since(t) < BETWEEN_STEP_DOWNS)
+        {
+            return;
+        }
+        // Only library tracks can be re-encoded at another rate.
+        if !p.cur.as_ref().is_some_and(|cur| matches!(cur.item, Item::Track(_))) || !self.can_lower_bandwidth(&self.players[id]) {
+            return;
+        }
+        let Some(now_kbps) = self.current_kbps(id) else { return };
+        let ceiling = self.players[id].tr.network.cap_kbps.map_or(now_kbps, |cap| cap.min(now_kbps));
+        let Some(&next) = crate::stream::LOW_BANDWIDTH_KBPS.iter().find(|&&k| k <= ceiling / 2)
+            .or_else(|| crate::stream::LOW_BANDWIDTH_KBPS.iter().rev().find(|&&k| k < ceiling))
+        else {
+            tracing::info!("{id}: stalled again at the lowest rate ({now_kbps} kbit/s); nothing lower to send");
+            return;
+        };
+        let link = &mut self.players.get_mut(id).unwrap().tr.network;
+        link.cap_kbps = Some(next);
+        link.last_step = Some(now);
+        tracing::info!("{id}: stalled on a {now_kbps} kbit/s stream; restarting it at {next} kbit/s");
+        let at = self.elapsed_ms(id);
+        let pos = self.players[id].cur.as_ref().map(|cur| cur.pos);
+        if let Some(pos) = pos {
+            let _ = self.start_item(id, pos, at);
+        }
+    }
+
+    /// After a quiet spell, let a held-down player's streams up a step (the
+    /// next stream takes it; nothing playing is cut).
+    pub(super) fn relax_bandwidth_caps(&mut self) {
+        let now = Instant::now();
+        for p in self.players.values_mut() {
+            let link = &mut p.tr.network;
+            let Some(cap) = link.cap_kbps else { continue };
+            let quiet = link.last_stall.is_none_or(|t| now.duration_since(t) >= QUIET_BEFORE_STEP_UP)
+                && link.last_step.is_none_or(|t| now.duration_since(t) >= QUIET_BEFORE_STEP_UP);
+            if !quiet {
+                continue;
+            }
+            let up = crate::stream::LOW_BANDWIDTH_KBPS.iter().rev().find(|&&k| k > cap).copied();
+            link.cap_kbps = up.filter(|&k| k < crate::stream::LOW_BANDWIDTH_KBPS[0]);
+            link.last_step = Some(now);
+            tracing::info!("{}: no stalls for a while; stream cap now {:?} kbit/s", p.id, link.cap_kbps);
         }
     }
 
@@ -123,14 +220,18 @@ impl Core {
         let wifi = p.wifi_signal();
         let mp = &self.players[&self.master_of(id)];
         let playing = mp.mode != Mode::Stop;
-        let throttled = playing && mp.cur.as_ref().is_some_and(|cur| {
-            p.plans.iter().any(|(seq, plan)| *seq == cur.seq && matches!(plan, Plan::LowBandwidth { .. }))
+        let throttled_kbps = mp.cur.as_ref().filter(|_| playing).and_then(|cur| {
+            p.plans.iter().find_map(|(seq, plan)| match plan {
+                Plan::LowBandwidth { kbps, .. } if *seq == cur.seq => Some(*kbps),
+                _ => None,
+            })
         });
+        let throttled = throttled_kbps.is_some();
         let rtt = p.tr.network.last_rtt.filter(|(at, _)| p.conn.is_some() && at.elapsed() < Duration::from_secs(12))
             .map(|(_, ms)| ms);
         let report = p.tr.network.native.as_ref().filter(|r| playing && p.conn.is_some() && r.at.elapsed() < Duration::from_secs(5));
         let weak = wifi.is_some_and(|v| v < 40) || rtt.is_some_and(|rtt| rtt >= 120)
-            || p.tr.network.weak_until.is_some_and(|t| t > Instant::now())
+            || p.tr.network.slow()
             || report.is_some_and(|r| r.flags & 4 != 0);
         let capacity = p.tr.stream_buf.0;
         let hardware_fill = (playing && p.tr.playing_seq.is_some() && wifi.is_some() && capacity > 0)
@@ -146,10 +247,11 @@ impl Core {
             "target_ms": report.map(|r| r.target_ms),
             "throughput_kbps": report.and_then(|r| (r.throughput_kbps > 0).then_some(r.throughput_kbps)),
             "limit_kbps": if throttled { Some(384) } else { report.and_then(|r| (r.limit_kbps > 0).then_some(r.limit_kbps)) },
-            "stream_kbps": throttled.then_some(128),
+            "stream_kbps": throttled_kbps,
             "reconnecting": p.tr.network.disconnected.is_some() || report.is_some_and(|r| r.flags & 2 != 0),
             "buffering": report.is_some_and(|r| r.flags & 1 != 0) || wifi.is_some() && p.tr.network.low_samples >= 3,
-            "low_bandwidth_next": !throttled && self.use_low_bandwidth(id),
+            "low_bandwidth_next": !throttled && self.low_bandwidth_kbps(id, u32::MAX).is_some(),
+            "stream_cap_kbps": p.tr.network.cap_kbps,
         })
     }
 

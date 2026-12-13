@@ -4958,7 +4958,7 @@ function roomNetworkText(network) {
     network.throughput_kbps ? `${(network.throughput_kbps / 1000).toFixed(1)} Mbps received` : null,
     network.stream_kbps ? `${network.stream_kbps} kbps audio` : null,
     network.limit_kbps ? `${(network.limit_kbps / 1000).toFixed(2)} Mbps transfer limit` : null,
-    network.low_bandwidth_next ? "Low bandwidth on next track" : null,
+    network.low_bandwidth_next ? (network.stream_cap_kbps ? `Held to ${network.stream_cap_kbps} kbps` : "Low bandwidth on next track") : null,
   ];
   return parts.filter(Boolean).join(" · ");
 }
@@ -5199,7 +5199,7 @@ async function playerView(id) {
       roomNetworkStatus(id, network),
       h("label", { class: "field" }, h("span", {}, network.native ? "Adaptive buffering" : "Bandwidth",
         h("small", {}, network.native ? "Build up a reserve for solo playback when the connection is unreliable."
-          : "A weak connection can use a lower-bitrate stream for the next library track.")),
+          : "If the player runs out of audio, Trill restarts it on a smaller stream, about half the size each time, and steps back up after 15 quiet minutes.")),
         h("select", { onchange: (e) => save({ network_mode: Number(e.target.value) }) },
           (network.native ? ["Off", "Automatic"] : ["Off", "Automatic", "Low bandwidth"]).map((label, i) =>
             h("option", { value: i, selected: (pr.network_mode ?? 1) === i }, label)))),
