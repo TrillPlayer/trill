@@ -185,7 +185,7 @@ impl Core {
     /// Start explicit audiobook playback, switching to bedtime during the evening.
     pub fn cmd_book_play(&mut self, id: &str, album: u32, position: Option<u64>) -> Result<serde_json::Value, String> {
         let last = position.unwrap_or_else(|| self.book_resume_ms(id, album));
-        if bedtime_hours(19) {
+        if self.server.bedtime_now(&self.master_of(id)) {
             let message = self.start_bedtime(id, album, last, position.is_none())?;
             Ok(json!({"message": message}))
         } else {
@@ -202,6 +202,7 @@ impl Core {
         let lib = self.lib();
         let book = lib.album(album).filter(|a| a.kind == crate::library::Kind::Audiobook).ok_or("Unknown book")?;
         let (recap_min, new_min) = self.players.get(id).map(|p| (p.prefs.bedtime_recap_min, p.prefs.bedtime_new_min)).unwrap_or((20, 100));
+        let (recap_min, new_min) = self.server.bedtime_minutes(&self.master_of(id), recap_min, new_min);
         // A second go tonight carries on where the last one stopped.
         let extend = lib.bedtime_tonight(&self.server.listener_key(&self.master_of(id)), album);
         let recap = recap && !extend;

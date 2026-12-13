@@ -1,0 +1,50 @@
+---
+title: Your preferences
+description: Personal settings that follow each person from player to player.
+---
+
+Everyone in the household has their own preferences. Open **Settings**: for
+most people that is all Settings shows, and for admins **Preferences** is the
+first tab, ahead of the household settings. You can also reach it from
+**My preferences** at the foot of the player list.
+
+Preferences are kept on the server for each person, so they apply on every
+device and player you use. Changes save as soon as you make them. Where a
+choice says **As each player is set**, the player's own setting (under
+**Settings → Devices**) applies until you choose otherwise.
+
+## Playing music
+
+* **Clicking a song**: play from that song on (the usual), play just that
+  song, play it next, add it to the queue, or show a menu with all four.
+  Chapters of an audiobook always play from where you click.
+* **DJ mode for new queues**: when a queue you start runs out, keep adding
+  similar music.
+* **Protect new queues**: a protected queue isn't replaced. What you play
+  next goes on the end of it. Use **Protect** beside the queue to turn it off.
+* **Replacing a queue**: ask before playing something would replace a queue
+  that has music in it.
+
+## Bedtime
+
+* **Show the bedtime reminder from**: when the bedtime book banner appears
+  (7 pm for children and 9 pm for everyone else, unless you change it).
+* **Audiobooks become bedtime stories**: from this time until 6 am, playing a
+  book starts a [bedtime story](/docs/books/#bedtime-story). Choose **Only
+  when I choose Bedtime story** to play books normally in the evening.
+* **Go back** and **Then play for**: how much of last time a bedtime story
+  replays, and how long it then plays.
+
+These follow the person listening: the one who started the story, or the
+player's **Usually listened to by** person when it starts from the player
+itself.
+
+## This app
+
+* **Theme**: light, dark, or the same as the device.
+* **Open at**: Music, Audiobooks, Radio or Now playing.
+* **Player to control**: the player Trill picks when it opens, rather than
+  the last one used on that device.
+
+Settings marked **Coming soon** are shown so you can see what's planned.
+They can't be changed yet.

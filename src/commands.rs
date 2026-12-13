@@ -424,15 +424,16 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
         "bedtime" if matches!(a.p(1), "prompt" | "dismiss" | "time") => {
             if a.p(1) != "prompt" {
                 let user = caller.user.as_ref().ok_or("Sign in to change bedtime reminders")?;
-                let (key, value) = if a.p(1) == "time" {
+                if a.p(1) == "time" {
                     let time = a.tag("at").and_then(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").ok())
                         .ok_or("Choose a time for the bedtime reminder")?;
-                    (format!("bedtime:start:{}", user.key()), time.format("%H:%M").to_string())
+                    crate::prefs::update(&lib.db, user.id, &json!({"bedtime_reminder": time.format("%H:%M").to_string()}))?;
                 } else {
-                    (format!("bedtime:dismissed:{}", user.key()), bedtime_night(chrono::Local::now().naive_local()).to_string())
-                };
-                lib.db.write(|db| db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", rusqlite::params![key, value]))
-                    .map_err(|e| e.to_string())?;
+                    let key = format!("bedtime:dismissed:{}", user.key());
+                    let value = bedtime_night(chrono::Local::now().naive_local()).to_string();
+                    lib.db.write(|db| db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", rusqlite::params![key, value]))
+                        .map_err(|e| e.to_string())?;
+                }
             }
             let key = who.as_deref().unwrap_or("");
             let (start, show) = bedtime_reminder(&lib, key);
@@ -1625,7 +1626,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             // `from_ms:` starts a book at that point in the whole book.
             let from_ms = a.tag("from_ms").and_then(|n| n.parse::<u64>().ok());
             let explicit_start = a.tag("play_index").is_some() || a.tag("restart").is_some();
-            if cmd == "load" && (!explicit_start || from_ms.is_some() || crate::core::books::bedtime_hours(19))
+            if cmd == "load" && (!explicit_start || from_ms.is_some() || server.bedtime_now(&pid))
                 && let Some(al) = a.tag_u32("album_id").and_then(|id| lib.album(id)).filter(|al| al.kind == Kind::Audiobook)
             {
                 if !book_allowed(&lib, v, al.id) { return err("Blocked by parental controls"); }
@@ -1715,13 +1716,14 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 let st = server.state.lock();
                 st.players.get(&pid).map(|p| (p.bedtime_recap_min, p.bedtime_new_min)).unwrap_or((20, 100))
             };
+            let (recap, new) = server.bedtime_minutes(&pid, recap, new);
             Ok(json!({
                 "album_id": al.id, "title": al.title, "author": al.artist, "duration_ms": al.duration_ms,
                 "artwork_track_id": al.art_track, "parts": parts,
                 "position_ms": progress.as_ref().map(|p| p.book_ms), "updated": progress.as_ref().map(|p| p.updated),
                 "nights": nights, "bedtime_recap_min": recap, "bedtime_new_min": new,
                 "current_bedtime_book": lib.bedtime_book(&key) == Some(album),
-                "bedtime_extend": crate::core::books::bedtime_hours(19) && lib.bedtime_tonight(&key, album),
+                "bedtime_extend": server.bedtime_now(&pid) && lib.bedtime_tonight(&key, album),
                 "child_safe": lib.book_child_safe(album),
                 "age_rating": age_rating, "age_band": age_band,
                 "series": lib.book_series(album).map(|(s, p)| json!({"name": s, "part": p})),
@@ -1922,7 +1924,7 @@ fn bedtime_night(now: chrono::NaiveDateTime) -> chrono::NaiveDate {
 
 fn bedtime_reminder(lib: &Library, listener: &str) -> (chrono::NaiveTime, bool) {
     use chrono::NaiveTime;
-    let start = lib.db.get_setting(&format!("bedtime:start:{listener}"))
+    let start = crate::prefs::for_key(&lib.db, listener).and_then(|p| p.bedtime_reminder)
         .and_then(|time| NaiveTime::parse_from_str(&time, "%H:%M").ok())
         .unwrap_or_else(|| {
             let child = listener.strip_prefix("u:").and_then(|id| id.parse().ok())

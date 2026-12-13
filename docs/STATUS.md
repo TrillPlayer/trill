@@ -120,6 +120,18 @@ the recent client list to identify the apps. An unlinked app or Squeezebox uses 
 player's "usually listened to by" person, else the last listener, else the
 player itself. Admin permissions require sign-in.
 
+Each person has preferences (Settings → Preferences, the only part of
+Settings non-admins see), stored per person in the `user_prefs` table as JSON
+(`src/prefs.rs`, `GET`/`PUT /api/me/prefs`), not in the config file. Wired:
+what clicking a song does, DJ mode and protection for queues they start,
+asking before replacing a queue, bedtime (reminder time, when books become
+bedtime stories, replay and play minutes; unset falls back to the player's
+setting), theme, start page and the player to control on opening. The
+listener's preferences apply on a player, so a story started from a child's
+own player follows the child's. Stored but not used yet ("Coming soon"):
+maximum volume, fade in, default sleep timer, clock format, hiding explicit
+songs, sorting without articles and Last.fm scrobbling.
+
 ## Known flaws
 
 Roughly in order of how much they matter.

@@ -834,6 +834,12 @@ a.chip { text-decoration: none; }
 .chip[aria-pressed="true"] { background: var(--rules); border-color: var(--rules); color: var(--rules-ink); }
 .chip.allow[aria-pressed="true"] { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
 .switch { display: inline-flex; align-items: center; gap: 10px; }
+/* Settings → Preferences: settings that aren't wired up yet show greyed with a badge. */
+.prefs-who { margin: 0 0 14px; }
+.prefs .card { scroll-margin-top: 80px; }
+.field.soon > span, .field.soon .switch { color: var(--ink-2); }
+.field.soon select, .field.soon input { opacity: .6; cursor: not-allowed; }
+.soon-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); font-size: 11px; font-style: normal; font-weight: 650; letter-spacing: .02em; vertical-align: 2px; white-space: nowrap; }
 .switch input { width: 18px; height: 18px; accent-color: var(--signal); }
 .windows { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .win { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

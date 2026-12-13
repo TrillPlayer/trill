@@ -22,6 +22,12 @@ From 7 pm, starting a book on a player begins a bedtime story: Trill replays
 the last few minutes, plays on for the room's bedtime length (two hours by
 default), then fades out and switches the player off.
 
+Each person can change these in **Settings → Preferences → Bedtime**: when
+books become bedtime stories (or only when you choose **Bedtime story**), how
+far back to go, how long to play, and when the bedtime reminder appears.
+Their choices apply whenever they're the one listening; otherwise the room's
+own bedtime settings do.
+
 Parental controls always win. If the player's rule set ends listening earlier
 (the end of its listening window, its daily limit, or a stop timer a parent
 set), the story stops then instead, and the start message says so. A story

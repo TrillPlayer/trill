@@ -282,6 +282,7 @@ pub fn delete(db: &Db, id: i64) -> Result<(), String> {
         tx.execute("DELETE FROM user_control_ips WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM collapsed_book_shelves WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM saved_playlists WHERE user_id = ?1", [id])?;
+        tx.execute("DELETE FROM user_prefs WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id])?;
         tx.commit()
     })

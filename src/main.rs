@@ -40,6 +40,7 @@ mod logfile;
 mod lyrion;
 mod parental;
 mod podcasts;
+mod prefs;
 mod radio;
 mod queue;
 mod remote;

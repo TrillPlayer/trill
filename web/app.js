@@ -148,6 +148,8 @@ function play(params, mode = "load", msg) {
   return act(async () => {
     const player = S.pid;
     if (!player) throw new Error("Choose a player first");
+    if (mode === "load" && S.prefs?.confirm_replace && S.status?.playlist_tracks > 0 && !S.status?.keep_queue
+      && !confirm("Replace what's in the queue?")) return;
     if (mode === "load") await mobile?.streamTo(player);
     const r = await rpc(player, ["playlistcontrol", `cmd:${mode}`, ...params]);
     const kept = mode === "load" && S.status?.keep_queue && S.status?.playlist_tracks > 0;
@@ -422,7 +424,7 @@ async function movePlayback(from, name, prepare) {
 }
 function renderPicker() {
   const p = $("#picker");
-  $("#bedtime-settings").hidden = !S.me || mobile?.online === false;
+  $("#my-prefs").hidden = !S.me || mobile?.online === false;
   if (mobile && !mobile.online) return mobile.offlinePicker(p);
   const who = $(".who", p);
   who.hidden = !S.me;
@@ -557,27 +559,7 @@ function renderPicker() {
 }
 $("#picker .who button").addEventListener("click", () => { closePicker(); switchPerson(); });
 $("#picker .foot a").addEventListener("click", closePicker);
-$("#bedtime-settings").addEventListener("click", act(async () => {
-  closePicker();
-  const info = await rpc("", ["bedtime", "prompt"]);
-  const time = h("input", { class: "inp", type: "time", value: info.start, required: true });
-  const save = h("button", { class: "btn" }, "Save");
-  const dialog = h("dialog", { class: "dlg", "aria-label": "Bedtime settings", onclose: () => dialog.remove() },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Bedtime settings")),
-    h("form", { onsubmit: act(async (event) => {
-      event.preventDefault();
-      save.disabled = true;
-      try {
-        await rpc("", ["bedtime", "time", `at:${time.value}`]);
-        dialog.close();
-        refreshBedtimeBanner();
-      } finally { save.disabled = false; }
-    }) },
-    h("div", { class: "dlg-body" }, h("label", { class: "field" }, h("span", {}, "Show bedtime reminder from"), time)),
-    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save)));
-  document.body.append(dialog);
-  dialog.showModal();
-}));
+$("#my-prefs").addEventListener("click", closePicker);
 // On a phone with the mini player showing, the players list grows up out of
 // it: the sheet opens from the player's own place, with the playing card
 // still at its foot, and shrinks back into it when it closes.
@@ -1416,7 +1398,7 @@ async function routeNow() {
       case "players": location.replace("#/settings/devices"); return;
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
-      case "settings": content = await settingsView(arg === "players" || !arg ? "devices" : arg, ["players", "devices"].includes(arg) && b ? decodeURIComponent(b) : null); break;
+      case "settings": content = await settingsView(arg === "players" ? "devices" : arg || "preferences", ["players", "devices", "preferences"].includes(arg) && b ? decodeURIComponent(b) : null); break;
       default: content = await musicView("featured");
     }
     const bedtime = top === "music" || (top === "books" && !arg);
@@ -2071,14 +2053,15 @@ function artistLinks(t) {
 }
 const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", title: title || label, "aria-label": title || label, onclick }, svgIcon(icon), h("span", {}, label));
 const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
-function trackList(tracks, onplay, opts = {}) {
+function trackList(tracks, playFrom, opts = {}) {
   if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
+  const onplay = opts.chapters ? playFrom : (t, i, e) => trackClick(t, i, playFrom, e?.currentTarget);
   const numbered = opts.numbers !== false;
   return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => opts.only && !opts.only.has(t.id) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
     numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
-    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
+    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
       h("small", {}, ...[artistLinks(t), t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
-      : h("button", { class: "main-col", onclick: () => onplay(t, i) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
+      : h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
     h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
     h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${t.id}`], "add")),
       mobile?.downloadButton("track", t.id, t.title, true)))));
@@ -2504,6 +2487,7 @@ async function switchPerson() {
   S.me = null;
   setAdmin(false);
   await whoIsListening(true);
+  await loadPrefs();
   connectEvents(); refreshStatus(); route();
 }
 
@@ -3515,7 +3499,7 @@ async function bookView(id) {
           h("button", { class: "mini", onclick: () => play([`album_id:${id}`, `from_ms:${n.end_ms}`], "load", `Playing from ${fmtMs(n.end_ms)}`) }, "Play from here"),
           h("button", { class: "mini", title: `Bedtime story from ${fmtMs(n.end_ms)}`, onclick: () => bedtime(n.end_ms) }, "Bedtime")))))) : null,
     h("h2", {}, "Chapters"),
-    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"])));
+    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { chapters: true }));
 }
 
 // ---------------------------------------------------------------- media providers
@@ -4942,7 +4926,7 @@ function roomNetworkStatus(id, data) {
 }
 const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S.me?.role !== "child" && !pstate[id]?.settings_locked);
 
-const devicesOverview = () => ["#/settings/devices", "#/settings/players", "#/settings"].includes(location.hash);
+const devicesOverview = () => ["#/settings/devices", "#/settings/players"].includes(location.hash);
 
 async function playersView(remembered) {
   const players = [...S.players];
@@ -5198,7 +5182,7 @@ async function playerView(id) {
       })(),
       h("label", { class: "field" }, h("span", {}, "Use for"), h("select", { onchange: (e) => save({ sound_all: e.target.value === "1" }) },
         h("option", { value: "0", selected: pr.sound_all ? null : true }, "Audiobooks only"), h("option", { value: "1", selected: pr.sound_all ? true : null }, "Everything")))),
-    h("section", { class: "card" }, h("h2", {}, "Bedtime story"), h("p", {}, "For audiobooks: replay a little of what played last time, carry on, then fade out and switch off."),
+    h("section", { class: "card" }, h("h2", {}, "Bedtime story"), h("p", {}, "For audiobooks: replay a little of what played last time, carry on, then fade out and switch off. Whoever is listening can choose their own in ", h("a", { href: "#/settings/preferences/bedtime" }, "Preferences"), "."),
       h("label", { class: "field" }, h("span", {}, "Replay from last time"), h("select", { onchange: (e) => save({ bedtime_recap_min: Number(e.target.value) }) }, [0, 5, 10, 15, 20, 30].map((m) => h("option", { value: m, selected: (pr.bedtime_recap_min ?? 20) === m ? true : null }, m ? `${m} minutes` : "Nothing")))),
       h("label", { class: "field" }, h("span", {}, "Then play for"), h("select", { onchange: (e) => save({ bedtime_new_min: Number(e.target.value) }) }, [15, 30, 45, 60, 90, 100, 120, 180].map((m) => h("option", { value: m, selected: (pr.bedtime_new_min ?? 100) === m ? true : null }, `${m} minutes`))))),
     house ? h("section", { class: "card rules" }, h("h2", {}, "Parental rules"), h("p", {}, "Rules are enforced by the server for this player, whichever app controls it."),
@@ -5224,7 +5208,7 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["devices", "Devices"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+const SETTINGS_TABS = [["preferences", "Preferences"], ["devices", "Devices"], ["library", "Library"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"], ["issues", "Issues"]];
 async function settingsView(tab, player) {
@@ -5235,11 +5219,15 @@ async function settingsView(tab, player) {
     history.replaceState(history.state, "", "#/settings/issues");
     lastHash = location.hash;
   }
-  if (!S.admin || !SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "issues"].includes(tab)) tab = "devices";
+  // Everyone has Preferences; other people only see a player's own page
+  // (from the players list), and admins see the household settings too.
+  if (!S.admin && tab !== "devices") tab = "preferences";
+  else if (!SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "issues"].includes(tab)) tab = "preferences";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : tab === "intake" ? "issues" : null;
-  const house = ["devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
+  const house = ["preferences", "devices", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
-  if (tab === "devices") {
+  if (tab === "preferences") body = await preferencesView(player);
+  else if (tab === "devices") {
     if (player) body = await playerView(player);
     else {
       const { players: remembered = [] } = await api("GET", "/api/players/remembered");
@@ -5266,6 +5254,105 @@ async function settingsView(tab, player) {
     libraryPage ? h("nav", { class: "seg subtabs", "aria-label": "Library" }, LIBRARY_TABS.map(([k, l]) =>
       h("a", { href: `#/settings/${k}`, "aria-current": k === libraryPage ? "page" : null }, l))) : null,
     body);
+}
+
+// ---------------------------------------------------------------- preferences
+// Each person's own settings, kept on the server so they follow them from
+// device to device (see src/prefs.rs). Signed out, there's nobody to keep
+// them for.
+async function loadPrefs() {
+  S.prefs = null;
+  if (S.me) {
+    const r = await webFetch("/api/me/prefs", { cache: "no-store" }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    S.prefs = r?.prefs || null;
+  }
+  applyTheme();
+}
+function applyTheme() {
+  const theme = S.prefs?.theme ?? store.get("theme") ?? "auto";
+  store.set("theme", theme);
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
+applyTheme();
+async function savePrefs(change, message = "Saved") {
+  const r = await api("PUT", "/api/me/prefs", change);
+  if (!r.ok) throw new Error(r.error || "Couldn't save that");
+  S.prefs = r.prefs;
+  applyTheme();
+  toast(message);
+}
+const TRACK_CLICK = [["play", "Play from that song on"], ["play_one", "Play just that song"], ["next", "Play it next"], ["add", "Add it to the queue"], ["menu", "Show a menu"]];
+// What clicking a song in a list does (the person's choice; chapters of a
+// book always play from there).
+function trackClick(t, i, onplay, anchor) {
+  const ids = [`track_id:${t.id}`];
+  switch (S.prefs?.track_click) {
+    case "play_one": return play(ids);
+    case "next": return play(ids, "insert");
+    case "add": return play(ids, "add");
+    case "menu": return openMoreMenu(anchor, (close) => {
+      const item = (label, run) => h("button", { type: "button", onclick: () => { close(); run(); } }, label);
+      return [h("p", {}, h("b", {}, t.title)),
+        item("Play from here", () => onplay(t, i)), item("Play just this song", () => play(ids)),
+        item("Play next", () => play(ids, "insert")), item("Add to queue", () => play(ids, "add"))];
+    });
+    default: return onplay(t, i);
+  }
+}
+async function preferencesView(section) {
+  if (!S.me) return h("section", { class: "card" }, h("h2", {}, "Preferences"),
+    h("p", {}, S.people?.length ? "Choose who's listening (from the players list) to see your own preferences." : "Preferences belong to people. Add people in Settings, Security, then each can choose their own."));
+  const r = await api("GET", "/api/me/prefs");
+  if (r.error) throw new Error(r.error);
+  const pr = S.prefs = r.prefs;
+  const save = (change) => act(() => savePrefs(change))();
+  const option = (value, label, current) => h("option", { value: value ?? "", selected: (current ?? "") === (value ?? "") ? true : null }, label);
+  // A select whose "" option means "not set" (null).
+  const pick = (key, options, toValue = (v) => v) => h("select", { onchange: (e) => save({ [key]: e.target.value === "" ? null : toValue(e.target.value) }) },
+    options.map(([value, label]) => option(value == null ? null : String(value), label, pr[key] == null ? null : String(pr[key]))));
+  const tri = (key, on, off) => pick(key, [[null, "As each player is set"], [true, on], [false, off]], (v) => v === "true");
+  const field = (label, hint, control) => h("label", { class: "field" }, h("span", {}, label, hint ? h("small", {}, hint) : null), control);
+  const check = (key, text) => h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr[key] ? true : null, onchange: (e) => save({ [key]: e.target.checked }) }), text);
+  // Stored, but nothing uses them yet.
+  const soon = (label, hint, control) => {
+    for (const el of [control, ...control.querySelectorAll("input,select")]) if (el.matches("input,select")) el.disabled = true;
+    return h("div", { class: "field soon" }, h("span", {}, label, h("em", { class: "soon-badge" }, "Coming soon"), hint ? h("small", {}, hint) : null), control);
+  };
+  const minutes = (m) => `${m} minutes`;
+  const hours = [17, 18, 19, 20, 21, 22].map((hr) => [hr, new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })]);
+  const reminder = h("input", { type: "time", class: "inp", value: pr.bedtime_reminder || (S.me.role === "child" ? "19:00" : "21:00"),
+    onchange: (e) => e.target.value && act(async () => { await savePrefs({ bedtime_reminder: e.target.value }); refreshBedtimeBanner(); })() });
+  const players = [...S.players].sort((a, b) => a.name.localeCompare(b.name));
+  if (pr.home_player && !players.some((p) => p.playerid === pr.home_player)) players.push({ playerid: pr.home_player, name: "A player that isn't connected" });
+  const page = h("div", { class: "prefs" },
+    h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
+    h("section", { class: "card", id: "prefs-playing" }, h("h2", {}, "Playing music"),
+      field("Clicking a song", "In albums, playlists and search results.", pick("track_click", TRACK_CLICK)),
+      field("DJ mode for new queues", "Keeps adding similar music when a queue you start runs out.", tri("new_queue_dj", "On", "Off")),
+      field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
+      h("div", { class: "field" }, h("span", {}, "Replacing a queue"), check("confirm_replace", "Ask before replacing a queue that has music in it")),
+      soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
+      soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes")),
+      soon("Sleep timer", "The length the sleep timer offers first.", pick("sleep_timer_min", [15, 30, 45, 60, 90].map((m) => [m, minutes(m)]), Number))),
+    h("section", { class: "card", id: "prefs-bedtime" }, h("h2", {}, "Bedtime"),
+      h("p", {}, "A bedtime story replays a little of last night's book, plays on for a while, then fades out and switches the player off."),
+      field("Show the bedtime reminder from", "The bedtime book banner appears from this time until morning.", reminder),
+      field("Audiobooks become bedtime stories", "From this time until 6am, playing a book starts a bedtime story.",
+        pick("bedtime_from_hour", [...hours.map(([hr, label]) => [hr, `From ${label}`]), [null, "Only when I choose Bedtime story"]], Number)),
+      field("Go back", "How much of last time to replay first.", pick("bedtime_recap_min", [[null, "As each player is set"], [0, "Don't go back"], ...[5, 10, 15, 20, 30].map((m) => [m, minutes(m)])], Number)),
+      field("Then play for", null, pick("bedtime_new_min", [[null, "As each player is set"], ...[15, 30, 45, 60, 90, 100, 120, 180].map((m) => [m, minutes(m)])], Number))),
+    h("section", { class: "card", id: "prefs-app" }, h("h2", {}, "This app"),
+      field("Theme", null, pick("theme", [["auto", "Same as this device"], ["light", "Light"], ["dark", "Dark"]])),
+      field("Open at", "When Trill opens without a page to go to.", pick("start_page", [["music", "Music"], ["books", "Audiobooks"], ["radio", "Radio"], ["now", "Now playing"]])),
+      field("Player to control", "Which player Trill picks when it opens.", pick("home_player", [[null, "The last one used on this device"], ...players.map((p) => [p.playerid, p.name])])),
+      soon("Clock", null, pick("clock", [["auto", "Same as this device"], ["12", "12-hour"], ["24", "24-hour"]]))),
+    h("section", { class: "card", id: "prefs-library" }, h("h2", {}, "Library"),
+      soon("Explicit songs", null, check("hide_explicit", "Hide explicit songs from me")),
+      soon("Sorting", null, check("sort_ignore_articles", "Ignore “The” and “A” when sorting artists and albums")),
+      soon("Last.fm", null, check("scrobble", "Send what I play to Last.fm"))));
+  if (section) requestAnimationFrame(() => $(`#prefs-${section}`, page)?.scrollIntoView({ block: "start" }));
+  return page;
 }
 
 const ACTIVITY_KINDS = [
@@ -6641,6 +6728,17 @@ function profileEditor(house, name) {
     const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players]);
     // Someone just signed in: what they may see can differ.
     if (asked) await refreshPlayers();
+    // Their preferences: the player to control and the page to open at.
+    await loadPrefs();
+    const home = S.prefs?.home_player;
+    if (home && home !== S.pid && !new URLSearchParams(location.search).get("player") && !mobile?.local
+      && S.players.some((p) => p.playerid === home)) {
+      S.pid = home; store.set("player", home); store.set("player_name", playerName(home));
+    }
+    if (S.prefs?.start_page && S.prefs.start_page !== "music" && ["", "#", "#/"].includes(location.hash)) {
+      history.replaceState(history.state, "", `#/${S.prefs.start_page}`);
+      lastHash = location.hash;
+    }
     // Resume a browser player after reload only when this device has no player of its own.
     try {
       if (!mobile && S.localPlayer === false && sessionStorage.getItem("playhere")) {

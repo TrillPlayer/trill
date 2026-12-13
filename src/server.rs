@@ -275,6 +275,33 @@ impl Server {
         }
     }
 
+    /// The preferences of whoever is listening on `player` (its group's
+    /// listener), if that's one of the household.
+    pub fn listener_prefs(&self, player: &str) -> Option<crate::prefs::Prefs> {
+        let user = {
+            let st = self.state.lock();
+            let master = st.players.get(player).and_then(|p| p.sync_master.clone()).unwrap_or_else(|| player.to_string());
+            st.players.get(&master).and_then(|p| p.listener.or(p.assumed_user))
+        }?;
+        Some(crate::prefs::get(&self.lib.db, user))
+    }
+
+    /// Whether playing an audiobook on `player` now starts a bedtime story:
+    /// from the listener's chosen hour (7pm unless they changed it) until 6am.
+    pub fn bedtime_now(&self, player: &str) -> bool {
+        let from = self.listener_prefs(player).map_or(Some(crate::prefs::BEDTIME_FROM_HOUR), |p| p.bedtime_from_hour);
+        from.is_some_and(|hour| crate::core::books::bedtime_hours(u32::from(hour)))
+    }
+
+    /// Bedtime story minutes on `player` (replay, then new): the listener's
+    /// own choice where they made one, else the player's setting.
+    pub fn bedtime_minutes(&self, player: &str, recap: u32, new: u32) -> (u32, u32) {
+        match self.listener_prefs(player) {
+            Some(p) => (p.bedtime_recap_min.unwrap_or(recap), p.bedtime_new_min.unwrap_or(new)),
+            None => (recap, new),
+        }
+    }
+
     /// Playback is starting on `player`: the signed-in person who started it
     /// is now listening; from an app or the player itself, its assumed user
     /// (or whoever was listening before).

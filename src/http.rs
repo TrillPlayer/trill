@@ -41,6 +41,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/internet-radio", get(api_internet_radio).put(api_edit_internet_radio))
         .route("/api/profiles/{name}", put(api_put_profile).delete(api_delete_profile))
         .route("/api/players/remembered", get(api_remembered_players))
+        .route("/api/me/prefs", get(api_my_prefs).put(api_put_my_prefs))
         .route("/api/players/{id}/prefs", get(api_get_player_prefs).put(api_player_prefs))
         .route("/api/players/{id}/timer", post(api_player_timer))
         .route("/api/scan", get(api_scan).post(api_rescan))
@@ -2494,6 +2495,30 @@ async fn reapply_all(server: &Arc<Server>) {
             }
         })
         .await;
+}
+
+/// The signed-in person's own preferences (Settings → Preferences).
+async fn api_my_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let Some(user) = caller.user else {
+        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "Choose who's listening to see your preferences"}))).into_response();
+    };
+    let prefs = crate::prefs::get(&server.lib.db, user.id);
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({"user": user.name, "role": user.role, "prefs": prefs}))).into_response()
+}
+
+/// Change some of them: `{"field": value, ...}`, `null` to go back to the default.
+async fn api_put_my_prefs(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(patch): axum::Json<Value>,
+) -> Response {
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let Some(user) = caller.user else {
+        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "Choose who's listening to change your preferences"}))).into_response();
+    };
+    match crate::prefs::update(&server.lib.db, user.id, &patch) {
+        Ok(prefs) => axum::Json(json!({"ok": true, "prefs": prefs})).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error}))).into_response(),
+    }
 }
 
 async fn api_remembered_players(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {

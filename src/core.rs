@@ -2506,7 +2506,7 @@ impl Core {
             Mode::Stop => {
                 if !mp.queue.is_empty() {
                     let i = mp.index;
-                    if books::bedtime_hours(19) && let Some(Item::Track(track)) = mp.queue.get(i)
+                    if self.server.bedtime_now(&m) && let Some(Item::Track(track)) = mp.queue.get(i)
                         && let Some((album, _)) = self.lib().book_of_track(*track)
                     {
                         let _ = self.cmd_bedtime(id, album, None);
@@ -2566,7 +2566,7 @@ impl Core {
                 }
             }
             (Mode::Pause, false) => {
-                if books::bedtime_hours(19) && !self.group(&m).iter().any(|id| self.players[id].bedtime_end.is_some())
+                if self.server.bedtime_now(&m) && !self.group(&m).iter().any(|id| self.players[id].bedtime_end.is_some())
                     && let Some((album, _)) = self.book_position(&m)
                 {
                     let _ = self.cmd_bedtime(id, album, None);
@@ -2614,7 +2614,7 @@ impl Core {
             return Ok(());
         }
         let pos = pos.min(n - 1);
-        if books::bedtime_hours(19) && let Some(Item::Track(track)) = self.players[&m].queue.get(pos)
+        if self.server.bedtime_now(&m) && let Some(Item::Track(track)) = self.players[&m].queue.get(pos)
             && let Some((album, _)) = self.lib().book_of_track(*track)
         {
             let continuing = self.book_position(&m).is_some_and(|(current, _)| current == album)
@@ -3002,7 +3002,7 @@ impl Core {
 
     pub fn queue_load_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
         let m = self.master_of(id);
-        if play && books::bedtime_hours(19) && let Some(Item::Track(track)) = items.get(start)
+        if play && self.server.bedtime_now(&m) && let Some(Item::Track(track)) = items.get(start)
             && let Some((album, _)) = self.lib().book_of_track(*track)
         {
             return self.cmd_bedtime(id, album, None).map(|_| ());
@@ -3049,8 +3049,17 @@ impl Core {
             self.end_bedtime(&member);
         }
         self.server.prepare_lyrics(&items);
+        // A new queue takes the DJ and protect choices of whoever started it.
+        let listener = self.server.listener_prefs(&m);
+        let protect = listener.as_ref().and_then(|l| l.new_queue_protected);
+        if let Some(keep) = protect {
+            self.server.state.lock().players.entry(m.clone()).or_default().keep_queue = keep;
+        }
         let Some(p) = self.players.get_mut(&m) else { return Err("unknown player".into()) };
-        p.prefs.queue_dj = None;
+        p.prefs.queue_dj = listener.and_then(|l| l.new_queue_dj);
+        if let Some(keep) = protect {
+            p.prefs.keep_queue = keep;
+        }
         p.queue = Queue::default();
         p.queue.append(items);
         if p.shuffle > 0 {
