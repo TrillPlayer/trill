@@ -990,7 +990,7 @@ a.chip { text-decoration: none; }
 /* A finger-sized strip over the top edge (half above the bar) to grab the
    handle by; it doesn't scroll the page, so the slide starts at once. */
 .bar.seekable .bar-track { pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
-.bar-peek { display: none; }
+.bar-peek, .open-now { display: none; }
 .bar-track::after { content: ""; position: absolute; left: 0; right: 0; top: -16px; height: 36px; }
 .bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
 /* The knob moves; its circle (::before) grows, so growing doesn't move it. */
@@ -1132,12 +1132,18 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .seg button { flex: none; }
   .bar-time { display: block; font-size: 12px; color: var(--glass-ink-2); font-variant-numeric: tabular-nums; }
   .bar, .bar.seekable { cursor: pointer; touch-action: pinch-zoom; }
-  /* Swipe to skip: the song it would go to, behind the one sliding away. */
-  .bar-peek { display: block; position: absolute; top: 50%; translate: 0 -50%; right: 120px; z-index: -1; max-width: 55%; opacity: 0; pointer-events: none;
-    font-size: 14px; font-weight: 650; color: var(--glass-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
-  .bar-peek.from-left { right: auto; left: 16px; text-align: left; }
-  .bar-peek.ready { color: var(--phosphor); }
-  .bar.swiping .np { position: relative; background: var(--glass); border-radius: 8px; }
+  /* No Next on the mini player (swipe instead); a way into Now Playing. */
+  .bar #b-next { display: none; }
+  .bar .open-now { display: grid; color: var(--glass-ink-2); margin-right: -6px; }
+  .bar .open-now svg { width: 24px; height: 24px; }
+  /* Swipe to skip: the next song's card slides in beside this one. */
+  .bar-peek:not([hidden]) { display: grid; }
+  .bar-peek { position: absolute; inset: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 12px; z-index: 2; pointer-events: none; background: var(--glass); }
+  .bar-peek .np { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .bar-peek img { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--glass-2); }
+  .bar:not(.swiping) .bar-peek { display: none; }
+  /* While the cards move, the position strip and fill belong to neither. */
+  .bar.swiping .bar-track, .bar.swiping::before, .bar.swiping::after { opacity: 0; }
   /* A bigger handle to put a thumb on. */
   .bar-knob { left: -8px; top: -5.5px; width: 16px; height: 16px; }
   .bar.scrubbing .bar-knob::before { scale: 1.5; }
