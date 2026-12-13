@@ -60,9 +60,53 @@ pub fn list() -> Vec<Value> {
             json!({"from": {"type": "string"}, "to": {"type": "string"}}), &["from", "to"]),
         tool("lms_command", "Run any Lyrion/LMS-compatible CLI command, as the apps do (e.g. [\"albums\",\"0\",\"20\",\"tags:lyja\",\"sort:new\"], [\"songinfo\",\"0\",\"100\",\"track_id:5\"], [\"playlist\",\"move\",\"5\",\"1\"]). player is needed for player commands.",
             json!({"player": {"type": "string", "description": PLAYER}, "command": {"type": "array", "items": {"type": "string"}}}), &["command"]),
-        tool("trill_api", "Call Trill's admin web API with full admin rights. Useful: GET /api/medic; POST /api/medic (re-check); POST /api/medic/fix/{repair_tags|remove_empty|move_orphans|move_bins}; GET /api/albums/{id}/details; PUT /api/albums/{id}/details with {\"album\": {title, artist, album, album_artist, year, genre, compilation, series, series_part}, \"tracks\": [{\"id\", title, artist, track, disc, year, genre}]} (only the fields to change; writes the files' tags); GET /api/albums/{id}/genres (suggestions); POST /api/genres/apply {\"picks\": [[album_id, \"Genre\", \"source\"]]}; GET /api/artwork/missing; GET /api/intake; POST /api/scan; GET /api/plugin-actions?place=top_track.missing; POST /api/plugins/{plugin}/actions/{action} {\"context\":{...},\"values\":{...}} (e.g. the downloads plugin's \"get\" with values {query, format, preview}); GET /api/activity. Changes are written to the audit log.",
+        tool("trill_api", "Call Trill's admin web API for managing music only (metadata, artwork, genres, Medic, scans, intake, plugin actions); people, players, security and settings are refused. Useful: GET /api/medic; POST /api/medic (re-check); POST /api/medic/fix/{repair_tags|remove_empty|move_orphans|move_bins}; GET /api/albums/{id}/details; PUT /api/albums/{id}/details with {\"album\": {title, artist, album, album_artist, year, genre, compilation, series, series_part}, \"tracks\": [{\"id\", title, artist, track, disc, year, genre}]} (only the fields to change; writes the files' tags); GET /api/albums/{id}/genres (suggestions); POST /api/genres/apply {\"picks\": [[album_id, \"Genre\", \"source\"]]}; GET /api/artwork/missing; GET /api/intake; POST /api/scan; GET /api/plugin-actions?place=top_track.missing; POST /api/plugins/{plugin}/actions/{action} {\"context\":{...},\"values\":{...}} (e.g. the downloads plugin's \"get\" with values {query, format, preview}); GET /api/activity. Changes are written to the audit log.",
             json!({"method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]}, "path": {"type": "string", "description": "Starts with /api/"}, "body": {"type": "object"}}), &["method", "path"]),
     ]
+}
+
+/// Admin API routes the assistant may call through trill_api: managing music
+/// only. Text it reads (player names, stream titles, tags) can carry injected
+/// instructions, so people, pairing, players, security and settings stay out
+/// of reach. `*` matches one path segment.
+const MUSIC_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/medic"), ("POST", "/api/medic"), ("POST", "/api/medic/fix/*"), ("POST", "/api/medic/audio/*"),
+    ("GET", "/api/albums/*/details"), ("PUT", "/api/albums/*/details"), ("GET", "/api/albums/*/genres"),
+    ("GET", "/api/albums/*/cover/options"), ("POST", "/api/albums/*/cover/restore"), ("PUT", "/api/artists/*/aliases"),
+    ("GET", "/api/genres/lookup"), ("POST", "/api/genres/lookup"), ("DELETE", "/api/genres/lookup"),
+    ("GET", "/api/genres/apply"), ("POST", "/api/genres/apply"),
+    ("GET", "/api/artwork"), ("POST", "/api/artwork"), ("DELETE", "/api/artwork"), ("GET", "/api/artwork/missing"),
+    ("GET", "/api/intake"), ("POST", "/api/intake/*"), ("GET", "/api/scan"), ("POST", "/api/scan"),
+    ("GET", "/api/plugin-actions"), ("POST", "/api/plugins/*/actions/*"), ("GET", "/api/plugins/navigation"),
+    ("GET", "/api/plugin-tracks/details"), ("POST", "/api/plugin-tracks/keep"),
+    ("GET", "/api/activity"), ("GET", "/api/stats"), ("POST", "/api/rate"),
+];
+
+fn music_route(method: &str, path: &str) -> bool {
+    // Judge the path the request will actually reach: no dot segments or escapes.
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if path.contains('%') || path.contains('\\') || path.split('/').any(|s| s == "." || s == "..") {
+        return false;
+    }
+    let got: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    MUSIC_ROUTES.iter().any(|(m, pattern)| {
+        let want: Vec<&str> = pattern.split('/').collect();
+        *m == method && want.len() == got.len() && want.iter().zip(&got).all(|(w, g)| *w == "*" && !g.is_empty() || w == g)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn trill_api_reaches_music_routes_only() {
+    assert!(music_route("GET", "/api/medic"));
+    assert!(music_route("PUT", "/api/albums/12/details"));
+    assert!(music_route("POST", "/api/plugins/downloads/actions/get"));
+    assert!(music_route("GET", "/api/plugin-actions?place=top_track.missing"));
+    for (m, p) in [("POST", "/api/people"), ("POST", "/api/remote/pair"), ("PUT", "/api/security"), ("DELETE", "/api/people/1"),
+        ("GET", "/api/medic/../people"), ("POST", "/api/medic/fix/%2e%2e/x"), ("PUT", "/api/profiles/kids"), ("GET", "/api/albums//details"),
+        ("PUT", "/api/plugins/downloads"), ("POST", "/api/albums/3/remove"), ("PUT", "/api/tracks/3/explicit")] {
+        assert!(!music_route(m, p), "{m} {p}");
+    }
 }
 
 async fn exec(ctx: &Ctx, player: Option<&str>, cmd: &[&str]) -> Result<Value, String> {
@@ -256,6 +300,9 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             let path = s("path").ok_or("path is needed")?;
             if !path.starts_with("/api/") { return Err("path must start with /api/".into()); }
             let method = reqwest::Method::from_bytes(s("method").unwrap_or("GET").as_bytes()).map_err(|e| e.to_string())?;
+            if !music_route(method.as_str(), path) {
+                return Err("trill_api only manages music: what's playing, playlists, metadata, artwork, genres, Medic, scans, intake and plugin actions. People, players, security and settings are for the owner in Settings.".into());
+            }
             let port = ctx.server.cfg.network.http_port;
             let mut req = super::client().request(method, format!("http://127.0.0.1:{port}{path}")).bearer_auth(&ctx.token);
             if !args["body"].is_null() {

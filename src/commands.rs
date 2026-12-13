@@ -262,10 +262,12 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             if a.p(1) == "?" {
                 return Ok(json!({"_rescan": server.scan.running.load(std::sync::atomic::Ordering::Relaxed) as u8}));
             }
+            if !caller.admin { return Err("Only an admin can rescan the library".into()); }
             server.rescan(a.p(1) == "full");
             Ok(json!({}))
         }
         "wipecache" => {
+            if !caller.admin { return Err("Only an admin can rescan the library".into()); }
             server.rescan(true);
             Ok(json!({}))
         }

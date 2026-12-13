@@ -150,6 +150,15 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     if !host_ok {
         return deny("This server can't be reached by that name. Add it to allowed_hosts in the [network] section of the config file.");
     }
+    // Away from home (through the relay), a device's key only opens the door:
+    // everything beyond signing in, the UI and its media needs a signed-in person.
+    if crate::remote::device_of(addr.ip()).is_some() && !away_without_session(req.method(), req.uri().path()) {
+        let signed_in = session_token(req.headers()).and_then(|t| crate::users::session_user(&server.lib.db, &t)).is_some();
+        if !signed_in {
+            return (StatusCode::UNAUTHORIZED, [(header::CONTENT_TYPE, "application/json")],
+                json!({"error": "Sign in to use Trill away from home"}).to_string()).into_response();
+        }
+    }
     let same_origin = match (&origin, &host) {
         (Some(o), Some(h)) => o.strip_prefix(if https { "https://" } else { "http://" }).is_some_and(|rest| rest.eq_ignore_ascii_case(h)),
         (None, _) => true,
@@ -1369,6 +1378,30 @@ async fn ui_file(server: &Server, headers: &HeaderMap, file: &str, content_type:
 
 // ------------------------------------------------------------------ JSON-RPC
 
+/// What a paired device may reach through the relay without a signed-in
+/// person: the sign-in page and picker, the app's files, and media whose
+/// address it was given (players and web players have their own keys).
+fn away_without_session(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    match *method {
+        Method::GET | Method::HEAD => path == "/" || path == "/api/people" || path == "/stream.mp3"
+            || ["/ui/", "/icons/", "/music/", "/imageproxy/", "/webplayer/"].iter().any(|p| path.starts_with(p)),
+        Method::POST => path == "/api/login",
+        _ => false,
+    }
+}
+
+#[test]
+fn relay_devices_need_a_session_for_control() {
+    use axum::http::Method;
+    assert!(away_without_session(&Method::GET, "/ui/app.js"));
+    assert!(away_without_session(&Method::POST, "/api/login"));
+    for (m, p) in [(Method::POST, "/jsonrpc.js"), (Method::POST, "/cometd"), (Method::GET, "/api/state"), (Method::GET, "/events"),
+        (Method::POST, "/api/webplayer/claim"), (Method::DELETE, "/api/people/1"), (Method::GET, "/board/x/events")] {
+        assert!(!away_without_session(&m, p), "{m} {p}");
+    }
+}
+
 /// The web session token, from the session cookie.
 fn session_token(headers: &HeaderMap) -> Option<String> {
     crate::users::token_from_cookies(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
@@ -1531,17 +1564,67 @@ struct LoginReq {
 }
 
 /// Reserve attempts before hashing so concurrent requests cannot bypass the limit.
+/// Ten tries per account in five minutes; every further ten wrong PINs in a
+/// row lock the account for longer (5 minutes doubling, at most a day).
+/// Kept in memory: a restart clears it.
 #[derive(Default)]
-struct LoginAttempts(HashMap<i64, Vec<std::time::Instant>>);
+struct LoginAttempts {
+    recent: HashMap<i64, Vec<std::time::Instant>>,
+    wrong: HashMap<i64, (u32, Option<std::time::Instant>)>,
+    /// Wrong PINs from each paired device away from home.
+    devices: HashMap<i64, Vec<std::time::Instant>>,
+}
+
+/// Wrong PINs a device away from home may send in a day before it is unpaired.
+const DEVICE_WRONG_PINS: usize = 5;
 
 impl LoginAttempts {
     fn allow(&mut self, user: i64, now: std::time::Instant) -> bool {
-        let attempts = self.0.entry(user).or_default();
+        if self.wrong.get(&user).and_then(|(_, until)| *until).is_some_and(|until| now < until) { return false; }
+        let attempts = self.recent.entry(user).or_default();
         attempts.retain(|at| now.duration_since(*at).as_secs() < 300);
         if attempts.len() >= 10 { return false; }
         attempts.push(now);
         true
     }
+    /// A wrong PIN. Returns the lock now in force, if this one started it.
+    fn wrong(&mut self, user: i64, now: std::time::Instant) -> Option<std::time::Duration> {
+        let (count, until) = self.wrong.entry(user).or_default();
+        *count += 1;
+        if *count % 10 != 0 { return None; }
+        let lock = std::time::Duration::from_secs((300u64 << (*count / 10 - 1).min(9)).min(86_400));
+        *until = Some(now + lock);
+        Some(lock)
+    }
+    fn right(&mut self, user: i64) {
+        self.recent.remove(&user);
+        self.wrong.remove(&user);
+    }
+    /// A wrong PIN from a paired device. True when it has used up its allowance.
+    fn device_wrong(&mut self, device: i64, now: std::time::Instant) -> bool {
+        let tries = self.devices.entry(device).or_default();
+        tries.retain(|at| now.duration_since(*at).as_secs() < 86_400);
+        tries.push(now);
+        tries.len() >= DEVICE_WRONG_PINS
+    }
+}
+
+#[test]
+fn wrong_pins_lock_the_account_for_longer_each_time() {
+    let mut a = LoginAttempts::default();
+    let t = std::time::Instant::now();
+    for i in 0..9 { assert!(a.allow(1, t)); assert_eq!(a.wrong(1, t), None, "{i}"); }
+    assert!(a.allow(1, t));
+    assert_eq!(a.wrong(1, t), Some(std::time::Duration::from_secs(300)));
+    assert!(!a.allow(1, t + std::time::Duration::from_secs(299)));
+    let later = t + std::time::Duration::from_secs(301);
+    for _ in 0..9 { assert!(a.allow(1, later)); a.wrong(1, later); }
+    assert!(a.allow(1, later + std::time::Duration::from_secs(300)));
+    assert_eq!(a.wrong(1, later), Some(std::time::Duration::from_secs(600)));
+    a.right(1);
+    assert!(a.allow(1, later));
+    for i in 1..DEVICE_WRONG_PINS { assert!(!a.device_wrong(7, t), "{i}"); }
+    assert!(a.device_wrong(7, t));
 }
 
 async fn api_login(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(r): axum::Json<LoginReq>) -> Response {
@@ -1550,6 +1633,10 @@ async fn api_login(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let Some(u) = crate::users::get(&server.lib.db, r.user_id) else {
         return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": "unknown person"}))).into_response();
     };
+    let away = crate::remote::device_of(addr.ip());
+    if away.is_some() && !u.has_pin() {
+        return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Away from home, only people with a PIN can sign in. Set one in Settings at home."}))).into_response();
+    }
     let mut upgrade = None;
     if u.has_pin() {
         let busy = || (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({"error": "Too many PIN attempts. Try again in five minutes."}))).into_response();
@@ -1562,10 +1649,24 @@ async fn api_login(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             Some(user.pin_hash.as_deref().filter(|h| h.starts_with("sha256:")).map(|_| crate::state::hash_pin(&r.pin)))
         }).await;
         let Ok(Some(hash)) = checked else {
+            let now = std::time::Instant::now();
+            let (lock, spent) = {
+                let mut attempts = ATTEMPTS.lock();
+                (attempts.wrong(u.id, now), away.is_some_and(|device| attempts.device_wrong(device, now)))
+            };
+            server.audit("login.failed", Some(&u), None, format!("Wrong PIN from {}", addr.ip()));
+            if let Some(lock) = lock {
+                tracing::warn!("sign-in for {} locked for {} minutes after repeated wrong PINs", u.name, lock.as_secs() / 60);
+                server.audit("login.locked", Some(&u), None, format!("Locked for {} minutes after repeated wrong PINs", lock.as_secs() / 60));
+            }
+            if spent && let Some(device) = away && crate::remote::forget(&server.lib.db, device) {
+                tracing::warn!("remote access: unpaired device {device} after {DEVICE_WRONG_PINS} wrong PINs");
+                server.audit("remote.revoked", Some(&u), None, format!("Unpaired device {device} after {DEVICE_WRONG_PINS} wrong PINs away from home"));
+            }
             return (StatusCode::FORBIDDEN, axum::Json(json!({"error": "That PIN didn't match"}))).into_response();
         };
         upgrade = hash;
-        ATTEMPTS.lock().0.remove(&u.id);
+        ATTEMPTS.lock().right(u.id);
     }
     let device = format!("{} {}", addr.ip(), headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(""));
     match crate::users::new_session(&server.lib.db, &u, &device, upgrade) {

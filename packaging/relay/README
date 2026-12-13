@@ -7,6 +7,13 @@ HMAC. The relay checks freshness and replay, then joins the two sockets.
 Inside that connection the app verifies the certificate pinned when pairing
 and sends its separate device token over TLS 1.3 directly to Trill.
 
+A device key only opens the door. Through the relay, Trill answers only the
+sign-in page, the app's files and media addresses without a signed-in
+person; everything else needs a session. Only people with a PIN can sign
+in away from home. Five wrong PINs from one device within a day unpair it,
+so it has to be paired again at home. Every ten wrong PINs in a row lock
+that person's sign-in for 5 minutes, doubling each time up to a day.
+
 Protect the home connection
 ---------------------------
 
