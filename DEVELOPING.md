@@ -135,8 +135,11 @@ writes that file and caps its size. It backs up its database once a day into
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. Baby Mode removes explicit songs from the
-  current queue when enabled, keeps them out of automatic selections, and
-  skips any that are queued anyway.
+  current queue when enabled and keeps them out of automatic selections.
+  Asking to play or queue an explicit song is refused with an error (the web
+  UI shows it as a toast); explicit songs among others, such as on an album,
+  are left out. Any that reach the queue another way are skipped. The web
+  queue marks explicit songs with an E badge.
 * **Play counts and ratings** stored by path, so they survive rescans. The
   household's **Recently played** albums appear below Random picks in My Music.
 * **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.

@@ -19,6 +19,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
+/// What a client hears when baby mode refuses an explicit song.
+pub const BABY_MODE_REFUSAL: &str = "Explicit songs are off in baby mode";
+
 pub enum CoreMsg {
     Connect { helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr },
     Disconnect { mac: String, conn_id: u64, reason: String },
@@ -1588,7 +1591,7 @@ impl Core {
         if picks.is_empty() {
             return;
         }
-        self.queue_add(m, picks.into_iter().map(Item::Track).collect());
+        let _ = self.queue_add(m, picks.into_iter().map(Item::Track).collect());
         for id in members {
             if prefetch && self.players[&id].tr.decoded_seq == Some(seq) {
                 self.queue_next(m, &id);
@@ -3004,6 +3007,7 @@ impl Core {
         {
             return self.cmd_bedtime(id, album, None).map(|_| ());
         }
+        let (items, start) = self.without_explicit(&m, items, Some(start))?;
         // A kept queue isn't replaced: the new things go on the end, and
         // start playing only if nothing is.
         if let Some(p) = self.players.get(&m)
@@ -3011,7 +3015,7 @@ impl Core {
             && !p.queue.is_empty()
         {
             let (first, playing) = (p.queue.len(), p.mode == Mode::Play);
-            let n = self.queue_add(id, items);
+            let n = self.queue_add(id, items)?;
             if play && !playing && n > 0 && self.players[&m].shuffle == 0 {
                 return self.start_item(&m, first + start.min(n - 1), seek_ms);
             }
@@ -3066,28 +3070,53 @@ impl Core {
         Ok(())
     }
 
-    pub fn queue_add(&mut self, id: &str, items: Vec<Item>) -> usize {
+    /// Baby mode keeps explicit songs out of the queue rather than queueing
+    /// them and skipping them later. Explicit songs among others are left
+    /// out (moving `start` to match); asking for an explicit song itself, or
+    /// for nothing but explicit songs, is refused.
+    fn without_explicit(&self, id: &str, items: Vec<Item>, start: Option<usize>) -> Result<(Vec<Item>, usize), String> {
+        let start = start.unwrap_or(0);
+        if !self.baby_mode(id) {
+            return Ok((items, start));
+        }
+        let ids: Vec<TrackId> = items.iter().filter_map(|i| match i { Item::Track(t) => Some(*t), _ => None }).collect();
+        let explicit: HashSet<TrackId> = self.lib().tracks_info(&ids).into_iter()
+            .filter(|t| t.explicit()).map(|t| t.id).collect();
+        if explicit.is_empty() {
+            return Ok((items, start));
+        }
+        let is_explicit = |i: &Item| matches!(i, Item::Track(t) if explicit.contains(t));
+        if items.get(start).is_some_and(is_explicit) || items.iter().all(is_explicit) {
+            return Err(BABY_MODE_REFUSAL.into());
+        }
+        let start = items[..start.min(items.len())].iter().filter(|i| !is_explicit(i)).count();
+        Ok((items.into_iter().filter(|i| !is_explicit(i)).collect(), start))
+    }
+
+    pub fn queue_add(&mut self, id: &str, items: Vec<Item>) -> Result<usize, String> {
         let m = self.master_of(id);
+        let (items, _) = self.without_explicit(&m, items, None)?;
         self.server.prepare_lyrics(&items);
-        let Some(p) = self.players.get_mut(&m) else { return 0 };
+        let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
         let n = p.queue.append(items);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "addtracks", &n.to_string()]);
-        n
+        Ok(n)
     }
 
     /// Insert after the current item ("play next").
-    pub fn queue_insert(&mut self, id: &str, items: Vec<Item>) -> usize {
+    pub fn queue_insert(&mut self, id: &str, items: Vec<Item>) -> Result<usize, String> {
         let m = self.master_of(id);
+        let (items, _) = self.without_explicit(&m, items, None)?;
         self.server.prepare_lyrics(&items);
-        let Some(p) = self.players.get_mut(&m) else { return 0 };
+        let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
         let at = if p.queue.is_empty() { 0 } else { p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index) + 1 };
         let n = p.queue.insert(at, items);
         self.shift_positions(&m, |pos| Some(if pos >= at { pos + n } else { pos }));
         self.drop_stale_next(&m);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "inserttracks", &n.to_string()]);
-        n
+        Ok(n)
     }
 
     fn shift_positions(&mut self, m: &str, f: impl Fn(usize) -> Option<usize>) {

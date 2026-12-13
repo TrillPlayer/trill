@@ -1195,10 +1195,10 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 .call(move |c| {
                     match mode.as_str() {
                         "add" => {
-                            c.queue_add(&pid, items);
+                            c.queue_add(&pid, items)?;
                         }
                         "insert" => {
-                            c.queue_insert(&pid, items);
+                            c.queue_insert(&pid, items)?;
                         }
                         _ => c.queue_load_at(&pid, items, 0, true, resume)?,
                     }
@@ -1429,7 +1429,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                     .take(10)
                     .collect();
                 if items.is_empty() { return err("No matching songs that can be added"); }
-                Ok(json!({"added": c.queue_add(&pid, items)}))
+                Ok(json!({"added": c.queue_add(&pid, items)?}))
             }).await
         }
         "play" => {
@@ -1647,10 +1647,10 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                     match cmd.as_str() {
                         "load" => c.queue_load(&pid, items, play_index, true)?,
                         "add" => {
-                            c.queue_add(&pid, items);
+                            c.queue_add(&pid, items)?;
                         }
                         "insert" => {
-                            c.queue_insert(&pid, items);
+                            c.queue_insert(&pid, items)?;
                         }
                         "delete" => {
                             let set: std::collections::HashSet<Item> = items.into_iter().collect();
@@ -2027,10 +2027,10 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                     match sub.as_str() {
                         "play" | "load" => c.queue_load_at(&pid, items, 0, true, resume)?,
                         "add" | "append" => {
-                            c.queue_add(&pid, items);
+                            c.queue_add(&pid, items)?;
                         }
                         _ => {
-                            c.queue_insert(&pid, items);
+                            c.queue_insert(&pid, items)?;
                         }
                     }
                     Ok(json!({}))
@@ -2044,10 +2044,10 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                     match sub.as_str() {
                         "loadtracks" | "playtracks" => c.queue_load(&pid, items, 0, true)?,
                         "addtracks" => {
-                            c.queue_add(&pid, items);
+                            c.queue_add(&pid, items)?;
                         }
                         _ => {
-                            c.queue_insert(&pid, items);
+                            c.queue_insert(&pid, items)?;
                         }
                     }
                     Ok(json!({}))
@@ -2094,10 +2094,10 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                     match sub.as_str() {
                         "playalbum" | "loadalbum" => c.queue_load(&pid, items, 0, true)?,
                         "addalbum" => {
-                            c.queue_add(&pid, items);
+                            c.queue_add(&pid, items)?;
                         }
                         _ => {
-                            c.queue_insert(&pid, items);
+                            c.queue_insert(&pid, items)?;
                         }
                     }
                     Ok(json!({}))

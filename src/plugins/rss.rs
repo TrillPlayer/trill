@@ -384,10 +384,10 @@ pub(crate) async fn dispatch(
                 .call(move |c| -> Result<Value, String> {
                     match mode.as_str() {
                         "add" => {
-                            c.queue_add(&p2, vec![item]);
+                            c.queue_add(&p2, vec![item])?;
                         }
                         "insert" => {
-                            c.queue_insert(&p2, vec![item]);
+                            c.queue_insert(&p2, vec![item])?;
                         }
                         _ => {
                             c.queue_load(&p2, vec![item], 0, false)?;

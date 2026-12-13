@@ -4483,14 +4483,14 @@ async function loadQueue() {
   const row = (i, it) => h("li", { class: i === cur ? "cur" : "", style: `top:${i * QROW}px`, ...(Number(it.id) >= 0 ? pressFor(it) : {}) },
     h("img", { class: "queue-drag", src: artOf(it, 80), alt: "", loading: "lazy", draggable: "false",
       title: "Drag to move", onpointerdown: (e) => startDrag(e, i, e.currentTarget.parentNode) }),
-    h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.title)),
+    h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.explicit == 1 ? [explicitMark(), " "] : null, it.title)),
       h("small", {}, it.artist_id && Number(it.id) >= 0 ? h("a", { href: `#/artist/${it.artist_id}` }, it.artist) : it.artist || "")),
     Number(it.id) >= 0 ? h("button", { class: "x", title: "Queue item options", "aria-label": `Options for ${it.title}`, onclick: (e) => moreMenu(e.currentTarget, it, player) }, "⋯") : h("span"),
     h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(async () => { await rpc(S.pid, ["playlist", "delete", i]); loadQueue(); }) }, "×"));
   const fetchPage = async (pg) => {
     if (pages.has(pg) || loading.has(pg)) return;
     loading.add(pg);
-    const r = await rpc(player, ["status", pg * QPAGE, QPAGE, "tags:adlcKseS"]).catch(() => null);
+    const r = await rpc(player, ["status", pg * QPAGE, QPAGE, "tags:adlcKseSE"]).catch(() => null);
     loading.delete(pg);
     if (!r || queueState?.list !== list || S.pid !== player || !list.isConnected) return;
     if (r.playlist_timestamp !== st.playlist_timestamp) { loadQueue(); return; }
@@ -4581,7 +4581,7 @@ async function loadQueue() {
     })
   }, icon ? svgIcon(icon) : label);
   const dj = modeButton("DJ", "Keep playing similar music in this queue", "dstm", st.sync_master || player, st["playlist mode"] === "on");
-  const baby = modeButton("Baby", "Remove explicit tracks from this queue and keep them out of automatic selections.", "baby_mode", player, !!st.baby_mode, "baby");
+  const baby = modeButton("Baby", "Remove explicit tracks from this queue, refuse new ones, and keep them out of automatic selections.", "baby_mode", player, !!st.baby_mode, "baby");
   queueState.updateModes = (status) => {
     updateRepeat(Number(status?.["playlist repeat"] ?? repeat));
     if (status?.["playlist mode"]) dj.setAttribute("aria-pressed", String(status["playlist mode"] === "on"));
