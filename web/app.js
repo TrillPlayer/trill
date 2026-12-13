@@ -263,6 +263,9 @@ const streamPip = (sr, mode) => sr?.how && mode !== "stop"
 function renderChip() {
   const name = mobile?.local ? "This phone" : S.pid ? (waitingForPlayer ? playerName(S.pid) : groupLabel(S.status)) : "No players yet";
   $("#chip-name").textContent = waitingForPlayer && !mobile?.local ? `${name} · Reconnecting` : name;
+  // Phones: the mini player's players button carries the name, room allowing.
+  $("#bar-player").textContent = $("#chip-name").textContent;
+  $("#b-players").setAttribute("aria-label", `Players (playing on ${$("#chip-name").textContent})`);
   $("#player-chip").setAttribute("aria-label", S.pid ? `Choose a player. Playing on ${name}` : "Choose a player");
   if (mobile) $("#player-chip").classList.toggle("android-phone-chip", name === "This phone");
   $("#player-chip .dot .pip")?.remove();
