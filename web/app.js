@@ -959,17 +959,93 @@ function attachScrub(el, { slider = false } = {}) {
   el.addEventListener("pointercancel", end);
 }
 attachScrub($("#bar"));
+// Phones: swipe the mini player up to open Now Playing, or, for music,
+// sideways to skip. The song slides with the finger, the one it would go to
+// shows behind it, and it skips only past a third of the bar's width (else
+// it springs back). Books and podcasts don't skip this way: a slip would lose
+// the listener's place. The seek strip along the top is left to the handle.
 let barTouch = null;
+const barNp = $("#bar-np");
+const barPeek = h("span", { class: "bar-peek", "aria-hidden": "true" });
+$("#bar").append(barPeek);
+// Where a swipe could go: the queue index before and after, or null.
+function skipTargets() {
+  const st = S.status;
+  if (!st || mobile?.local) return { prev: mobile?.local ? -1 : null, next: mobile?.local ? -1 : null };
+  const i = Number(st.playlist_cur_index ?? -1), n = Number(st.playlist_tracks || 0);
+  const loops = Number(st["playlist repeat"] || 0) === 2;
+  if (n === 0 || i < 0) return { prev: null, next: null };
+  return {
+    prev: i > 0 ? i - 1 : loops && n > 1 ? n - 1 : null,
+    next: i + 1 < n ? i + 1 : loops && n > 1 ? 0 : st["playlist mode"] === "on" ? -1 : null,
+  };
+}
+const peekTitles = new Map();
+function peekTitle(index, label) {
+  barPeek.textContent = label;
+  if (index == null || index < 0 || mobile?.local) return;
+  const key = `${S.pid}|${S.status?.playlist_timestamp}|${index}`;
+  if (peekTitles.has(key)) { barPeek.textContent = `${label}: ${peekTitles.get(key)}`; return; }
+  rpc(S.pid, ["status", String(index), "1", "tags:a"]).then((r) => {
+    const t = r?.playlist_loop?.[0]?.title; if (!t) return;
+    peekTitles.set(key, t);
+    if (barTouch?.peek === index) barPeek.textContent = `${label}: ${t}`;
+  }, () => {});
+}
+function settleBar(skipped) {
+  barNp.style.transition = barPeek.style.transition = "transform .2s ease, opacity .2s ease";
+  barNp.style.transform = skipped ? `translateX(${skipped < 0 ? -110 : 110}%)` : "";
+  barNp.style.opacity = skipped ? "0" : "";
+  barPeek.style.opacity = "0";
+  setTimeout(() => {
+    barNp.style.transition = barPeek.style.transition = "none";
+    barNp.style.transform = barPeek.style.transform = ""; barNp.style.opacity = "";
+    $("#bar").classList.remove("swiping");
+    void barNp.offsetWidth;
+    barNp.style.transition = "opacity .2s ease";
+  }, skipped ? 220 : 200);
+}
 $("#bar").addEventListener("touchstart", (e) => {
-  barTouch = e.touches.length === 1 && phone() ? e.touches[0] : null;
+  const t = e.touches[0];
+  barTouch = e.touches.length === 1 && phone() ? { id: t.identifier, x: t.clientX, y: t.clientY, mode: null,
+    canSkip: !e.target.closest(".bar-track, button, input") && !(S.status?.audiobook || podcastOf(S.status)) } : null;
 }, { passive: true });
-$("#bar").addEventListener("touchcancel", () => { barTouch = null; });
+$("#bar").addEventListener("touchmove", (e) => {
+  const b = barTouch; if (!b || S.seeking) return;
+  const t = Array.from(e.touches).find((touch) => touch.identifier === b.id); if (!t) return;
+  const dx = t.clientX - b.x, dy = t.clientY - b.y;
+  if (!b.mode && Math.hypot(dx, dy) > 10) {
+    b.mode = b.canSkip && Math.abs(dx) > 1.3 * Math.abs(dy) ? "skip" : "other";
+    if (b.mode === "skip") { b.width = $("#bar").clientWidth; b.targets = skipTargets(); barNp.style.transition = barPeek.style.transition = "none"; $("#bar").classList.add("swiping"); }
+  }
+  if (b.mode !== "skip") return;
+  e.preventDefault();
+  const dir = dx < 0 ? "next" : "prev", target = b.targets[dir];
+  // Nowhere to go that way: it only gives a little.
+  const shift = target == null ? Math.sign(dx) * Math.min(24, Math.abs(dx) / 4) : dx;
+  barNp.style.transform = `translateX(${shift}px)`;
+  if (b.dir !== dir) { b.dir = dir; b.peek = target; peekTitle(target, dir === "next" ? "Next" : "Previous"); }
+  barPeek.classList.toggle("from-left", dir === "prev");
+  barPeek.style.opacity = target == null ? "0" : String(Math.min(1, Math.abs(dx) / (b.width / 3)));
+  b.go = target != null && Math.abs(dx) > b.width / 3 ? dir : null;
+  barPeek.classList.toggle("ready", !!b.go);
+}, { passive: false });
+$("#bar").addEventListener("touchcancel", () => { if (barTouch?.mode === "skip") settleBar(0); barTouch = null; });
 $("#bar").addEventListener("touchend", (e) => {
-  const start = barTouch;
+  const b = barTouch;
   barTouch = null;
-  if (!start || S.seeking) return;
-  const end = Array.from(e.changedTouches).find((touch) => touch.identifier === start.identifier);
-  if (end && start.clientY - end.clientY >= 38 && start.clientY - end.clientY > 1.3 * Math.abs(end.clientX - start.clientX)) {
+  if (!b || S.seeking) return;
+  const end = Array.from(e.changedTouches).find((touch) => touch.identifier === b.id);
+  if (b.mode === "skip") {
+    e.preventDefault();
+    settleBar(b.go === "next" ? -1 : b.go === "prev" ? 1 : 0);
+    if (!b.go) return;
+    navigator.vibrate?.(10);
+    if (mobile?.local) act(() => mobile.control(b.go === "next" ? "next" : "previous"))();
+    else cmd(["playlist", "index", b.go === "next" ? "+1" : String(b.targets.prev)]);
+    return;
+  }
+  if (end && b.y - end.clientY >= 38 && b.y - end.clientY > 1.3 * Math.abs(end.clientX - b.x)) {
     e.preventDefault();
     location.hash = "#/now";
   }

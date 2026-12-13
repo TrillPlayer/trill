@@ -990,6 +990,7 @@ a.chip { text-decoration: none; }
 /* A finger-sized strip over the top edge (half above the bar) to grab the
    handle by; it doesn't scroll the page, so the slide starts at once. */
 .bar.seekable .bar-track { pointer-events: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
+.bar-peek { display: none; }
 .bar-track::after { content: ""; position: absolute; left: 0; right: 0; top: -16px; height: 36px; }
 .bar-track::before { content: ""; position: absolute; inset: 0; background: var(--phosphor); transform-origin: left; transform: scaleX(var(--prog, 0)); will-change: transform; }
 /* The knob moves; its circle (::before) grows, so growing doesn't move it. */
@@ -1130,7 +1131,13 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
   .seg button { flex: none; }
   .bar-time { display: block; font-size: 12px; color: var(--glass-ink-2); font-variant-numeric: tabular-nums; }
-  .bar, .bar.seekable { cursor: pointer; touch-action: pan-x pinch-zoom; }
+  .bar, .bar.seekable { cursor: pointer; touch-action: pinch-zoom; }
+  /* Swipe to skip: the song it would go to, behind the one sliding away. */
+  .bar-peek { display: block; position: absolute; top: 50%; translate: 0 -50%; right: 120px; z-index: -1; max-width: 55%; opacity: 0; pointer-events: none;
+    font-size: 14px; font-weight: 650; color: var(--glass-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+  .bar-peek.from-left { right: auto; left: 16px; text-align: left; }
+  .bar-peek.ready { color: var(--phosphor); }
+  .bar.swiping .np { position: relative; background: var(--glass); border-radius: 8px; }
   /* A bigger handle to put a thumb on. */
   .bar-knob { left: -8px; top: -5.5px; width: 16px; height: 16px; }
   .bar.scrubbing .bar-knob::before { scale: 1.5; }
