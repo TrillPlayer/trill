@@ -2,6 +2,10 @@
 
 Reviewed the shared checkout starting at `dc45e2b044e26e48a3cbd0bb218387dc8b468860`, plus the local Downloads and YouTube plugin sources. This is a point-in-time, source-led review with isolated integration tests. Severity reflects the access required and consequences for a household server. It is not a penetration test of the public infrastructure.
 
+## Follow-up, 13 December: FFmpeg removed
+
+Trill no longer runs FFmpeg. Every decode, conversion and encode happens in Trill's own audio worker (`trill --audio-job`), in the same sandbox, with no network: the server fetches internet audio itself through its restricted client and passes the bytes on a pipe. That closes the open finding that internet FFmpeg jobs shared the host network. A device can still make Trill fetch and parse a public URL, but the parser now runs in memory-safe Rust (apart from libopus) with no network. Fuzzing the worker's parsers found one panic in Symphonia's MP4 reader (an `esds` box without a decoder config), which ends only that worker. See [media isolation](media-security.md).
+
 ## Follow-up results, 12 December
 
 This section updates the original findings below. All changes are in source and test binaries. The running service has not been upgraded.

@@ -311,9 +311,6 @@ impl Server {
         }
     }
 
-    pub fn ffmpeg(&self) -> Option<PathBuf> {
-        self.cfg.ffmpeg.clone()
-    }
 
     /// The library folders and what each holds.
     fn library_roots(&self) -> Vec<(PathBuf, Kind)> {

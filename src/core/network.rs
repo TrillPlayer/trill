@@ -105,7 +105,7 @@ impl Core {
     }
 
     fn can_lower_bandwidth(&self, p: &PlayerRt) -> bool {
-        p.hardware_network() && p.caps.has("mp3") && self.server.ffmpeg().is_some()
+        p.hardware_network() && p.caps.has("mp3") && std::path::Path::new(crate::media_worker::LAME).is_file()
     }
 
     pub(super) fn use_low_bandwidth(&self, id: &str) -> bool {

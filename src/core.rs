@@ -1030,7 +1030,7 @@ impl Core {
                     .map(|plugin| plugin.episode_metadata(url).map_or(0, |episode| episode.duration_ms))),
             _ => None,
         };
-        let from_ms = if recorded.is_some() && self.server.cfg.ffmpeg.is_some() { seek_ms } else { 0 };
+        let from_ms = if recorded.is_some() { seek_ms } else { 0 };
         let recorded_listener = recorded.map(|_| self.server.listener_key(master));
         let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
         Playing { seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
@@ -1071,18 +1071,17 @@ impl Core {
                 let Some(tr) = lib.track(*t) else { return false };
                 let path = tr.path.clone();
                 let src = SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels };
-                // Sound settings (speech softening) go through ffmpeg.
+                // Sound settings (speech softening, balance) mean decoding.
                 let sound = (p.prefs.sound_all || tr.kind == crate::library::Kind::Audiobook)
-                    .then(|| crate::stream::sound_filter(p.prefs.soften, p.prefs.even_out, p.prefs.balance))
-                    .flatten()
-                    .filter(|_| self.server.cfg.ffmpeg.is_some());
+                    .then(|| crate::stream::sound(p.prefs.soften, p.prefs.even_out, p.prefs.balance))
+                    .flatten();
                 let planned = match sound {
                     sound if self.use_low_bandwidth(id) => Some((
-                        Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, filter: sound },
+                        Plan::LowBandwidth { path: path.clone(), seek_ms: playing.offset_ms, sound },
                         StrmFormat::auto(b'm'),
                     )),
-                    Some(f) => Some(crate::stream::filtered_plan(&path, src, &p.caps, playing.offset_ms, f)),
-                    None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms, self.server.cfg.ffmpeg.is_some()),
+                    Some(sound) => Some(crate::stream::sound_plan(&path, src, &p.caps, playing.offset_ms, sound)),
+                    None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms),
                 };
                 let Some((plan, fmt)) = planned else {
                     tracing::warn!("{id}: no way to play {}", path.display());
@@ -1094,7 +1093,7 @@ impl Core {
                 let Some((file, _)) = &playing.remote else { return false };
                 let path = std::path::PathBuf::from(file);
                 let info = crate::plugins::tracks::source_info(&path);
-                let Some((plan, fmt)) = crate::stream::plan(&path, info, &p.caps, playing.offset_ms, self.server.cfg.ffmpeg.is_some()) else {
+                let Some((plan, fmt)) = crate::stream::plan(&path, info, &p.caps, playing.offset_ms) else {
                     tracing::warn!("{id}: no way to play {}", path.display());
                     return false;
                 };
@@ -1103,19 +1102,13 @@ impl Core {
             Item::Url { url: source, .. } => {
                 let Some((url, fmt)) = &playing.remote else { return false };
                 // A lone Trill player decodes compressed audio itself.
-                let carry = (self.server.cfg.ffmpeg.is_some() && p.native_session().is_some()
+                let carry = (p.native_session().is_some()
                     && p.caps.has("mp3") && p.caps.has("aac") && self.group(id).len() == 1)
                     .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id)));
                 let recorded = playing.recorded_listener.is_some() || crate::podcasts::episode_id(source).is_some();
                 if let Some(carry) = carry.filter(|_| recorded) {
                     (Plan::Passthrough { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)
-                } else if self.server.cfg.ffmpeg.is_some() && self.native_buffer_seconds(id) > 0
-                    && crate::podcasts::episode_id(source).is_some()
-                {
-                    (Plan::Ffmpeg { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, out_rate: Some(44100), pcm: true, filter: None },
-                        StrmFormat::pcm(44100, 16, 2), 0)
-                } else if self.server.cfg.ffmpeg.is_some() || p.model == crate::webplayer::MODEL
-                    || crate::adaptive::is_manifest(url) {
+                } else {
                     // One fetch per group; every member reads the same buffer.
                     let key = format!("{}/{}", self.master_of(id), playing.seq);
                     let start = crate::shared::offset_for_ms(playing.offset_ms.saturating_sub(playing.from_ms));
@@ -1125,17 +1118,19 @@ impl Core {
                         Some(carry) => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: Some(carry) }, carry.strm(), 0),
                         None => (Plan::Shared { key, url: url.clone(), start, from_ms: playing.from_ms, on_demand, carry: None }, StrmFormat::pcm(crate::shared::RATE, 16, 2), 0),
                     }
-                } else {
-                    (Plan::Remote { url: url.clone() }, *fmt, 0)
                 }
             }
         };
         // The lightweight browser encoder accepts only 44.1 kHz stereo s16le.
         let (plan, fmt) = match plan {
-            Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Pcm { path, .. }
-                if p.model == crate::webplayer::MODEL && self.server.cfg.ffmpeg.is_none() =>
+            Plan::Pcm { path, sound, .. } if p.model == crate::webplayer::MODEL => {
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound },
+                    StrmFormat::pcm(44100, 16, 2))
+            }
+            Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Adts { path, .. } | Plan::LowBandwidth { path, .. }
+                if p.model == crate::webplayer::MODEL =>
             {
-                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2 },
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound: None },
                     StrmFormat::pcm(44100, 16, 2))
             }
             plan => (plan, fmt),
@@ -1143,12 +1138,10 @@ impl Core {
         // Away from home (through the relay), lossless audio goes as AAC.
         let (plan, fmt) = match plan {
             Plan::Direct { ref path, .. } | Plan::FlacFrom { ref path, .. } | Plan::Pcm { ref path, .. }
-                if plan.lossless() && self.tunnelled(id) && self.server.cfg.ffmpeg.is_some() =>
+                if plan.lossless() && self.tunnelled(id) =>
             {
-                (Plan::Aac { path: path.clone(), seek_ms: playing.offset_ms, filter: None }, StrmFormat::auto(b'a'))
-            }
-            Plan::Ffmpeg { input: crate::stream::Input::File(path), seek_ms, filter, .. } if matches!(playing.item, Item::Track(_)) && self.tunnelled(id) => {
-                (Plan::Aac { path, seek_ms, filter }, StrmFormat::auto(b'a'))
+                let sound = if let Plan::Pcm { sound, .. } = &plan { *sound } else { None };
+                (Plan::Aac { path: path.clone(), seek_ms: playing.offset_ms, sound }, StrmFormat::auto(b'a'))
             }
             plan => (plan, fmt),
         };
@@ -1165,7 +1158,7 @@ impl Core {
             command: b's',
             autostart,
             fmt,
-            threshold_kb: if matches!(plan, Plan::Remote { .. } | Plan::Shared { .. }) { 64 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Shared { .. }) { 64 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -2393,7 +2386,7 @@ impl Core {
                     let pod_ms = mp.cur.as_ref().filter(|c| c.recorded_listener.is_some()).map(|c| c.duration_ms).unwrap_or(0);
                     if pod_ms > 0 {
                         r.insert("duration".into(), json!(pod_ms as f64 / 1000.0));
-                        r.insert("can_seek".into(), json!(self.server.cfg.ffmpeg.is_some() as u8));
+                        r.insert("can_seek".into(), json!(1u8));
                     } else {
                         r.insert("can_seek".into(), json!(0));
                     }

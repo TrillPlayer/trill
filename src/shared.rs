@@ -10,7 +10,6 @@
 use bytes::Bytes;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -118,12 +117,88 @@ pub fn segment_time_ms(playlist: &str, seq: u64) -> Option<i64> {
     None
 }
 
-/// "...-280645832.ts' for reading" -> 280645832
-fn opened_segment(line: &str) -> Option<u64> {
-    let i = line.find(".ts' for reading")?;
-    let head = &line[..i];
-    let digits: String = head.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<Vec<_>>().into_iter().rev().collect();
-    digits.parse().ok()
+type Feed = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
+/// An internet source on its way in: the parent fetches it (`feed`), and
+/// Trill's sandboxed audio worker turns it into what the players need
+/// (`out`), seeing only a pipe. MP3 and FLAC for a player that decodes them
+/// itself need no worker at all.
+struct Source {
+    out: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+    feed: Feed,
+    child: Option<tokio::process::Child>,
+}
+
+impl Source {
+    fn start(url: &str, from_ms: u32, carry: Option<crate::stream::Carry>, origin: impl Fn(i64) + Send + Sync + 'static) -> std::io::Result<Source> {
+        use crate::audio::job::{Input, Job, Output};
+        use crate::stream::Carry;
+        let manifest = crate::adaptive::is_manifest(url);
+        let url = url.to_string();
+        let output = match carry {
+            None => Output::Pcm { rate: RATE, bits: 16, channels: 2 },
+            Some(Carry::Mp3) => Output::Mp3,
+            Some(Carry::Flac) if from_ms == 0 && !manifest => {
+                // As it comes: nothing to decode.
+                let (mut tx, rx) = tokio::io::duplex(64 * 1024);
+                let feed = Box::pin(async move { crate::adaptive::feed(&url, &mut tx, &origin).await });
+                return Ok(Source { out: Box::new(rx), feed, child: None });
+            }
+            Some(Carry::Flac) => Output::Pcm { rate: RATE, bits: 16, channels: 2 },
+            Some(Carry::Aac) => Output::Aac { rate: RATE, bitrate: 160_000 },
+        };
+        let job = Job { input: if manifest { Input::Segments } else { Input::Pipe }, output, seek_ms: from_ms, sound: None, strict: false };
+        let mut child = crate::audio::job::spawn(&job, None)?;
+        let out = child.stdout.take().ok_or_else(|| std::io::Error::other("no worker output"))?;
+        let mut input = child.stdin.take().ok_or_else(|| std::io::Error::other("no worker input"))?;
+        let feed = Box::pin(async move {
+            let result = crate::adaptive::feed(&url, &mut input, &origin).await;
+            drop(input);
+            result
+        });
+        Ok(Source { out: Box::new(out), feed, child: Some(child) })
+    }
+}
+
+/// A recorded internet source (a podcast episode) for one player that
+/// decodes it itself, compressed, from `from_ms`.
+pub fn passthrough(url: &str, from_ms: u32, carry: crate::stream::Carry) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+    let (tx, rx) = mpsc::channel(4);
+    let source = Source::start(url, from_ms, Some(carry), |_| {});
+    tokio::spawn(async move {
+        let Source { mut out, feed, child } = match source {
+            Ok(source) => source,
+            Err(e) => {
+                let _ = tx.send(Err(e)).await;
+                return;
+            }
+        };
+        tokio::pin!(feed);
+        let mut feeding = true;
+        loop {
+            let mut buf = bytes::BytesMut::with_capacity(CHUNK);
+            let n = tokio::select! {
+                result = &mut feed, if feeding => {
+                    feeding = false;
+                    if let Err(e) = result {
+                        tracing::warn!("episode: {e}");
+                    }
+                    continue;
+                }
+                read = out.read_buf(&mut buf) => read,
+                _ = tx.closed() => break,
+            };
+            match n {
+                Ok(0) => break,
+                Ok(_) => if tx.send(Ok(buf.freeze())).await.is_err() { break },
+                Err(e) => { let _ = tx.send(Err(e)).await; break }
+            }
+        }
+        if let Some(mut child) = child {
+            let _ = child.kill().await;
+        }
+    });
+    rx
 }
 
 static TEES: LazyLock<Mutex<HashMap<String, Arc<Tee>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -141,7 +216,7 @@ fn reap() {
 }
 
 /// Get the shared stream `key` (created on first use), reading from `url`.
-fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> Arc<Tee> {
+fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>) -> Arc<Tee> {
     reap();
     if let Some(t) = TEES.lock().get(key) {
         return t.clone();
@@ -158,44 +233,17 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
     let url = url.to_string();
     let key = key.to_string();
     tokio::spawn(async move {
-        // A native file or static playlist can arrive much faster than playback.
-        let pace = on_demand || ffmpeg.is_none();
-        let mut cmd = if let Some(ffmpeg) = ffmpeg {
-            let Ok(mut cmd) = crate::media_worker::internet(&ffmpeg, &url) else {
-                if let Some(t) = weak.upgrade() { t.finish(); }
-                return;
-            };
-            // HLS: verbose logging says which segment playback starts from, which
-            // dates the audio exactly (see `origin_ms`).
-            let hls = url.contains(".m3u8");
-            cmd.args(["-hide_banner", "-loglevel", if hls { "verbose" } else { "error" }, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10"]);
-            if hls {
-                cmd.stderr(std::process::Stdio::piped());
+        // A file or static playlist can arrive much faster than playback.
+        // Live radio arrives in real time, and stalling it would drop the
+        // connection.
+        let pace = on_demand;
+        let origin = weak.clone();
+        let source = match Source::start(&url, from_ms, carry, move |ms| {
+            if let Some(t) = origin.upgrade() {
+                t.origin_ms.store(ms, Ordering::Relaxed);
             }
-            if from_ms > 0 {
-                // Seek in the remote file (HTTP range requests), not by decoding up to it.
-                cmd.args(["-ss", &format!("{:.3}", from_ms as f64 / 1000.0)]);
-            }
-            cmd.args(crate::stream::INTERNET_PROTOCOLS).arg("-i").arg(&url);
-            match carry {
-                Some(carry) => cmd.args(["-map", "0:a:0", "-vn"]).args(carry.ffmpeg_args()),
-                None => cmd.args(["-vn", "-ac", "2", "-ar", &RATE.to_string(), "-f", "s16le", "-acodec", "pcm_s16le", "-"]),
-            };
-            cmd.stdout(std::process::Stdio::piped())
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true);
-            cmd
-        } else {
-            let Ok(mut cmd) = std::env::current_exe().and_then(|exe| crate::media_worker::pipe(&exe)) else {
-                if let Some(t) = weak.upgrade() { t.finish(); }
-                return;
-            };
-            cmd.arg(if crate::adaptive::is_manifest(&url) { "--decode-segments" } else { "--decode-pipe" }).stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped()).kill_on_drop(true);
-            cmd
-        };
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
+        }) {
+            Ok(source) => source,
             Err(e) => {
                 tracing::warn!("shared stream {key}: decoder failed to start: {e}");
                 if let Some(t) = weak.upgrade() { t.finish(); }
@@ -203,40 +251,10 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             }
         };
         tracing::info!("shared stream {key}: fetching media");
-        if let Some(err) = child.stderr.take() {
-            let (weak, url) = (weak.clone(), url.clone());
-            tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut lines = tokio::io::BufReader::new(err).take(65536).lines();
-                let mut dated = false;
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if lines.get_mut().limit() == 0 || dated {
-                        // Discard any further diagnostics in fixed-size chunks.
-                        let mut err = lines.into_inner().into_inner();
-                        let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
-                        break;
-                    }
-                    lines.get_mut().set_limit(65536);
-                    let Some(seq) = opened_segment(&line) else { continue };
-                    dated = true;
-                    let Ok(addr) = crate::outbound::url(&url) else { continue };
-                    let Ok(client) = crate::outbound::client().timeout(std::time::Duration::from_secs(10)).build() else { continue };
-                    let Ok(r) = client.get(addr).send().await else { continue };
-                    let Ok(bytes) = crate::outbound::bounded(r, 2 << 20).await else { continue };
-                    let text = String::from_utf8_lossy(&bytes);
-                    if let (Some(t), Some(ms)) = (weak.upgrade(), segment_time_ms(&text, seq)) {
-                        t.origin_ms.store(ms, Ordering::Relaxed);
-                        tracing::debug!("shared stream: starts at segment {seq}, stamped {ms}");
-                    }
-                }
-            });
-        }
-        let mut out = child.stdout.take().unwrap();
-        let input = child.stdin.take();
-        let mut feeding = input.is_some();
+        let Source { mut out, feed, child } = source;
+        let mut feeding = true;
         let feed = async {
-            if let Some(mut input) = input
-                && let Err(e) = crate::adaptive::feed(&url, &mut input).await {
+            if let Err(e) = feed.await {
                 tracing::warn!("shared stream {key}: {e}");
             }
         };
@@ -274,7 +292,9 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
             }
         }
         if let Some(t) = weak.upgrade() { t.finish(); }
-        let _ = child.kill().await;
+        if let Some(mut child) = child {
+            let _ = child.kill().await;
+        }
         tracing::info!("shared stream {key}: closed");
         reap();
     });
@@ -300,8 +320,8 @@ impl Drop for ReaderGuard {
 }
 
 /// Open a reader on shared stream `key` from byte `start`.
-pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>, ffmpeg: Option<PathBuf>) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
-    let tee = get_or_start(key, url, from_ms, on_demand, carry, ffmpeg);
+pub fn open(key: &str, url: &str, start: u64, from_ms: u32, on_demand: bool, carry: Option<crate::stream::Carry>) -> mpsc::Receiver<Result<Bytes, std::io::Error>> {
+    let tee = get_or_start(key, url, from_ms, on_demand, carry);
     read(tee, start)
 }
 
@@ -388,6 +408,5 @@ mod hls_tests {
         assert_eq!(segment_time_ms(p, 100), Some(base));
         assert_eq!(segment_time_ms(p, 102), Some(base + 12_800));
         assert_eq!(segment_time_ms(p, 99), None);
-        assert_eq!(opened_segment("[hls @ 0x5] Opening 'http://x/bbc_radio_two-audio=96000-280645832.ts' for reading"), Some(280645832));
     }
 }

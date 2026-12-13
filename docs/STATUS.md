@@ -63,8 +63,8 @@ Beyond the LMS compatibility layer described in the README:
 **Playback**
 * FLAC started part-way through is sent as FLAC from the nearest frame (as
   Lyrion does), not decoded. AAC in MP4 (.m4a/.m4b) goes to players that
-  decode AAC (Radio, Touch, squeezelite) as plain AAC, unwrapped by ffmpeg
-  without decoding. Everything else that a player can't take is decoded.
+  decode AAC (Radio, Touch, squeezelite) as plain AAC, unwrapped without
+  decoding. Everything else that a player can't take is decoded.
 * Per-player sound settings for speech: soften voices, even out the volume
   (slow compressor and limiter) and left/right balance, for audiobooks only or
   everything.
@@ -157,8 +157,9 @@ Much of the recent web work was deployed without being looked at in a browser
   "more like this" menu;
 * the Christmas page, the album/book cover search box, the "albums without
   artwork" list;
-* sound settings (soften/even out/balance) have been checked to run in
-  ffmpeg, but not listened to;
+* sound settings (soften/even out/balance) now run in Trill's own audio
+  worker instead of FFmpeg; unit tests check their effect, but nobody has
+  listened to them yet;
 * the LED board's cover display for radio without lyrics.
 
 Jive menus were checked by calling the server, not on every app. Orange

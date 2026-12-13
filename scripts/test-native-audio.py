@@ -118,7 +118,7 @@ def main():
             threading.Thread(target=media.serve_forever, daemon=True).start()
             http, cli, slim = ports()
             cfg = root / "trill.toml"
-            cfg.write_text('disable_ffmpeg = true\nrequire_ffmpeg_sandbox = true\n'
+            cfg.write_text('require_media_sandbox = true\n'
                            f'[network]\nprivate_media = ["127.0.0.1:{media.server_port}"]\n[cast]\nenabled = false\n')
             log = root / "server.log"
             with log.open("w") as output:

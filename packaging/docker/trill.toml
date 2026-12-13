@@ -1,7 +1,6 @@
 # Example for a new, read-only library. Keep an existing server's UUID on migration.
 name = "Trill"
-ffmpeg = "/usr/bin/ffmpeg"
-require_ffmpeg_sandbox = true
+require_media_sandbox = true
 
 [library]
 intake = false

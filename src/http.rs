@@ -1943,7 +1943,7 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
         return (StatusCode::BAD_REQUEST, "PCM resume requires a native stream").into_response();
     }
     let wav = if q.wav == Some(1) { crate::stream::pcm_format(&plan) } else { None };
-    match crate::stream::open(plan, server.ffmpeg()).await {
+    match crate::stream::open(plan).await {
         Ok((mime, len, rx)) => {
             let (mime, rx) = match wav {
                 Some((rate, bits, ch)) if mime.starts_with("audio/L") => ("audio/wav".to_string(), crate::stream::with_wav_header(rx, rate, bits, ch)),
@@ -2240,7 +2240,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         })
         .collect();
     let response = axum::Json(json!({
-        "server": {"name": server.cfg.name, "version": env!("CARGO_PKG_VERSION"), "music_dirs": server.cfg.library.music_dirs, "audiobook_dirs": server.cfg.library.audiobook_dirs, "ffmpeg": server.cfg.ffmpeg.is_some()},
+        "server": {"name": server.cfg.name, "version": env!("CARGO_PKG_VERSION"), "music_dirs": server.cfg.library.music_dirs, "audiobook_dirs": server.cfg.library.audiobook_dirs},
         "players": players,
         "prefs": prefs,
         "profiles": st.profiles,

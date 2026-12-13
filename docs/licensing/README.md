@@ -41,6 +41,14 @@ and CSS parsing components. The only LGPL alternative identified in those
 metadata is r-efi, which also offers MIT or Apache-2.0. The server inventory
 also includes Unicode data and CDLA-Permissive-2.0 certificate data.
 
+The server no longer runs FFmpeg (December 2026). Its audio worker adds
+wavicle (WavPack decoding, MPL-2.0, so its source goes with the MPL crates),
+rusty_aac (AAC and HE-AAC decoding and AAC encoding, Apache-2.0), flacenc
+(FLAC encoding, Apache-2.0) and ape-decoder (Monkey's Audio, MIT OR
+Apache-2.0). The AAC patent note below applies to rusty_aac in server builds
+too. Re-run the inventory to refresh the counts above. MP3 encoding uses the
+separately installed Debian `lame` package.
+
 ### HAOS player 0.1.1
 
 - The selected dependency tree has 20 external Rust crates. Eight are
@@ -87,7 +95,7 @@ The listening guide is built separately from source. Keep the following checks a
 | --- | --- | --- |
 | Android phone and TV | [Native notices and replacement instructions](../../android/NOTICES.md), patched projectM source, shared player source, wrappers, Rust notices, Android runtime coordinates and original presets | Confirm application terms and review the resolved AAR/JAR notices, projectM vendored code, codec rights and a complete replacement build on a device. Keep external preset collections out of releases. |
 | Linux | Per-package licence files, dependency inventory with locked checksums, MPL crate sources, player source, GitHub source archives and the pinned player source link | Verify both archives remain accessible to recipients. Review embedded data, compiler runtime notices, optional codecs and any local changes. |
-| Docker | The same executables and documentation plus Debian packages | Record exact Debian source package versions and obtain corresponding source for redistribution. Review FFmpeg configuration, codecs and linked libraries before offering images publicly. |
+| Docker | The same executables and documentation plus Debian packages | Record exact Debian source package versions and obtain corresponding source for redistribution. Review the LAME package and its notices before offering images publicly. |
 | Guide | Nunito and its OFL text, branded artwork and screenshots | Clear screenshot content including covers and lyrics, check branding rights and retain notices for browser scripts. |
 
 The Rust inventory uses Cargo metadata. Some dual-licensed crates omit

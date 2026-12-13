@@ -256,12 +256,46 @@ impl Drop for Temporary {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
 }
 
+fn write_tags(path: &Path, tags: &Keep, cover: Option<Vec<u8>>) -> Result<(), lofty::error::LoftyError> {
+    use lofty::config::WriteOptions;
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::tag::{Accessor, ItemKey, Tag};
+    let mut file = lofty::read_from_path(path)?;
+    let mut tag = Tag::new(file.primary_tag_type());
+    let set = |tag: &mut Tag, key: ItemKey, v: &str| {
+        if !v.trim().is_empty() {
+            tag.insert_text(key, v.trim().to_string());
+        }
+    };
+    tag.set_title(tags.title.trim().to_string());
+    tag.set_artist(tags.artist.trim().to_string());
+    tag.set_album(tags.album.trim().to_string());
+    set(&mut tag, ItemKey::AlbumArtist, if tags.album_artist.trim().is_empty() { &tags.artist } else { &tags.album_artist });
+    if let Some(year) = tags.year {
+        set(&mut tag, ItemKey::RecordingDate, &year.to_string());
+    }
+    if let Some(n) = tags.track.filter(|&n| n > 0) {
+        tag.set_track(n);
+    }
+    if let Some(bytes) = cover {
+        tag.push_picture(lofty::picture::Picture::new_unchecked(
+            lofty::picture::PictureType::CoverFront,
+            Some(lofty::picture::MimeType::Jpeg),
+            None,
+            bytes,
+        ));
+    }
+    file.clear();
+    file.insert_tag(tag);
+    file.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
 /// Keep a song in the music library: the cached audio, without
 /// re-encoding, with the given tags and its cover written into the file, as
 /// `<music folder>/<album artist>/<album>/<NN> <title>.m4a`. The library
 /// picks it up like any new file.
 pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::config::Config) -> Result<PathBuf, String> {
-    let ffmpeg = cfg.ffmpeg.clone().ok_or("Keeping songs needs ffmpeg")?;
     let root = cfg.library.music_dirs.first().ok_or("There's no music folder to keep it in")?.clone();
     let (title, album) = (component(&tags.title), component(&tags.album));
     let artist = component(if tags.album_artist.trim().is_empty() { &tags.artist } else { &tags.album_artist });
@@ -290,41 +324,32 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
         Some(url) => crate::artfetch::fetch_image(url).await,
         None => None,
     };
-    let work = cfg.data_dir.join("cache").join("plugin-tracks");
     let nonce = crate::security::random_hex(12);
-    let cover_file = cover.as_ref().filter(|_| !opus)
-        .map(|bytes| Temporary::create(work.join(format!("keep-{nonce}.jpg")), bytes)).transpose()?;
     let part = Temporary::create(dir.join(format!(".{nonce}.keeping")), &[])?;
-    use crate::media_worker::Binding;
-    let mut files = vec![
-        Binding { file: &cached, target: "/audio", writable: false },
-        Binding { file: &part.0, target: "/output", writable: true },
-    ];
-    if let Some(art) = &cover_file {
-        files.push(Binding { file: &art.0, target: "/cover.jpg", writable: false });
-    }
-    let mut cmd = crate::media_worker::files(&ffmpeg, &files).map_err(|e| e.to_string())?;
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"]).arg(files[0].path());
-    if let Some(art) = files.get(2) {
-        cmd.args(["-protocol_whitelist", "file", "-i"]).arg(art.path()).args(["-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"]);
-    } else {
-        cmd.args(["-map", "0:a:0"]);
-    }
-    cmd.args(["-c:a", "copy", "-map_metadata", "-1"]);
-    let mut meta = |k: &str, v: String| { if !v.trim().is_empty() { cmd.arg("-metadata").arg(format!("{k}={}", v.trim())); } };
-    meta("title", tags.title.clone());
-    meta("artist", tags.artist.clone());
-    meta("album", tags.album.clone());
-    meta("album_artist", if tags.album_artist.trim().is_empty() { tags.artist.clone() } else { tags.album_artist.clone() });
-    meta("date", tags.year.map(|y| y.to_string()).unwrap_or_default());
-    meta("track", tags.track.filter(|&n| n > 0).map(|n| n.to_string()).unwrap_or_default());
-    if opus { cmd.args(["-f", "opus"]); } else { cmd.args(["-movflags", "+faststart", "-f", "mp4"]); }
-    cmd.arg(files[1].path()).kill_on_drop(true);
-    let status = tokio::time::timeout(std::time::Duration::from_secs(180), cmd.status())
-        .await.map_err(|_| "Saving this song timed out")?.map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("FFmpeg couldn't save this song".into());
-    }
+    // Re-wrap the audio in the sandboxed worker (the cache file came from
+    // the internet), then write the tags and cover here.
+    let job = crate::audio::job::Job {
+        input: crate::audio::job::Input::File { ext: cached.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string() },
+        output: if opus { crate::audio::job::Output::OggOpus } else { crate::audio::job::Output::Mp4 },
+        seek_ms: 0,
+        sound: None,
+        strict: false,
+    };
+    let (input, output) = (cached.clone(), part.0.clone());
+    let work = tokio::task::spawn_blocking(move || {
+        let bytes = crate::audio::job::run_to_end(&job, &input, 600 << 20)?;
+        std::fs::write(&output, bytes)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(180), work)
+        .await
+        .map_err(|_| "Saving this song timed out")?
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "Couldn't save this song")?;
+    let (path, tags, art) = (part.0.clone(), tags.clone(), cover.clone().filter(|_| !opus));
+    tokio::task::spawn_blocking(move || write_tags(&path, &tags, art))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Couldn't tag this song: {e}"))?;
     crate::intake::rename_exclusive(&part.0, &dest).map_err(|e| e.to_string())?;
     if new_folder && let Some(bytes) = cover
         && let Ok(mut file) = std::fs::File::create_new(dir.join("cover.jpg")) {

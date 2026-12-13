@@ -22,7 +22,8 @@ player port is reachable.
 
 Check the selected player, its mute state and the output device. On Linux,
 `pactl list short sinks` lists output names. If only browser playback fails,
-check `ffmpeg -version` and the server's media isolation messages.
+check `lame --version` (browser playback encodes MP3 with LAME) and the
+server's media isolation messages.
 
 ## The library is empty
 

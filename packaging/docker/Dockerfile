@@ -25,15 +25,10 @@ EXPOSE 9000 3483 3483/udp
 ENTRYPOINT ["/usr/bin/trill"]
 CMD ["--config","/etc/trill/trill.toml","--data-dir","/var/lib/trill","--music","/data/music"]
 
-# Optional experiment. Keep the full server as the default and release target.
-FROM server-base AS trill-native
+# Trill decodes in its own sandboxed worker. LAME encodes MP3 for browsers,
+# low-bandwidth players and library conversions.
+FROM server-base AS trill
 USER 0
 RUN apt-get update && apt-get install -y --no-install-recommends lame \
     && lame --version && rm -rf /var/lib/apt/lists/*
-USER 65532:65532
-
-FROM server-base AS trill
-USER 0
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
-    && ffmpeg -version && rm -rf /var/lib/apt/lists/*
 USER 65532:65532

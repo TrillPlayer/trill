@@ -474,12 +474,6 @@ impl Core {
             p.tr.sync.clear_samples();
         }
         let mut playing = cur.clone();
-        // Remote sources are shared (and seekable by byte) when ffmpeg is
-        // available; without it each player streams live on its own.
-        if remote && self.server.cfg.ffmpeg.is_none() {
-            self.send_stream(id, &playing, b'1');
-            return;
-        }
         playing.offset_ms = seek;
         if self.send_stream(id, &playing, b'0') {
             if let Some(p) = self.players.get_mut(id) {

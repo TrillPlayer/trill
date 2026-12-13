@@ -14,21 +14,9 @@ Use three independently released images. Each Compose project runs on the machin
 
 | Image | Runtime and entrypoint | Host access |
 |---|---|---|
-| `trill` | Slim glibc Linux, `/usr/bin/trill`, CA certificates, timezone data and isolated FFmpeg support | Read-only music, optional audiobooks, one read-only config file and private writable state |
+| `trill` | Slim glibc Linux, `/usr/bin/trill`, CA certificates, timezone data, LAME and the sandboxed audio worker | Read-only music, optional audiobooks, one read-only config file and private writable state |
 | `trill-relay` | Slim glibc Linux, `/usr/bin/trill-relay` | Dedicated read-only registration directory, TCP 7443 |
 | `trill-player` | Slim glibc Linux, `/usr/bin/trill-player`, libpulse, libasound and ALSA configuration | One shared audio socket **or** a dedicated playback device. No incoming ports or media mounts |
-
-## Try the smaller server image
-
-From the repository root, build the **current checkout** with `packaging/build-debs.sh` after fetching the locked inputs. Then run
-
-```sh
-stage=$(mktemp -d)
-dpkg-deb -x "packaging/out/trill_$(python3 packaging/version.py)_$(dpkg --print-architecture).deb" "$stage"
-docker build --target trill-native -f packaging/docker/Dockerfile -t trillplayer/trill:native "$stage"
-```
-
-Use a separate test config and state directory. Replace the `ffmpeg = ...` line in the example configuration with `disable_ffmpeg = true`. Keep `require_ffmpeg_sandbox = true`. The smaller target installs standalone LAME and still requires nested user namespaces for isolated playback. See [supported formats and limitations](../../docs/media-security.md#experimental-playback-without-ffmpeg). The tagged release workflow continues to build the full image.
 
 ## Keeping personal files private
 
@@ -61,19 +49,19 @@ Use absolute existing paths. The [server example](server.yaml) sets native CLI a
 
 ## Media isolation and image size
 
-**Release blocker.** On the development host (Docker Engine 29.1.3, built-in seccomp and AppArmor), Bubblewrap 0.11.1 ran, but a disposable non-root, offline container using the namespace flags from [the launcher](../../src/media_worker.rs) failed to create a namespace. The test used a trivial payload. It did not exercise a full FFmpeg image or identify a single blocking policy. [Docker's default seccomp profile](https://docs.docker.com/engine/security/seccomp/) restricts mount and namespace operations.
+**Release blocker.** On the development host (Docker Engine 29.1.3, built-in seccomp and AppArmor), Bubblewrap 0.11.1 ran, but a disposable non-root, offline container using the namespace flags from [the launcher](../../src/media_worker.rs) failed to create a namespace. The test used a trivial payload. It did not identify a single blocking policy. [Docker's default seccomp profile](https://docs.docker.com/engine/security/seccomp/) restricts mount and namespace operations.
 
-Keep `require_ffmpeg_sandbox = true` for the existing launcher. Set an explicit FFmpeg path and verify the binary during the build. The server otherwise allows FFmpeg to be absent. The startup probe runs after `--check-config`. The supplied configuration is intended to fail closed on incompatible hosts. Do not use privileged mode, `SYS_ADMIN`, unconfined profiles or an automatic unsandboxed fallback.
+Keep `require_media_sandbox = true` for the existing launcher. The startup probe runs after `--check-config`. The supplied configuration is intended to fail closed on incompatible hosts. Do not use privileged mode, `SYS_ADMIN`, unconfined profiles or an automatic unsandboxed fallback.
 
-**Recommended implementation for stock Docker.** Add a worker mode to the same `trill` image. This requires code changes. Keep the existing Bubblewrap backend for native installs. Run separate local and internet workers, each as an unprivileged process without any library, configuration, database, identity or audio mounts.
+**Recommended implementation for stock Docker.** Add a worker mode to the same `trill` image. This requires code changes. Keep the existing Bubblewrap backend for native installs. Run the audio worker as an unprivileged process without any library, configuration, database, identity or audio mounts.
 
-- Give each worker its own private Unix socket shared only with the server. Define a small set of allowed jobs. Pass already opened read-only file descriptors for seekable inputs, pipes for streams and a dedicated writable descriptor for a single output. Preserve seekability for MP4 and test FFmpeg descriptor support. Keep path selection and final publication in Trill.
-- Use `network_mode: none` for local files and browser conversion. For internet jobs, enforce IPv4 and IPv6 egress filtering outside the container, including DNS, redirects, HLS playlists, keys and segments. Block loopback services, private ranges, link-local, metadata and management endpoints, with explicit exceptions for necessary DNS and approved media services. Docker bridge mode alone does not implement this policy.
-- Retain per-job limits and cancellation, add aggregate memory, concurrency, PID and temporary storage bounds, and deny new work if the required worker is unavailable. Keep FFmpeg out of the server execution path in worker mode. Require the [media isolation tests](../../docs/media-security.md) to pass for each backend.
+- Give each worker its own private Unix socket shared only with the server. Define a small set of allowed jobs. Pass already opened read-only file descriptors for seekable inputs, pipes for streams and a dedicated writable descriptor for a single output. Preserve seekability for MP4. Keep path selection and final publication in Trill.
+- Use `network_mode: none` for the worker. It needs no network: the server fetches internet audio and passes it on a pipe.
+- Retain per-job limits and cancellation, add aggregate memory, concurrency, PID and temporary storage bounds, and deny new work if the required worker is unavailable. Require the [media isolation tests](../../docs/media-security.md) to pass for each backend.
 
-Start with [Debian slim and packaged FFmpeg](https://packages.debian.org/trixie/ffmpeg), `ca-certificates` and `tzdata`, using `--no-install-recommends`. The in-process launcher also needs `bubblewrap` and [`prlimit` from util-linux](https://packages.debian.org/trixie/amd64/util-linux/filelist). SQLite is bundled and Rust handles much of the decoding. No desktop, systemd, Node.js, Python, external SQLite server or assistant CLI is required for normal playback.
+Start with Debian slim, `lame`, `ca-certificates` and `tzdata`, using `--no-install-recommends`. The in-process launcher also needs `bubblewrap` and [`prlimit` from util-linux](https://packages.debian.org/trixie/amd64/util-linux/filelist). SQLite is bundled and Rust code does the decoding (only Opus uses the bundled C libopus, in the worker). No desktop, systemd, Node.js, Python, external SQLite server or assistant CLI is required for normal playback.
 
-Measure the compressed and unpacked sizes by architecture. Compare the packaged baseline against an audio-focused FFmpeg build only after verifying browser playback, HTTPS and HLS, podcast seeking, MP3 via libmp3lame, AAC/ADTS, PCM, FLAC, Opus, WavPack, APE, speech filters, resampling and plugin remuxing with artwork. Preserve licensing information and a security rebuild path. Keep FFmpeg out of the relay and player.
+Measure the compressed and unpacked sizes by architecture. Preserve licensing information and a security rebuild path.
 
 ## Desktop audio and dedicated players
 

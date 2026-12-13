@@ -26,7 +26,10 @@ async fn request(client: &Client, url: &Url) -> Result<reqwest::Response, String
     Ok(res)
 }
 
-pub async fn feed(url: &str, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), String> {
+/// Fetch `url` into `out`. For a live HLS stream, `origin` hears the
+/// broadcast time (unix ms) of the first segment fetched, when the playlist
+/// dates its segments.
+pub async fn feed(url: &str, out: &mut (impl AsyncWrite + Unpin), origin: &(dyn Fn(i64) + Send + Sync)) -> Result<(), String> {
     let url = outbound::url(url)?;
     if is_manifest(url.as_str()) {
         // Never let a nested URI expand the provider's host permissions.
@@ -42,7 +45,7 @@ pub async fn feed(url: &str, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), 
             }
             return Ok(());
         }
-        return hls(&client, url, out).await;
+        return hls(&client, url, out, origin).await;
     }
     let client = outbound::client()
         .read_timeout(Duration::from_secs(15))
@@ -96,6 +99,7 @@ async fn hls(
     client: &Client,
     mut url: Url,
     out: &mut (impl AsyncWrite + Unpin),
+    origin: &(dyn Fn(i64) + Send + Sync),
 ) -> Result<(), String> {
     use m3u8_rs::{AlternativeMediaType, Playlist};
     let mut next = None;
@@ -139,6 +143,11 @@ async fn hls(
             list.media_sequence
                 .saturating_add(list.segments.len().saturating_sub(3) as u64)
         });
+        if next.is_none()
+            && let Some(ms) = std::str::from_utf8(&doc).ok().and_then(|text| crate::shared::segment_time_ms(text, start))
+        {
+            origin(ms);
+        }
         let before = next;
         for (index, s) in list.segments.iter().enumerate() {
             if s.key.is_some() || s.byte_range.is_some() || s.discontinuity {

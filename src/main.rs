@@ -11,6 +11,7 @@ use fuzz_server::exercise;
 
 mod access;
 mod artfetch;
+mod audio;
 pub use artfetch::norm as artfetch_norm;
 mod activity;
 mod audit;
@@ -95,8 +96,11 @@ pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (sel
 
 fn main() {
     let mode = std::env::args_os().nth(1);
-    if let Some(mode @ ("--decode-pipe" | "--decode-segments")) = mode.as_deref().and_then(|v| v.to_str()) {
-        if stream::decode_pipe(mode == "--decode-segments").is_err() { std::process::exit(1); }
+    if mode.as_deref().and_then(|v| v.to_str()) == Some("--audio-job") {
+        if let Err(e) = audio::job::worker(std::env::args_os().skip(2).collect()) {
+            eprintln!("audio worker: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     mem::init();
@@ -156,7 +160,7 @@ fn main() {
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
     }
-    if let Err(e) = media_worker::configure_workers(cfg.ffmpeg.as_deref(), cfg.require_ffmpeg_sandbox)
+    if let Err(e) = media_worker::configure_workers(cfg.require_media_sandbox)
     {
         tracing::error!("{e}");
         std::process::exit(1);
@@ -174,9 +178,6 @@ fn main() {
 
 async fn async_main(cfg: config::Config, force_rescan: bool) {
     tracing::info!("{PRODUCT_NAME} {} starting as \"{}\"; music: {:?}; data: {}", env!("CARGO_PKG_VERSION"), cfg.name, cfg.library.music_dirs, cfg.data_dir.display());
-    if cfg.ffmpeg.is_none() {
-        tracing::info!("ffmpeg not found: WavPack/APE (and Opus for players without Opus) won't play");
-    }
     library::explicit::configure(&cfg.lyrics.explicit_words);
     intake::configure(&cfg.library);
     let (server, core_rx) = server::Server::new(cfg);

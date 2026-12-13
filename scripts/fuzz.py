@@ -65,6 +65,9 @@ def run(target, seconds):
     corpus.mkdir(parents=True, exist_ok=True)
     for i, seed in enumerate(SEEDS[target]):
         (corpus / f"seed-{i}").write_bytes(seed)
+    # Small real files, such as the audio worker's formats (fuzz/seeds/).
+    for seed in sorted((ROOT / "fuzz/seeds" / target).glob("*.bin")):
+        (corpus / f"seed-{seed.stem}").write_bytes(seed.read_bytes())
     binary = build(target)
     flags = ["corpus", "-max_len=4096", "-timeout=5", "-rss_limit_mb=768",
              "-print_final_stats=1", f"-max_total_time={seconds}"]

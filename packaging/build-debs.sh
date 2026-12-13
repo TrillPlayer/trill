@@ -50,7 +50,7 @@ Version: $v
 Architecture: $arch
 Maintainer: Trill <trill@localhost>
 Depends: libc6 (>= $(glibc "$d/usr/bin/trill")), libgcc-s1, ca-certificates
-Recommends: ffmpeg, bubblewrap, util-linux
+Recommends: lame, bubblewrap, util-linux
 Section: sound
 Priority: optional
 Homepage: https://github.com/TrillPlayer/trill

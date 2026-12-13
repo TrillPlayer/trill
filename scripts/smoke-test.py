@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke test against real squeezelite players.
 
-Needs: squeezelite, ffmpeg, a built Trill binary.
+Needs: squeezelite, ffmpeg (to make the test library), a built Trill binary.
 Usage: scripts/smoke-test.py [--quick] [path/to/trill]
 
 Generates a test library, starts the server on spare ports, connects two
@@ -194,7 +194,7 @@ def verify_protocols(album_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--require-sandbox", action="store_true", help="require FFmpeg isolation on Linux")
+    parser.add_argument("--require-sandbox", action="store_true", help="require the media sandbox on Linux")
     parser.add_argument("--quick", action="store_true", help="check library and protocols without timing audio")
     parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
     args = parser.parse_args()
@@ -211,7 +211,7 @@ def main():
         media_port = reserved.getsockname()[1]
     with open(config, "w") as settings:
         if args.require_sandbox:
-            settings.write("require_ffmpeg_sandbox = true\n")
+            settings.write("require_media_sandbox = true\n")
         settings.write(f'[network]\nprivate_media = ["127.0.0.1:{media_port}"]\n')
         settings.write("[cast]\nenabled = false\n")
     procs = []

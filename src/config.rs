@@ -96,10 +96,8 @@ pub struct Config {
     /// another server. Default: generated once and kept in the database.
     pub uuid: Option<String>,
     pub data_dir: PathBuf,
-    pub ffmpeg: Option<PathBuf>,
-    /// Experimental native audio path. Skip FFmpeg discovery and use standalone LAME.
-    pub disable_ffmpeg: bool,
-    pub require_ffmpeg_sandbox: bool,
+    /// Refuse to start unless media workers can run in the sandbox.
+    pub require_media_sandbox: bool,
     pub library: LibraryConfig,
     pub network: NetworkConfig,
     pub lyrics: LyricsConfig,
@@ -341,9 +339,7 @@ impl Default for Config {
             name: crate::PRODUCT_NAME.into(),
             uuid: None,
             data_dir: default_data_dir(),
-            ffmpeg: None,
-            disable_ffmpeg: false,
-            require_ffmpeg_sandbox: false,
+            require_media_sandbox: false,
             library: LibraryConfig::default(),
             network: NetworkConfig::default(),
             lyrics: LyricsConfig::default(),
@@ -480,6 +476,20 @@ fn distance(a: &str, b: &str) -> usize {
 pub fn parse(text: &str) -> anyhow_lite::Result<(Config, toml::Table)> {
     let mut t: toml::Table = toml::from_str(text)?;
     let mut warnings = vec![];
+    // Trill decodes and encodes audio itself now.
+    for key in ["ffmpeg", "disable_ffmpeg"] {
+        if t.remove(key).is_some() {
+            warnings.push(format!("\"{key}\" is ignored: Trill no longer uses FFmpeg. Delete it."));
+        }
+    }
+    if let Some(v) = t.remove("require_ffmpeg_sandbox") {
+        if t.contains_key("require_media_sandbox") {
+            warnings.push("\"require_ffmpeg_sandbox\" has been replaced by \"require_media_sandbox\", which is also set, so it is ignored. Delete it.".into());
+        } else {
+            warnings.push("\"require_ffmpeg_sandbox\" is now \"require_media_sandbox\". It still works, but please rename it.".into());
+            t.insert("require_media_sandbox".into(), v);
+        }
+    }
     for (old, new) in MOVED {
         let is_old = get_path(&t, old).map(|v| !v.is_table()).unwrap_or(false);
         if !is_old {
@@ -590,11 +600,6 @@ impl Config {
             cfg.network.bind = b;
             cfg.overridden.push("network.bind");
         }
-        if cfg.disable_ffmpeg {
-            cfg.ffmpeg = None;
-        } else if cfg.ffmpeg.is_none() {
-            cfg.ffmpeg = which("ffmpeg");
-        }
         Ok((cfg, file))
     }
 
@@ -650,13 +655,6 @@ impl Config {
     }
 }
 
-fn which(bin: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")?
-        .to_str()?
-        .split(':')
-        .map(|d| PathBuf::from(d).join(bin))
-        .find(|p| p.is_file())
-}
 
 /// Tiny error helper so we don't pull in anyhow.
 pub mod anyhow_lite {
@@ -670,12 +668,11 @@ mod tests {
 
     /// Settings whose default is worked out at runtime; the template shows an
     /// example value for these instead.
-    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "ffmpeg", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.private_relay", "remote.server", "remote.token", "assistant.api_key_file"];
+    const COMPUTED: &[&str] = &["name", "uuid", "network.advertise", "data_dir", "library.artwork_cache_dir", "library.deleted_albums_dir", "library.music_inbox", "library.audiobook_inbox", "lyrics.cache_dir", "podcasts.country", "log.file", "backup.dir", "remote.relay", "remote.private_relay", "remote.server", "remote.token", "assistant.api_key_file"];
 
     #[test]
     fn template_documents_every_setting() {
         let mut d = Config::default();
-        d.ffmpeg = Some("/x".into());
         d.library.artwork_cache_dir = Some("/x".into());
         d.library.deleted_albums_dir = Some("/x".into());
         d.library.music_inbox = Some("/x".into());
@@ -706,7 +703,6 @@ mod tests {
         // Computed defaults: the template shows examples.
         t.name = d.name.clone();
         t.data_dir = d.data_dir.clone();
-        t.ffmpeg = None;
         t.library.artwork_cache_dir = None;
         t.library.deleted_albums_dir = None;
         t.library.music_inbox = None;

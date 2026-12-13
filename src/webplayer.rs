@@ -100,8 +100,8 @@ pub fn claim(server: &Arc<Server>, device: &str, tab: &str, name: &str) -> Resul
     if device.len() < 8 || device.len() > 100 || tab.is_empty() || tab.len() > 100 {
         return Err("bad device".into());
     }
-    if server.ffmpeg().is_none() && !std::path::Path::new(crate::media_worker::LAME).is_file() {
-        return Err("Browser playback needs standalone LAME or FFmpeg".into());
+    if !std::path::Path::new(crate::media_worker::LAME).is_file() {
+        return Err("Browser playback needs LAME (/usr/bin/lame)".into());
     }
     let mac = mac_for(device);
     if server.state.lock().security.blocked_players.iter().any(|m| *m == mac) {
@@ -275,17 +275,9 @@ impl Bridge {
     }
 
     fn start_encoder(&mut self) -> Result<(), String> {
-        let mut cmd = if let Some(bin) = self.server.ffmpeg() {
-            let mut cmd = crate::media_worker::files(&bin, &[]).map_err(|e| e.to_string())?;
-            cmd.args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"])
-                .args(["-c:a", "libmp3lame", "-b:a", "256k", "-write_xing", "0", "-id3v2_version", "0", "-flush_packets", "1", "-f", "mp3", "pipe:1"]);
-            cmd
-        } else {
-            let mut cmd = crate::media_worker::pipe(std::path::Path::new(crate::media_worker::LAME)).map_err(|e| e.to_string())?;
-            cmd.args(["--silent", "--flush", "-r", "-s", "44.1", "--bitwidth", "16", "--signed",
-                "--little-endian", "-m", "j", "-b", "256", "-t", "-", "-"]);
-            cmd
-        };
+        let mut cmd = crate::media_worker::pipe(std::path::Path::new(crate::media_worker::LAME)).map_err(|e| e.to_string())?;
+        cmd.args(["--silent", "--flush", "-r", "-s", "44.1", "--bitwidth", "16", "--signed",
+            "--little-endian", "-m", "j", "-b", "256", "-t", "-", "-"]);
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -315,63 +307,23 @@ impl Bridge {
     }
 
     fn start_decoder(&mut self, seq: u32, url: String) {
-        let ffmpeg = self.server.ffmpeg();
         let (tx, rx) = mpsc::channel::<Bytes>(4);
         let task = tokio::spawn(async move {
-            // Fetch Trill's own stream here. FFmpeg gets a pipe, no URL or network.
+            // Fetch Trill's own stream: always the encoder's raw PCM format.
             let Ok(client) = reqwest::Client::builder().no_proxy()
                 .redirect(reqwest::redirect::Policy::none()).build() else { return };
             let Ok(mut response) = client.get(url).send().await else { return };
             if !response.status().is_success() { return; }
-            let Some(bin) = ffmpeg else {
-                // The native path negotiates exactly the encoder's raw PCM format.
-                if response.headers().get("content-type").and_then(|v| v.to_str().ok()) != Some("audio/L16;rate=44100;channels=2") {
-                    tracing::warn!("unexpected native browser audio format");
-                    return;
-                }
-                while let Ok(Some(bytes)) = response.chunk().await {
-                    for piece in bytes.chunks(17640) {
-                        if tx.send(Bytes::copy_from_slice(piece)).await.is_err() { return; }
-                    }
-                }
+            // The native path negotiates exactly the encoder's raw PCM format.
+            if response.headers().get("content-type").and_then(|v| v.to_str().ok()) != Some("audio/L16;rate=44100;channels=2") {
+                tracing::warn!("unexpected native browser audio format");
                 return;
-            };
-            let Ok(mut cmd) = crate::media_worker::files(&bin, &[]) else { return };
-            let child = cmd
-                .args(["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-vn", "-f", "s16le", "-ar", "44100", "-ac", "2", "pipe:1"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn();
-            let Ok(mut child) = child else { return };
-            let Some(mut stdout) = child.stdout.take() else { return };
-            let Some(mut stdin) = child.stdin.take() else { return };
-            let feed = async move {
-                while let Ok(Some(chunk)) = response.chunk().await {
-                    if stdin.write_all(&chunk).await.is_err() { break; }
-                }
-            };
-            tokio::pin!(feed);
-            let mut feeding = true;
-            // ~100 ms of audio per chunk.
-            let mut buf = vec![0u8; 17640];
-            loop {
-                let read = tokio::select! {
-                    _ = &mut feed, if feeding => { feeding = false; continue; }
-                    result = stdout.read(&mut buf) => result,
-                    _ = tx.closed() => return,
-                };
-                match read {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
-                            break;
-                        }
-                    }
+            }
+            while let Ok(Some(bytes)) = response.chunk().await {
+                for piece in bytes.chunks(17640) {
+                    if tx.send(Bytes::copy_from_slice(piece)).await.is_err() { return; }
                 }
             }
-            let _ = child.kill().await;
         });
         self.dec = Some(Decoder { rx, task });
         self.segs.push(Seg { seq, start_ms: self.out_ms, announced: false });
@@ -404,7 +356,6 @@ impl Bridge {
         match op {
             b"strm" if p.len() >= 24 => {
                 let cmd = p[0];
-                let fmt = p[2];
                 let param = u32::from_be_bytes([p[14], p[15], p[16], p[17]]);
                 match cmd {
                     b's' => {
@@ -412,9 +363,7 @@ impl Bridge {
                         let Some(path) = req.split_whitespace().nth(1) else { return };
                         if !path.starts_with('/') { return; }
                         let seq: u32 = path.split("seq=").nth(1).and_then(|s| s.split('&').next()).and_then(|s| s.parse().ok()).unwrap_or(0);
-                        // Raw PCM has no header: ask for WAV so ffmpeg knows the format.
-                        let extra = if fmt == b'p' && self.server.cfg.ffmpeg.is_some() { "&wav=1" } else { "" };
-                        let url = format!("{}{path}{extra}", self.base);
+                        let url = format!("{}{path}", self.base);
                         if self.enc.is_none() {
                             if let Err(e) = self.start_encoder() {
                                 tracing::warn!("browser player {}: can't start the encoder: {e}", self.h.mac);
@@ -523,8 +472,8 @@ async fn run(server: Arc<Server>, h: Arc<Handle>, mut cmd_rx: mpsc::UnboundedRec
         uuid: None,
         bytes_received: 0,
         reconnect: false,
-        // ffmpeg decodes anything; take files as they are where possible.
-        caps: ["flc", "mp3", "ogg", "ops", "pcm"].iter().map(|s| s.to_string()).collect(),
+        // The server decodes everything to the 44.1 kHz PCM the encoder takes.
+        caps: vec!["pcm".to_string()],
         caps_kv: vec![("Model".into(), MODEL.into()), ("ModelName".into(), "Web browser".into()), ("MaxSampleRate".into(), "192000".into())],
     };
     server.core(CoreMsg::Connect { helo, conn_id, tx: slim_tx, ip });

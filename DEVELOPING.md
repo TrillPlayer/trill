@@ -61,8 +61,8 @@ cargo build --release --locked
 Replace the example paths with your library folders. Omit `--audiobooks`
 if you only want music. Open [localhost:9000](http://localhost:9000/) on the
 server or `http://<host>:9000/` from another device on your home network.
-With FFmpeg installed, select **This browser** in the player picker to
-listen through the current tab.
+With LAME installed (Debian package `lame`), select **This browser** in the
+player picker to listen through the current tab.
 
 Squeezebox hardware and squeezelite discover Trill on the local network.
 Existing Squeezebox apps connect on port 9000 as they would to LMS.
@@ -87,12 +87,13 @@ to keep getting improved defaults in later versions.
 
 See the [example configuration](contrib/trill.toml) and [systemd service](contrib/trill.service).
 
-Trill can send compatible audio directly to the player or decode it with
-Symphonia. Install the external `ffmpeg` executable for browser playback,
-BBC live radio (HLS), grouped internet streams, some podcast seeks, audio
-filters, bandwidth-saving conversion, saving plugin tracks and additional
-codecs. See [media isolation and parser tests](docs/media-security.md) for
-the Linux sandbox settings and remaining network permissions.
+Trill sends compatible audio directly to the player and does everything else
+in its own sandboxed audio worker (`src/audio/`): decoding (Symphonia,
+rusty_aac for HE-AAC, wavicle for WavPack, ape-decoder for APE), resampling,
+sound settings, AAC and FLAC encoding, and re-wrapping. It doesn't use
+FFmpeg. Install `lame` for browser playback, bandwidth-saving MP3 and MP3
+conversions. See [media isolation and parser tests](docs/media-security.md)
+for the Linux sandbox settings.
 
 Trill logs to standard error unless `[log] file` is set, in which case it
 writes that file and caps its size. It backs up its database once a day into
@@ -152,8 +153,7 @@ writes that file and caps its size. It backs up its database once a day into
   or name. Admins add stations, or any stream URL, to the household's list,
   which keeps each station's logo, genres and quality, and appears on the Radio
   overview and in search alongside selected BBC live stations. Stream URLs can
-  point to MP3 or AAC audio, `.pls`/`.m3u` playlists, or HLS (`.m3u8`, requires
-  ffmpeg).
+  point to MP3 or AAC audio, `.pls`/`.m3u` playlists, or HLS (`.m3u8`).
 * **Podcasts** can be added by RSS feed URL under Radio → Podcasts.
   Subscriptions and progress follow the listener. Apple Podcasts discovery is
   optional.
@@ -270,8 +270,11 @@ src/
                 displays and VFD menus (display.rs, vfd.rs), network playback
                 (network.rs)
   slimproto.rs  player protocol + UDP discovery
-  stream.rs     per-player format negotiation; direct passthrough, symphonia
-                decode + rubato resampling to PCM, ffmpeg fallback
+  stream.rs     per-player format negotiation: direct passthrough, or a job
+                for the audio worker
+  audio/        the sandboxed audio worker: decoders (source.rs), DSP sound
+                settings (dsp.rs), jobs and encoders (job.rs), MP4/Ogg muxers
+                (mux.rs), chapters (chapters.rs)
   commands.rs   LMS command dispatcher shared by JSON-RPC, CLI and Cometd
   jive.rs       SqueezePlay/Jive menu API
   cometd.rs     Bayeux long-polling/streaming with event-driven subscriptions

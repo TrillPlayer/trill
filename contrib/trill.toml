@@ -28,18 +28,11 @@
 # caches. Default: $XDG_DATA_HOME/trill, usually ~/.local/share/trill.
 #data_dir = "/var/lib/trill"
 
-# ffmpeg plays internet radio (including BBC), WavPack and APE files, and
-# feeds Chromecasts. Default: found on the PATH.
-#ffmpeg = "/usr/bin/ffmpeg"
-
-# Try native decoding, including standalone LAME for browser playback.
-# This overrides the configured FFmpeg path and skips discovery.
-#disable_ffmpeg = false
-
-# Trill probes Bubblewrap and prlimit at startup on Linux. Set this to true
-# to require isolation for media workers, including native pipe workers.
-# Internet streams still need host firewall rules. See docs/media-security.md.
-#require_ffmpeg_sandbox = false
+# Trill probes Bubblewrap and prlimit at startup on Linux, and decodes,
+# converts and encodes audio in sandboxed worker processes. Set this to true
+# to refuse to start without the sandbox. Internet streams still need host
+# firewall rules. See docs/media-security.md.
+#require_media_sandbox = false
 
 
 [library]

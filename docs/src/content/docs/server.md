@@ -12,7 +12,7 @@ Choose **amd64** for a typical Intel or AMD PC, or **arm64** for a 64-bit ARM ma
 The examples below use Ubuntu 24.04 and Trill 0.1.3.
 
 ```sh
-sudo apt install ./trill_0.1.3_$(dpkg --print-architecture).deb ffmpeg
+sudo apt install ./trill_0.1.3_$(dpkg --print-architecture).deb
 trill --music "$HOME/Music"
 ```
 
