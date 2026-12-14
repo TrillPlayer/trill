@@ -28,9 +28,11 @@ pub struct Policy {
     pub musicbrainz: bool,
     pub mb_genres: bool,
     pub incoming: bool,
-    /// Library checks (covers, copies, disc and track numbers, leftovers)
-    /// run with each scan, and Medic has a go at what it safely can.
-    pub library: bool,
+    /// Which library checks run (with each scan and in the background).
+    pub checks: Checks,
+    /// The single switch that came before `checks`: off turns them all off.
+    #[serde(skip_serializing)]
+    pub library: Option<bool>,
     pub backup: bool,
     pub verify: String,
     pub writers: usize,
@@ -48,7 +50,8 @@ impl Default for Policy {
             musicbrainz: false,
             mb_genres: false,
             incoming: false,
-            library: true,
+            checks: Checks::default(),
+            library: None,
             backup: true,
             verify: "tags".into(),
             writers: 2,
@@ -57,12 +60,62 @@ impl Default for Policy {
         }
     }
 }
+/// One switch per library check, named after the finding it produces.
+/// All on unless turned off in Medic's options.
+#[derive(Clone, Deserialize, Serialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Checks {
+    pub misplaced_book: bool,
+    pub damaged_tags: bool,
+    pub missing_covers: bool,
+    pub missing_genres: bool,
+    pub unknown_release: bool,
+    pub copies: bool,
+    pub unnumbered_discs: bool,
+    pub track_numbers: bool,
+    pub books_without_year: bool,
+    pub bins: bool,
+    pub empty_folders: bool,
+    pub orphan_lyrics: bool,
+    pub disk: bool,
+    pub imports: bool,
+}
+impl Default for Checks {
+    fn default() -> Self {
+        Self::all(true)
+    }
+}
+impl Checks {
+    fn all(on: bool) -> Self {
+        Self {
+            misplaced_book: on,
+            damaged_tags: on,
+            missing_covers: on,
+            missing_genres: on,
+            unknown_release: on,
+            copies: on,
+            unnumbered_discs: on,
+            track_numbers: on,
+            books_without_year: on,
+            bins: on,
+            empty_folders: on,
+            orphan_lyrics: on,
+            disk: on,
+            imports: on,
+        }
+    }
+}
 pub fn policy(s: &Server) -> Policy {
-    s.lib
+    let mut p: Policy = s
+        .lib
         .db
         .get_setting("medic.policy")
         .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if p.library.take() == Some(false) {
+        p.checks = Checks::all(false);
+    }
+    p
 }
 pub fn configure(s: &Server, p: &Policy) -> Result<()> {
     if !(1..=16).contains(&p.writers)
@@ -131,7 +184,43 @@ pub fn badge(s: &Server) -> usize {
     let open=s.lib.db.read(|c|c.query_row("SELECT COUNT(*) FROM medic_work WHERE status NOT IN ('done','accepted','unchanged','kept')",[],|r|r.get::<_,u32>(0))).unwrap_or_default();
     imports + existing + open as usize
 }
+/// Forget jobs for songs that left the library or whose file is gone.
+/// Jobs mid-write, and done jobs that still hold an undo backup, stay.
+/// Blocking (it looks at the disk).
+pub fn sweep(s: &Server) -> Result<usize> {
+    let rows: Vec<(u32, String)> = s.lib.db.read(|c| {
+        let mut q = c.prepare("SELECT id,path FROM medic_work WHERE backup IS NULL AND status NOT IN ('write','publishing','accept','undo','remove')")?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+    let stale: Vec<u32> = rows.into_iter().filter(|(_, p)| !Path::new(p).exists()).map(|(id, _)| id).collect();
+    let n = s.lib.db.write(|c| {
+        let tx = c.transaction()?;
+        let mut n = tx.execute("DELETE FROM medic_work WHERE backup IS NULL AND status NOT IN ('write','publishing','accept','undo','remove') AND id NOT IN (SELECT id FROM tracks)", [])?;
+        for id in &stale {
+            n += tx.execute("DELETE FROM medic_work WHERE id=? AND backup IS NULL", [id])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    })?;
+    if n > 0 {
+        tracing::info!("medic: forgot {n} job(s) for songs no longer in the library");
+    }
+    Ok(n)
+}
 pub fn status(s: &Server, offset: usize) -> Result<Value> {
+    // The listed jobs only: cheap enough for every refresh.
+    let gone: Vec<u32> = s.lib.db.read(|c| {
+        let mut q = c.prepare("SELECT id,path FROM medic_work WHERE backup IS NULL AND status IN ('review','ready','deferred','failed','accepted')")?;
+        q.query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()
+    })?.into_iter().filter(|(_, p)| !Path::new(p).exists()).map(|(id, _)| id).collect();
+    if !gone.is_empty() {
+        s.lib.db.write(|c| {
+            for id in &gone {
+                c.execute("DELETE FROM medic_work WHERE id=? AND backup IS NULL", [id])?;
+            }
+            Ok(())
+        })?;
+    }
     let (counts,rows,retry,rate,bytes,planned)=s.lib.db.read(|c|{
         let mut totals=json!({});
         let mut q=c.prepare("SELECT status,count(*) FROM medic_work GROUP BY status")?;
@@ -181,7 +270,11 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
                 "Wait for queued file changes to finish before changing write safety".into(),
             );
         }
+        let checks_changed = old.checks != p.checks;
         configure(s, &p)?;
+        if checks_changed {
+            super::check(s.clone());
+        }
     } else if op == "models" {
         if !policy(s).mtg {
             return Err("Accept the MTG terms before downloading".into());
@@ -208,8 +301,10 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
             return Err("Install the model pack and ONNX Runtime first".into());
         }
         let album = selector("album")?;
-        if opt.library {
-            super::check(s.clone());
+        let srv = s.clone();
+        tokio::task::spawn_blocking(move || sweep(&srv)).await??;
+        super::check(s.clone());
+        if opt.checks.missing_covers {
             if album.is_none() && id.is_none() {
                 crate::artfetch::start(s.lib.clone(), s.cfg.artwork_cache(), false);
             }
@@ -479,7 +574,7 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         p.evidence
             .push("Missing album. Choose an edition or file as a singleton.".into());
     }
-    if pol.library && p.disc.is_none() {
+    if pol.checks.unnumbered_discs && p.disc.is_none() {
         let lib = s.lib.clone();
         let file = path.clone();
         if let Some(disc) = tokio::task::spawn_blocking(move || super::disc_hint(&lib, id, &file)).await?

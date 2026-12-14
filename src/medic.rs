@@ -82,6 +82,29 @@ pub fn report() -> (Option<Report>, bool) {
     (r.clone(), RUNNING.load(Ordering::SeqCst))
 }
 
+/// Drop findings about albums that have left the library and files or
+/// folders that no longer exist, without waiting for the next check.
+/// Blocking (it looks at the disk).
+pub fn prune(lib: &Library) -> usize {
+    let Some(mut r) = report().0 else { return 0 };
+    let mut gone = 0;
+    for f in &mut r.findings {
+        let before = f.items.len();
+        f.items.retain(|i| i.album_id.is_none_or(|id| lib.album(id).is_some()) && i.path.as_ref().is_none_or(|p| Path::new(p).exists()));
+        let n = before - f.items.len();
+        f.total = f.total.saturating_sub(n);
+        gone += n;
+    }
+    r.findings.retain(|f| f.total > 0 || f.items.len() > 0);
+    if gone > 0 {
+        if let Ok(json) = serde_json::to_string(&r) {
+            crate::toplists::keep_report("medic", &json);
+        }
+        *REPORT.lock() = Some(r);
+    }
+    gone
+}
+
 /// Look the library over now (unless already doing so).
 pub fn check(server: Arc<Server>) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -119,6 +142,12 @@ pub fn start(server: Arc<Server>) {
             if generation != seen {
                 seen = generation;
                 changed_at = std::time::Instant::now();
+                let s = server.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    prune(&s.lib);
+                    jobs::sweep(&s)
+                })
+                .await;
             }
             let age = report().0.map_or(i64::MAX, |r| chrono::Utc::now().timestamp() - r.at);
             let stale = CHECKED_GENERATION.load(Ordering::SeqCst) != generation && changed_at.elapsed().as_secs() > 180;
@@ -142,20 +171,21 @@ fn roots(server: &Server) -> Vec<(PathBuf, Kind)> {
 fn run(server: &Server) -> Report {
     let lib = &server.lib;
     let mut report = Report { at: chrono::Utc::now().timestamp(), ..Default::default() };
-    let mut add = |name: &str, finding: Option<Finding>| match finding {
-        Some(f) => report.findings.push(f),
-        None => report.passed.push(name.to_string()),
+    let on = jobs::policy(server).checks;
+    let mut add = |enabled: bool, name: &str, finding: &dyn Fn() -> Option<Finding>| {
+        if !enabled {
+            return;
+        }
+        match finding() {
+            Some(f) => report.findings.push(f),
+            None => report.passed.push(name.to_string()),
+        }
     };
-    if !jobs::policy(server).library {
-        add("No imports waiting", imports(server));
-        report.passed.insert(0, "Library checks are off in Medic options".into());
-        return report;
-    }
-    add("No likely audiobooks in Music", misplaced_books(lib));
-    add("Tags read cleanly", damaged_tags(lib));
-    add("Every album has a cover", missing_covers(lib));
-    add("Every album has a genre", missing_genres(lib));
-    add("Music has album tags", identify::missing_albums(lib));
+    add(on.misplaced_book, "No likely audiobooks in Music", &|| misplaced_books(lib));
+    add(on.damaged_tags, "Tags read cleanly", &|| damaged_tags(lib));
+    add(on.missing_covers, "Every album has a cover", &|| missing_covers(lib));
+    add(on.missing_genres, "Every album has a genre", &|| missing_genres(lib));
+    add(on.unknown_release, "Music has album tags", &|| identify::missing_albums(lib));
     let songs = album_songs(lib);
     // Albums the fixes sort out completely leave the muddled list; an album
     // whose numbers clash even without its copies stays on it.
@@ -163,19 +193,24 @@ fn run(server: &Server) -> Report {
         let mut seen = HashSet::new();
         !songs[al].iter().filter(|s| !away.iter().any(|a| a.path == s.path)).any(|s| s.track > 0 && !seen.insert((s.disc, s.track)))
     };
-    let handled: HashSet<u32> = album_copies(&songs).into_iter().filter(|(al, _, away)| resolved(al, away)).map(|(al, _, _)| al)
-        .chain(album_discs(&songs).into_iter().map(|(al, _)| al)).collect();
-    add("No songs in twice", copies(lib, &songs));
-    add("Every disc is numbered", unnumbered_discs(lib, &songs));
-    add("Track numbers are in order", track_numbers(lib, &handled));
-    add("Every audiobook has a year", books_without_year(lib));
+    let mut handled: HashSet<u32> = HashSet::new();
+    if on.copies {
+        handled.extend(album_copies(&songs).into_iter().filter(|(al, _, away)| resolved(al, away)).map(|(al, _, _)| al));
+    }
+    if on.unnumbered_discs {
+        handled.extend(album_discs(&songs).into_iter().map(|(al, _)| al));
+    }
+    add(on.copies, "No songs in twice", &|| copies(lib, &songs));
+    add(on.unnumbered_discs, "Every disc is numbered", &|| unnumbered_discs(lib, &songs));
+    add(on.track_numbers, "Track numbers are in order", &|| track_numbers(lib, &handled));
+    add(on.books_without_year, "Every audiobook has a year", &|| books_without_year(lib));
     let roots = roots(server);
-    let walk = folders(&roots);
-    add("No bins inside the library", bins(&roots));
-    add("No empty folders", empty_folders(&walk));
-    add("No lyrics files without songs", orphan_lyrics(&walk));
-    add("Room on the disk", disk(&roots));
-    add("No imports waiting", imports(server));
+    let walk = if on.empty_folders || on.orphan_lyrics { folders(&roots) } else { Walk::default() };
+    add(on.bins, "No bins inside the library", &|| bins(&roots));
+    add(on.empty_folders, "No empty folders", &|| empty_folders(&walk));
+    add(on.orphan_lyrics, "No lyrics files without songs", &|| orphan_lyrics(&walk));
+    add(on.disk, "Room on the disk", &|| disk(&roots));
+    add(on.imports, "No imports waiting", &|| imports(server));
     report.files = songs.values().map(Vec::len).sum();
     let order = |s: &str| match s { "problem" => 0, "tidy" => 1, _ => 2 };
     report.findings.sort_by_key(|f| order(&f.severity));
@@ -643,7 +678,7 @@ fn folders(roots: &[(PathBuf, Kind)]) -> Walk {
     w
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Walk {
     /// Folders with nothing in them.
     empty: Vec<PathBuf>,
@@ -782,6 +817,15 @@ fn orphan_lyrics(walk: &Walk) -> Option<Finding> {
     })
 }
 
+/// How full a disk is, when it's at least 95% full.
+fn full(total: u64, free: u64) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let used = 100.0 * (1.0 - free as f64 / total as f64);
+    (used >= 95.0).then_some(used)
+}
+
 fn disk(roots: &[(PathBuf, Kind)]) -> Option<Finding> {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
@@ -790,8 +834,7 @@ fn disk(roots: &[(PathBuf, Kind)]) -> Option<Finding> {
         if !seen.insert(dev) || total == 0 {
             continue;
         }
-        let used = 100.0 * (1.0 - free as f64 / total as f64);
-        if used >= 95.0 {
+        if let Some(used) = full(total, free) {
             items.push(Item { label: root.display().to_string(), note: format!("{used:.0}% full, {} free of {}", human(free), human(total)), path: Some(root.display().to_string()), ..Default::default() });
         }
     }
@@ -1001,6 +1044,141 @@ fn move_away(server: &Server, roots: &[(PathBuf, Kind)], paths: &[PathBuf], what
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tiny FLAC that claims `secs` of 44.1 kHz stereo audio.
+    fn flac(path: &Path, secs: u64) {
+        let mut b = b"fLaC".to_vec();
+        b.extend_from_slice(&[0x00, 0, 0, 34]);
+        let mut info = [0u8; 34];
+        info[0..2].copy_from_slice(&4096u16.to_be_bytes());
+        info[2..4].copy_from_slice(&4096u16.to_be_bytes());
+        let packed: u64 = (44100u64 << 44) | (1u64 << 41) | (15u64 << 36) | (secs * 44100);
+        info[10..18].copy_from_slice(&packed.to_be_bytes());
+        b.extend_from_slice(&info);
+        b.extend_from_slice(&[0x81, 0, 0, 16]);
+        b.extend_from_slice(&[0u8; 16]);
+        b.extend_from_slice(&[0xFF, 0xF8, 1, 2, 3, 4, 5, 6, 7, 8]);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b).unwrap();
+    }
+
+    fn tagged(path: &Path, secs: u64, title: &str, album: &str, track: u32, disc: Option<u32>, genre: bool, year: bool) {
+        flac(path, secs);
+        let change = crate::library::tagedit::TagChanges {
+            title: Some(title.into()), artist: Some("Fixture Band".into()), album: (!album.is_empty()).then(|| album.into()),
+            album_artist: Some("Fixture Band".into()), track: Some(track), disc,
+            genre: genre.then(|| "Rock".into()), year: year.then(|| "1999".into()), ..Default::default()
+        };
+        crate::library::tagedit::write_tags(path, &change).unwrap();
+    }
+
+    /// One MPEG-1 Layer III frame and an APE tag that claims two items but
+    /// holds one: the MP3Gain damage the Medic looks for.
+    fn damaged_mp3(path: &Path) {
+        let mut b = vec![0xFF, 0xFB, 0x90, 0x00];
+        b.resize(417 * 4, 0);
+        for i in 1..4 {
+            b[417 * i..417 * i + 4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        }
+        let mut body = Vec::new();
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(b"Title\0x");
+        let mut foot = b"APETAGEX".to_vec();
+        foot.extend_from_slice(&2000u32.to_le_bytes());
+        foot.extend_from_slice(&((body.len() + 32) as u32).to_le_bytes());
+        foot.extend_from_slice(&2u32.to_le_bytes());
+        foot.extend_from_slice(&0u32.to_le_bytes());
+        foot.extend_from_slice(&[0u8; 8]);
+        b.extend_from_slice(&body);
+        b.extend_from_slice(&foot);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// One library with one example of every check, looked over once: each
+    /// kind is found, and switching its check off leaves it out.
+    #[test]
+    fn one_check_finds_every_kind_and_each_switch_turns_one_off() {
+        let dir = std::env::temp_dir().join(format!("trill-medic-checks-{}", crate::security::random_hex(8)));
+        let (music, books) = (dir.join("music"), dir.join("books"));
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = dir.join("data");
+        cfg.library.music_dirs = vec![music.clone()];
+        cfg.library.audiobook_dirs = vec![books.clone()];
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let (server, _rx) = Server::new(cfg);
+        // A clean album: tagged, numbered, a genre and a year.
+        tagged(&music.join("Good/01 One.flac"), 200, "One", "Good", 1, Some(1), true, true);
+        tagged(&music.join("Good/02 Two.flac"), 210, "Two", "Good", 2, Some(1), true, true);
+        // misplaced_book: an hour-long "audiobook" in Music.
+        tagged(&music.join("Long/My Audiobook Part.flac"), 4000, "My Audiobook Part", "Long", 1, Some(1), true, true);
+        // missing_genres: no genre.
+        tagged(&music.join("Plain/01 Plain.flac"), 200, "Plain", "Plain", 1, Some(1), false, true);
+        // unknown_release: no album tag.
+        tagged(&music.join("Loose/01 Loose.flac"), 200, "Loose", "", 1, Some(1), true, true);
+        // copies: the same song twice on one album.
+        tagged(&music.join("Twice/01 Same Song.flac"), 230, "Same Song", "Twice", 1, Some(1), true, true);
+        tagged(&music.join("Twice/01 Same Song (1).flac"), 230, "Same Song", "Twice", 1, Some(1), true, true);
+        // unnumbered_discs: each disc starts at 1, the names say which.
+        tagged(&music.join("Discs/CD1 01 Alpha.flac"), 200, "Alpha", "Discs", 1, None, true, true);
+        tagged(&music.join("Discs/CD2 01 Beta.flac"), 250, "Beta", "Discs", 1, None, true, true);
+        // track_numbers: two different songs both track 3.
+        tagged(&music.join("Clash/03 First.flac"), 180, "First", "Clash", 3, Some(1), true, true);
+        tagged(&music.join("Clash/03 Second.flac"), 300, "Second", "Clash", 3, Some(1), true, true);
+        // books_without_year.
+        tagged(&books.join("Author/A Book/01 Chapter.flac"), 600, "Chapter", "A Book", 1, Some(1), true, false);
+        // damaged_tags: an MP3 whose APE tag miscounts its items.
+        damaged_mp3(&music.join("Damaged/01 Damaged.mp3"));
+        // bins, empty_folders, orphan_lyrics.
+        std::fs::create_dir_all(music.join(".Trash-1000/files")).unwrap();
+        std::fs::write(music.join(".Trash-1000/files/old.mp3"), b"x").unwrap();
+        std::fs::create_dir_all(music.join("Empty")).unwrap();
+        std::fs::write(music.join("Good/03 Gone.lrc"), b"[00:01.00]la").unwrap();
+        let roots = vec![(music.clone(), Kind::Music), (books.clone(), Kind::Audiobook)];
+        crate::library::scan::scan(&server.lib, &roots, &[], true, false, &Default::default());
+        folders_changed();
+        let ids = |r: &Report| r.findings.iter().map(|f| f.id.clone()).collect::<HashSet<_>>();
+        let all = ids(&run(&server));
+        let kinds = ["misplaced_book", "damaged_tags", "missing_covers", "missing_genres", "unknown_release", "copies",
+            "unnumbered_discs", "track_numbers", "books_without_year", "bins", "empty_folders", "orphan_lyrics"];
+        let missing: Vec<_> = kinds.iter().filter(|k| !all.contains(**k)).collect();
+        assert!(missing.is_empty(), "not found: {missing:?} (found {all:?})");
+        for kind in kinds {
+            let mut p = jobs::policy(&server);
+            let mut checks = serde_json::to_value(&p.checks).unwrap();
+            checks[kind] = serde_json::Value::Bool(false);
+            p.checks = serde_json::from_value(checks).unwrap();
+            jobs::configure(&server, &p).unwrap();
+            folders_changed();
+            let found = ids(&run(&server));
+            assert!(!found.contains(kind), "{kind} still found with its check off");
+            assert!(found.len() >= all.len() - 2, "turning off {kind} hid more than it should: {found:?}");
+            p.checks = jobs::Checks::default();
+            jobs::configure(&server, &p).unwrap();
+        }
+        // Jobs for songs whose files are gone are forgotten; the rest stay.
+        let real = server.lib.db.read(|c| c.query_row("SELECT t.id, d.path || '/' || t.file FROM tracks t JOIN dirs d ON d.id = t.dir_id LIMIT 1", [], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))).unwrap();
+        server.lib.db.write(|c| {
+            c.execute("INSERT INTO medic_work(id,path,size,ns,status) VALUES(?1,?2,1,1,'review')", rusqlite::params![real.0, real.1])?;
+            c.execute("INSERT INTO medic_work(id,path,size,ns,status) VALUES(999999,'/nowhere/gone.flac',1,1,'review')", [])?;
+            c.execute("INSERT INTO medic_work(id,path,size,ns,status) VALUES(999998,?1,1,1,'failed')", [music.join("Good/missing.flac").to_string_lossy()])
+        }).unwrap();
+        assert_eq!(jobs::sweep(&server).unwrap(), 2);
+        let left: Vec<u32> = server.lib.db.read(|c| c.prepare("SELECT id FROM medic_work")?.query_map([], |r| r.get(0))?.collect()).unwrap();
+        assert_eq!(left, vec![real.0]);
+        // The old single switch, off, turns every check off.
+        server.lib.db.set_setting("medic.policy", Some(r#"{"library":false}"#));
+        assert!(run(&server).findings.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_disk_threshold() {
+        assert_eq!(full(100, 4).map(|u| u.round()), Some(96.0));
+        assert_eq!(full(100, 6), None);
+        assert_eq!(full(0, 0), None);
+    }
 
     #[test]
     fn a_target_picks_one_item() {

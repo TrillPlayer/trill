@@ -6334,7 +6334,10 @@ async function medicView(tab = "", album) {
     await refresh();
   };
   function options(d) {
-    const p = { ...d.policy };
+    const p = { ...d.policy, checks: { ...d.policy.checks } };
+    const check = (key, label, description) => h("label", { class: "medic-option" },
+      h("input", { type: "checkbox", checked: p.checks[key] !== false, onchange: e => { p.checks[key] = e.target.checked; } }),
+      h("span", {}, h("b", {}, label), description && h("small", {}, description)));
     const toggle = (key, label, description) => h("label", { class: "medic-option" },
       h("input", { type: "checkbox", checked: p[key], onchange: e => { p[key] = e.target.checked; } }),
       h("span", {}, h("b", {}, label), description && h("small", {}, description)));
@@ -6350,8 +6353,23 @@ async function medicView(tab = "", album) {
         toggle("repair", "Repair missing tags", "Check track order and identity. Review uncertain matches before applying them."),
         toggle("genres", "Suggest genres by track", "Keep existing genres unless you approve a replacement."),
         toggle("analysis", "Analyse audio", "Measure energy, mood and other features for DJ. Requires the MTG pack."),
-        toggle("library", "Library checks", "Each scan also looks for missing covers, copies, unnumbered discs, track number clashes and leftovers. Medic looks up missing covers (saved as cover.jpg) and proposes disc numbers from file names. Whatever it can't fix is listed in Scan and fix."),
         toggle("incoming", "Include new music", "Apply eligible genre and audio tags when Medic files an incoming album. The import archive keeps the originals.")),
+      h("section", { class: "card" }, h("h2", {}, "Library checks"),
+        h("p", { class: "muted" }, "Each scan runs these, and Trill checks again after the library changes. A check that's off finds nothing."),
+        check("missing_covers", "Missing covers", "Look them up and save cover.jpg in the album folder. Albums still without one are listed."),
+        check("missing_genres", "Albums without a genre"),
+        check("unknown_release", "Music without album tags"),
+        check("damaged_tags", "Damaged tags", "MP3Gain tags that stop Trill writing to the file."),
+        check("copies", "Songs in twice"),
+        check("unnumbered_discs", "Unnumbered discs", "Propose disc numbers from file names such as CD2."),
+        check("track_numbers", "Track number clashes"),
+        check("misplaced_book", "Audiobooks in Music"),
+        check("books_without_year", "Audiobooks without a year"),
+        check("bins", "Bins inside the library"),
+        check("empty_folders", "Empty folders"),
+        check("orphan_lyrics", "Lyrics files without songs"),
+        check("disk", "Disk nearly full"),
+        check("imports", "Imports waiting for review")),
       h("section", { class: "card" }, h("h2", {}, "Sources and permissions"),
         toggle("mtg", "I accept the MTG model terms for non-commercial use", ["Downloaded separately. Audio stays local. ", licence("https://essentia.upf.edu/models.html", "MTG models"), " · ", licence("https://creativecommons.org/licenses/by-nc-sa/4.0/", "CC BY-NC-SA 4.0")]),
         toggle("musicbrainz", "Look up recordings on MusicBrainz", "Sends identifiers or artist and album searches."),
@@ -6426,7 +6444,7 @@ async function medicView(tab = "", album) {
     fill(controls, h("section", { class: "card" }, h("div", { class: "head" },
       h("h2", {}, target ? "Album preview" : "Music library"), h("span", { class: "grow" }),
       button(target ? "Preview album" : "Preview changes", () => command("scan", { album: target }), "btn")),
-      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions cover all ready changes in the library.", d.policy.library ? " Library checks run at the same time, and anything Medic can't fix is listed below." : ""),
+      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions cover all ready changes in the library. The library checks chosen in Options run at the same time, and anything Medic can't fix is listed below."),
       h("div", { class: "head" },
         ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
         writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
@@ -6436,6 +6454,7 @@ async function medicView(tab = "", album) {
     if (lastRows !== key) {
       lastRows = key;
       songs.rows = d.rows.slice(0, 50).map(songRow);
+      songs.checks = d.policy.checks;
       songs.redraw?.();
       fill(output, h("div", { class: "head" }, offset > 0 && button("Previous", () => { offset -= 50; return refresh(); }),
           d.rows.length > 50 && button("Next", () => { offset += 50; return refresh(); })));
@@ -6480,10 +6499,11 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
       for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, path: i.path });
       if (f.total > f.items.length) rows.push({ ...base, item: `${f.total - f.items.length} more not listed`, more: true });
     }
-    for (const inbox of intake?.inboxes || []) {
+    const imports = songs.checks?.imports !== false;
+    for (const inbox of imports ? intake?.inboxes || [] : []) {
       if (inbox.error) rows.push({ kind: "import", label: "Import", severity: "problem", item: inbox.path, note: inbox.error });
     }
-    for (const e of intake?.entries || []) {
+    for (const e of imports ? intake?.entries || [] : []) {
       const review = e.status === "review";
       rows.push({ kind: "import", label: "Import", severity: "tidy", entry: e,
         item: e.review?.metadata?.title || e.path.split("/").at(-1),
@@ -6565,10 +6585,7 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
         h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}` }, r.item) : h("span", { class: r.more ? "muted" : "path", title: r.title || null }, r.item),
           r.note ? h("small", {}, r.note) : null),
         h("td", { class: "fix" }, remedy(r))))))
-        : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."),
-      h("p", { class: "issues-passed" }, medic?.report ? `Library checked ${ago(medic.report.at)} · ${medic.report.files.toLocaleString()} files. ` : "",
-        intake?.enabled ? `Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them. ` : "",
-        medic?.report?.passed?.length ? "Fine: " + medic.report.passed.join(" · ") : ""));
+        : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."));
   }
   let shownKey = null;
   async function refresh(force) {

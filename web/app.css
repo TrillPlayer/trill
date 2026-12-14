@@ -1460,7 +1460,6 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .identify .dlg-foot { flex-wrap: wrap; }
 .identify .dlg-foot small { margin-right: auto; }
 /* Issues: one dense, filterable table */
-.issues-passed { color: var(--ink-2); font-size: 13px; padding: 8px 14px; margin: 0; border-top: 1px solid var(--line); }
 .issues-kind { padding: 10px 14px; }
 .issues-kind .head { margin: 0; gap: 10px; }
 .issues-kind .head p { margin: 0; flex: 1 1 320px; }

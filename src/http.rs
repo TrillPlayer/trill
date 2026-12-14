@@ -440,6 +440,8 @@ async fn api_medic(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
     }
+    let lib = server.lib.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::medic::prune(&lib)).await;
     let (report, running) = crate::medic::report();
     if report.is_none() && !running {
         crate::medic::check(server.clone());
