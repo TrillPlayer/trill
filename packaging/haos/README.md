@@ -13,9 +13,17 @@ Once published, add its URL under **Settings → Apps → Install app → Reposi
 The repository ships compiled players and [distribution notices](THIRD-PARTY.md).
 Trill decodes AAC for the HAOS build. See the [distribution review](../../docs/licensing/README.md).
 
+To publish a release, bump `version` in `trill_player/config.yaml`, add a
+`CHANGELOG.md` entry and [build the bundle](#build-the-bundle). Copy the
+extracted `trill_player` directory over the one in the apps repository, update
+`SHA256SUMS` for the files it lists, then commit, push and push a `vX.Y.Z` tag.
+CI tests both architectures and creates the GitHub release. Installed apps
+offer the update after **Check for updates** (`ha store reload` over SSH),
+then **Update** (`ha apps update <slug> --backup`).
+
 ## Install a local build
 
-1. Extract `trill-player-haos-0.1.1.tar.gz` on your computer. Copy the whole
+1. Extract `trill-player-haos-VERSION.tar.gz` on your computer. Copy the whole
    extracted `trill_player` directory, including `bin`, into Home Assistant's
    `local_apps` share. On older installations the share may be called `addons`.
    Check that you have `/local_apps/trill_player/config.yaml`. The source
