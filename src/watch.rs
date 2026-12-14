@@ -74,8 +74,12 @@ pub fn start(server: Arc<Server>) {
                 Seen::Paths(p) => paths.extend(p),
             };
             take(first);
-            // debounce: wait for 5s of quiet
+            // Bound the wait even if an importer is continuously writing.
+            let started = tokio::time::Instant::now();
             loop {
+                if started.elapsed() >= Duration::from_secs(12) {
+                    break;
+                }
                 match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
                     Ok(Some(seen)) => take(seen),
                     Ok(None) => return,
@@ -89,8 +93,21 @@ pub fn start(server: Arc<Server>) {
             }
             let roots: Vec<PathBuf> = server.cfg.library.music_dirs.iter().chain(&server.cfg.library.audiobook_dirs)
                 .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone())).collect();
-            let paths: Vec<PathBuf> = paths.into_iter().collect();
-            let folders = tokio::task::spawn_blocking(move || folders_to_scan(&roots, &paths)).await.unwrap_or(Some(vec![]));
+            let mut paths: Vec<PathBuf> = paths.into_iter().collect();
+            let s = server.clone();
+            let folders = tokio::task::spawn_blocking(move || {
+                let _guard = s.scan.file_changes.lock();
+                match crate::library::analysis::import(&s.lib, &mut paths) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        s.invalidate_views();
+                        s.emit(None, &["rescan", "done"]);
+                        tracing::info!("imported analysis for {n} tracks without rescanning");
+                    }
+                    Err(e) => tracing::warn!("analysis import failed, checking folders normally: {e}"),
+                }
+                folders_to_scan(&roots, &paths)
+            }).await.unwrap_or(None);
             match folders {
                 None => {
                     tracing::info!("music folder changed; rescanning everything");

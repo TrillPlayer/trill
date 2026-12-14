@@ -122,7 +122,7 @@ fn walk(roots: &[PathBuf], inboxes: &[PathBuf], progress: &ScanProgress) -> Vec<
     out.into_inner()
 }
 
-fn split_multi<'a>(vals: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub(super) fn split_multi<'a>(vals: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for v in vals {
         for part in v.split(['\0', ';']) {
@@ -408,6 +408,7 @@ pub fn read_file(path: &Path, size: u64, mtime: i64) -> RawTrack {
         .map(|s| s.trim().to_string())
         .or_else(|| custom(&["SERIES-PART", "SERIES_PART", "TXXX:SERIES-PART", "----:com.apple.iTunes:SERIES-PART"]))
         .unwrap_or_default();
+    r.analysis = analysis::Analysis::from_tag(tag);
     r.genres = split_multi(tag.get_strings(&ItemKey::Genre));
     r.track_no = tag.track().unwrap_or(0).min(u16::MAX as u32) as u16;
     if r.track_no == 0 {
@@ -442,6 +443,7 @@ pub struct RawTrack {
     pub composers: Vec<String>,
     pub album: String,
     pub genres: Vec<String>,
+    pub analysis: analysis::Analysis,
     pub track_no: u16,
     pub disc: u16,
     pub year: u16,
@@ -740,7 +742,7 @@ impl Ids<'_> {
 }
 
 /// Apply scanned changes to the database in one transaction.
-pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<RawTrack>, removed: &[TrackId]) -> rusqlite::Result<()> {
+pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: Vec<RawTrack>, removed: &[TrackId]) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
     let mut affected: HashSet<i64> = HashSet::new();
     {
@@ -751,7 +753,12 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
                 params![p, *kind as i64],
             )?;
         }
+        analysis::relink(&tx, &mut raws, removed)?;
+        // Allocate new IDs above the old high-water mark, even when a
+        // removed ID is being reclaimed later in this transaction.
+        let mut next_id: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM tracks", [], |r| r.get(0))?;
         for id in removed {
+            tx.execute("DELETE FROM track_analysis WHERE track_id = ?1", [id])?;
             if let Some(Some(al)) = tx.query_row("SELECT album_id FROM tracks WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).optional()? {
                 affected.insert(al);
             }
@@ -867,10 +874,15 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
             .execute(params![
                 dir_id, file, kind as i64, ttitle, fold(&ttitle), album_id, r.track_no, r.disc, r.year, r.duration_ms, r.sample_rate, r.bits,
                 r.channels, r.bitrate_kbps, r.format.unwrap_or(Format::Other) as u8 as i64, fl as i64, r.rg_track, r.rg_album, r.size as i64,
-                r.mtime, r.added, aa, lyrics, r.id.map(|x| x as i64),
+                r.mtime, r.added, aa, lyrics, r.id.map(i64::from).unwrap_or_else(|| { next_id += 1; next_id }),
                 (!r.series.is_empty()).then_some(&r.series), (!r.series_part.is_empty()).then_some(&r.series_part)
             ])?;
             let id: i64 = tx.last_insert_rowid();
+            if kind == Kind::Music {
+                r.analysis.store(&tx, id)?;
+            } else {
+                tx.execute("DELETE FROM track_analysis WHERE track_id = ?1", [id])?;
+            }
             tx.execute("DELETE FROM track_artists WHERE track_id = ?1", [id])?;
             tx.execute("DELETE FROM track_genres WHERE track_id = ?1", [id])?;
             tx.execute("DELETE FROM fts WHERE rowid = ?1 * 4", [id])?;

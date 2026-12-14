@@ -46,6 +46,7 @@ struct Artist {
 struct Graph {
     built: Instant,
     tracks: i64,
+    generation: u64,
     artists: HashMap<u32, Artist>,
     genre_names: HashMap<u32, String>,
     /// (a, b) with a < b -> weight.
@@ -60,6 +61,7 @@ fn pair(a: u32, b: u32) -> (u32, u32) {
 }
 
 fn build(lib: &Library) -> rusqlite::Result<Graph> {
+    let generation = lib.generation();
     lib.db.read(|c| {
         let tracks: i64 = c.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| r.get(0))?;
         let mut artists: HashMap<u32, Artist> = HashMap::new();
@@ -168,7 +170,7 @@ fn build(lib: &Library) -> rusqlite::Result<Graph> {
             }
             flush(&mut sitting);
         }
-        Ok(Graph { built: Instant::now(), tracks, artists, genre_names, records, listening })
+        Ok(Graph { built: Instant::now(), generation, tracks, artists, genre_names, records, listening })
     })
 }
 
@@ -176,6 +178,7 @@ fn graph(lib: &Library) -> Option<Arc<Graph>> {
     let tracks: i64 = lib.db.read(|c| c.query_row("SELECT COUNT(*) FROM tracks WHERE kind = 0", [], |r| r.get(0))).unwrap_or(0);
     if let Some(g) = GRAPH.lock().as_ref()
         && g.tracks == tracks
+        && g.generation == lib.generation()
         && g.built.elapsed() < Duration::from_secs(3600)
     {
         return Some(g.clone());

@@ -6,6 +6,7 @@
 //! the scanner); writes go through a single writer connection.
 
 pub mod aliases;
+pub mod analysis;
 pub mod artwork;
 pub mod books;
 pub mod explicit;
@@ -327,6 +328,7 @@ impl Db {
     pub fn open(path: &Path) -> DbResult<Db> {
         let mut w = open_conn(path)?;
         w.execute_batch(SCHEMA)?;
+        w.execute_batch(analysis::SCHEMA)?;
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
         w.execute_batch(crate::prefs::SCHEMA)?;
