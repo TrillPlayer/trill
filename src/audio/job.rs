@@ -31,6 +31,11 @@ pub enum Output {
     Aac { rate: u32, bitrate: u32 },
     /// The AAC in an MP4 (or ADTS) file as ADTS frames, not decoded.
     Adts,
+    /// An internet stream's own ADTS frames, untouched, when they are plain
+    /// AAC-LC at 32 kHz or more and no faster than `max_rate`; anything else
+    /// (HE-AAC, Ogg, a rate the player can't take) encoded as `Aac`. The
+    /// worker says on standard error which it did ([`KEPT`] or [`ENCODED`]).
+    AacKeep { rate: u32, bitrate: u32, max_rate: u32 },
     /// The MP3 frames of an MP3 file, not decoded (for starting part-way).
     Mp3,
     /// Decoded audio as FLAC on standard output, for a player: like `Pcm`,
@@ -94,6 +99,9 @@ fn run_file(job: &Job, path: &Path, ext: &str, out: &mut dyn Write) -> Result<()
 }
 
 fn run_stream(job: &Job, input: Box<dyn std::io::Read + Send + Sync>, out: &mut dyn Write) -> Result<(), Error> {
+    if let Output::AacKeep { rate, bitrate, max_rate } = job.output {
+        return aac_keep(input, rate, bitrate, max_rate, job, out);
+    }
     let media = Box::new(symphonia::core::io::ReadOnlySource::new(input));
     match job.output {
         Output::Adts | Output::Mp3 => rewrap(media, None, job, out),
@@ -162,6 +170,111 @@ fn rewrap(media: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, j
             out.write_all(&adts_header(object, rate, channels, packet.data.len())?)?;
         }
         out.write_all(&packet.data)?;
+    }
+}
+
+/// What [`Output::AacKeep`] did, on the worker's standard error.
+pub const KEPT: &str = "aac: as it comes";
+pub const ENCODED: &str = "aac: encoded";
+
+/// How much of a stream to look at before deciding: a couple of ADTS
+/// frames is enough, so this is only reached by something else.
+const PEEK: usize = 16 * 1024;
+
+/// The first two ADTS frames in a row in `head`: where they start and what
+/// the first one says. Two, so a stray sync word isn't taken for a frame.
+fn adts_start(head: &[u8]) -> Option<(usize, rusty_aac::AdtsHeader)> {
+    (0..head.len().saturating_sub(7)).find_map(|at| {
+        let h = rusty_aac::parse_adts(&head[at..]).ok().filter(|h| h.frame_length >= h.header_len)?;
+        let next = rusty_aac::parse_adts(head.get(at + h.frame_length..)?).ok()?;
+        (next.sample_rate == h.sample_rate && next.object_type == h.object_type && next.channels == h.channels).then_some((at, h))
+    })
+}
+
+/// Can a player take these ADTS frames as they are? Plain AAC-LC (object
+/// type 2) at 32 kHz or more: HE-AAC in ADTS says LC at half the rate, and
+/// a player that only decodes AAC-LC would play just that dull core.
+fn adts_keepable(head: &[u8], at: usize, h: &rusty_aac::AdtsHeader, max_rate: u32) -> bool {
+    let one_block = head[at + 6] & 3 == 0;
+    h.object_type == 2 && (32_000..=max_rate).contains(&h.sample_rate) && (1..=2).contains(&h.channels) && one_block
+}
+
+/// Read into `head` until the start of the stream says whether to keep it:
+/// `Some(offset)` of the first ADTS frame to keep, `None` to encode.
+fn aac_decide(input: &mut dyn std::io::Read, head: &mut Vec<u8>, max_rate: u32) -> std::io::Result<Option<usize>> {
+    let mut buf = [0; 4096];
+    loop {
+        if let Some((at, h)) = adts_start(head) {
+            return Ok(adts_keepable(head, at, &h, max_rate).then_some(at));
+        }
+        if head.len() >= PEEK || head.starts_with(b"OggS") || head.starts_with(b"fLaC") {
+            return Ok(None);
+        }
+        match input.read(&mut buf) {
+            Ok(0) => return Ok(None),
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn aac_keep(mut input: Box<dyn std::io::Read + Send + Sync>, rate: u32, bitrate: u32, max_rate: u32, job: &Job, out: &mut dyn Write) -> Result<(), Error> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(PEEK + 4096);
+    let keep = aac_decide(&mut input, &mut head, max_rate)?;
+    eprintln!("{}", if keep.is_some() { KEPT } else { ENCODED });
+    match keep {
+        Some(at) => copy_adts(std::io::Cursor::new(head).chain(input), at, job.seek_ms, out),
+        None => {
+            let media = Box::new(symphonia::core::io::ReadOnlySource::new(std::io::Cursor::new(head).chain(input)));
+            let job = Job { output: Output::Aac { rate, bitrate }, ..job.clone() };
+            render(source::open_media(media, None, job.seek_ms, job.strict)?.as_mut(), &job, out)
+        }
+    }
+}
+
+/// ADTS frames exactly as they come, from `seek_ms` (counted in frames,
+/// as a pipe can't seek). Anything between frames is dropped.
+fn copy_adts(mut input: impl std::io::Read, skip: usize, seek_ms: u32, out: &mut dyn Write) -> Result<(), Error> {
+    // Fill `buf`, or say the stream ended.
+    fn fill(input: &mut impl std::io::Read, buf: &mut [u8]) -> std::io::Result<bool> {
+        match input.read_exact(buf) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    use std::io::Read;
+    std::io::copy(&mut (&mut input).take(skip as u64), &mut std::io::sink())?;
+    let mut frame = vec![0u8; 7];
+    let mut ms = 0f64;
+    if !fill(&mut input, &mut frame)? {
+        return Ok(());
+    }
+    loop {
+        let header = rusty_aac::parse_adts(&frame).ok().filter(|h| h.frame_length >= h.header_len);
+        let Some(h) = header else {
+            // Not a frame: look for the next one a byte on.
+            frame.remove(0);
+            frame.push(0);
+            if !fill(&mut input, &mut frame[6..])? {
+                return Ok(());
+            }
+            continue;
+        };
+        frame.resize(h.frame_length, 0);
+        if !fill(&mut input, &mut frame[7..])? {
+            return Ok(());
+        }
+        if ms >= seek_ms as f64 {
+            out.write_all(&frame)?;
+        }
+        ms += 1024.0 * ((frame[6] & 3) as f64 + 1.0) * 1000.0 / h.sample_rate as f64;
+        frame.truncate(7);
+        if !fill(&mut input, &mut frame)? {
+            return Ok(());
+        }
     }
 }
 
@@ -581,6 +694,10 @@ pub fn spawn(job: &Job, file: Option<&Path>) -> std::io::Result<tokio::process::
             cmd
         }
     };
+    if matches!(job.output, Output::AacKeep { .. }) {
+        // It says there whether it kept the AAC; see `shared`.
+        cmd.stderr(std::process::Stdio::piped());
+    }
     cmd.stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()
 }
 
@@ -761,6 +878,61 @@ mod tests {
         }
         assert_eq!(pos, out.len());
         assert!(frames >= 44100, "{frames}");
+    }
+
+    fn adts_tone(rate: u32, seconds: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        render(&mut Tone { rate, channels: 2, left: rate as usize * seconds }, &job(Output::Aac { rate, bitrate: 128_000 }), &mut out).unwrap();
+        out
+    }
+
+    fn keep(input: Vec<u8>, max_rate: u32, seek_ms: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let job = Job { seek_ms, ..job(Output::AacKeep { rate: 44100, bitrate: 160_000, max_rate }) };
+        aac_keep(Box::new(std::io::Cursor::new(input)), 44100, 160_000, max_rate, &job, &mut out).unwrap();
+        out
+    }
+
+    fn rates(adts: &[u8]) -> Vec<u32> {
+        let mut pos = 0;
+        let mut rates = vec![];
+        while pos + 7 <= adts.len() {
+            let h = rusty_aac::parse_adts(&adts[pos..]).unwrap();
+            rates.push(h.sample_rate);
+            pos += h.frame_length;
+        }
+        assert_eq!(pos, adts.len());
+        rates
+    }
+
+    #[test]
+    fn keeps_plain_aac_lc_as_it_comes() {
+        let lc = adts_tone(48000, 2);
+        assert_eq!(keep(lc.clone(), 48000, 0), lc);
+        // Anything before the first frame (an ID3 tag, a cut frame) goes.
+        let mut tagged = b"ID3\x04\0\0\0\0\0\x10junk junk junk!!".to_vec();
+        tagged.extend_from_slice(&lc);
+        assert_eq!(keep(tagged, 48000, 0), lc);
+    }
+
+    #[test]
+    fn keeps_whole_frames_from_part_way() {
+        let lc = adts_tone(48000, 3);
+        let part = keep(lc.clone(), 48000, 1000);
+        assert!(lc.ends_with(&part));
+        // About two of the three seconds, at 1024 samples a frame.
+        let frames = rates(&part).len();
+        assert!(frames.abs_diff(2 * 48000 / 1024) <= 2, "{frames}");
+    }
+
+    #[test]
+    fn encodes_what_a_player_cant_take() {
+        // HE-AAC in ADTS says AAC-LC at the core's half rate.
+        let he = keep(adts_tone(24000, 1), 48000, 0);
+        assert!(!he.is_empty() && rates(&he).iter().all(|&r| r == 44100));
+        // Faster than the player takes.
+        let fast = keep(adts_tone(48000, 1), 44100, 0);
+        assert!(!fast.is_empty() && rates(&fast).iter().all(|&r| r == 44100));
     }
 
     #[test]

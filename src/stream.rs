@@ -72,28 +72,30 @@ pub enum Carry {
     Mp3,
     /// FLAC as it comes.
     Flac,
-    /// Converted to plain AAC (AAC-LC): broadcasters' HE-AAC, Ogg and the
-    /// rest, which the player can't decode as they come.
-    Aac,
+    /// As AAC-LC in ADTS frames: the source's own frames when they are
+    /// plain AAC-LC no faster than `max_rate` (BBC's HLS, for one);
+    /// otherwise (HE-AAC, Ogg and the rest, which the player can't decode
+    /// as they come) converted. The worker decides from the first frames.
+    Aac { max_rate: u32 },
 }
 
 impl Carry {
     /// From the source's detected format (a strm format letter).
-    pub fn for_source(url: &str, format: u8, tunnelled: bool) -> Carry {
+    pub fn for_source(url: &str, format: u8, tunnelled: bool, max_rate: u32) -> Carry {
         match format {
-            _ if url.contains(".m3u8") => Carry::Aac,
+            _ if url.contains(".m3u8") => Carry::Aac { max_rate },
             b'm' => Carry::Mp3,
             b'f' if !tunnelled => Carry::Flac,
-            _ => Carry::Aac,
+            _ => Carry::Aac { max_rate },
         }
     }
 
     pub fn strm(self) -> StrmFormat {
-        StrmFormat::auto(match self { Carry::Mp3 => b'm', Carry::Flac => b'f', Carry::Aac => b'a' })
+        StrmFormat::auto(match self { Carry::Mp3 => b'm', Carry::Flac => b'f', Carry::Aac { .. } => b'a' })
     }
 
     pub fn mime(self) -> &'static str {
-        match self { Carry::Mp3 => "audio/mpeg", Carry::Flac => "audio/flac", Carry::Aac => "audio/aac" }
+        match self { Carry::Mp3 => "audio/mpeg", Carry::Flac => "audio/flac", Carry::Aac { .. } => "audio/aac" }
     }
 
 }
@@ -182,8 +184,13 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::LowBandwidth { kbps, .. } => ("converted", Some(format!("this player's connection is slow, so it gets {kbps} kbit/s MP3"))),
         Plan::Aac { .. } => ("converted", Some("the player is away from home, so it gets compressed audio".into())),
         Plan::Passthrough { input: Input::File(_), .. } => ("direct", None),
-        Plan::Shared { carry: Some(Carry::Aac), .. } | Plan::Passthrough { carry: Carry::Aac, .. } =>
-            ("converted", Some("the player can't decode this source's own audio".into())),
+        // The worker keeps plain AAC-LC as it comes and converts the rest.
+        Plan::Shared { url, carry: Some(Carry::Aac { .. }), .. } | Plan::Passthrough { input: Input::Internet(url), carry: Carry::Aac { .. }, .. } =>
+            match crate::shared::aac_kept(url) {
+                Some(true) => ("internet", None),
+                Some(false) => ("converted", Some("the player can't decode this source's own audio".into())),
+                None => ("internet", Some("its AAC goes as it comes if the player can decode it".into())),
+            },
         Plan::Shared { carry: Some(_), .. } | Plan::Passthrough { .. } => ("internet", None),
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
@@ -585,7 +592,7 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
         Plan::Passthrough { input: Input::File(path), seek_ms, carry } => {
             let output = match carry {
                 Carry::Mp3 => Output::Mp3,
-                Carry::Aac => Output::Aac { rate: 44100, bitrate: 160_000 },
+                Carry::Aac { .. } => Output::Aac { rate: 44100, bitrate: 160_000 },
                 Carry::Flac => return Err(std::io::Error::other("FLAC files go direct")),
             };
             Ok((carry.mime().into(), None, job::file(&path, output, seek_ms, None, "couldn't pass the file on")?))

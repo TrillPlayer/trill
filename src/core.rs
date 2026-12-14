@@ -1115,7 +1115,7 @@ impl Core {
                 // A lone Trill player decodes compressed audio itself.
                 let carry = (p.native_session().is_some()
                     && p.caps.has("mp3") && p.caps.has("aac") && self.group(id).len() == 1)
-                    .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id)));
+                    .then(|| crate::stream::Carry::for_source(url, fmt.format, self.tunnelled(id), p.caps.max_rate));
                 let recorded = playing.recorded_listener.is_some() || crate::podcasts::episode_id(source).is_some();
                 if let Some(carry) = carry.filter(|_| recorded) {
                     (Plan::Passthrough { input: crate::stream::Input::Internet(url.clone()), seek_ms: playing.offset_ms, carry }, carry.strm(), 0)

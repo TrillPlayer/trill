@@ -65,6 +65,12 @@ Beyond the LMS compatibility layer described in the README:
   Lyrion does), not decoded. AAC in MP4 (.m4a/.m4b) goes to players that
   decode AAC (Radio, Touch, squeezelite) as plain AAC, unwrapped without
   decoding. Everything else that a player can't take is decoded.
+* Internet radio to a lone Trill player (phone, TV, desktop, Home Assistant):
+  MP3 goes as it comes, and AAC-LC at 32 kHz or more (BBC's HLS: 320 kbit/s
+  at 48 kHz) goes as the station's own ADTS frames, not decoded. HE-AAC, Ogg
+  and rates above what the player takes are converted to 160 kbit/s AAC-LC
+  at 44.1 kHz. The worker decides from the first frames, and the player's
+  "how it's sent" note says which it did.
 * Per-player sound settings for speech: soften voices, even out the volume
   (slow compressor and limiter) and left/right balance, for audiobooks only or
   everything. All three are applied in Trill's own DSP, so any of them decodes

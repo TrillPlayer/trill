@@ -145,10 +145,13 @@ impl Source {
                 return Ok(Source { out: Box::new(rx), feed, child: None });
             }
             Some(Carry::Flac) => Output::Pcm { rate: RATE, bits: 16, channels: 2 },
-            Some(Carry::Aac) => Output::Aac { rate: RATE, bitrate: 160_000 },
+            Some(Carry::Aac { max_rate }) => Output::AacKeep { rate: RATE, bitrate: 160_000, max_rate },
         };
         let job = Job { input: if manifest { Input::Segments } else { Input::Pipe }, output, seek_ms: from_ms, sound: None, strict: false };
         let mut child = crate::audio::job::spawn(&job, None)?;
+        if let Some(err) = child.stderr.take() {
+            tokio::spawn(watch_aac(url.clone(), err));
+        }
         let out = child.stdout.take().ok_or_else(|| std::io::Error::other("no worker output"))?;
         let mut input = child.stdin.take().ok_or_else(|| std::io::Error::other("no worker input"))?;
         let feed = Box::pin(async move {
@@ -157,6 +160,37 @@ impl Source {
             result
         });
         Ok(Source { out: Box::new(out), feed, child: Some(child) })
+    }
+}
+
+/// Whether the worker last kept each source's AAC as it came, by URL, for
+/// telling people how the audio reaches the player.
+static AAC_KEPT: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn aac_kept(url: &str) -> Option<bool> {
+    AAC_KEPT.lock().get(url).copied()
+}
+
+/// Read what the worker says on standard error: its choice, or a problem.
+async fn watch_aac(url: String, err: tokio::process::ChildStderr) {
+    use crate::audio::job::{ENCODED, KEPT};
+    use tokio::io::AsyncBufReadExt;
+    let mut lines = tokio::io::BufReader::new(err).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let kept = match line.as_str() {
+            KEPT => true,
+            ENCODED => false,
+            _ => {
+                tracing::warn!("audio worker: {line}");
+                continue;
+            }
+        };
+        tracing::info!("{}: {}", if kept { "AAC as it comes" } else { "AAC encoded" }, reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default());
+        let mut map = AAC_KEPT.lock();
+        if map.len() > 200 {
+            map.clear();
+        }
+        map.insert(url.clone(), kept);
     }
 }
 

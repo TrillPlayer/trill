@@ -24,7 +24,7 @@ For network playback Trill parses bounded manifests in the server and fetches ea
 
 - HLS supports clear audio playlists with the `.m3u8` suffix, master selection, live refresh, AAC (including HE-AAC) in MPEG-TS and fragmented MP4, and program dates for showing when a moment was broadcast. Discontinuities, encryption, byte ranges and rendition switching are unsupported.
 - DASH supports static, single-period `.mpd` presentations using an audio SegmentTemplate and finite SegmentTimeline. Dynamic manifests, BaseURL, DRM and range requests are unsupported.
-- Plain radio streams in MP3, AAC, HE-AAC, Ogg Vorbis, Ogg Opus and FLAC decode in the worker. MP4 with metadata at the end may need a seekable source.
+- Plain radio streams in MP3, AAC, HE-AAC, Ogg Vorbis, Ogg Opus and FLAC decode in the worker. For a Trill player that decodes AAC, the worker reads the ADTS headers of an AAC-LC stream and copies its frames through without decoding them. MP4 with metadata at the end may need a seekable source.
 - Podcast episodes start part-way by skipping decoded audio up to the resume point.
 
 Run `python3 scripts/test-native-audio.py target/debug/trill` on a Linux host with LAME, Bubblewrap and user namespaces. FFmpeg generates fixtures and checks the returned pitch independently, so the test still needs it; Trill does not. The temporary server has a private data directory and only loopback listeners.
