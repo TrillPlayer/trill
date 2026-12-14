@@ -1064,6 +1064,8 @@ a.chip { text-decoration: none; }
 .transport { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .buttons { display: flex; align-items: center; gap: 10px; }
 .ico { width: 38px; height: 38px; border-radius: 50%; border: 0; background: transparent; display: grid; place-items: center; color: var(--glass-ink); }
+/* .ico shows every round button, so the players button (phones only) is hidden again here. */
+@media (min-width: 861px) { .bar .bar-players { display: none; } }
 .ico svg { width: 20px; height: 20px; fill: currentColor; }
 .ico:hover { background: rgba(255, 255, 255, .08); }
 .ico.station-catchup, .ico.station-favourite { color: var(--ink-2); }
