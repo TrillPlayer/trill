@@ -183,60 +183,106 @@ pub(super) async fn lookup_path(server: &Server, path: &Path) -> Result<Value, S
         .or_else(|| crate::plugins::built_in_key("ACOUSTID_APP_KEY").map(str::to_owned))
         .filter(|k| !k.is_empty())
         .ok_or("Add app= to acoustid-keys beside trill.toml or set TRILL_ACOUSTID_APP_KEY for new lookups.")?;
-    if let Some(at) = *next {
-        if at > Instant::now() + Duration::from_secs(1) {
-            return Err("AcoustID is busy. Retry shortly.".into());
-        }
-        tokio::time::sleep_until(at).await;
+    if let Some(at) = *next
+        && at > Instant::now() + Duration::from_secs(1)
+    {
+        return Err("AcoustID is busy. Retry shortly.".into());
     }
     let client = crate::outbound::client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(18))
         .build()
         .map_err(|_| "Could not start AcoustID lookup")?;
-    let mut request = client
-        .post("https://api.acoustid.org/v2/lookup")
-        .header("Acoustid-App-Key", app);
-    if let Some(user) = std::env::var("TRILL_ACOUSTID_USER_KEY")
+    let user = std::env::var("TRILL_ACOUSTID_USER_KEY")
         .ok()
         .or_else(|| key(&keys, "user"))
-    {
-        request = request.header("Acoustid-User-Key", user);
-    }
-    *next = Some(Instant::now() + Duration::from_millis(400));
-    let response = request
-        .form(&[
-            ("duration", seconds.to_string()),
-            ("fingerprint", fp.fingerprint),
-            ("meta", "recordings releasegroups sources".into()),
-        ])
-        .send()
-        .await
-        .map_err(|_| "AcoustID is unavailable")?;
-    if matches!(response.status().as_u16(),429|503) {
-        *next = Some(Instant::now() + Duration::from_secs(super::provider::delay(&response) as u64));
-        return Err("AcoustID is busy. Wait a minute before retrying.".into());
-    }
-    let bytes = crate::outbound::bounded(response, LIMIT)
-        .await
-        .map_err(|_| "Could not read the AcoustID result")?;
-    let data: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid AcoustID response")?;
-    if data["status"] != "ok" {
-        return Err(match data["error"]["code"].as_u64() {
-            Some(21) => "Add user= to acoustid-keys or set TRILL_ACOUSTID_USER_KEY to continue.",
-            _ => "AcoustID refused the lookup. Check the server’s AcoustID keys.",
+        .filter(|k| !k.is_empty());
+    // Lookups work without a user key today. A user key AcoustID doesn't
+    // know (error 6) would otherwise fail every lookup: try once more
+    // without it, and say so if that's all that went wrong.
+    let mut send_user = user.is_some();
+    let mut dropped_user = false;
+    let (bytes, data) = loop {
+        let mut request = client
+            .post("https://api.acoustid.org/v2/lookup")
+            .header("Acoustid-App-Key", &app);
+        if send_user && let Some(user) = &user {
+            request = request.header("Acoustid-User-Key", user);
         }
-        .into());
-    }
+        if let Some(at) = *next {
+            tokio::time::sleep_until(at).await;
+        }
+        // AcoustID allows three requests a second for each application.
+        *next = Some(Instant::now() + Duration::from_millis(400));
+        let response = request
+            .form(&[
+                ("duration", seconds.to_string()),
+                ("fingerprint", fp.fingerprint.clone()),
+                ("meta", "recordings releasegroups sources".into()),
+            ])
+            .send()
+            .await
+            .map_err(|_| "AcoustID is unavailable")?;
+        if matches!(response.status().as_u16(), 429 | 503) {
+            *next = Some(Instant::now() + Duration::from_secs(super::provider::delay(&response) as u64));
+            return Err("AcoustID is busy. Wait a minute before retrying.".into());
+        }
+        let bytes = crate::outbound::bounded(response, LIMIT)
+            .await
+            .map_err(|_| "Could not read the AcoustID result")?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid AcoustID response")?;
+        let code = data["error"]["code"].as_u64();
+        if data["status"] != "ok" && code == Some(6) && send_user {
+            tracing::warn!("AcoustID doesn't know the configured user key; looking up without it");
+            send_user = false;
+            dropped_user = true;
+            continue;
+        }
+        if data["status"] != "ok" {
+            if code == Some(14) {
+                *next = Some(Instant::now() + Duration::from_secs(10));
+            }
+            let message = data["error"]["message"].as_str().unwrap_or("no reason given");
+            tracing::warn!("AcoustID lookup failed: error {} ({message})", code.unwrap_or(0));
+            return Err(refusal(code, dropped_user));
+        }
+        break (bytes, data);
+    };
     if tokio::fs::create_dir_all(&dir).await.is_ok() {
         let _ = tokio::fs::write(file, bytes).await;
     }
     Ok(json!({"matches":candidates(&data), "seconds":seconds}))
 }
 
+/// What to tell the user when AcoustID turns a lookup down, by its error code
+/// (https://acoustid.org/webservice). Only key problems point at the keys.
+fn refusal(code: Option<u64>, dropped_user: bool) -> String {
+    let user = if dropped_user { " AcoustID also doesn't recognise the user key in acoustid-keys; copy it again from acoustid.org/api-key." } else { "" };
+    let main = match code {
+        Some(4 | 17) => "AcoustID doesn't recognise the server's application key. Register one at acoustid.org/new-application and put it in acoustid-keys.",
+        Some(6) => "AcoustID doesn't recognise the user key in acoustid-keys. Copy it again from acoustid.org/api-key.",
+        Some(3) => "AcoustID couldn't read this song's fingerprint. The file may be damaged or too short.",
+        Some(8) => "AcoustID didn't accept this song's length.",
+        Some(14) => "AcoustID is busy with too many requests. Wait a minute before retrying.",
+        Some(5 | 13) => "AcoustID is unavailable. Retry shortly.",
+        Some(c) => return format!("AcoustID turned down the lookup (error {c}).{user}"),
+        None => "AcoustID turned down the lookup without saying why.",
+    };
+    format!("{main}{user}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_key_errors_blame_the_keys() {
+        assert!(refusal(Some(4), false).contains("application key"));
+        assert!(refusal(Some(6), false).contains("user key"));
+        assert!(!refusal(Some(3), false).contains("key"));
+        assert!(refusal(Some(14), false).contains("busy"));
+        assert!(refusal(Some(3), true).contains("user key"));
+    }
+
     #[test]
     fn optional_user_key_is_independent_of_the_application() {
         assert_eq!(key("app=abc\nuser=  ", "user"), None);

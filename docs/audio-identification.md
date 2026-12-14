@@ -19,7 +19,9 @@ user=YOUR_PERSONAL_KEY
 
 Alternatively, set `TRILL_ACOUSTID_APP_KEY` in the server environment. A distribution can alternatively supply `ACOUSTID_APP_KEY` through the existing build-keys file. Keep personal keys out of the build. Set `TRILL_ACOUSTID_USER_KEY` in the runtime environment for the [user key](https://acoustid.org/api-key) required from 1 January 2027. Restart the service after changing its environment.
 
-The [AcoustID service guidelines](https://acoustid.org/webservice) cover non-commercial access and rate limits. Trill serializes requests and backs off on HTTP 429.
+The [AcoustID service guidelines](https://acoustid.org/webservice) cover non-commercial access and rate limits. Trill sends one request at a time, at most about two and a half a second, and backs off on HTTP 429 or AcoustID's rate-limit error.
+
+Lookups work without a user key for now. If AcoustID doesn't recognise the configured user key, Trill looks the song up again without it and mentions the key only if the lookup still fails. A failed lookup says what AcoustID objected to: the application key, the user key, an unreadable fingerprint or too many requests. The server log records AcoustID's error code and message.
 
 ## Songs with no known album
 
