@@ -84,19 +84,13 @@ svg { flex: none; }
 .side-toggle { display: grid; place-items: center; flex: none; width: 34px; height: 36px; color: var(--ink-2); border: 0; border-radius: var(--r-s); background: transparent; }
 .side-toggle:hover { background: var(--alloy); color: var(--ink); }
 .side-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.side-item { position: relative; display: flex; flex-direction: column; }
-.side-action { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--r-s); background: transparent; color: var(--ink-2); cursor: pointer; }
-.side-action:hover, .side-action:focus-visible { background: var(--alloy); color: var(--ink); }
-.side-item:has(a[aria-current="page"]) .side-action { color: var(--signal-ink); }
-.side-item:has(a[aria-current="page"]) .side-action:hover, .side-item:has(a[aria-current="page"]) .side-action:focus-visible { background: rgba(0, 0, 0, .12); color: var(--signal-ink); }
-.side-action svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .sidebar-collapsed { --sidebar-width: 66px; }
 .sidebar-collapsed .side { padding-inline: 10px; }
 .sidebar-collapsed .side-head { flex-direction: column; gap: 6px; }
 .sidebar-collapsed .side .brand { padding: 0; }
 .sidebar-collapsed .side-toggle svg { transform: scaleX(-1); }
 .sidebar-collapsed .side a[data-sec] { justify-content: center; padding: 12px 0; }
-.sidebar-collapsed .side-action, .sidebar-collapsed .side a[data-sec] span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
+.sidebar-collapsed .side a[data-sec] span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
 .brand-bird { flex: none; width: 44px; height: 44px; background: var(--brand-bird) center / contain no-repeat; }
 #server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

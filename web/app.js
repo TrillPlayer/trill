@@ -1519,7 +1519,7 @@ const ICONS = {
   add: '<path d="M12 5v14M5 12h14"/>',
   grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   // Random picks (the random album grid).
-  dice: '<rect x="4" y="4" width="16" height="16" rx="3.5"/><g style="fill:currentColor;stroke:none"><circle cx="8.5" cy="8.5" r="1.4"/><circle cx="15.5" cy="8.5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="8.5" cy="15.5" r="1.4"/><circle cx="15.5" cy="15.5" r="1.4"/></g>',
+  dice: '<g style="fill:currentColor;stroke:none"><path fill-rule="evenodd" transform="rotate(-12 8 15)" d="M4.5 9.5h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 19v-7a2.5 2.5 0 0 1 2.5-2.5zM5.3 12a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.7 17.1a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM8 14.5a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z"/><path fill-rule="evenodd" transform="rotate(14 16 8)" d="M13 2.5h6a2.3 2.3 0 0 1 2.3 2.3v6a2.3 2.3 0 0 1-2.3 2.3h-6a2.3 2.3 0 0 1-2.3-2.3v-6A2.3 2.3 0 0 1 13 2.5zM14 4.6a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zM18 8.7a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/></g>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
   move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
@@ -1534,20 +1534,7 @@ const ICONS = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
 };
 const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
-// The album grid from the expanded sidebar: a button at the right of Music.
-{
-  const music = document.querySelector('.side a[data-sec="music"]');
-  if (music) {
-    const row = h("div", { class: "side-item" });
-    music.replaceWith(row);
-    row.append(music, h("button", {
-      type: "button", class: "side-action", title: "Random album grid",
-      "aria-label": "Random album grid", "aria-haspopup": "dialog",
-      onclick: () => openRandomGrid({ player: S.pid }),
-    }, svgIcon("dice")));
-  }
-}
-// And from the header, between search and Ask, on every page.
+// The random album grid from the header, between search and Ask, on every page.
 $("#random-btn")?.addEventListener("click", () => openRandomGrid({ player: S.pid }));
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
 function tileActions(params, title, resumeLabel) {
