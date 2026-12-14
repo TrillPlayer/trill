@@ -27,7 +27,6 @@
 .android-offline-controls .buttons { justify-content: center; }
 @media (max-width: 860px) {
   .player-chip.android-phone-chip { max-width: 43vw; }
-  .android-app .app:not(.remote-volume-unavailable) #b-volbtn { display: grid; }
 }
 @media (min-width: 861px) {
   .android-app .app:has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
