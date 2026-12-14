@@ -1,3 +1,9 @@
+# 0.1.3
+
+- Fix playback through Home Assistant's audio service stuttering in tiny fragments at a fraction of normal speed: the player now keeps about half a second queued.
+- Stay connected to Trill through short network or scheduling stalls.
+- Log the audio buffer and any underruns.
+
 # 0.1.1
 
 - Ship dependency notices and Symphonia source with both players.
