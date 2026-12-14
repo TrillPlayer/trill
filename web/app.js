@@ -1544,6 +1544,8 @@ const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.or
     }, svgIcon("grid")));
   }
 }
+// And from the header, between search and Ask, on every page.
+$("#random-btn")?.addEventListener("click", () => openRandomGrid({ player: S.pid }));
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
 function tileActions(params, title, resumeLabel) {
   const b = (icon, label, mode, cls) => h("button", { class: `ta ${cls || ""}`, title: label, "aria-label": `${label}: ${title}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); play(params, mode); } }, svgIcon(icon));

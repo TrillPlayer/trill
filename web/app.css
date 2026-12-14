@@ -1537,6 +1537,12 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 /* Ask: the assistant panel */
 .ask-btn { display: flex; align-items: center; gap: 6px; padding: 0 14px; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; font-weight: 700; }
 .ask-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* The random album grid, between search and Ask. */
+.random-btn { display: grid; place-items: center; width: 52px; flex: none; padding: 0; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--ink); }
+.random-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.random-btn:hover { background: color-mix(in srgb, var(--panel) 40%, var(--line) 60%); }
+.random-btn:focus-visible { outline-offset: -3px; }
+@media (max-width: 860px) { .top:has(.search:focus-within) .random-btn { display: none; } .random-btn { width: 46px; } }
 .ask-btn:hover, .ask-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--panel) 40%, var(--line) 60%); }
 .ask { position: fixed; z-index: 40; top: 0; right: 0; bottom: 88px; width: min(420px, 100vw); display: flex; flex-direction: column;
   background: var(--panel); border-left: 1px solid var(--line); box-shadow: -12px 0 32px color-mix(in srgb, var(--brand-night) 18%, transparent); }
