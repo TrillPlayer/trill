@@ -1000,6 +1000,10 @@ async fn api_album_cover_restore(State(server): S, ConnectInfo(addr): ConnectInf
             std::fs::rename(&cover, &tmp).map_err(|e| e.to_string())?;
         }
         std::fs::rename(&prev, &cover).map_err(|e| e.to_string())?;
+        // The newest cover.* wins, and a rename keeps the old time.
+        if let Ok(f) = std::fs::File::options().write(true).open(&cover) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
         if tmp.exists() {
             std::fs::rename(&tmp, &prev).map_err(|e| e.to_string())?;
         }

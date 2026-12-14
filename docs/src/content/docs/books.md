@@ -42,3 +42,12 @@ or listening time, sit behind a divider such as **2 players in bedtime**.
 Select the divider to show them. This stops a stray tap from switching one on,
 grouping it or moving music to it. The room you are already on always stays in
 view.
+
+## Covers
+
+An admin can change a book's or album's cover from its page: select the
+cover, then upload an image or pick one found online. Trill saves it as
+`cover.jpg` in the folder and keeps the one it replaced as
+`cover.previous.jpg`, so you can put it back. When a folder has several
+images with the same name, such as `cover.jpg` and `cover.png`, the newest
+one is the cover.

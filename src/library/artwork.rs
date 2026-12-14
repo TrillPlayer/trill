@@ -27,9 +27,12 @@ fn read_cover(path: &Path) -> Option<Vec<u8>> {
 
 const FOLDER_NAMES: &[&str] = &["cover", "folder", "front", "albumart", "album", "albumartsmall", "thumb"];
 
+/// The folder's cover image. Names rank as in FOLDER_NAMES; between images
+/// of the same name (cover.jpg and cover.png), the newest wins, so a cover
+/// just saved from the web UI replaces whatever was there.
 fn folder_image(dir: &Path) -> Option<PathBuf> {
     let rd = std::fs::read_dir(dir).ok()?;
-    let mut best: Option<(usize, PathBuf)> = None;
+    let mut best: Option<(usize, std::time::SystemTime, PathBuf)> = None;
     let mut any: Option<PathBuf> = None;
     for e in rd.flatten() {
         if !e.file_type().is_ok_and(|t| t.is_file()) { continue; }
@@ -40,14 +43,15 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
         }
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
         if let Some(rank) = FOLDER_NAMES.iter().position(|n| *n == stem) {
-            if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
-                best = Some((rank, p));
+            let modified = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().map(|(r, m, _)| rank < *r || (rank == *r && modified > *m)).unwrap_or(true) {
+                best = Some((rank, modified, p));
             }
         } else if any.is_none() {
             any = Some(p);
         }
     }
-    best.map(|b| b.1).or(any)
+    best.map(|b| b.2).or(any)
 }
 
 /// Original artwork bytes for a track: (bytes, mime).
@@ -213,6 +217,23 @@ pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newest_cover_of_the_same_name_wins() {
+        let dir = std::env::temp_dir().join(crate::security::random_hex(16));
+        std::fs::create_dir(&dir).unwrap();
+        let (png, jpg, folder) = (dir.join("cover.png"), dir.join("cover.jpg"), dir.join("folder.jpg"));
+        for p in [&png, &jpg, &folder] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let at = |p: &Path, secs| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        at(&png, 2_000);
+        at(&jpg, 1_000);
+        at(&folder, 3_000);
+        assert_eq!(folder_image(&dir), Some(png.clone()));
+        at(&jpg, 4_000);
+        assert_eq!(folder_image(&dir), Some(jpg.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[cfg(unix)]
     #[test]
     fn rejects_oversized_and_linked_covers() {
