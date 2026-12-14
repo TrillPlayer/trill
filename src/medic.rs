@@ -114,8 +114,19 @@ pub fn check(server: Arc<Server>) -> bool {
     true
 }
 
+/// Check again with the current settings: now, or straight after the check
+/// that is running (which started with the old ones).
+pub fn recheck(server: Arc<Server>) {
+    AGAIN.store(true, Ordering::SeqCst);
+    if check(server) {
+        AGAIN.store(false, Ordering::SeqCst);
+    }
+}
+
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
 fn finish_check(server: Arc<Server>) {
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || loop {
         let generation = server.lib.generation();
         let start = std::time::Instant::now();
         let mut report = run(&server);
@@ -126,7 +137,14 @@ fn finish_check(server: Arc<Server>) {
         }
         *REPORT.lock() = Some(report);
         CHECKED_GENERATION.store(generation, Ordering::SeqCst);
+        if AGAIN.swap(false, Ordering::SeqCst) {
+            continue;
+        }
         RUNNING.store(false, Ordering::SeqCst);
+        // Asked for while this one finished: go round again.
+        if !AGAIN.swap(false, Ordering::SeqCst) || RUNNING.swap(true, Ordering::SeqCst) {
+            break;
+        }
     });
 }
 

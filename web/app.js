@@ -6494,6 +6494,7 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
     const rows = [...songs.rows];
     for (const f of medic?.report?.findings || []) {
       if (f.id === "imports") continue; // the imports themselves are rows
+      if (songs.checks?.[f.id] === false) continue; // switched off since the last check
       const base = { kind: f.id, label: kindLabel(f), severity: f.severity, finding: f };
       if (!f.items.length) rows.push({ ...base, item: f.title, note: f.explain });
       for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, path: i.path });

@@ -273,7 +273,7 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
         let checks_changed = old.checks != p.checks;
         configure(s, &p)?;
         if checks_changed {
-            super::check(s.clone());
+            super::recheck(s.clone());
         }
     } else if op == "models" {
         if !policy(s).mtg {
@@ -303,7 +303,7 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
         let album = selector("album")?;
         let srv = s.clone();
         tokio::task::spawn_blocking(move || sweep(&srv)).await??;
-        super::check(s.clone());
+        super::recheck(s.clone());
         if opt.checks.missing_covers {
             if album.is_none() && id.is_none() {
                 crate::artfetch::start(s.lib.clone(), s.cfg.artwork_cache(), false);
