@@ -1,4 +1,6 @@
-.android-app .picker .foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.android-app .picker > .foot { flex: none; }
+.android-app .picker .foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid var(--line-2); margin-top: 6px; padding: 8px 12px 4px; }
+.android-app .picker .foot .linkish { width: auto; display: inline-block; padding: 0; color: var(--signal); text-decoration: underline; }
 .android-app .picker .foot a { display: inline-flex; align-items: center; gap: 5px; }
 .android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .android-app:not(.android-offline) :is(.native-downloads, .android-change-server) { display: none; }

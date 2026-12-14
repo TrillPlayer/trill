@@ -143,8 +143,12 @@ window.TrillAndroid = (() => {
     root.classList.add("android-app");
     const icon = () => svgIcon("download");
     $(".tabs").append(h("a", { class: "native-downloads", href: "#/downloads", "data-sec": "downloads", "aria-label": "Downloads" }, icon(), "Downloads"));
-    $(".picker .foot").prepend(h("a", { href: "#/downloads", onclick: closePicker }, icon(), "Downloads"));
-    $(".picker .foot").append(h("button", { type: "button", class: "linkish android-change-server", onclick: () => {
+    // The web players list has no foot of its own any more: the app adds one
+    // for Downloads and Change server.
+    const foot = h("div", { class: "foot android-foot" });
+    $("#picker").append(foot);
+    foot.append(h("a", { href: "#/downloads", onclick: closePicker }, icon(), "Downloads"));
+    foot.append(h("button", { type: "button", class: "linkish android-change-server", onclick: () => {
       closePicker();
       setup();
     } }, "Change server"));
