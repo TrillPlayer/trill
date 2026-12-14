@@ -1,3 +1,7 @@
+# 0.1.4
+
+- When playback runs dry, the log now says whether the player stalled or had no audio ready, to track down occasional slow playback.
+
 # 0.1.3
 
 - Fix playback through Home Assistant's audio service stuttering in tiny fragments at a fraction of normal speed: the player now keeps about half a second queued.
