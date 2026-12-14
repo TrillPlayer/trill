@@ -7,11 +7,11 @@ Sign in as an administrator and open **Medic** above **Settings**. The badge cou
 
 ## A first run
 
-1. Choose **Options**. Decide whether to repair missing metadata, suggest genres per recording, analyse audio or enrich incoming music. Save the options. Online requests and model downloads start disabled.
+1. Choose **Options**. Decide whether to repair missing metadata, suggest genres per recording, analyse audio, run library checks or enrich incoming music. Save the options. Online requests and model downloads start disabled.
 2. For analysis install a compatible ONNX Runtime CPU library on the server. Medic looks for `libonnxruntime.so.1` in the system library directories, including `/usr/lib`. Use version 1.22 or newer. Accept the model terms and choose **Save and download models**. Keep the data directory writable. The sandboxed worker checks the pinned SHA-256 of each model before inference. No audio leaves the server for analysis.
 3. From an album menu choose **Scan and fix in Medic** to try a single album. For the entire music collection choose **Medic → Scan and fix → Preview changes**. Preview creates proposals. Look through their sources and the genres already on the recording. **Keep current** dismisses a proposal for that file revision. Conflicting evidence, uncertain order and proposed genre replacements require a decision.
 4. **Use in Trill** applies a database layer, which works on a read-only library. It survives rescans while the path, size and modification time match. **Remove layer** drops it. Use **Write file** for one item or confirm **Write … files** for all ready and accepted proposals across the library. Album selection scopes the preview. The bulk buttons cover the whole queue.
-5. Pause, close the page or restart the server. In-flight files can finish. Pending work, provider delays, decisions and publication receipts live in `trill.db`. Resume with **Resume**. Retry failures after correcting the cause. For changed sources refresh the normal library inventory and preview again.
+5. Pause, close the page or restart the server. **Abandon** drops the songs a scan hasn't reached yet and keeps everything already found: reviews, ready changes, failures and approved writes. A song being analysed at that moment finishes and is discarded. In-flight files can finish. Pending work, provider delays, decisions and publication receipts live in `trill.db`. Resume with **Resume**. Retry failures after correcting the cause. For changed sources refresh the normal library inventory and preview again.
 
 ## What can change
 
@@ -24,6 +24,10 @@ Local analysis samples up to 36 seconds, normally in three windows. Trill implem
 ## Where an album's files are
 
 On an album page administrators see a closed **Files** section under the credits. Open it to list each song's full path on the server; hover a path for the file size. Use it to spot a stray copy that forms its own album, then choose **Remove album…** from that album's menu. Removal moves the files to the removed-albums folder, from where they can be restored. Other users never see the section, and the server refuses paths to anyone but an administrator.
+
+## Library checks
+
+**Library checks** is on by default. Each scan of the whole library or an album also runs the library-wide checks: missing covers and genres, albums without album tags, songs in twice, unnumbered discs, track number clashes, audiobooks without a year, bins, empty folders, stray lyrics files and disk space. Medic has a go first. A library scan looks up missing covers and saves any it finds as `cover.jpg` in the album folder. Each song whose album has unnumbered discs, but whose file name says which disc it is on ("CD2"), gets a disc number proposal for you to approve with the rest. Songs Medic can't read, and songs with no album tags, go to review. Whatever is left, such as a cover nobody has, appears under **Jobs** with its own fix. Turn the option off to stop the library checks; **Jobs** then lists only imports.
 
 ## Incoming music
 

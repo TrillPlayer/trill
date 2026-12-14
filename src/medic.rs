@@ -146,6 +146,11 @@ fn run(server: &Server) -> Report {
         Some(f) => report.findings.push(f),
         None => report.passed.push(name.to_string()),
     };
+    if !jobs::policy(server).library {
+        add("No imports waiting", imports(server));
+        report.passed.insert(0, "Library checks are off in Medic options".into());
+        return report;
+    }
     add("No likely audiobooks in Music", misplaced_books(lib));
     add("Tags read cleanly", damaged_tags(lib));
     add("Every album has a cover", missing_covers(lib));
@@ -523,6 +528,13 @@ fn album_discs(songs: &HashMap<u32, Vec<Song>>) -> Vec<(u32, Vec<(PathBuf, u32)>
         out.push((*al, list.iter().zip(named).map(|(s, d)| (s.path.clone(), d.unwrap_or(1))).collect()));
     }
     out
+}
+
+/// The disc a song should have, when its album's discs aren't numbered but
+/// the file names say which is which. Blocking.
+pub(crate) fn disc_hint(lib: &Library, track: u32, path: &Path) -> Option<u32> {
+    let album: u32 = lib.db.read(|c| c.query_row("SELECT album_id FROM tracks WHERE id = ?1 AND album_id IS NOT NULL", [track], |r| r.get(0))).ok()?;
+    album_discs(&songs_for(lib, Some(album))).into_iter().flat_map(|(_, files)| files).find(|(p, _)| p == path).map(|(_, d)| d)
 }
 
 fn unnumbered_discs(lib: &Library, songs: &HashMap<u32, Vec<Song>>) -> Option<Finding> {

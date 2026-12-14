@@ -6347,6 +6347,7 @@ async function medicView(tab = "", album) {
         toggle("repair", "Repair missing tags", "Check track order and identity. Review uncertain matches before applying them."),
         toggle("genres", "Suggest genres by track", "Keep existing genres unless you approve a replacement."),
         toggle("analysis", "Analyse audio", "Measure energy, mood and other features for DJ. Requires the MTG pack."),
+        toggle("library", "Library checks", "Each scan also looks for missing covers, copies, unnumbered discs, track number clashes and leftovers. Medic looks up missing covers (saved as cover.jpg) and proposes disc numbers from file names. Whatever it can't fix goes on the Jobs list."),
         toggle("incoming", "Include new music", "Apply eligible genre and audio tags when Medic files an incoming album. The import archive keeps the originals.")),
       h("section", { class: "card" }, h("h2", {}, "Sources and permissions"),
         toggle("mtg", "I accept the MTG model terms for non-commercial use", ["Downloaded separately. Audio stays local. ", licence("https://essentia.upf.edu/models.html", "MTG models"), " · ", licence("https://creativecommons.org/licenses/by-nc-sa/4.0/", "CC BY-NC-SA 4.0")]),
@@ -6398,6 +6399,14 @@ async function medicView(tab = "", album) {
     fill(live, h("section", { class: "card medic-overview" },
       h("div", { class: "head" }, h("strong", {}, state), h("span", { class: "muted" }, n ? `${n - left} of ${n} processed · ${d.rate} in the last minute` : "No scan and fix jobs yet"),
         h("span", { class: "grow" }), (left || d.paused || d.running) ? button(d.paused ? "Resume" : "Pause", () => command(d.paused ? "resume" : "pause")) : null,
+        (c.pending || c.deferred) ? button("Abandon", async () => {
+          const n = (c.pending || 0) + (c.deferred || 0);
+          if (!confirm(`Abandon this scan? ${n.toLocaleString()} songs not yet looked at leave the queue. Reviews, ready changes and approved writes stay.`)) return;
+          const r = await api("POST", "/api/medic/jobs", { action: "abandon" });
+          if (r.error) throw new Error(r.error);
+          toast(`Abandoned ${r.abandoned.toLocaleString()} songs`);
+          await refresh();
+        }) : null,
         !scan && !policy ? h("a", { class: "btn quiet", href: "#/medic/scan" }, "Review changes") : null),
       n && left ? h("progress", { max: n, value: n - left }) : null,
       h("div", { class: "medic-counts" }, Object.entries(c).map(([k, v]) => h("span", {}, h("b", {}, v.toLocaleString()), " ", k))),
@@ -6410,7 +6419,7 @@ async function medicView(tab = "", album) {
     fill(controls, h("section", { class: "card" }, h("div", { class: "head" },
       h("h2", {}, target ? "Album preview" : "Music library"), h("span", { class: "grow" }),
       button(target ? "Preview album" : "Preview changes", () => command("scan", { album: target }), "btn")),
-      h("p", { class: "muted" }, "Preview leaves files untouched. Approve uncertain matches individually. Bulk actions below cover all ready jobs in the library."),
+      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions below cover all ready jobs in the library.", d.policy.library ? " Library checks run at the same time; anything Medic can't fix appears under Jobs." : ""),
       h("div", { class: "head" },
         ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
         writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),

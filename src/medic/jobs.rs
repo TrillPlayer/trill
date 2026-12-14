@@ -28,6 +28,9 @@ pub struct Policy {
     pub musicbrainz: bool,
     pub mb_genres: bool,
     pub incoming: bool,
+    /// Library checks (covers, copies, disc and track numbers, leftovers)
+    /// run with each scan, and Medic has a go at what it safely can.
+    pub library: bool,
     pub backup: bool,
     pub verify: String,
     pub writers: usize,
@@ -45,6 +48,7 @@ impl Default for Policy {
             musicbrainz: false,
             mb_genres: false,
             incoming: false,
+            library: true,
             backup: true,
             verify: "tags".into(),
             writers: 2,
@@ -185,6 +189,16 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
         install(s.clone());
     } else if op == "pause" {
         s.lib.db.set_setting("medic.pause", Some("1"));
+    } else if op == "abandon" {
+        // Drop the songs not yet looked at. Anything already found (reviews,
+        // ready changes, failures) stays, and approved writes carry on. A song
+        // being analysed right now finishes and is then discarded.
+        let n = s.lib.db.write(|c| {
+            c.execute("DELETE FROM medic_work WHERE status IN ('pending','deferred') AND backup IS NULL", [])
+        })?;
+        s.lib.db.set_setting("medic.error", None);
+        WAKE.notify_one();
+        return Ok(json!({"ok":true,"abandoned":n}));
     } else if op == "resume" {
         s.lib.db.set_setting("medic.pause", None);
         s.lib.db.set_setting("medic.error", None);
@@ -194,6 +208,12 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
             return Err("Install the model pack and ONNX Runtime first".into());
         }
         let album = selector("album")?;
+        if opt.library {
+            super::check(s.clone());
+            if album.is_none() && id.is_none() {
+                crate::artfetch::start(s.lib.clone(), s.cfg.artwork_cache(), false);
+            }
+        }
         s.lib.db.write(|c|c.execute(&format!("INSERT INTO medic_work(id,path,size,ns,status)
           SELECT t.id,d.path||'/'||t.file,t.size,t.mtime*1000000000,'pending' FROM tracks t JOIN dirs d ON d.id=t.dir_id
           WHERE t.kind=0 AND NOT {} AND (?1 IS NULL OR t.id=?1) AND (?2 IS NULL OR t.album_id=?2)
@@ -458,6 +478,16 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         p.review = true;
         p.evidence
             .push("Missing album. Choose an edition or file as a singleton.".into());
+    }
+    if pol.library && p.disc.is_none() {
+        let lib = s.lib.clone();
+        let file = path.clone();
+        if let Some(disc) = tokio::task::spawn_blocking(move || super::disc_hint(&lib, id, &file)).await?
+            && disc != u32::from(raw.disc)
+        {
+            p.disc = Some(disc as u16);
+            p.evidence.push("Disc number from the file name".into());
+        }
     }
     if raw.duration_ms == 0 {
         p.review = true;

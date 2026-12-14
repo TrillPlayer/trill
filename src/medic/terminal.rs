@@ -69,7 +69,7 @@ pub fn listen(s: Arc<Server>) -> std::io::Result<()> {
     about = "Control Medic on the running local server. Scan creates a preview. Configure online sources and model licences in Medic first."
 )]
 struct Args {
-    #[arg(default_value="status",value_parser=["status","doctor","scan","pause","resume","accept","write","retry","models","configure","remove"])]
+    #[arg(default_value="status",value_parser=["status","doctor","scan","pause","resume","abandon","accept","write","retry","models","configure","remove"])]
     action: String,
     #[arg(long)]
     data_dir: Option<PathBuf>,
