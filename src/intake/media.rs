@@ -44,7 +44,8 @@ impl Drop {
 }
 
 pub(super) struct Track {
-    source: PathBuf,
+    pub(super) source: PathBuf,
+    pub(super) medic: crate::medic::enrich::Patch,
     title: String,
     has_artist: bool,
     disc: u16,
@@ -58,6 +59,44 @@ pub(super) struct Inspected {
     pub(super) issues: Vec<String>,
     pub(super) needs_order: bool,
     pub(super) tagged_identity: bool,
+}
+
+impl Inspected {
+    // Only one verified edition and a distinct release slot for every file
+    // may displace the filename fallback. Preserve the original fallback on ties.
+    pub(super) fn resolve_order(&mut self) {
+        let mut slots=HashSet::new();
+        let mut releases=HashSet::new();
+        let mut changed=false;
+        for t in &self.tracks {
+            let Some((id,disc,n))=&t.medic.position else {
+                if self.tracks.iter().any(|t|t.medic.track.is_some() && t.medic.position.is_some()){
+                    self.issues.push("Only part of this release matched. Check the existing track order.".into());
+                }
+                return;
+            };
+            if !slots.insert((*disc,*n)) || (releases.insert(id) && releases.len()>1) {
+                self.issues.push("Conflicting editions or duplicate release positions. Check the existing track order.".into());
+                return;
+            }
+            changed|= t.number!=*n || t.disc!=*disc;
+        }
+        if self.needs_order {
+            self.needs_order=false;
+            self.issues.retain(|v|!v.starts_with("Track order is unclear."));
+        } else if changed {
+            self.issues.push("Check the proposed release order before filing this album.".into());
+        }
+        for t in &mut self.tracks {
+            if let Some((_,disc,n))=&t.medic.position {t.disc=*disc;t.number=*n;}
+        }
+        self.tracks.sort_by_key(|t|(t.disc,t.number));
+        if changed {
+            for t in &self.tracks {
+                self.issues.push(format!("Disc {} · {} · {}",t.disc,t.number,t.title));
+            }
+        }
+    }
 }
 
 fn ext(path: &Path) -> &str {
@@ -500,6 +539,7 @@ fn track_plan(file: &InputFile, track: &RawTrack, single: bool) -> Track {
     );
     let filename_number = leading_number(lower.strip_prefix("chapter ").unwrap_or(&lower));
     Track {
+        medic: Default::default(),
         source: file.source.clone(),
         title: if track.title.trim().is_empty() {
             stem.to_owned()
@@ -787,7 +827,8 @@ pub(super) fn publish(
         let multi_disc = tracks.iter().any(|t| t.disc > 1);
         // What each file was called, so a wonky rename can be undone by hand.
         let mut renamed: Vec<(String, String)> = Vec::new();
-        for track in tracks {
+        for mut track in tracks {
+            if let Some(title)=track.medic.title.take(){track.title=title;}
             let number = if multi_disc {
                 format!("{:02}-{:02}", track.disc, track.number)
             } else {
@@ -803,11 +844,12 @@ pub(super) fn publish(
             copy(&track.source, &path)?;
             renamed.push((track.source.to_string_lossy().into_owned(), destination.join(&name).to_string_lossy().into_owned()));
             let tags = TagChanges {
+                genre: track.medic.genre.clone(),
                 title: (!track.title.is_empty()).then_some(track.title),
                 album: Some(metadata.title.clone()),
                 album_artist: Some(metadata.artist.clone()),
-                artist: (drop.kind == Kind::Audiobook || !track.has_artist)
-                    .then(|| metadata.artist.clone()),
+                artist: track.medic.artist.clone().or_else(|| (drop.kind == Kind::Audiobook || !track.has_artist)
+                    .then(|| metadata.artist.clone())),
                 track: Some(track.number.into()),
                 disc: Some(track.disc.into()),
                 year: metadata.year.map(|y| y.to_string()),
@@ -819,12 +861,18 @@ pub(super) fn publish(
                     .map(|n| n.to_string()),
                 ..Default::default()
             };
-            write_tags(&path, &tags).map_err(PublishError::Review)?;
+            if drop.kind==Kind::Music && (track.medic.analysis.is_some() || track.medic.genre.is_some()) {
+                crate::library::tagedit::write_staged(&path,&tags,track.medic.analysis.as_ref()).map_err(PublishError::Review)?;
+            }else{
+                write_tags(&path, &tags).map_err(PublishError::Review)?;
+            }
             let file = File::open(&path)?;
             let written = read_file(&path, file.metadata()?.len(), 0);
             if written.duration_ms == 0
                 || fold(&written.album) != fold(&metadata.title)
                 || written.album_artists.is_empty()
+                || track.medic.genre.as_ref().is_some_and(|g| !written.genres.contains(g))
+                || track.medic.analysis.as_ref().is_some_and(|a|a.uuid!=written.analysis.uuid||a.energy!=written.analysis.energy)
             {
                 return Err(PublishError::Review(format!(
                     "Couldn’t verify the audio tags on {}",

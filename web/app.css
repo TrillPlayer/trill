@@ -1697,3 +1697,24 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .plugin-choices li.picked b::before { content: "✓ "; color: var(--signal); }
 .outside-artist .art img, .outside-artist .no-art { border-radius: 50%; }
 .outside-artist { text-align: center; }
+
+/* Medic shares the library and import controls on desktop and mobile. */
+a[data-sec=medic][hidden], .medic-count[hidden] { display:none !important; }
+a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-style:normal; }
+.medic-count { position:absolute; top:-7px; left:11px; border:1px solid var(--panel); border-radius:20px; min-width:17px; padding:0 3px; font-size:10px; text-align:center; line-height:15px; color:var(--panel); background:var(--danger); font-variant-numeric:tabular-nums; }
+.medic-page .head { flex-wrap:wrap; }
+.medic-page > .head h1 { margin-right:auto; }
+.medic-page nav a { text-decoration:none; color:var(--ink-2); font-weight:600; padding:6px 14px; border-radius:999px; white-space:nowrap; }
+.medic-page nav a[aria-current] { background:var(--ink); color:var(--panel); }
+.medic-overview progress { width:100%; accent-color:var(--signal); height:8px; }
+.medic-counts { display:flex; flex-wrap:wrap; gap:5px 18px; font-size:14px; font-variant-numeric:tabular-nums; }
+.medic-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); gap:16px; }
+.medic-form .card { margin:0; min-width:0; }
+.medic-form .head { grid-column:1/-1; }
+.medic-option { display:flex; align-items:flex-start; gap:10px; padding:12px 0; cursor:pointer; }
+.medic-option + .medic-option, .medic-row + .medic-row { border-top:1px solid var(--line-2); }
+.medic-option input { width:18px; height:18px; flex:none; margin:2px 0; accent-color:var(--signal); }
+.medic-option small,.medic-row small { display:block; color:var(--ink-2); line-height:1.45; margin-top:4px; }
+.medic-row { display:flex; gap:12px; justify-content:space-between; align-items:center; flex-wrap:wrap; padding:12px 0; overflow-wrap:anywhere; }
+.medic-row .head { margin:0; }
+.medic-change { display:inline-block; margin:4px 6px 0 0; font-size:13px; padding:3px 8px; background:var(--alloy); border-radius:var(--r-s); }

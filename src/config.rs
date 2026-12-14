@@ -33,7 +33,7 @@ use std::path::PathBuf;
 pub mod edit;
 
 #[derive(Parser, Debug)]
-#[command(name = "trill", version, about = "Trill, a fast, lean Squeezebox-compatible music server")]
+#[command(name = "trill", version, after_help = "Use trill medic --help to manage library maintenance on a running server.", about = "Trill, a fast, lean Squeezebox-compatible music server")]
 pub struct Args {
     /// Config file (TOML). Created, fully documented, if it doesn't exist.
     #[arg(short, long)]
@@ -361,7 +361,7 @@ impl Default for Config {
     }
 }
 
-fn default_data_dir() -> PathBuf {
+pub(crate) fn default_data_dir() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_DATA_HOME") {
         return PathBuf::from(x).join("trill");
     }

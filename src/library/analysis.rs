@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS medic_work(
+ id INTEGER PRIMARY KEY,path TEXT NOT NULL,size INTEGER NOT NULL,ns INTEGER NOT NULL,
+ status TEXT NOT NULL,patch TEXT,reason TEXT,retry INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,
+ changed INTEGER DEFAULT 0,backup TEXT,stage_ns INTEGER,stage_size INTEGER);
+CREATE INDEX IF NOT EXISTS medic_work_state ON medic_work(status,retry);
+CREATE TABLE IF NOT EXISTS medic_layers(path TEXT PRIMARY KEY,size INTEGER,ns INTEGER,patch TEXT);
+CREATE TABLE IF NOT EXISTS medic_catalogue(key TEXT PRIMARY KEY,result TEXT,expires INTEGER);
 CREATE TABLE IF NOT EXISTS track_analysis(
  track_id INTEGER PRIMARY KEY, uuid TEXT, audio_hash TEXT, model TEXT, moods TEXT NOT NULL, bpm REAL,
  energy REAL, relaxed REAL, aggressive REAL, acoustic REAL, electronic REAL, danceable REAL,
@@ -17,7 +24,7 @@ CREATE INDEX IF NOT EXISTS analysis_uuid ON track_analysis(uuid) WHERE uuid IS N
 CREATE INDEX IF NOT EXISTS analysis_hash ON track_analysis(audio_hash) WHERE audio_hash IS NOT NULL;
 ";
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
 #[serde(default)]
 pub struct Analysis {
     pub uuid: Option<String>,
@@ -25,7 +32,7 @@ pub struct Analysis {
     pub model: Option<String>,
     pub moods: Vec<String>,
     pub bpm: Option<f64>,
-    energy: Option<f64>,
+    pub energy: Option<f64>,
     relaxed: Option<f64>,
     aggressive: Option<f64>,
     acoustic: Option<f64>,
@@ -240,6 +247,47 @@ fn updates(db: &Path, paths: &[PathBuf]) -> rusqlite::Result<Vec<Update>> {
     Ok(found)
 }
 
+fn set_genres(tx: &Transaction<'_>, id: i64, genres: &[String]) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM track_genres WHERE track_id=?", [id])?;
+    for g in genres.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let key = super::fold(g);
+        let key = if key.is_empty() {
+            g.to_lowercase()
+        } else {
+            key
+        };
+        tx.execute("INSERT INTO genres(name,fold,used) VALUES(?,?,1) ON CONFLICT(fold) DO UPDATE SET used=1", params![g, key])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO track_genres SELECT ?,id FROM genres WHERE fold=?",
+            params![id, key],
+        )?;
+    }
+    Ok(())
+}
+
+// Audio features and genres don't change album membership, search text or
+// credits. Avoid rebuilding those tables once for every song in a batch.
+pub(crate) fn update_features(
+    tx: &Transaction<'_>,
+    id: u32,
+    raw: &RawTrack,
+    genres: bool,
+) -> rusqlite::Result<()> {
+    let changed = tx.execute(
+        "UPDATE tracks SET size=?,mtime=? WHERE id=? AND kind=0",
+        params![raw.size as i64, raw.mtime, id],
+    )?;
+    if changed != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    raw.analysis.store(tx, i64::from(id))?;
+    if genres {
+        set_genres(tx, i64::from(id), &raw.genres)?;
+        tx.execute("DELETE FROM genres WHERE NOT EXISTS(SELECT 1 FROM track_genres WHERE genre_id=genres.id)",[])?;
+    }
+    Ok(())
+}
+
 /// A receipt is published before atomic replacement. Check the new file and
 /// the old library row before taking the fast path. Anything else stays with
 /// the ordinary watcher, including independent edits during a bulk import.
@@ -272,13 +320,7 @@ pub(crate) fn import(lib: &Library, paths: &mut Vec<PathBuf>) -> rusqlite::Resul
             tx.execute("UPDATE tracks SET size=?,mtime=? WHERE id=?", params![u.size, u.ns / 1_000_000_000, u.id])?;
             u.data.store(&tx, u.id)?;
             if let Some(genres) = u.genres {
-                tx.execute("DELETE FROM track_genres WHERE track_id=?", [u.id])?;
-                for g in genres.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    let key = super::fold(g);
-                    let key = if key.is_empty() { g.to_lowercase() } else { key };
-                    tx.execute("INSERT INTO genres(name,fold,used) VALUES(?,?,1) ON CONFLICT(fold) DO UPDATE SET used=1", params![g, key])?;
-                    tx.execute("INSERT OR IGNORE INTO track_genres SELECT ?,id FROM genres WHERE fold=?", params![u.id, key])?;
-                }
+                set_genres(&tx,u.id,&genres)?;
                 genres_changed = true;
             }
             handled.insert(u.path);

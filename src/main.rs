@@ -97,6 +97,14 @@ pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (sel
 
 fn main() {
     let mode = std::env::args_os().nth(1);
+    if mode.as_deref().and_then(|v|v.to_str())==Some("medic") {
+        if let Err(e)=medic::terminal::cli(){eprintln!("Medic: {e}");std::process::exit(1);}
+        return;
+    }
+    if mode.as_deref().and_then(|v|v.to_str())==Some("--medic-infer") {
+        if let Err(e)=medic::models::infer() {eprintln!("{e}");std::process::exit(1);}
+        return;
+    }
     if mode.as_deref().and_then(|v| v.to_str()) == Some("--audio-job") {
         if let Err(e) = audio::job::worker(std::env::args_os().skip(2).collect()) {
             eprintln!("audio worker: {e}");
@@ -273,6 +281,8 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     }
     genres::resume(server.lib.clone());
     medic::start(server.clone());
+    medic::jobs::start(server.clone());
+    if let Err(e)=medic::terminal::listen(server.clone()){tracing::warn!("Medic CLI unavailable: {e}");}
     assistant::start(server.clone());
     tours::start(server.clone());
     if server.cfg.cast.enabled {

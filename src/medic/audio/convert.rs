@@ -57,7 +57,7 @@ fn encode(song: &Song, output: &Path, choice: Choice) -> io::Result<()> {
 // (and fractional values in float WAVs) cannot disappear in the comparison.
 // Count frames from the same pipe, with bounded memory even for long books.
 // Any damaged packet fails the check.
-fn decode(path: &Path, channels: u8, hash: bool) -> io::Result<(u64, Option<String>)> {
+pub(crate) fn decode(path: &Path, channels: u8, hash: bool) -> io::Result<(u64, Option<String>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
     let spec = serde_json::to_string(&Job { input: Input::File { ext }, output: Output::F64, seek_ms: 0, sound: None, strict: true }).map_err(Error::other)?;
     let (mut cmd, input) = crate::media_worker::decoder(&crate::media_worker::exe()?, path)?;

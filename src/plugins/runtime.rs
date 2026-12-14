@@ -273,6 +273,8 @@ impl Runtime {
             if hop == 0 && let Some(cookie) = &bbc_cookie {
                 request = request.header(reqwest::header::COOKIE, cookie.clone());
             }
+            let mb=url.host_str()==Some("musicbrainz.org");
+            if mb { crate::medic::provider::slot().await.map_err(|_|429u16)?; }
             let mut response = request.send()
                 .await
                 .map_err(|_| 502u16)?;
@@ -285,6 +287,10 @@ impl Runtime {
                     .ok_or(502u16)?;
                 url = allowed_url(next.as_str(), hosts).ok_or(403u16)?;
                 continue;
+            }
+            if mb && matches!(response.status().as_u16(),429|503) {
+                crate::medic::provider::cooldown(crate::medic::provider::delay(&response));
+                return Err(response.status().as_u16());
             }
             // A busy service (503) gets one more try after a pause.
             if response.status().as_u16() == 503 && hop == 0 {

@@ -18,7 +18,7 @@ and protection, **As each player is set** leaves the player's own setting
   song, play it next, add it to the queue, or show a menu with all four.
   Chapters of an audiobook always play from where you click.
 * **DJ mode for new queues**: when a queue you start runs out, keep adding
-  similar music.
+  similar music. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue.
 * **Protect new queues**: a protected queue isn't replaced. What you play
   next goes on the end of it. Use **Protect** beside the queue to turn it off.
 * **Replacing a queue**: ask before playing something would replace a queue

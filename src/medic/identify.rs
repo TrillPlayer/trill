@@ -140,9 +140,6 @@ fn key(text: &str, name: &str) -> Option<String> {
 }
 
 pub async fn lookup(server: &Server, id: u32) -> Result<Value, String> {
-    let mut next = NEXT
-        .try_lock()
-        .map_err(|_| "Another track is being identified. Try again shortly.")?;
     let track = server
         .lib
         .track(id)
@@ -157,7 +154,11 @@ pub async fn lookup(server: &Server, id: u32) -> Result<Value, String> {
     {
         return Err("Track is outside the music library".into());
     }
-    let fp = fingerprint(&path).await?;
+    lookup_path(server, &path).await
+}
+pub(super) async fn lookup_path(server: &Server, path: &Path) -> Result<Value, String> {
+    let mut next = NEXT.try_lock().map_err(|_| "Another track is being identified. Try again shortly.")?;
+    let fp = fingerprint(path).await?;
     let seconds = fp.duration as u64;
     let hash = Sha256::digest(format!("{seconds}:{}", fp.fingerprint));
     let dir = server.cfg.data_dir.join("cache/acoustid");
@@ -183,6 +184,9 @@ pub async fn lookup(server: &Server, id: u32) -> Result<Value, String> {
         .filter(|k| !k.is_empty())
         .ok_or("Add app= to acoustid-keys beside trill.toml or set TRILL_ACOUSTID_APP_KEY for new lookups.")?;
     if let Some(at) = *next {
+        if at > Instant::now() + Duration::from_secs(1) {
+            return Err("AcoustID is busy. Retry shortly.".into());
+        }
         tokio::time::sleep_until(at).await;
     }
     let client = crate::outbound::client()
@@ -209,8 +213,8 @@ pub async fn lookup(server: &Server, id: u32) -> Result<Value, String> {
         .send()
         .await
         .map_err(|_| "AcoustID is unavailable")?;
-    if response.status().as_u16() == 429 {
-        *next = Some(Instant::now() + Duration::from_secs(30));
+    if matches!(response.status().as_u16(),429|503) {
+        *next = Some(Instant::now() + Duration::from_secs(super::provider::delay(&response) as u64));
         return Err("AcoustID is busy. Wait a minute before retrying.".into());
     }
     let bytes = crate::outbound::bounded(response, LIMIT)

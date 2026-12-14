@@ -99,6 +99,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/security/sessions", axum::routing::delete(api_revoke_sessions))
         .route("/api/artwork", get(api_artwork_status).post(api_artwork_start).delete(api_artwork_cancel))
         .route("/api/artwork/missing", get(api_artwork_missing))
+        .route("/api/medic/jobs",get(api_medic_status).post(api_medic_control))
+        .route("/api/medic/count",get(api_medic_count))
         .route("/api/medic", get(api_medic).post(api_medic_check))
         .route("/api/medic/identify/{id}", post(api_identify))
         .route("/api/medic/audio/{id}", post(api_medic_audio))
@@ -444,6 +446,26 @@ async fn api_medic(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     }
     axum::Json(json!({"report": report, "running": running || report.is_none(), "artwork": crate::artfetch::status(), "genres": crate::genres::status(),
         "audio": crate::medic::audio::status(), "can_encode": true})).into_response()
+}
+
+async fn api_medic_count(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap)->Response{
+    if let Err(r)=check_admin(&server,addr,&headers).await{return r}
+    axum::Json(json!({"count":crate::medic::jobs::badge(&server)})).into_response()
+}
+
+async fn api_medic_status(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Query(params):Query<HashMap<String,String>>)->Response{
+    if let Err(r)=check_admin(&server,addr,&headers).await{return r}
+    let offset=params.get("offset").and_then(|v|v.parse().ok()).unwrap_or(0);
+    axum::Json(crate::medic::jobs::status(&server,offset).unwrap_or_else(|e|json!({"error":e.to_string()}))).into_response()
+}
+
+async fn api_medic_control(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,axum::Json(v):axum::Json<Value>)->Response{
+    let me=match check_admin(&server,addr,&headers).await{Ok(m)=>m,Err(r)=>return r};
+    let action=v["action"].as_str().unwrap_or("").to_string();
+    match crate::medic::jobs::command(&server,v).await{
+        Ok(value)=>{server.audit("medic.job",me.user.as_ref(),None,action);axum::Json(value).into_response()}
+        Err(e)=>(StatusCode::BAD_REQUEST,axum::Json(json!({"error":e.to_string()}))).into_response()
+    }
 }
 
 async fn api_identify(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>) -> Response {

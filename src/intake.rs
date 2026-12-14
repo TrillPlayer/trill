@@ -67,6 +67,8 @@ struct Metadata {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Review {
+    #[serde(default,skip_serializing_if="HashMap::is_empty")]
+    medic: HashMap<PathBuf,crate::medic::enrich::Patch>,
     metadata: Metadata,
     candidates: Vec<Metadata>,
     issues: Vec<String>,
@@ -382,6 +384,7 @@ pub fn start(server: Arc<Server>) {
                         Err(issue) => {
                             entry.status = "review";
                             entry.review = Some(Review {
+                                medic:HashMap::new(),
                                 metadata: Metadata::default(),
                                 candidates: vec![],
                                 issues: vec![format!("This is a removed album, but it can't go back: {issue}")],
@@ -454,6 +457,7 @@ async fn process(
         Err(issue) => {
             entry.status = "review";
             let review = Review {
+                medic:HashMap::new(),
                 metadata: Metadata::default(),
                 candidates: vec![],
                 issues: vec![issue],
@@ -466,11 +470,40 @@ async fn process(
             return false;
         }
     };
+    let policy=crate::medic::jobs::policy(server);
+    let enrich=entry.kind==Kind::Music && policy.incoming;
+    if enrich && crate::medic::jobs::paused(server) {
+        entry.status="paused";
+        return false;
+    }
     let mut review = if let Some(previous) = previous {
         previous
     } else {
+        if enrich {
+            entry.status="analysing";
+            server.intake.update(entry);
+            let mut issues=Vec::new();
+            for track in &mut inspected.tracks {
+                if crate::medic::jobs::paused(server){entry.status="paused";return false;}
+                let plan=crate::medic::jobs::incoming(server,&track.source,&drop.revision,&inspected.metadata.artist,&inspected.metadata.title).await;
+                match plan {
+                    Ok((patch,None)) => {
+                        if patch.review {
+                            let file=track.source.file_name().unwrap_or_default().to_string_lossy();
+                            issues.push(format!("{file} · {} {} · {}", patch.artist.as_deref().unwrap_or(""),patch.title.as_deref().unwrap_or(""),patch.evidence.join(" · ")));
+                        }
+                        track.medic=patch;
+                    }
+                    Ok((_,Some(_)))=>{entry.status="deferred";return false;}
+                    Err(e)=>issues.push(e.to_string()),
+                }
+            }
+            inspected.issues.extend(issues);
+            inspected.resolve_order();
+        }
         catalogue.enrich(entry.kind, &mut inspected).await;
         Review {
+            medic:if enrich { inspected.tracks.iter().map(|t|(t.source.clone(),t.medic.clone())).collect() } else {HashMap::new()},
             metadata: inspected.metadata.clone(),
             candidates: inspected.candidates.clone(),
             issues: inspected.issues.clone(),
@@ -486,6 +519,12 @@ async fn process(
                 .issues
                 .push(format!("Couldn’t save the import decision: {e}"));
         } else {
+            if !review.medic.is_empty() {
+                for track in &mut inspected.tracks {
+                    track.medic=review.medic.get(&track.source).cloned().unwrap_or_default();
+                }
+                inspected.resolve_order();
+            }
             entry.status = "importing";
             server.intake.update(entry);
             let metadata = review.metadata.clone();

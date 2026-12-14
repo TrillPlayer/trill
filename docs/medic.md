@@ -1,0 +1,58 @@
+# Medic
+
+Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Jobs** brings together import review, artwork, missing genres, track order, damaged tags, duplicates, identification and audio conversion.
+
+## A first run
+
+1. Choose **Options**. Decide whether to repair missing metadata, suggest genres per recording, analyse audio or enrich incoming music. Save the options. Online requests and model downloads start disabled.
+2. For analysis install a compatible ONNX Runtime CPU library on the server. Medic looks for `libonnxruntime.so.1` in the system library directories, including `/usr/lib`. Use version 1.22 or newer. Accept the model terms and choose **Save and download models**. Keep the data directory writable. The sandboxed worker checks the pinned SHA-256 of each model before inference. No audio leaves the server for analysis.
+3. From an album menu choose **Scan and fix in Medic** to try a single album. For the entire music collection choose **Medic → Scan and fix → Preview changes**. Preview creates proposals. Look through their sources and the genres already on the recording. **Keep current** dismisses a proposal for that file revision. Conflicting evidence, uncertain order and proposed genre replacements require a decision.
+4. **Use in Trill** applies a database layer, which works on a read-only library. It survives rescans while the path, size and modification time match. **Remove layer** drops it. Use **Write file** for one item or confirm **Write … files** for all ready and accepted proposals across the library. Album selection scopes the preview. The bulk buttons cover the whole queue.
+5. Pause, close the page or restart the server. In-flight files can finish. Pending work, provider delays, decisions and publication receipts live in `trill.db`. Resume with **Resume**. Retry failures after correcting the cause. For changed sources refresh the normal library inventory and preview again.
+
+## What can change
+
+Medic checks MusicBrainz IDs and can compare track names, credits, duration and release positions. A recording can occur twice on one release. Inconclusive matches stay open. A number at the start of a name is a hint. **Identify by audio** lets you audition alternatives. The optional automatic fingerprint step is for missing credits. Existing genre tags need approval before replacement. Blank genres can use recording votes or an audio prediction. A failed lookup never clears a genre.
+
+Local analysis samples up to 36 seconds, normally in three windows. Trill implements the input features in Rust and runs Discogs EffNet and classification heads through ONNX Runtime. It preserves existing BPM, mood and identifiers. See [portable tags and identity](track-analysis.md). The worker uses no Essentia library. A recording too short to analyse can still have catalogue proposals.
+
+**DJ** reads the indexed scores immediately. Seed a queue with a few songs and enable DJ. The last eight manual choices anchor the sound. Recent playback smooths transitions, and a new manual pick has extra weight. Removing a suggestion excludes that track and discourages similar choices for the current queue. Clearing the queue resets feedback. Feedback is in memory. Explicit filters and all grouped players’ library restrictions still apply.
+
+## Incoming music
+
+Enable automatic intake in Trill and select **Include new music** for enrichment. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. A conflict opens a review in **Jobs**. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.
+
+New imports use the existing private staging folder and original archive. Each staged song receives the approved tags in one save. Publication makes the album visible in the library and moves the original drop under `.trill-imported` in the inbox. The existing library backup switch does not disable this archive. Music and books have separate inboxes. Long files with audiobook markers in Music appear for review and are excluded from DJ and music repair.
+
+## Storage and recovery
+
+* The default keeps a hidden `.medic-*.bak` original beside each changed song. **Undo** restores it if the published file still matches. Budget for both copies. Keep a separate backup for storage failure. Pending undo records protect the original from subsequent bulk previews.
+* Writes stage a sibling file, check the source again and publish by rename. **Tags** checks the staged metadata. **Tags and decoded audio** also decodes both copies for comparison. **None** skips readback. Turning off originals removes built-in undo. Shared files, ownership problems, unsupported formats and stale proposals are reported individually.
+* For existing tracks Trill updates its own index and recognises its writes in the folder watcher. Interrupted replacements are reconciled by recorded file stamps. If the staged revision cannot be confirmed, inspect the original and backup before retrying.
+* Concurrent jobs range from 1 to 16. One inference worker runs at a time. The copy speed target covers staged copies. Zero disables an application rate limit. Codec work, verification, normal scans and incoming imports can generate additional I/O. The status rate measures logical music bytes over the last minute. Server memory excludes child processes. Use system resource controls for hard limits.
+* MusicBrainz requests share a paced budget with plugins. Lookups cache hits and misses, honour backoff and retain queued retries across restarts. Busy imports can wait in the inbox while other drops proceed. Repeated failures go to review.
+
+## Terminal and Docker
+
+Use the server account. The CLI talks to the running server over a private Unix socket in its data directory. Add `--data-dir PATH` if it differs from the account default. Configure source permissions in the web UI.
+
+```sh
+trill medic doctor
+trill medic configure --backup original --verify tags --writers 2 --mib-s 20 --files-min 0
+trill medic scan --album 42
+trill medic status --watch
+trill medic status --json --offset 0
+trill medic pause
+trill medic resume
+trill medic retry
+```
+
+Status JSON includes proposals. Advance the offset by 50 for the next page. Ctrl-C stops the display. To preview all music omit the album selector. After review, `trill medic accept` applies all ready proposals in the database. `trill medic write --confirm` publishes all ready and accepted files. `trill medic remove` removes all accepted layers.
+
+In the [Linux Compose example](../packaging/docker/README.md), run `docker compose exec trill trill medic status --watch --data-dir /var/lib/trill`. Persist that directory. The default read-only music mount supports preview and database layers. Writing or importing needs writable mounts and appropriate ownership. For optional analysis supply the matching Linux ONNX Runtime library inside the container, for example with a read-only bind of the actual shared object to `/usr/lib/libonnxruntime.so.1`. Verify the media sandbox on that host before enabling analysis. Follow the container guide's namespace restrictions.
+
+## Optional sources
+
+* [Music Technology Group models](https://essentia.upf.edu/models.html) are a separate download under [MTG’s non-commercial model terms](https://essentia.upf.edu/licensing_information.html). The [manifest](../src/medic/mtg.sha256) pins the files. No model weights ship with Trill.
+* [MusicBrainz](https://musicbrainz.org/doc/About/Data_License) lookups send identifiers or album and artist text. Supplementary genre data has a separate non-commercial opt-in.
+* [AcoustID](https://acoustid.org/webservice) receives a fingerprint and duration. See [keys and fpcalc](audio-identification.md). Manual identification is still available independently.

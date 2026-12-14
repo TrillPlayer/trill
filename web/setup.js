@@ -63,6 +63,7 @@ export async function runSetup(info) {
   const fixed = new Set(info.fixed || []);
   const W = {
     info,
+    medic: {},
     name: info.name || "Trill",
     lyrion: false,
     found: null,
@@ -81,8 +82,8 @@ export async function runSetup(info) {
   document.body.append(dlg);
   dlg.showModal();
 
-  const order = () => ["welcome", ...(info.people ? [] : ["you"]), ...(W.lyrion ? ["lyrion"] : []), "library", "finish"];
-  const titles = { welcome: "Welcome", you: "You", lyrion: "Lyrion", library: "Library", finish: "Finish" };
+  const order = () => ["welcome", ...(info.people ? [] : ["you"]), ...(W.lyrion ? ["lyrion"] : []), "library", "medic", "finish"];
+  const titles = { welcome: "Welcome", you: "You", lyrion: "Lyrion", library: "Library", medic: "Medic", finish: "Finish" };
   let at = "welcome";
   const go = (step) => { at = step; render(); };
   const next = () => go(order()[order().indexOf(at) + 1]);
@@ -105,7 +106,7 @@ export async function runSetup(info) {
     fill(steps, ...list.map((s, i) => h("li", { class: s === at ? "on" : i < list.indexOf(at) ? "done" : "" }, titles[s])));
     fill(foot, );
     fill(body, );
-    ({ welcome, you, lyrion, library, finish })[at]();
+    ({ welcome, you, lyrion, library, medic, finish })[at]();
     body.scrollTop = 0;
     body.querySelector("input:not([type=radio]):not([type=checkbox]), button")?.focus();
   }
@@ -304,6 +305,19 @@ export async function runSetup(info) {
     open(start);
   }
 
+  function medic() {
+    const p = W.medic;
+    const choice = (key, label, help) => h("label", { class: "choice" },
+      h("input", { type: "checkbox", checked: !!p[key], onchange: e => { p[key] = e.target.checked; } }),
+      h("span", {}, h("b", {}, label), h("small", {}, help)));
+    add(body, h("h3", {}, "Let Medic help with music"),
+      h("p", {}, "These options are voluntary. You can change them later in Medic. Nothing here rewrites your existing library."),
+      choice("mtg", "Download models and analyse music locally", ["I accept the non-commercial ", h("a", { href: "https://creativecommons.org/licenses/by-nc-sa/4.0/", target: "_blank", rel: "noopener" }, "CC BY-NC-SA 4.0 terms"), " of the Music Technology Group models."]),
+      choice("mb_genres", "Look up MusicBrainz genre votes", ["Send identifiers or artist and album searches. I accept the non-commercial ", h("a", { href: "https://musicbrainz.org/doc/About/Data_License", target: "_blank", rel: "noopener" }, "supplementary data terms"), "."]),
+      choice("incoming", "Enrich newly imported music", "Include the selected analysis and genre information when filing an incoming album."));
+    add(foot, btn("Back", back, "btn quiet"), btn("Next", next));
+  }
+
   function finish() {
     const msg = h("p", { role: "status" });
     const f = W.found;
@@ -325,7 +339,7 @@ export async function runSetup(info) {
       msg);
     add(foot, btn("Back", back, "btn quiet"), btn("Finish", busy(async () => {
       const lyrion = f ? { uuid: W.take.uuid, players: W.take.players, favorites: W.take.favorites, playlists: W.take.playlists, queues: W.take.queues, stats: W.take.stats } : null;
-      const r = await call("POST", "/api/setup/finish", { name: fixed.has("name") ? null : W.name, folders: W.folders.map(({ path, kind, lyrion: l }) => ({ path, kind, lyrion: l })), lyrion });
+      const r = await call("POST", "/api/setup/finish", { medic: { ...W.medic, analysis: !!W.medic.mtg, musicbrainz: !!W.medic.mb_genres, genres: !!W.medic.mb_genres }, name: fixed.has("name") ? null : W.name, folders: W.folders.map(({ path, kind, lyrion: l }) => ({ path, kind, lyrion: l })), lyrion });
       done(r);
     }, msg)));
   }

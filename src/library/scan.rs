@@ -409,6 +409,9 @@ pub fn read_file(path: &Path, size: u64, mtime: i64) -> RawTrack {
         .or_else(|| custom(&["SERIES-PART", "SERIES_PART", "TXXX:SERIES-PART", "----:com.apple.iTunes:SERIES-PART"]))
         .unwrap_or_default();
     r.analysis = analysis::Analysis::from_tag(tag);
+    r.recording_id=tag.get_string(&ItemKey::MusicBrainzRecordingId).map(str::to_owned);
+    r.release_id=tag.get_string(&ItemKey::MusicBrainzReleaseId).map(str::to_owned);
+    r.release_track_id=tag.get_string(&ItemKey::MusicBrainzTrackId).map(str::to_owned);
     r.genres = split_multi(tag.get_strings(&ItemKey::Genre));
     r.track_no = tag.track().unwrap_or(0).min(u16::MAX as u32) as u16;
     if r.track_no == 0 {
@@ -444,6 +447,9 @@ pub struct RawTrack {
     pub album: String,
     pub genres: Vec<String>,
     pub analysis: analysis::Analysis,
+    pub recording_id: Option<String>,
+    pub release_id: Option<String>,
+    pub release_track_id: Option<String>,
     pub track_no: u16,
     pub disc: u16,
     pub year: u16,
@@ -753,6 +759,7 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: 
                 params![p, *kind as i64],
             )?;
         }
+        crate::medic::jobs::overlay(&tx, &mut raws)?;
         analysis::relink(&tx, &mut raws, removed)?;
         // Allocate new IDs above the old high-water mark, even when a
         // removed ID is being reclaimed later in this transaction.

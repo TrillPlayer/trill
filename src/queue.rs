@@ -15,6 +15,8 @@ pub struct Queue {
     items: Vec<Item>,
     order: Vec<u32>,
     shuffled: bool,
+    pub(crate) suggested: std::collections::HashSet<TrackId>,
+    pub(crate) rejected: Vec<TrackId>,
 }
 
 impl Queue {
@@ -35,6 +37,8 @@ impl Queue {
         self.shuffled
     }
     pub fn clear(&mut self) {
+        self.suggested.clear();
+        self.rejected.clear();
         self.items.clear();
         self.order.clear();
     }
@@ -150,7 +154,7 @@ impl Queue {
 
     pub fn from_items(items: Vec<Item>) -> Self {
         let order = (0..items.len() as u32).collect();
-        Queue { items, order, shuffled: false }
+        Queue { items, order, ..Default::default() }
     }
 
     pub fn canonical(&self) -> &[Item] {
@@ -166,7 +170,7 @@ impl Queue {
             s.iter().enumerate().all(|(i, v)| i as u32 == *v)
         };
         if valid {
-            Queue { items, order, shuffled }
+            Queue { items, order, shuffled, ..Default::default() }
         } else {
             Self::from_items(items)
         }

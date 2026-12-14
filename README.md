@@ -44,6 +44,8 @@ trill --music "$HOME/Music"
 Open [localhost:9000](http://localhost:9000) and choose **This browser**.
 Started without `--music`, a new server opens a setup wizard that asks for
 your folders and can bring everything over from Lyrion.
+Admins can use [Medic](docs/medic.md) to file incoming music, preview tag repairs and analyse tracks for DJ.
+
 Add `--audiobooks "$HOME/Audiobooks"` for a separate book library.
 [Linux guide](docs/src/content/docs/server.md) · [Docker](docs/src/content/docs/containers.md)
 

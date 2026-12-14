@@ -1,0 +1,11 @@
+# Optional CPU runtime. Supply a trusted shared library compatible with
+# the server image and CPU. Model downloads still require admin opt-in.
+services:
+  trill:
+    volumes:
+      - type: bind
+        source: "${TRILL_ONNX_LIBRARY:?set the absolute path of the ONNX Runtime shared library}"
+        target: /usr/lib/libonnxruntime.so.1
+        read_only: true
+        bind:
+          create_host_path: false

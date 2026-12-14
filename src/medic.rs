@@ -3,7 +3,7 @@
 //! background after the library changes (and at least daily) and on demand;
 //! the last report is kept in `metadata.db` so it shows straight away.
 //!
-//! Tags are the truth: fixes change the files on disk. Anything removed is
+//! Scan and fix supports library overlays and explicit file writes. Removed music is
 //! moved to the removed-albums folder, never deleted outright.
 
 use crate::library::{Kind, Library};
@@ -17,6 +17,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub mod audio;
 pub mod identify;
+pub mod models;
+pub mod jobs;
+pub(crate) mod enrich;
+pub(crate) mod provider;
+mod writer;
+pub mod terminal;
 
 /// Items listed per finding (the count is always the full number).
 const MAX_ITEMS: usize = 500;
@@ -143,6 +149,7 @@ fn run(server: &Server) -> Report {
         Some(f) => report.findings.push(f),
         None => report.passed.push(name.to_string()),
     };
+    add("No likely audiobooks in Music", misplaced_books(lib));
     add("Tags read cleanly", damaged_tags(lib));
     add("Every album has a cover", missing_covers(lib));
     add("Every album has a genre", missing_genres(lib));
@@ -187,6 +194,32 @@ fn album_item(lib: &Library, id: u32, note: String) -> Item {
 }
 
 // ------------------------------------------------------------------ checks
+
+fn misplaced_books(lib: &Library) -> Option<Finding> {
+    let sql = format!("SELECT d.path || '/' || t.file, t.duration_ms, t.album_id
+        FROM tracks t JOIN dirs d ON t.dir_id=d.id WHERE t.kind=0 AND {} ORDER BY d.path,t.file",
+        crate::library::dj::LIKELY_BOOK);
+    let mut items: Vec<Item> = lib.db.read(|c| {
+        let mut stmt = c.prepare(&sql)?;
+        stmt.query_map([], |r| {
+            let path = PathBuf::from(r.get::<_, String>(0)?);
+            let mins = r.get::<_, u32>(1)? / 60000;
+            Ok(Item {
+                label: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                note: format!("{} h {} min · {}", mins / 60, mins % 60, path.display()),
+                path: Some(path.display().to_string()), album_id: r.get(2)?, book: false, audio: None,
+            })
+        })?.collect()
+    }).ok()?;
+    let total = items.len();
+    if total == 0 {return None;}
+    items.truncate(MAX_ITEMS);
+    Some(Finding {
+        id: "misplaced_book".into(), severity: "tidy".into(), title: "Possible audiobooks in Music".into(),
+        explain: "These files run for at least an hour and have audiobook markers. DJ and Scan and fix skip them. Check for another edition in Books before moving a file.".into(),
+        total, items, actions: vec![],
+    })
+}
 
 /// MP3s whose MP3Gain (APE) tag says it holds more items than it does: the
 /// tag reader gives up on them, so their tags can't be changed.

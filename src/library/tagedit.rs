@@ -154,8 +154,16 @@ fn ape_miscount(path: &Path, fix: bool) -> std::io::Result<bool> {
 /// Write `c` into the file at `path`. False when the file already said all
 /// that, and was left alone.
 pub fn write_tags(path: &Path, c: &TagChanges) -> Result<bool, String> {
-    if c == &TagChanges::default() { return Ok(false); }
-    let mut tf = open(path).map_err(|e| format!("{}: {e}", name(path)))?;
+    write_inner(path,c,None,false)
+}
+
+/// Only for a private copy, never called on an original. Save all changes together.
+pub(crate) fn write_staged(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analysis>)->Result<bool,String>{
+    write_inner(path,c,analysis,true)
+}
+fn write_inner(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analysis>,staged:bool)->Result<bool,String>{
+    if c == &TagChanges::default() && analysis.is_none() { return Ok(false); }
+    let mut tf = (if staged {lofty::read_from_path(path).map_err(|e|e.to_string())}else{open(path)}).map_err(|e| format!("{}: {e}", name(path)))?;
     if tf.primary_tag_mut().is_none() {
         let tt = tf.primary_tag_type();
         tf.insert_tag(Tag::new(tt));
@@ -222,8 +230,39 @@ pub fn write_tags(path: &Path, c: &TagChanges) -> Result<bool, String> {
             tag.remove_key(&ItemKey::FlagCompilation);
         }
     }
+    // Lofty's generic ID3 writer can flatten multi-value TCON frames.
+    // Keep the list in a single frame using Trill's portable separator.
+    if staged && tag.tag_type() == lofty::tag::TagType::Id3v2 && c.genre.is_none() {
+        let values = super::scan::split_multi(tag.get_strings(&ItemKey::Genre));
+        if values.len() > 1 {
+            set_text(tag, ItemKey::Genre, &values.join("; "));
+        }
+    }
+    if let Some(data)=analysis {
+        use lofty::tag::{TagItem,ItemValue,TagType};
+        let prefix=match tag.tag_type(){
+            TagType::Mp4Ilst=>"----:com.apple.iTunes:",
+            TagType::Id3v2|TagType::VorbisComments=>"",
+            _=>return Err("No portable analysis tag support for this format".into()),
+        };
+        let json=serde_json::to_value(data).map_err(|e|e.to_string())?;
+        for (key,v) in json.as_object().unwrap(){
+            if v.is_null() || key=="bpm" || key=="moods"{continue}
+            let suffix=match key.as_str(){"uuid"=>"ID".into(),"model"=>"ANALYSIS".into(),"audio_hash"=>"AUDIO_SHA256".into(),other=>other.to_ascii_uppercase()};
+            let name=format!("{prefix}TRILL_{suffix}");
+            let value=v.as_str().map(str::to_string).unwrap_or_else(||v.to_string());
+            tag.retain(|item| !matches!(item.key(),ItemKey::Unknown(k) if k.eq_ignore_ascii_case(&name)));
+            tag.insert_unchecked(TagItem::new(ItemKey::Unknown(name),ItemValue::Text(value)));
+        }
+        if !data.moods.is_empty() && tag.get_string(&ItemKey::Mood).is_none(){
+            set_text(tag,ItemKey::Mood,&data.moods.join("; "));
+        }
+    }
     if !differs(&before, tag) {
         return Ok(false);
+    }
+    if staged {
+        return tf.save_to_path(path,WriteOptions::default()).map(|_|true).map_err(|e|e.to_string());
     }
     save(&tf, path).map(|()| true)
 }
@@ -307,7 +346,7 @@ struct Written {
 
 static WRITES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, Written>>> = std::sync::LazyLock::new(Default::default);
 
-fn remember_write(path: &Path) {
+pub(crate) fn remember_write(path: &Path) {
     let Ok(md) = std::fs::metadata(path) else { return };
     let mut w = WRITES.lock();
     w.retain(|_, v| v.at.elapsed() < REMEMBER);

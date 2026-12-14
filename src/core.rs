@@ -1596,22 +1596,19 @@ impl Core {
             .take(12)
             .filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None })
             .collect();
-        let mut artists = Vec::new();
-        let mut genres = Vec::new();
-        let recent = lib.tracks_info(&recent);
-        let Some(current) = recent.iter().find(|t| t.id == track && t.kind == crate::library::Kind::Music) else { return };
-        for t in recent.iter().filter(|t| t.kind == crate::library::Kind::Music) {
-            artists.extend(t.artists.iter().map(|a| a.0));
-            genres.extend(t.genres.iter().map(|g| g.0));
-        }
+        if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){return;}
         let exclude: Vec<TrackId> = mp.queue.iter().filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None }).collect();
-        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
-            &genres, &artists, current.year, &exclude, self.baby_mode(m));
+        let manual=exclude.iter().rev().filter(|t|!mp.queue.suggested.contains(t)).take(8).copied().collect::<Vec<_>>();
+        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), crate::library::dj::Seeds {
+            manual:&manual, recent:&recent, rejected:&mp.queue.rejected, exclude:&exclude, clean:self.baby_mode(m)
+        });
         self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
         if picks.is_empty() {
             return;
         }
-        let _ = self.queue_add(m, picks.into_iter().map(Item::Track).collect());
+        if self.queue_add(m, picks.iter().copied().map(Item::Track).collect()).is_ok() {
+            self.players.get_mut(m).unwrap().queue.suggested.extend(picks);
+        }
         for id in members {
             if prefetch && self.players[&id].tr.decoded_seq == Some(seq) {
                 self.queue_next(m, &id);
@@ -3173,6 +3170,12 @@ impl Core {
         let (items, _) = self.without_explicit(&m, items, None)?;
         self.server.prepare_lyrics(&items);
         let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
+        for item in &items {
+            if let Item::Track(t)=item {
+                p.queue.suggested.remove(t);
+                p.queue.rejected.retain(|x|x!=t);
+            }
+        }
         let n = p.queue.append(items);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "addtracks", &n.to_string()]);
@@ -3186,6 +3189,12 @@ impl Core {
         self.server.prepare_lyrics(&items);
         let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
         let at = if p.queue.is_empty() { 0 } else { p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index) + 1 };
+        for item in &items {
+            if let Item::Track(t)=item {
+                p.queue.suggested.remove(t);
+                p.queue.rejected.retain(|x|x!=t);
+            }
+        }
         let n = p.queue.insert(at, items);
         self.shift_positions(&m, |pos| Some(if pos >= at { pos + n } else { pos }));
         self.drop_stale_next(&m);
@@ -3228,8 +3237,11 @@ impl Core {
     pub fn queue_delete(&mut self, id: &str, pos: usize) {
         let m = self.master_of(id);
         let Some(p) = self.players.get_mut(&m) else { return };
-        if p.queue.remove(pos).is_none() {
-            return;
+        let Some(removed) = p.queue.remove(pos) else { return };
+        if let Item::Track(t)=removed && p.queue.suggested.remove(&t) {
+            p.queue.rejected.push(t);
+            if p.queue.rejected.len()>64 {p.queue.rejected.remove(0);}
+            p.dj_last_attempt=None;
         }
         let was_current = p.cur.as_ref().map(|c| c.pos == pos).unwrap_or(false) && p.mode != Mode::Stop;
         if was_current {

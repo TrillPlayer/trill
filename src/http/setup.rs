@@ -201,6 +201,7 @@ struct LyrionChoice {
 
 #[derive(Deserialize)]
 struct Finish {
+    medic: Option<crate::medic::jobs::Policy>,
     name: Option<String>,
     folders: Vec<FolderChoice>,
     lyrion: Option<LyrionChoice>,
@@ -261,6 +262,13 @@ async fn finish(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
         }
         _ => None,
     };
+    if let Some(policy)=f.medic {
+        if let Err(e)=crate::medic::jobs::configure(&server,&policy){return bad(e.to_string());}
+        if policy.mtg {
+            server.lib.db.set_setting("medic.download",Some("1"));
+            if !saved.restart {crate::medic::jobs::install(server.clone());}
+        }
+    }
     let _ = std::fs::remove_file(marker(&server));
     *FOUND.lock() = None;
     server.audit("setup.finished", None, None, format!("Setup finished; changed {}", if saved.changed.is_empty() { "no settings".into() } else { saved.changed.join(", ") }));

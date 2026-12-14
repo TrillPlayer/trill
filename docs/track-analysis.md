@@ -1,6 +1,6 @@
 # Portable track analysis
 
-Trill reads analysis supplied by taggers. The server does not load a model or transmit audio. Music is indexed in `track_analysis` by numeric track ID, alongside the existing genre links. Scans clear missing properties. Missing analysis is valid.
+Trill reads analysis supplied by taggers or [Medic](medic.md). Ordinary scans use the existing tags. Optional inference runs in a local worker. Music is indexed in `track_analysis` by numeric track ID, alongside the existing genre links. Scans clear missing properties. Missing analysis is valid.
 
 ## Tags
 

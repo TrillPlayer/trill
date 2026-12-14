@@ -43,18 +43,18 @@ pub struct View {
 
 /// A dynamically built WHERE clause with positional parameters.
 #[derive(Default)]
-struct Where {
-    sql: String,
-    vals: Vec<Value>,
+pub(super) struct Where {
+    pub(super) sql: String,
+    pub(super) vals: Vec<Value>,
 }
 
 impl Where {
-    fn and(&mut self, cond: &str, vals: impl IntoIterator<Item = Value>) {
+    pub(super) fn and(&mut self, cond: &str, vals: impl IntoIterator<Item = Value>) {
         self.sql.push_str(" AND ");
         self.sql.push_str(cond);
         self.vals.extend(vals);
     }
-    fn view(&mut self, view: Option<&View>, col: &str, kind: &str) {
+    pub(super) fn view(&mut self, view: Option<&View>, col: &str, kind: &str) {
         if let Some(v) = view {
             self.and(&format!("{col} IN (SELECT id FROM allowed WHERE profile = ? AND kind = '{kind}')"), [Value::Text(v.profile.clone())]);
         }
@@ -511,56 +511,6 @@ impl Library {
         self.count_and("t.id", TRACK_FROM, &w, (&order, &order_vals), 0, usize::MAX, |r| r.get::<_, u32>(0)).1
     }
 
-    /// Random music tracks, optionally near some artists/genres ("keep playing
-    /// similar music"). Avoids `exclude`.
-    pub fn dj_tracks(&self, views: &[&View], genres: &[GenreId], recent_artists: &[ArtistId], year: u16, exclude: &[TrackId], clean: bool) -> Vec<TrackId> {
-        use std::collections::HashSet;
-        let ids = |values: &[u32]| values.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let artist_ids = ids(recent_artists);
-        let genre_ids = ids(genres);
-        let mut w = Where::default();
-        w.and("t.kind = 0", []);
-        if clean {
-            w.and("(t.flags & ?) = 0", [Value::from(flags::EXPLICIT)]);
-        }
-        if !exclude.is_empty() {
-            w.and(&format!("t.id NOT IN ({})", ids(exclude)), []);
-        }
-        for view in views { w.view(Some(view), "t.id", "t"); }
-        let recent = if artist_ids.is_empty() { "0".to_string() } else {
-            format!("EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.role = 0 AND ta.artist_id IN ({artist_ids}))")
-        };
-        let related = if genre_ids.is_empty() { "0".to_string() } else {
-            format!("EXISTS(SELECT 1 FROM track_genres tg WHERE tg.track_id = t.id AND tg.genre_id IN ({genre_ids}))")
-        };
-        let age = if year == 0 { "0".to_string() } else {
-            format!("(t.year > 0 AND abs(t.year - {year}) <= 7)")
-        };
-        let sql = format!(
-            "SELECT t.id, COALESCE((SELECT ta.artist_id FROM track_artists ta WHERE ta.track_id = t.id AND ta.role = 0 ORDER BY ta.pos LIMIT 1),
-                                  al.artist_id, 0), {recent} AS recently_heard
-             FROM tracks t LEFT JOIN albums al ON al.id = t.album_id WHERE 1{}
-             ORDER BY recently_heard, 2 * ({related}) + ({age}) DESC, random() LIMIT 180", w.sql);
-        let candidates = self.db.read(|db| {
-            let mut query = db.prepare(&sql)?;
-            query.query_map(rusqlite::params_from_iter(w.vals.iter()), |r| {
-                Ok((r.get::<_, TrackId>(0)?, r.get::<_, ArtistId>(1)?))
-            })?.collect::<DbResult<Vec<_>>>()
-        }).unwrap_or_else(|e| {
-            tracing::error!("choosing DJ tracks: {e}");
-            vec![]
-        });
-        let mut mix = Vec::new();
-        let mut deferred = Vec::new();
-        let mut picked = HashSet::new();
-        for (id, artist) in candidates {
-            if artist == 0 || picked.insert(artist) { mix.push(id); }
-            else { deferred.push(id); }
-            if mix.len() == 3 { break; }
-        }
-        mix.extend(deferred.into_iter().take(3 - mix.len()));
-        mix
-    }
 
     /// Build (or rebuild) the allowed slice of the library for a rule set.
     pub fn build_view(&self, name: &str, p: &Profile, book_age: Option<u8>) -> View {

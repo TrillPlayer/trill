@@ -20,6 +20,7 @@
   <symbol id="nav-tours" viewBox="0 0 24 24"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z"/><path d="M9 4v13.5M15 6.5V20"/></symbol>
   <symbol id="nav-christmas" viewBox="0 0 24 24"><path d="M12 3l5 7h-3l4 6h-4l3 4H7l3-4H6l4-6H7z"/><path d="M12 20v2"/></symbol>
   <symbol id="nav-players" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3"/></symbol>
+  <symbol id="nav-medic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="3"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M12 10v7M8.5 13.5h7"/></symbol>
   <symbol id="nav-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-1.7.9-2.4-.7-2 3.4 1.8 1.8v2.4l-1.8 1.8 2 3.4 2.4-.7 1.7.9.6 2.4h4l.6-2.4 1.7-.9 2.4.7 2-3.4-1.8-1.8v-2.4l1.8-1.8-2-3.4-2.4.7-1.7-.9L14 3z"/></symbol>
 </svg>
 <div class="app">
@@ -39,6 +40,7 @@
     <a href="#/christmas" data-sec="christmas" title="Christmas" aria-label="Christmas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-christmas"/></svg><span>Christmas!</span></a>
     <span class="grow"></span>
     <section class="activity" id="activity" hidden aria-label="What the server is doing" aria-live="polite"></section>
+    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-medic"/></svg><b class="medic-count" hidden></b></i><span>Medic</span></a>
     <a href="#/settings" data-sec="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg><span>Settings</span></a>
   </nav>
 
@@ -107,6 +109,7 @@
     <a href="#/books" data-sec="books"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-books"/></svg>Books</a>
     <a href="#/radio" data-sec="radio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-radio"/></svg>Radio</a>
     <a href="#/christmas" data-sec="christmas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-christmas"/></svg>Christmas</a>
+    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-medic"/></svg><b class="medic-count" hidden></b></i>Medic</a>
     <a href="#/settings" data-sec="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg>Settings</a>
   </nav>
 </div>

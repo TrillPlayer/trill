@@ -102,3 +102,9 @@ docker compose --env-file example.env -f player-alsa.yaml config --quiet
 ```
 
 The design checks covered Compose rendering, Trill's configuration parser, relay unit tests and player tests with Pulse plus ALSA and ALSA alone. An offline disposable container with UID 65532, all capabilities dropped and a read-only root could read existing and newly created synthetic tracks, write private state and could not change the library. That test used the local engine without user remapping. Full image, rootless networking, desktop authorization, hardware and media isolation tests remain outstanding.
+
+## Medic
+
+The [operator guide](../../docs/medic.md) covers permissions and review. Run commands in the running server container as its normal user, for example `docker compose exec trill trill medic status --data-dir /var/lib/trill`. A separate scanner container is unnecessary. Keep the state directory persistent. Preview and library-only acceptance work with a read-only music volume.
+
+Optional local analysis needs ONNX Runtime and working media isolation. Check the namespace restrictions above first. For a CPU library compatible with the server image, set `TRILL_ONNX_LIBRARY` to the absolute path of the shared object on the host, then add `-f medic.yaml` after `-f server.yaml`. This mounts the runtime read-only. Only an administrator can enable and download the models in Medic. The overlay leaves music read-only. File writes require a writable music volume and suitable ownership. Automatic import also needs writable inbox and archive directories.
