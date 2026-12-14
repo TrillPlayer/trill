@@ -74,7 +74,7 @@ Beyond the LMS compatibility layer described in the README:
 * Slow links: when a player (squeezelite or hardware, not Trill's own apps)
   runs out of audio while playing a library track, Trill restarts the track
   where it was as MP3 at about half the rate (192, 128, 96, 64, 48 or 32
-  kbit/s; mono from 48), waits for more before starting, and steps back up
+  kbit/s; always 44.1 kHz stereo, which every player can play), waits for more before starting, and steps back up
   one rate after 15 minutes without a stall. Players in a sync group aren't
   restarted. "Off" in the player's Bandwidth setting turns this off.
 * "Play in this browser": the server makes a browser tab a player and streams

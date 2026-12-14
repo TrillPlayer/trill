@@ -645,15 +645,22 @@ pub fn file(path: &Path, output: Output, seek_ms: u32, sound: Option<Sound>, wha
 }
 
 /// A library file as MP3: the worker's 44.1 kHz PCM through standalone LAME.
+/// LAME's arguments for a low-bandwidth stream. Always 44.1 kHz joint
+/// stereo: left alone, LAME drops low bitrates to 32 kHz or lower and to mono,
+/// and a Squeezebox Radio played that far too slowly.
+fn mp3_args(kbps: u32) -> Vec<String> {
+    ["--silent", "-r", "-s", "44.1", "--bitwidth", "16", "--signed", "--little-endian", "-m", "j", "--resample", "44.1", "-b", &kbps.to_string(), "-t", "-", "-"]
+        .map(String::from)
+        .to_vec()
+}
+
 pub fn mp3(path: &Path, seek_ms: u32, sound: Option<Sound>, kbps: u32) -> std::io::Result<ByteRx> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
     let job = Job { input: Input::File { ext }, output: Output::Pcm { rate: 44100, bits: 16, channels: 2 }, seek_ms, sound, strict: false };
     let mut decoder = spawn(&job, Some(path))?;
     let pcm: std::process::Stdio = decoder.stdout.take().ok_or_else(|| std::io::Error::other("no decoder output"))?.try_into()?;
     let mut lame = crate::media_worker::pipe(Path::new(crate::media_worker::LAME))?;
-    // Low bitrates go mono: speech stays clear where stereo would smear.
-    let mode = if kbps <= 48 { "m" } else { "j" };
-    lame.args(["--silent", "-r", "-s", "44.1", "--bitwidth", "16", "--signed", "--little-endian", "-m", mode, "-b", &kbps.to_string(), "-t", "-", "-"])
+    lame.args(mp3_args(kbps))
         .stdin(pcm)
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -690,6 +697,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn low_bandwidth_mp3_stays_44k_stereo() {
+        for kbps in crate::stream::LOW_BANDWIDTH_KBPS {
+            let args = mp3_args(kbps);
+            let at = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+            assert_eq!(at("--resample"), Some("44.1"));
+            assert_eq!(at("-m"), Some("j"));
+            assert_eq!(at("-b"), Some(kbps.to_string().as_str()));
+        }
+    }
 
     struct Tone {
         rate: u32,
