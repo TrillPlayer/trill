@@ -206,6 +206,7 @@
 #model = ""
 
 # A file holding a Claude API key (backend "api"). Default: ANTHROPIC_API_KEY.
+# Settings > Agent saves a pasted key as anthropic-key beside this file.
 #api_key_file = "/home/me/.config/trill/anthropic-key"
 
 # How hard the model thinks (backend "api"): low, medium, high, xhigh or max.

@@ -67,7 +67,9 @@ in every request, to take screenshots) skips the "Who's listening?" picker.
 Admins get an **Ask** button in the web app. The conversation runs an agent
 on the server with the same tools: the Claude Code CLI on this machine, with
 its own sign-in (the default), or the Claude API with a key. Set it in
-`[assistant]` in the config. The agent can turn a conversation into a
+**Settings → Agent** (saved into `[assistant]` in the config; the API key goes
+into `anthropic-key` beside it and is never sent back to the browser) or in
+the file itself. The agent can turn a conversation into a
 session on a player:
 
 - **DJ:** Trill wakes the agent when the queue is down to two songs or the

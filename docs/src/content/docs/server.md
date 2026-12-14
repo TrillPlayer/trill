@@ -86,6 +86,8 @@ again at the end:
 Open [localhost:9000](http://localhost:9000) on the server. On another device,
 replace localhost with the server's LAN name or IP address. Choose **This browser**
 from the player picker, open an album and press play. Leave the server running.
+Stuck for something to play? The grid button in the header, between search
+and **Ask**, opens a wall of random albums.
 
 ![Trill showing albums on the Music page](../../assets/library.webp)
 
@@ -103,3 +105,11 @@ keeping your comments, and keeps the previous file beside it as
 `--music`, shows there read-only. Most library settings take effect when Trill
 restarts: **Restart now** waits until no bedtime story is playing, then
 restarts and players carry on where they were.
+
+**Settings → Agent** sets up the agent behind the **Ask** button: whether it
+runs with Claude Code on this computer, the Claude API, or not at all, plus
+its model, effort and the Claude Code command. These are saved into
+`[assistant]` in `trill.toml` in the same way and take effect when Trill
+restarts. A Claude API key pasted there is saved in `anthropic-key` beside
+`trill.toml`, readable only by Trill's user, and is never shown again; a new
+key in that file is used straight away.
