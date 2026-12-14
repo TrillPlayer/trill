@@ -161,6 +161,9 @@ fn main() {
     for w in &cfg.warnings {
         tracing::warn!("config: {w}");
     }
+    if let Err(e) = media_worker::pin_exe(&cfg.data_dir.join("worker")) {
+        tracing::warn!("couldn't keep a copy of the server for media workers: {e}");
+    }
     if let Err(e) = media_worker::configure_workers(cfg.require_media_sandbox)
     {
         tracing::error!("{e}");

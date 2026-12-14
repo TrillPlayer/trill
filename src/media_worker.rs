@@ -20,7 +20,38 @@ pub fn exe() -> io::Result<PathBuf> {
     if cfg!(test) {
         return Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/trill"));
     }
-    std::env::current_exe()
+    match PINNED.get() {
+        Some(path) => Ok(path.clone()),
+        None => std::env::current_exe(),
+    }
+}
+
+static PINNED: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep a copy of this very executable in `dir` for workers to run. A
+/// rebuild replaces the file the server started from, and Linux then names
+/// it "… (deleted)": a path no sandbox can bind, so every worker job (seeking
+/// into an MP3, decoding, transcoding) would fail until a restart. A hard
+/// link keeps the running build's file alive; a copy where a link can't be
+/// made. Copies left by servers that have since stopped are removed.
+pub fn pin_exe(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    let pid = std::process::id();
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name();
+        let Some(other) = name.to_str().and_then(|n| n.strip_prefix("trill-")).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if other == pid || !Path::new(&format!("/proc/{other}")).exists() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let pinned = dir.join(format!("trill-{pid}"));
+    if std::fs::hard_link(std::env::current_exe()?, &pinned).is_err() {
+        std::fs::copy("/proc/self/exe", &pinned)?;
+        std::fs::set_permissions(&pinned, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let _ = PINNED.set(pinned);
+    Ok(())
 }
 
 pub fn configure_workers(required: bool) -> io::Result<()> {
