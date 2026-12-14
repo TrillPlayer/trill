@@ -1505,30 +1505,6 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .medic-sev { text-transform: uppercase; letter-spacing: .06em; font-size: 11px; color: var(--ink-2); }
 .medic-embed { margin: 10px 0; }
 .medic-embed > summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
-.audio-dialog, .audio-progress { overflow-wrap: anywhere; }
-.audio-options { display: grid; gap: 8px; margin: 6px 0 10px; }
-.audio-options label { display: flex; align-items: flex-start; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px; cursor: pointer; }
-.audio-options label:has(:checked) { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 8%, transparent); }
-.audio-options input { margin: 4px 0 0; accent-color: var(--signal); }
-.audio-options small, .audio-check small { display: block; margin-top: 3px; color: var(--ink-2); }
-.audio-options .audio-savings { color: var(--ink); font-weight: 750; font-variant-numeric: tabular-nums; }
-.audio-dialog .dlg-foot { padding-inline: 12px; flex-wrap: wrap; }
-.audio-dialog .btn { padding-inline: 10px; }
-.audio-notice { flex-basis: 100%; }
-.audio-notice:empty { display: none; }
-@media (max-width: 600px) {
-  .audio-dialog { max-height: 92dvh; width: calc(100vw - 16px); }
-  .audio-dialog .dlg-head { padding: 12px; max-height: 25dvh; overflow-y: auto; }
-  .audio-dialog .dlg-head h2 { font-size: 18px; }
-  .audio-dialog .dlg-body { padding: 4px 12px 12px; }
-  .audio-options label { padding: 8px; }
-  .audio-dialog .dlg-foot { padding: 10px; gap: 8px; font-size: 14px; }
-}
-.audio-progress h2 { margin-top: 3px; }
-.audio-progress progress { width: 100%; accent-color: var(--signal); }
-.audio-error { color: var(--danger); }
-.audio-check { padding: 10px 0; border-top: 1px solid var(--line); }
-.audio-check code { font-size: 12px; }
 
 /* Plugin action slots */
 .plugin-acts { display: contents; }

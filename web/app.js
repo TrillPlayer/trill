@@ -5401,7 +5401,7 @@ const ACTIVITY_KINDS = [
   ["", "All events"],
   ["player.command", "Playback"],
   ["player.connected,player.disconnected,player.forgotten", "Connections"],
-  ["album.removed,album.remove_failed,album.restored,medic.audio", "Library"],
+  ["album.removed,album.remove_failed,album.restored", "Library"],
 ];
 const ACTIVITY_RANGES = [["1h", "Hour", 3600e3], ["24h", "24 hours", 86400e3], ["7d", "7 days", 7 * 86400e3],
   ["30d", "30 days", 30 * 86400e3], ["all", "All", 0]];
@@ -5415,7 +5415,7 @@ const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or 
   "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
 const ACTIVITY_EVENT = { "player.command": ["Playback", "play"], "player.connected": ["Connected", "good"],
   "player.disconnected": ["Disconnected", "quiet"], "player.forgotten": ["Forgotten", "quiet"], "album.removed": ["Album removed", "library"],
-  "medic.audio": ["Audio review", "library"], "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
+  "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
 
 function activityWhat(event) {
   switch (event.kind) {
@@ -6273,84 +6273,6 @@ const pickCover = (id, after) => act(async () => {
   coverDialog(id, d.album, after, null, true);
 });
 
-const audioSize = (bytes) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
-
-function audioSavings(bytes, low, high = low) {
-  if (high <= 0) return "No saving expected";
-  const amount = (n) => n === 0 ? "0" : n < 100000 ? "<0.1 MB" : audioSize(n);
-  const percent = (n) => Math.round(100 * n / bytes) || (n ? "<1" : "0");
-  if (low === high) return `Save ≈${amount(low)} (${percent(low)}%) · ≈${audioSize(bytes - low)} after`;
-  return `Save ≈${amount(low)}–${amount(high)} (${percent(low)}–${percent(high)}%)`;
-}
-
-function audioDialog(item, canEncode, submit) {
-  const { files, lossless, bytes, duration_ms, audio_bytes, flac_savings } = item.audio;
-  const options = h("div", { class: "audio-options", role: "radiogroup", "aria-label": "Audio format" });
-  const apply = h("button", { class: "btn", type: "button", disabled: true }, "Choose an option");
-  const notice = h("small", { class: "audio-notice", "aria-live": "polite" });
-  let choice;
-  const option = (value, title, text, button, savings) => {
-    const input = h("input", { type: "radio", name: "audio-choice", value, onchange: () => {
-      choice = value;
-      apply.textContent = button;
-      const lossy = value !== "flac" && lossless < files ? "Re-encoding lossy audio can reduce quality further. " : "";
-      notice.textContent = value === "keep" ? "" : lossy + "Only smaller files replace originals. Trill keeps originals in the removed-albums folder until you empty it.";
-      apply.disabled = false;
-    } });
-    const estimate = savings && h("small", { class: "audio-savings" }, savings);
-    options.append(h("label", {}, input, h("span", {}, h("b", {}, title), estimate, h("small", {}, text))));
-  };
-  option("keep", "Keep original", "Remember this choice for later review.", "Keep original");
-  const mp3 = (value, kbps, format) => {
-    const saved = (audio_bytes || bytes) - duration_ms * kbps / 8;
-    option(value, `MP3 · ${kbps} kbps · lossy`, format, `Make ${kbps} kbps MP3`, audioSavings(bytes, saved));
-  };
-  if (canEncode) {
-    if (lossless) {
-      const scope = lossless < files ? `Only ${lossless} of ${files} files qualify. ` : "";
-      option("flac", "FLAC · lossless", scope + "Original resolution and channels. Verified by SHA-256 and sample count.",
-        "Compress to FLAC", flac_savings ? audioSavings(bytes, ...flac_savings) : "Run Check now to update the estimate.");
-    }
-    if (item.book) {
-      mp3("speech", 64, "Mono at 24 kHz for narration.");
-      mp3("drama", 96, "Up to stereo at 32 kHz for a full cast.");
-    } else {
-      mp3("mp3", 320, "Up to stereo at 48 kHz for music.");
-    }
-  }
-  const dialog = h("dialog", { class: "dlg audio-dialog", "aria-label": "Review audio", onclose: () => dialog.remove() },
-    h("div", { class: "dlg-head" }, h("h2", {}, item.label), h("small", { class: "muted" }, item.note, " · ", fmtMs(duration_ms))),
-    h("div", { class: "dlg-body" },
-      !canEncode && h("p", {}, "Install FFmpeg on the server to enable compression."),
-      options,
-      canEncode && h("small", { class: "muted" }, lossless ? "Rough estimates use the source format and MP3 target bitrate. " : "FLAC needs a lossless source. ",
-        "MP3 discards detail. Trill checks playback and length.")),
-    h("div", { class: "dlg-foot" }, notice, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"), apply));
-  apply.addEventListener("click", act(async () => {
-    apply.disabled = true;
-    try { await submit(choice); dialog.close(); } finally { apply.disabled = false; }
-  }));
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
-function audioProgress(job) {
-  const checks = job.checks;
-  const lossless = !!checks[0]?.pcm_sha256;
-  const title = job.running ? `Checking audio · ${checks.length} of ${job.total}` : job.error ? "Conversion stopped" : "Last audio conversion";
-  return h("section", { class: "card audio-progress" },
-    h("div", { role: "status" }, h("small", { class: "medic-sev" }, title), h("h2", {}, job.title),
-      job.running && h("progress", { max: job.total, value: checks.length, "aria-label": "Files checked" }),
-      h("p", { class: job.error ? "audio-error" : "muted" }, job.message)),
-    !job.running && checks.length > 0 && h("details", { class: "medic-embed" },
-      h("summary", {}, lossless ? `Matching PCM hashes and sample counts (${checks.length})` : `MP3 playback and duration checks (${checks.length})`),
-      checks.map((c) => h("div", { class: "audio-check" },
-        h("b", {}, c.file),
-        h("small", {}, `${audioSize(c.original_bytes)} → ${audioSize(c.encoded_bytes)}`, c.encoded_kbps ? ` at ${c.encoded_kbps} kbps` : "", c.encoded_bytes >= c.original_bytes ? " · no saving" : "",
-          ` · ${c.frames.toLocaleString()} source frames at ${c.sample_rate.toLocaleString()} Hz · ${c.channels} ch`),
-        c.pcm_sha256 ? h("code", {}, "Source and FLAC · SHA-256 ", c.pcm_sha256) : h("small", {}, "Full decode and length passed · lossy")))));
-}
-
 const MEDIC_LABEL = { problem: "Needs fixing", tidy: "Worth tidying", info: "For your information" };
 // Issues: everything in the library that needs doing, as one dense table.
 // The Medic's findings and the imports are rows; each row has its own
@@ -6520,8 +6442,7 @@ function issuesTab(initialKind = "") {
   const head = h("section", { class: "card issues-head" });
   const tools = h("div", {});
   const table = h("div", { class: "card issues-table-wrap" });
-  const progress = h("div", {});
-  box.append(head, progress, tools, table);
+  box.append(head, tools, table);
   const art = artworkJob(), genres = genresTab();
   const search = h("input", { class: "inp", type: "search", placeholder: "Find", "aria-label": "Find an issue", oninput: () => drawTable() });
   let medic = null, intake = null, kind = initialKind, everything = false, timer;
@@ -6532,7 +6453,7 @@ function issuesTab(initialKind = "") {
       if (f.id === "imports") continue; // the imports themselves are rows
       const base = { kind: f.id, label: kindLabel(f), severity: f.severity, finding: f };
       if (!f.items.length) rows.push({ ...base, item: f.title, note: f.explain });
-      for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, audio: i.audio, path: i.path });
+      for (const i of f.items) rows.push({ ...base, item: i.label, note: i.note, album: i.album_id, book: i.book, path: i.path });
       if (f.total > f.items.length) rows.push({ ...base, item: `${f.total - f.items.length} more not listed`, more: true });
     }
     for (const inbox of intake?.inboxes || []) {
@@ -6552,21 +6473,7 @@ function issuesTab(initialKind = "") {
     if (r.kind === "unknown_release" && r.album) return h("div", { class: "bar-row" },
       h("button", { class: "mini", type: "button", onclick: act(() => identifyAlbum(r.album, () => refresh(true))) }, "Identify by audio"),
       h("button", { class: "mini", type: "button", onclick: act(() => fileSingletons(r.album, async () => { await api("POST", "/api/medic"); await refresh(true); })) }, "File as singletons…"));
-    if (r.audio && r.album) {
-      const kept = r.kind === "kept_audio";
-      const submit = async (action) => {
-        const result = await api("POST", `/api/medic/audio/${r.album}`, { action, fingerprint: r.audio.fingerprint });
-        if (!result.ok) throw new Error(result.error || "Could not review audio");
-        toast(result.message);
-        await refresh(true);
-        if (!["keep", "review"].includes(action)) progress.scrollIntoView({ block: "nearest" });
-      };
-      return h("button", { class: "mini", type: "button", disabled: medic.running || medic.audio?.running,
-        onclick: act(() => kept ? submit("review") : audioDialog({ ...r, label: r.item }, medic.can_encode, submit)) },
-        kept ? "Review again" : "Review audio");
-    }
     return inPlace(r);
-    return null;
   };
   // Every other row is fixed here: an action for just that item, or the
   // album or book editor in a dialog. Nothing leaves the page.
@@ -6639,7 +6546,7 @@ function issuesTab(initialKind = "") {
     const rep = medic?.report;
     fill(head, h("div", { class: "head" }, h("h2", {}, "Library jobs"),
         rep ? h("span", { class: "muted" }, `Checked ${ago(rep.at)} · ${rep.files.toLocaleString()} files`) : null, h("span", { class: "grow" }),
-        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.audio?.running ? "Converting…" : medic?.running ? "Checking…" : "Check now")),
+        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.running ? "Checking…" : "Check now")),
       h("p", { class: "muted" }, "Things in the library that could do with your attention, and imports waiting for you. Trill checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.",
         intake?.enabled ? ` Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them.` : ""),
       rep?.passed?.length ? h("p", { class: "issues-passed" }, "Fine: ", rep.passed.join(" · ")) : null);
@@ -6651,17 +6558,14 @@ function issuesTab(initialKind = "") {
     box.dataset.drawn = "1";
     const [m, i] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null)]);
     if (m) {
-      if (m.audio && (m.audio.running || m.audio.message !== medic?.audio?.message || m.audio.title !== medic?.audio?.title || m.audio.running !== medic?.audio?.running))
-        fill(progress, audioProgress(m.audio));
-      else if (!m.audio) fill(progress);
       medic = m;
     }
     if (i && !i.error) intake = i;
     // Rows fixed here stay hidden until the next check has looked again.
     if (fixed.size && medic?.report?.at !== fixedFor) fixed.clear();
-    const key = JSON.stringify([medic?.report?.at, medic?.running, medic?.audio?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
+    const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
     if (force || key !== shownKey) { shownKey = key; drawHead(); drawTable(); }
-    const busy = medic?.running || medic?.audio?.running || (intake?.entries || []).some((e) => e.status !== "review");
+    const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
     timer = setTimeout(() => refresh(false), busy ? 4000 : 20000);
   }
   refresh(true);

@@ -235,17 +235,6 @@ fn track_key(audio: &Path) -> String {
     format!("track:{}", audio.to_string_lossy())
 }
 
-/// Keep downloaded lyrics available after a Medic conversion changes the extension.
-pub(crate) fn relink(old: &Path, new: &Path) {
-    if let Some(store) = store()
-        && let Err(e) = store.conn.lock().execute(
-            "INSERT OR IGNORE INTO lyrics SELECT ?2, text, timed, source, fetched FROM lyrics WHERE key=?1",
-            [track_key(old), track_key(new)],
-        ) {
-        tracing::warn!("could not copy lyrics to the converted track: {e}");
-    }
-}
-
 /// A library song's lyrics: its sidecars first, then the lyrics database.
 pub fn read_track(audio: &Path) -> Option<Lyrics> {
     read(audio).or_else(|| store()?.get(&track_key(audio)))

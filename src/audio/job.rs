@@ -33,13 +33,9 @@ pub enum Output {
     Adts,
     /// The MP3 frames of an MP3 file, not decoded (for starting part-way).
     Mp3,
-    /// FLAC at the source's own resolution, into the bound output file.
-    Flac { bits: u8 },
     /// Decoded audio as FLAC on standard output, for a player: like `Pcm`,
     /// but a half to a third of the size, for players on slow Wi-Fi.
     FlacStream { rate: u32, bits: u8, channels: u8 },
-    /// An MP4 file's chapters, as JSON.
-    Chapters,
     /// The AAC of an MP4 (even a fragmented one) as a plain MP4, not decoded.
     Mp4,
     /// The Opus of a WebM or Ogg file as Ogg Opus, not decoded.
@@ -62,15 +58,18 @@ pub struct Job {
 
 const CHUNK: usize = 64 * 1024;
 
-/// The worker's entry point: `--audio-job JOB [INPUT [OUTPUT]]`.
+/// The worker's entry point: `--audio-job JOB [INPUT]`.
 pub fn worker(args: Vec<std::ffi::OsString>) -> std::io::Result<()> {
-    let bad = || std::io::Error::other("usage: --audio-job JOB [INPUT [OUTPUT]]");
+    let bad = || std::io::Error::other("usage: --audio-job JOB [INPUT]");
     let mut args = args.into_iter();
     let job: Job = serde_json::from_str(args.next().ok_or_else(bad)?.to_str().ok_or_else(bad)?).map_err(|_| bad())?;
-    let (path, output) = (args.next(), args.next());
+    let path = args.next();
+    if args.next().is_some() {
+        return Err(bad());
+    }
     let mut out = std::io::BufWriter::with_capacity(CHUNK, std::io::stdout().lock());
     let result = match (&job.input, path) {
-        (Input::File { ext }, Some(path)) => run_file(&job, Path::new(&path), ext, output.as_deref().map(Path::new), &mut out),
+        (Input::File { ext }, Some(path)) => run_file(&job, Path::new(&path), ext, &mut out),
         (Input::Pipe, None) => run_stream(&job, Box::new(std::io::stdin()), &mut out),
         (Input::Segments, None) => run_stream(&job, Box::new(crate::adaptive::Segments::new(std::io::stdin())), &mut out),
         _ => return Err(bad()),
@@ -83,22 +82,13 @@ pub fn worker(args: Vec<std::ffi::OsString>) -> std::io::Result<()> {
     }
 }
 
-fn run_file(job: &Job, path: &Path, ext: &str, output: Option<&Path>, out: &mut dyn Write) -> Result<(), Error> {
+fn run_file(job: &Job, path: &Path, ext: &str, out: &mut dyn Write) -> Result<(), Error> {
     match job.output {
         Output::Adts | Output::Mp3 => {
             let media = std::fs::File::open(path)?;
             rewrap(Box::new(media), Some(ext), job, out)
         }
-        Output::Chapters => {
-            let list = super::chapters::mp4(&mut std::io::BufReader::new(std::fs::File::open(path)?))?;
-            serde_json::to_writer(&mut *out, &list)?;
-            Ok(())
-        }
         Output::Mp4 | Output::OggOpus => keep(&|| Ok(Box::new(std::fs::File::open(path)?)), ext, job.output, out),
-        Output::Flac { bits } => {
-            let output = output.ok_or("no output file")?;
-            flac(source::open_file(path, ext, 0, true)?.as_mut(), bits, output)
-        }
         _ => render(source::open_file(path, ext, job.seek_ms, job.strict)?.as_mut(), job, out),
     }
 }
@@ -107,7 +97,7 @@ fn run_stream(job: &Job, input: Box<dyn std::io::Read + Send + Sync>, out: &mut 
     let media = Box::new(symphonia::core::io::ReadOnlySource::new(input));
     match job.output {
         Output::Adts | Output::Mp3 => rewrap(media, None, job, out),
-        Output::Flac { .. } | Output::Chapters | Output::Mp4 | Output::OggOpus => Err("this job needs a file".into()),
+        Output::Mp4 | Output::OggOpus => Err("this job needs a file".into()),
         _ => render(source::open_media(media, None, job.seek_ms, job.strict)?.as_mut(), job, out),
     }
 }
@@ -243,86 +233,6 @@ fn keep(open: Opener<'_>, ext: &str, output: Output, out: &mut dyn Write) -> Res
     Ok(())
 }
 
-/// FLAC, written straight into `output`: the stream info is filled in at
-/// the end, when the length and MD5 are known.
-fn flac(src: &mut dyn Source, bits: u8, output: &Path) -> Result<(), Error> {
-    use flacenc::component::{BitRepr, StreamInfo};
-    use flacenc::bitsink::ByteSink;
-    let bytes = |x: &dyn Fn(&mut ByteSink) -> Result<(), String>| -> Result<Vec<u8>, Error> {
-        let mut sink = ByteSink::new();
-        x(&mut sink)?;
-        Ok(sink.into_inner())
-    };
-    use flacenc::error::Verify;
-    use flacenc::source::{Context, Fill, FrameBuf};
-    use std::io::Seek;
-    const BLOCK: usize = 4096;
-    if !(8..=24).contains(&bits) {
-        return Err("FLAC takes 8 to 24 bits".into());
-    }
-    let config = flacenc::config::Encoder::default().into_verified().map_err(|e| format!("{e:?}"))?;
-    let mut file = std::io::BufWriter::new(std::fs::OpenOptions::new().write(true).truncate(true).open(output)?);
-    let mut info: Option<StreamInfo> = None;
-    let mut ctx: Option<(FrameBuf, Context)> = None;
-    let scale = (1i64 << (bits - 1)) as f64;
-    let mut pending: Vec<i32> = vec![];
-    let mut shape = None;
-    let encode = |samples: &[i32], channels: usize, info: &mut StreamInfo, ctx: &mut (FrameBuf, Context), file: &mut dyn Write| -> Result<(), Error> {
-        if samples.len() / channels < BLOCK {
-            ctx.0.resize(samples.len() / channels);
-        }
-        ctx.fill_interleaved(samples).map_err(|e| format!("{e:?}"))?;
-        let n = ctx.1.current_frame_number().unwrap_or(0);
-        let frame = flacenc::encode_fixed_size_frame(&config, &ctx.0, n, info).map_err(|e| format!("{e:?}"))?;
-        info.update_frame_info(&frame);
-        file.write_all(&bytes(&|s| frame.write(s).map_err(|e| format!("{e:?}")))?)?;
-        Ok(())
-    };
-    while let Some(block) = src.next()? {
-        let (rate, channels) = *shape.get_or_insert((block.rate, block.channels));
-        if (rate, channels) != (block.rate, block.channels) || channels > 8 {
-            return Err("the format changes part-way".into());
-        }
-        if info.is_none() {
-            let i = StreamInfo::new(rate as usize, channels, bits as usize).map_err(|e| format!("{e:?}"))?;
-            // The header, with the stream info to be filled in at the end.
-            file.write_all(b"fLaC\x00\x00\x00\x22")?;
-            file.write_all(&bytes(&|s| i.write(s).map_err(|e| format!("{e:?}")))?)?;
-            // Room for tags, as the reference encoder leaves.
-            file.write_all(&[0x81, 0x00, 0x20, 0x00])?;
-            file.write_all(&[0; 0x2000])?;
-            info = Some(i);
-            ctx = Some((FrameBuf::with_size(channels, BLOCK).map_err(|e| format!("{e:?}"))?, Context::new(bits as usize, channels)));
-        }
-        for &s in &block.samples {
-            let v = s * scale;
-            if v != v.round() || v < -scale || v >= scale {
-                return Err("these samples won't fit in FLAC without loss".into());
-            }
-            pending.push(v as i32);
-        }
-        while pending.len() >= BLOCK * channels {
-            let rest = pending.split_off(BLOCK * channels);
-            encode(&pending, channels, info.as_mut().unwrap(), ctx.as_mut().unwrap(), &mut file)?;
-            pending = rest;
-        }
-    }
-    let (Some(mut info), Some(mut ctx), Some((_, channels))) = (info, ctx, shape) else { return Err("no audio".into()) };
-    if !pending.is_empty() {
-        encode(&pending, channels, &mut info, &mut ctx, &mut file)?;
-    }
-    // A fixed-size stream: only the last block may be shorter, and the
-    // stream info gives the fixed size as both bounds, as libFLAC does.
-    info.set_block_sizes(BLOCK, BLOCK).map_err(|e| format!("{e:?}"))?;
-    info.set_md5_digest(&ctx.1.md5_digest());
-    info.set_total_samples(ctx.1.total_samples());
-    let mut file = file.into_inner().map_err(|e| e.into_error())?;
-    file.seek(std::io::SeekFrom::Start(8))?;
-    file.write_all(&bytes(&|s| info.write(s).map_err(|e| format!("{e:?}")))?)?;
-    file.sync_all()?;
-    Ok(())
-}
-
 /// Every parser of the worker, on hostile bytes (see fuzz/server.rs).
 #[cfg(any(test, trill_fuzz))]
 pub fn fuzz(data: &[u8]) {
@@ -351,7 +261,6 @@ pub fn fuzz(data: &[u8]) {
                 let job = Job { input: Input::Pipe, output, seek_ms, sound: None, strict: false };
                 let _ = rewrap(media(), Some(ext), &job, &mut std::io::sink());
             }
-            let _ = super::chapters::mp4(&mut std::io::Cursor::new(body));
             let _ = super::chapters::mp4_edit(&mut std::io::Cursor::new(body));
         }
         _ => {
@@ -694,47 +603,6 @@ pub fn run_to_end(job: &Job, file: &Path, max: u64) -> std::io::Result<Vec<u8>> 
         return Err(std::io::Error::other("the audio worker failed"));
     }
     Ok(out)
-}
-
-/// Run a job that writes `output` (which must exist), seeing only the input
-/// and that file. Blocking.
-pub fn run_into(job: &Job, file: &Path, output: &Path) -> std::io::Result<()> {
-    use crate::media_worker::Binding;
-    let exe = crate::media_worker::exe()?;
-    let files = [Binding { file, target: "/input", writable: false }, Binding { file: output, target: "/output", writable: true }];
-    let spec = serde_json::to_string(job).map_err(std::io::Error::other)?;
-    let mut cmd = crate::media_worker::bound(&exe, &files)?;
-    let status = cmd.arg("--audio-job").arg(spec).arg(files[0].path()).arg(files[1].path()).status()?;
-    if !status.success() {
-        return Err(std::io::Error::other("the audio worker failed"));
-    }
-    Ok(())
-}
-
-/// Decode a file to PCM and encode it with LAME into `output` (which must
-/// exist). Blocking.
-pub fn mp3_into(file: &Path, output: &Path, rate: u32, channels: u8, kbps: u32) -> std::io::Result<()> {
-    use crate::media_worker::Binding;
-    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
-    let job = Job { input: Input::File { ext }, output: Output::Pcm { rate, bits: 16, channels }, seek_ms: 0, sound: None, strict: true };
-    let exe = crate::media_worker::exe()?;
-    let (mut decoder, input) = crate::media_worker::decoder(&exe, file)?;
-    let spec = serde_json::to_string(&job).map_err(std::io::Error::other)?;
-    let mut decoder = decoder.arg("--audio-job").arg(spec).arg(input).stdout(std::process::Stdio::piped()).spawn()?;
-    let pcm = decoder.stdout.take().unwrap();
-    let out = [Binding { file: output, target: "/output", writable: true }];
-    let mut lame = crate::media_worker::bound(Path::new(crate::media_worker::LAME), &out)?;
-    let rate = format!("{}", rate as f64 / 1000.0);
-    let status = lame
-        .args(["--silent", "-r", "-s", &rate, "--bitwidth", "16", "--signed", "--little-endian", "-m", if channels == 1 { "m" } else { "j" }, "--cbr", "-b", &kbps.to_string(), "-q", "2", "-", ])
-        .arg(out[0].path())
-        .stdin(pcm)
-        .status();
-    let decoded = decoder.wait()?;
-    if !status?.success() || !decoded.success() {
-        return Err(std::io::Error::other("Couldn't encode this file. Check the source, LAME and free space."));
-    }
-    Ok(())
 }
 
 pub type ByteRx = tokio::sync::mpsc::Receiver<Result<bytes::Bytes, std::io::Error>>;

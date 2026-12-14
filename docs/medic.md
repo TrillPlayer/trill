@@ -1,6 +1,6 @@
 # Medic
 
-Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Jobs** brings together import review, artwork, missing genres, track order, damaged tags, duplicates, identification and audio conversion.
+Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Jobs** brings together import review, artwork, missing genres, track order, damaged tags, duplicates and identification. Medic doesn't convert audio formats; use an external tool for that.
 
 ## A first run
 

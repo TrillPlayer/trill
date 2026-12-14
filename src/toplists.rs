@@ -54,6 +54,8 @@ pub fn open(path: &Path, music: &crate::library::Db) -> Result<(), String> {
     let mut c = Connection::open(path).map_err(|e| e.to_string())?;
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=10000;").map_err(|e| e.to_string())?;
     c.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    // The Medic's audio conversions are gone; drop the last one's report.
+    c.execute("DELETE FROM reports WHERE name = 'medic.audio'", []).map_err(|e| e.to_string())?;
     for (table, columns) in [
         ("artist_top", "artist_fold, source, fetched, refresh_after, tracks"),
         ("artist_info", "artist_fold, fetched, refresh_after, info"),

@@ -147,7 +147,7 @@ pub fn apply(
             checked(&tmp, &raw, patch)?;
         }
         if policy.verify == "audio" {
-            let check = |p: &Path| super::audio::convert::decode(p, raw.channels, true);
+            let check = |p: &Path| decode(p, raw.channels);
             if check(path)? != check(&tmp)? {
                 return Err("The audio changed".into());
             }
@@ -279,4 +279,40 @@ fn portable() {
         }
     }
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+// Hash unscaled 64-bit floating-point PCM so low bits of 24/32-bit sources
+// (and fractional values in float WAVs) cannot disappear in the comparison.
+// Count frames from the same pipe, with bounded memory even for long books.
+// Any damaged packet fails the check.
+fn decode(path: &Path, channels: u8) -> std::io::Result<(u64, String)> {
+    use crate::audio::job::{Input, Job, Output};
+    use sha2::{Digest, Sha256};
+    use std::io::Error;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
+    let spec = serde_json::to_string(&Job { input: Input::File { ext }, output: Output::F64, seek_ms: 0, sound: None, strict: true }).map_err(Error::other)?;
+    let (mut cmd, input) = crate::media_worker::decoder(&crate::media_worker::exe()?, path)?;
+    let mut child = cmd.arg("--audio-job").arg(spec).arg(input).stdout(std::process::Stdio::piped()).spawn()?;
+    let mut digest = Sha256::new();
+    let mut pipe = child.stdout.take().unwrap();
+    let bytes = (|| -> std::io::Result<u64> {
+        let mut bytes = 0;
+        let mut buf = [0; 65536];
+        loop {
+            let n = pipe.read(&mut buf)?;
+            if n == 0 {
+                return Ok(bytes);
+            }
+            digest.update(&buf[..n]);
+            bytes += n as u64;
+        }
+    })();
+    drop(pipe);
+    let status = child.wait()?;
+    let bytes = bytes?;
+    let stride = 8 * channels as u64;
+    if !status.success() || bytes == 0 || stride == 0 || bytes % stride != 0 {
+        return Err(Error::other("Audio did not decode cleanly to the end"));
+    }
+    Ok((bytes / stride, digest.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }

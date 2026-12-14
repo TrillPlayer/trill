@@ -103,7 +103,6 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/medic/count",get(api_medic_count))
         .route("/api/medic", get(api_medic).post(api_medic_check))
         .route("/api/medic/identify/{id}", post(api_identify))
-        .route("/api/medic/audio/{id}", post(api_medic_audio))
         .route("/api/medic/fix/{action}", post(api_medic_fix))
         .route("/api/security/pending/{id}", axum::routing::delete(api_dismiss_pending))
         .route("/api/players/{id}/approve", post(api_approve_player))
@@ -444,8 +443,7 @@ async fn api_medic(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     if report.is_none() && !running {
         crate::medic::check(server.clone());
     }
-    axum::Json(json!({"report": report, "running": running || report.is_none(), "artwork": crate::artfetch::status(), "genres": crate::genres::status(),
-        "audio": crate::medic::audio::status(), "can_encode": true})).into_response()
+    axum::Json(json!({"report": report, "running": running || report.is_none(), "artwork": crate::artfetch::status(), "genres": crate::genres::status()})).into_response()
 }
 
 async fn api_medic_count(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap)->Response{
@@ -475,19 +473,6 @@ async fn api_identify(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
     match crate::medic::identify::lookup(&server, id).await {
         Ok(result) => axum::Json(result).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":error}))).into_response(),
-    }
-}
-
-async fn api_medic_audio(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>,
-    axum::Json(request): axum::Json<crate::medic::audio::Request>) -> Response {
-    let me = match check_admin(&server, addr, &headers).await {
-        Ok(me) => me,
-        Err(r) => return r,
-    };
-    let result = tokio::task::spawn_blocking(move || crate::medic::audio::start(server, me.user, id, request)).await;
-    match result.unwrap_or_else(|e| Err(e.to_string())) {
-        Ok(message) => axum::Json(json!({"ok": true, "message": message})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
 

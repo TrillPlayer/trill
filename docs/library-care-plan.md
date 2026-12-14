@@ -27,54 +27,10 @@ the files on disk, never as a scanner workaround.
   and introductions in NFOs.
 - **Damaged tags:** an MP3Gain APE tag that miscounts its items is repaired
   when Trill writes to the file.
-- **Audio compression** is available for individual albums and audiobooks.
-
-### Reviewing large releases
-
-In **Settings → Library → Medic**, choose **Review** beside an album or
-audiobook. The list starts with the largest sets of flagged files. Each
-size and average bitrate refers to those files only. **Keep original**
-remembers the choice for that set across scans and restarts. Use **Review
-again** under **Audio you chose to keep** to reconsider it. Changed files
-can appear again.
-
-The review estimates savings from indexed file sizes, durations, formats
-and bitrates. No audio is read or encoded for the preview. MP3 estimates
-use the target bitrate. FLAC ranges assume 25–50% savings on PCM music,
-40–65% on PCM narration, 0–3% on existing FLAC and 0–5% on other lossless
-files. Lossy files are excluded from FLAC savings. Actual results vary.
-
-The check uses the library index. It lists releases with at least 20 MB
-of qualifying files. For music it flags WAV and AIFF, lossless tracks at
-1,200 kbps or above, lossless tracks at 400 kbps or more that use at least
-85% of the raw PCM bitrate, and lossy tracks above 352 kbps. For audiobooks
-the threshold is above 144 kbps. A high rate can be a deliberate choice.
-
-Conversions run in Trill's sandboxed audio worker (MP3 also needs `lame`)
-and need an admin's choice. Trill stages one release
-at a time and verifies it before replacing any files.
-
-* **FLAC** uses flacenc on flagged lossless files (in tests, about 15%
-  smaller than `flac -8`). The source
-  determines the bitrate. Trill keeps the sample rate and channels, checks
-  the bit depth, and compares frame counts and SHA-256 hashes of the complete
-  decoded audio as interleaved 64-bit little-endian floating-point PCM. A
-  match verifies the conversion against your file. It cannot establish
-  whether the original disc rip was accurate.
-* **MP3** uses LAME at 320 kbps for music, 64 kbps mono at 24 kHz for
-  narration, or 96 kbps at 32 kHz for productions with stereo sound. MP3
-  discards detail. Trill checks both files decode to the end and their
-  lengths agree within 100 ms. It also checks chapter titles and timings
-  when the source has chapters (MP4 `chpl` or chapter tracks, ID3 `CHAP`,
-  or `CHAPTERnnn` comments). Trill writes them into the new file as ID3
-  `CHAP`/`CTOC` frames or `CHAPTERnnn` comments.
-
-Only smaller outputs replace the source. Trill moves each original to
-`library.deleted_albums_dir` with a `restore.json` map of paths and
-verification results. The latest job is also visible in the Medic.
-Allow room for the new files alongside the originals. Space is reclaimed
-when the owner clears the archived copies. Keep them until you have
-checked the result, especially format-specific tags and artwork.
+- **Format conversion is not part of Trill.** The Medic used to flag
+  high-bitrate releases and convert them to FLAC or MP3. That was removed
+  on 2026-12-14: it produced a long list of jobs for little benefit.
+  Convert files with an external tool if you want to; Trill rescans them.
 
 ## 1. A health check that runs by itself
 

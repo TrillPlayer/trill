@@ -16,7 +16,7 @@ use std::time::{Instant, UNIX_EPOCH};
 
 #[derive(Default)]
 pub struct ScanProgress {
-    /// A scan must never see a partially published audio conversion.
+    /// A scan must never see a partially published Medic file write.
     pub(crate) file_changes: Mutex<()>,
     pub running: AtomicBool,
     pub found: AtomicU32,

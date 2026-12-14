@@ -48,7 +48,7 @@ pub fn list() -> Vec<Value> {
         tool("start_session", "Keep DJing on a player after this reply: Trill wakes you when the queue is running low or the listener skips songs (dj), or at every new song (tour, for narrating a guided tour of discovery). Use it when asked to DJ, keep music going, or take someone on a tour. brief: the mood or theme in the listener's words, plus anything you've learnt about their taste.",
             json!({"player": {"type": "string", "description": PLAYER}, "kind": {"type": "string", "enum": ["dj", "tour"]}, "brief": {"type": "string"}}), &["player", "kind", "brief"]),
         tool("end_session", "Stop the DJ or tour session in this conversation (the music keeps playing).", json!({}), &[]),
-        tool("medic", "The library health report from Trill's Medic: damaged tags, missing covers and genres, muddled track numbers, books without years, high-bitrate releases, leftovers and disk space. Run listed fixes with trill_api POST /api/medic/fix/{action}. For audio, only after the user chooses a release and format, POST /api/medic/audio/{album_id} with the item’s audio fingerprint and action (keep, review, flac for lossless sources, mp3 for music, speech or drama for books). All MP3 choices are lossy.", json!({}), &[]),
+        tool("medic", "The library health report from Trill's Medic: damaged tags, missing covers and genres, muddled track numbers, books without years, leftovers and disk space. Run listed fixes with trill_api POST /api/medic/fix/{action}.", json!({}), &[]),
         tool("list_folder", "Look inside a folder in the music or audiobook library: every file with its size and date, and for songs their length, bitrate and tags. hashes: true adds a SHA-256 per file and lists the files that are byte-for-byte identical. No path lists the library folders. Use it to sort out duplicates and stray files before remove_files or rename_file.",
             json!({"path": {"type": "string", "description": "Absolute, or relative to the first library folder."}, "hashes": {"type": "boolean"}}), &[]),
         tool("remove_files", "Move files out of the library (never deleted): they go to a dated batch in the removed-albums folder, which the owner empties, and restore_files puts a batch back. Up to 200 files. A song can only be removed as a duplicate: give keep, mapping each song being removed to the copy that stays (it must exist, stay, and be the same length). Other files (images, playlists, junk) need no keep. Check with list_folder first, and say what you removed.",
@@ -70,7 +70,7 @@ pub fn list() -> Vec<Value> {
 /// instructions, so people, pairing, players, security and settings stay out
 /// of reach. `*` matches one path segment.
 const MUSIC_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/api/medic"), ("POST", "/api/medic"), ("POST", "/api/medic/fix/*"), ("POST", "/api/medic/audio/*"),
+    ("GET", "/api/medic"), ("POST", "/api/medic"), ("POST", "/api/medic/fix/*"),
     ("GET", "/api/albums/*/details"), ("PUT", "/api/albums/*/details"), ("GET", "/api/albums/*/genres"),
     ("GET", "/api/albums/*/cover/options"), ("POST", "/api/albums/*/cover/restore"), ("PUT", "/api/artists/*/aliases"),
     ("GET", "/api/genres/lookup"), ("POST", "/api/genres/lookup"), ("DELETE", "/api/genres/lookup"),

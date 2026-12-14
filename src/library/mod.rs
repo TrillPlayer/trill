@@ -388,6 +388,8 @@ impl Db {
                  INSERT INTO settings(key, value) VALUES('explicit_counts', '1');",
             )?;
         }
+        // The Medic no longer reviews high-bitrate audio: forget its kept choices.
+        w.execute_batch("DELETE FROM settings WHERE key GLOB 'medic.keep.*'")?;
         // The index drops apostrophes, as searches do ("You’re Welcome").
         if !w.prepare("SELECT 1 FROM settings WHERE key = 'fts_apostrophes'")?.exists([])? {
             w.execute_batch(&format!(

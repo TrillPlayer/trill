@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub mod audio;
 pub mod identify;
 pub mod models;
 pub mod jobs;
@@ -39,8 +38,6 @@ pub struct Item {
     pub book: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio: Option<audio::Review>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -174,7 +171,6 @@ fn run(server: &Server) -> Report {
     add("No lyrics files without songs", orphan_lyrics(&walk));
     add("Room on the disk", disk(&roots));
     add("No imports waiting", imports(server));
-    audio::findings(lib, &songs, &mut report);
     report.files = songs.values().map(Vec::len).sum();
     let order = |s: &str| match s { "problem" => 0, "tidy" => 1, _ => 2 };
     report.findings.sort_by_key(|f| order(&f.severity));
@@ -189,7 +185,6 @@ fn album_item(lib: &Library, id: u32, note: String) -> Item {
         album_id: Some(id),
         book: al.is_some_and(|a| a.kind == Kind::Audiobook),
         path: None,
-        audio: None,
     }
 }
 
@@ -207,7 +202,7 @@ fn misplaced_books(lib: &Library) -> Option<Finding> {
             Ok(Item {
                 label: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                 note: format!("{} h {} min · {}", mins / 60, mins % 60, path.display()),
-                path: Some(path.display().to_string()), album_id: r.get(2)?, book: false, audio: None,
+                path: Some(path.display().to_string()), album_id: r.get(2)?, book: false,
             })
         })?.collect()
     }).ok()?;
@@ -297,7 +292,6 @@ fn missing_covers(lib: &Library) -> Option<Finding> {
             album_id: Some(*id),
             book: *kind == Kind::Audiobook,
             path: None,
-            audio: None,
         }).collect(),
         actions: vec![],
     })
@@ -324,15 +318,10 @@ fn missing_genres(lib: &Library) -> Option<Finding> {
     })
 }
 
-/// An indexed file, for spotting copies, unnumbered discs and large releases.
+/// An indexed file, for spotting copies and unnumbered discs.
 #[derive(Default)]
 struct Song {
-    id: u32,
     path: PathBuf,
-    mtime: i64,
-    rate: u32,
-    bits: u8,
-    channels: u8,
     title: String,
     duration_ms: i64,
     format: u8,
@@ -350,12 +339,10 @@ fn album_songs(lib: &Library) -> HashMap<u32, Vec<Song>> {
 fn songs_for(lib: &Library, album: Option<u32>) -> HashMap<u32, Vec<Song>> {
     let rows: Vec<(u32, Song)> = lib.db.read(|c| {
         let filter = if album.is_some() { "= ?1" } else { "IS NOT NULL" };
-        let mut st = c.prepare(&format!("SELECT t.album_id, d.path, t.file, t.title, t.duration_ms, t.format, t.bitrate, t.size, t.disc, t.track_no, t.kind,
-            t.id, t.mtime, t.sample_rate, t.bits, t.channels FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE t.album_id {filter}"))?;
+        let mut st = c.prepare(&format!("SELECT t.album_id, d.path, t.file, t.title, t.duration_ms, t.format, t.bitrate, t.size, t.disc, t.track_no, t.kind FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE t.album_id {filter}"))?;
         st.query_map(rusqlite::params_from_iter(album), |r| Ok((r.get(0)?, Song {
             path: Path::new(&r.get::<_, String>(1)?).join(r.get::<_, String>(2)?), title: r.get(3)?, duration_ms: r.get(4)?,
             format: r.get(5)?, bitrate: r.get(6)?, size: r.get(7)?, disc: r.get(8)?, track: r.get(9)?, book: r.get::<_, i64>(10)? != 0,
-            id: r.get(11)?, mtime: r.get(12)?, rate: r.get(13)?, bits: r.get(14)?, channels: r.get(15)?,
         })))?.collect()
     }).unwrap_or_default();
     let mut out: HashMap<u32, Vec<Song>> = HashMap::new();
