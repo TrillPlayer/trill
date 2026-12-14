@@ -1460,8 +1460,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .identify .dlg-foot { flex-wrap: wrap; }
 .identify .dlg-foot small { margin-right: auto; }
 /* Issues: one dense, filterable table */
-.issues-head p { margin: 4px 0 0; }
-.issues-passed { color: var(--ink-2); font-size: 13px; }
+.issues-passed { color: var(--ink-2); font-size: 13px; padding: 8px 14px; margin: 0; border-top: 1px solid var(--line); }
 .issues-kind { padding: 10px 14px; }
 .issues-kind .head { margin: 0; gap: 10px; }
 .issues-kind .head p { margin: 0; flex: 1 1 320px; }
@@ -1688,9 +1687,6 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .medic-form .card { margin:0; min-width:0; }
 .medic-form .head { grid-column:1/-1; }
 .medic-option { display:flex; align-items:flex-start; gap:10px; padding:12px 0; cursor:pointer; }
-.medic-option + .medic-option, .medic-row + .medic-row { border-top:1px solid var(--line-2); }
+.medic-option + .medic-option { border-top:1px solid var(--line-2); }
 .medic-option input { width:18px; height:18px; flex:none; margin:2px 0; accent-color:var(--signal); }
-.medic-option small,.medic-row small { display:block; color:var(--ink-2); line-height:1.45; margin-top:4px; }
-.medic-row { display:flex; gap:12px; justify-content:space-between; align-items:center; flex-wrap:wrap; padding:12px 0; overflow-wrap:anywhere; }
-.medic-row .head { margin:0; }
-.medic-change { display:inline-block; margin:4px 6px 0 0; font-size:13px; padding:3px 8px; background:var(--alloy); border-radius:var(--r-s); }
+.medic-option small { display:block; color:var(--ink-2); line-height:1.45; margin-top:4px; }

@@ -3,7 +3,7 @@ title: Medic
 description: Review new albums and fix music metadata in Trill.
 ---
 
-Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Jobs** brings together import review, artwork, missing genres, track order, damaged tags, duplicates and identification. Medic doesn't convert audio formats; use an external tool for that.
+Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Scan and fix** is the one list of jobs: changes proposed for each song, library findings such as missing artwork and genres, track order, damaged tags and duplicates, identification, and imports waiting for review. Each row has its own fix, and the chips along the top filter by kind. Medic doesn't convert audio formats; use an external tool for that.
 
 ## A first run
 
@@ -27,11 +27,11 @@ On an album page administrators see a closed **Files** section under the credits
 
 ## Library checks
 
-**Library checks** is on by default. Each scan of the whole library or an album also runs the library-wide checks: missing covers and genres, albums without album tags, songs in twice, unnumbered discs, track number clashes, audiobooks without a year, bins, empty folders, stray lyrics files and disk space. Medic has a go first. A library scan looks up missing covers and saves any it finds as `cover.jpg` in the album folder. Each song whose album has unnumbered discs, but whose file name says which disc it is on ("CD2"), gets a disc number proposal for you to approve with the rest. Songs Medic can't read, and songs with no album tags, go to review. Whatever is left, such as a cover nobody has, appears under **Jobs** with its own fix. Turn the option off to stop the library checks; **Jobs** then lists only imports.
+**Library checks** is on by default. Each scan of the whole library or an album also runs the library-wide checks: missing covers and genres, albums without album tags, songs in twice, unnumbered discs, track number clashes, audiobooks without a year, bins, empty folders, stray lyrics files and disk space. Medic has a go first. A library scan looks up missing covers and saves any it finds as `cover.jpg` in the album folder. Each song whose album has unnumbered discs, but whose file name says which disc it is on ("CD2"), gets a disc number proposal for you to approve with the rest. Songs Medic can't read, and songs with no album tags, go to review. Whatever is left, such as a cover nobody has, stays on the **Scan and fix** list with its own fix. Turn the option off to stop the library checks; the list then shows only song changes and imports.
 
 ## Incoming music
 
-Enable automatic intake in Trill and select **Include new music** for enrichment. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. A conflict opens a review in **Jobs**. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.
+Enable automatic intake in Trill and select **Include new music** for enrichment. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. A conflict opens a review in **Scan and fix**. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.
 
 New imports use the existing private staging folder and original archive. Each staged song receives the approved tags in one save. Publication makes the album visible in the library and moves the original drop under `.trill-imported` in the inbox. The existing library backup switch does not disable this archive. Music and books have separate inboxes. Long files with audiobook markers in Music appear for review and are excluded from DJ and music repair.
 

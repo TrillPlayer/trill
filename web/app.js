@@ -6314,10 +6314,13 @@ async function medicView(tab = "", album) {
   if (!S.admin) return empty("Medic is for admins", "Switch to an admin profile to continue.");
   const page = h("div", { class: "medic-page" });
   const panel = h("div", {}), controls = h("div", {}), live = h("div", {}), output = h("div", {});
-  const scan = tab === "scan", policy = tab === "options";
+  // One list of jobs: per-song changes, library findings and imports.
+  // "#/medic/scan" (and an album to preview) and "#/medic/<kind>" open it too.
+  const policy = tab === "options", scan = !policy, kind = ["", "scan"].includes(tab) ? "" : tab;
+  const songs = { rows: [], redraw: null };
   const title = h("div", { class: "head" }, h("h1", {}, "Medic"),
-    h("nav", { class: "seg", "aria-label": "Medic" }, [["", "Jobs"], ["scan", "Scan and fix"], ["options", "Options"]].map(([k, label]) =>
-      h("a", { href: k ? "#/medic/" + k : "#/medic", "aria-current": k === (scan || policy ? tab : "") ? "page" : null }, label))));
+    h("nav", { class: "seg", "aria-label": "Medic" }, [["", "Scan and fix"], ["options", "Options"]].map(([k, label]) =>
+      h("a", { href: k ? "#/medic/" + k : "#/medic", "aria-current": (k === "options") === policy ? "page" : null }, label))));
   page.append(title, live, panel);
   let offset = 0, timer, running = false, lastRows;
   const button = (label, fn, cls = "btn quiet") => h("button", { type: "button", class: cls, onclick: act(async (e) => {
@@ -6347,7 +6350,7 @@ async function medicView(tab = "", album) {
         toggle("repair", "Repair missing tags", "Check track order and identity. Review uncertain matches before applying them."),
         toggle("genres", "Suggest genres by track", "Keep existing genres unless you approve a replacement."),
         toggle("analysis", "Analyse audio", "Measure energy, mood and other features for DJ. Requires the MTG pack."),
-        toggle("library", "Library checks", "Each scan also looks for missing covers, copies, unnumbered discs, track number clashes and leftovers. Medic looks up missing covers (saved as cover.jpg) and proposes disc numbers from file names. Whatever it can't fix goes on the Jobs list."),
+        toggle("library", "Library checks", "Each scan also looks for missing covers, copies, unnumbered discs, track number clashes and leftovers. Medic looks up missing covers (saved as cover.jpg) and proposes disc numbers from file names. Whatever it can't fix is listed in Scan and fix."),
         toggle("incoming", "Include new music", "Apply eligible genre and audio tags when Medic files an incoming album. The import archive keeps the originals.")),
       h("section", { class: "card" }, h("h2", {}, "Sources and permissions"),
         toggle("mtg", "I accept the MTG model terms for non-commercial use", ["Downloaded separately. Audio stays local. ", licence("https://essentia.upf.edu/models.html", "MTG models"), " · ", licence("https://creativecommons.org/licenses/by-nc-sa/4.0/", "CC BY-NC-SA 4.0")]),
@@ -6368,20 +6371,24 @@ async function medicView(tab = "", album) {
       h("section", { class: "card" }, h("h2", {}, "Background work"),
         number("writers", "Concurrent jobs", 16, 1), number("mib_s", "Copy speed target · MiB/s", 4096), number("files_min", "Files per minute", 60000),
         h("p", { class: "muted" }, "Set a rate to 0 for no limit. Online services have their own limits.")),
-      h("div", { class: "head" }, h("button", { class: "btn", type: "submit" }, "Save options"), h("a", { href: "#/medic/scan" }, "Scan and fix")));
+      h("div", { class: "head" }, h("button", { class: "btn", type: "submit" }, "Save options"), h("a", { href: "#/medic" }, "Scan and fix")));
     return form;
   }
-  function showRow(r) {
+  const SONG = { review: ["Needs review", "problem"], failed: ["Failed", "problem"], ready: ["Ready to write", "tidy"],
+    accepted: ["In use in Trill", "tidy"], deferred: ["Waiting", "info"], done: ["Written", "info"] };
+  function songRow(r) {
     const p = r.patch || {}, fields = { id: r.id, revision: r.revision };
     const doOne = (action, extra = {}) => command(action, { ...fields, ...extra });
     const changes = [["Title", p.title], ["Artist", p.artist], ["Album", p.album], ["Disc", p.disc], ["Track", p.track],
       ["Genre", p.genre || p.suggestion], ["Energy", p.analysis?.energy?.toFixed(2)], ["Mood", p.analysis?.moods?.join(", ")]].filter(([, val]) => val);
     const parts = r.path.split("/");
-    return h("div", { class: "medic-row" }, h("div", {}, h("small", {}, r.status + " · " + parts.slice(-3, -1).join(" / ")), h("b", { title: r.path }, parts.at(-1)),
-      p.before?.length && (p.genre || p.suggestion) ? h("small", {}, "Current genres · " + p.before.join(", ")) : null,
-      h("div", {}, changes.map(([key, val]) => h("span", { class: "medic-change" }, key + " · " + val))),
-      h("small", {}, [r.reason, ...(p.evidence || [])].filter(Boolean).join(" · "))),
-      h("div", { class: "head" },
+    const [label, severity] = SONG[r.status] || [r.status, "tidy"];
+    return { kind: "song_" + r.status, label, severity, item: parts.at(-1), title: r.path, key: `song:${r.id}:${r.revision}`,
+      note: [parts.slice(-3, -1).join(" / "),
+        p.before?.length && (p.genre || p.suggestion) ? "Current genres · " + p.before.join(", ") : null,
+        ...changes.map(([key, val]) => key + " · " + val),
+        r.reason, ...(p.evidence || [])].filter(Boolean).join(" · "),
+      fix: h("div", { class: "bar-row" },
         r.status === "review" && p.suggestion && button("Use genre", () => doOne("approve", { genre: true }), "mini"),
         r.status === "review" && (p.analysis || changes.some(([k]) => k !== "Genre") || p.genre) && button(p.suggestion ? "Keep genre, approve rest" : "Approve", () => doOne("approve"), "mini"),
         ["ready", "accepted"].includes(r.status) && button("Write file", () => confirm("Write these changes to this file? Check your backup settings in Medic first.") && doOne("write", { confirm: true }), "mini"),
@@ -6389,7 +6396,7 @@ async function medicView(tab = "", album) {
         r.status === "accepted" && button("Remove layer", () => doOne("remove"), "mini"),
         r.status === "failed" && button("Retry", () => doOne("retry"), "mini"),
         r.status === "done" && r.backup && button("Undo", () => confirm("Restore the original file?") && doOne("undo"), "mini"),
-        ["review", "deferred", "ready", "failed"].includes(r.status) && button("Keep current", () => doOne("keep"), "mini")));
+        ["review", "deferred", "ready", "failed"].includes(r.status) && button("Keep current", () => doOne("keep"), "mini")) };
   }
   function render(d) {
     medicCount(d.badge);
@@ -6407,7 +6414,7 @@ async function medicView(tab = "", album) {
           toast(`Abandoned ${r.abandoned.toLocaleString()} songs`);
           await refresh();
         }) : null,
-        !scan && !policy ? h("a", { class: "btn quiet", href: "#/medic/scan" }, "Review changes") : null),
+        null),
       n && left ? h("progress", { max: n, value: n - left }) : null,
       h("div", { class: "medic-counts" }, Object.entries(c).map(([k, v]) => h("span", {}, h("b", {}, v.toLocaleString()), " ", k))),
       n ? h("small", {class:"muted"}, `Server ${Math.round(d.rss_kib / 1024)} MiB · ${(d.written_bytes_min / 62914560).toFixed(1)} MiB/s of music · ${(d.planned_bytes / 1048576).toFixed(1)} MiB queued or eligible`) : null,
@@ -6419,7 +6426,7 @@ async function medicView(tab = "", album) {
     fill(controls, h("section", { class: "card" }, h("div", { class: "head" },
       h("h2", {}, target ? "Album preview" : "Music library"), h("span", { class: "grow" }),
       button(target ? "Preview album" : "Preview changes", () => command("scan", { album: target }), "btn")),
-      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions below cover all ready jobs in the library.", d.policy.library ? " Library checks run at the same time; anything Medic can't fix appears under Jobs." : ""),
+      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions cover all ready changes in the library.", d.policy.library ? " Library checks run at the same time, and anything Medic can't fix is listed below." : ""),
       h("div", { class: "head" },
         ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
         writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
@@ -6428,8 +6435,9 @@ async function medicView(tab = "", album) {
     const key = JSON.stringify([d.rows, offset]);
     if (lastRows !== key) {
       lastRows = key;
-      fill(output, d.rows.length ? h("section", { class: "card" }, d.rows.slice(0, 50).map(showRow)) : null,
-        h("div", { class: "head" }, offset > 0 && button("Previous", () => { offset -= 50; return refresh(); }),
+      songs.rows = d.rows.slice(0, 50).map(songRow);
+      songs.redraw?.();
+      fill(output, h("div", { class: "head" }, offset > 0 && button("Previous", () => { offset -= 50; return refresh(); }),
           d.rows.length > 50 && button("Next", () => { offset += 50; return refresh(); })));
     }
   }
@@ -6449,24 +6457,22 @@ async function medicView(tab = "", album) {
   }
   const d = await refresh();
   if (policy) panel.append(options(d));
-  else if (scan) panel.append(controls, output);
-  else panel.append(issuesTab(tab));
+  else panel.append(controls, issuesTab(kind, songs), output);
   return page;
 }
 
 const IMPORT_STATES = { paused: "Medic paused", deferred: "Waiting for catalogue retry", analysing: "Analysing music", settling: "Waiting for files to finish", researching: "Checking metadata", queued: "Queued", importing: "Importing", review: "Needs review" };
-function issuesTab(initialKind = "") {
+function issuesTab(initialKind = "", songs = { rows: [] }) {
   const box = h("div", { class: "issues" });
-  const head = h("section", { class: "card issues-head" });
   const tools = h("div", {});
   const table = h("div", { class: "card issues-table-wrap" });
-  box.append(head, tools, table);
+  box.append(tools, table);
   const art = artworkJob(), genres = genresTab();
   const search = h("input", { class: "inp", type: "search", placeholder: "Find", "aria-label": "Find an issue", oninput: () => drawTable() });
   let medic = null, intake = null, kind = initialKind, everything = false, timer;
   const kindLabel = (f) => ISSUE_KINDS[f.id] || f.title.replace(/^\d+\s+/, "").split(" · ")[0];
   const rowsFor = () => {
-    const rows = [];
+    const rows = [...songs.rows];
     for (const f of medic?.report?.findings || []) {
       if (f.id === "imports") continue; // the imports themselves are rows
       const base = { kind: f.id, label: kindLabel(f), severity: f.severity, finding: f };
@@ -6486,6 +6492,7 @@ function issuesTab(initialKind = "") {
     return rows;
   };
   const remedy = (r) => {
+    if (r.fix) return r.fix;
     if (r.entry?.status === "review") return h("button", { class: "mini", type: "button", onclick: () => intakeReview(r.entry, refresh) }, "Review");
     if (r.kind === "missing_covers" && r.album) return h("button", { class: "mini", type: "button", onclick: pickCover(r.album, () => refresh(true)) }, "Choose cover");
     if (r.kind === "unknown_release" && r.album) return h("div", { class: "bar-row" },
@@ -6496,7 +6503,7 @@ function issuesTab(initialKind = "") {
   // Every other row is fixed here: an action for just that item, or the
   // album or book editor in a dialog. Nothing leaves the page.
   const fixed = new Set();
-  const rowKey = (r) => `${r.kind}:${r.album ?? r.path ?? r.item}`;
+  const rowKey = (r) => r.key || `${r.kind}:${r.album ?? r.path ?? r.item}`;
   let fixedFor = null;
   const done = (r) => { fixedFor = medic?.report?.at; fixed.add(rowKey(r)); drawTable(); };
   const recheck = async () => { await api("POST", "/api/medic"); await refresh(true); };
@@ -6555,19 +6562,13 @@ function issuesTab(initialKind = "") {
       shown.length ? h("table", { class: "issues-table" }, h("tbody", {}, shown.map((r) => h("tr", { class: r.severity },
         h("td", { class: "sev", title: MEDIC_LABEL[r.severity] || "" }, h("span", { class: "dot" })),
         h("td", { class: "kind" }, r.label),
-        h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}` }, r.item) : h("span", { class: r.more ? "muted" : "path" }, r.item),
+        h("td", { class: "what" }, r.album && !r.more ? h("a", { href: `#/${r.book ? "book" : "album"}/${r.album}` }, r.item) : h("span", { class: r.more ? "muted" : "path", title: r.title || null }, r.item),
           r.note ? h("small", {}, r.note) : null),
         h("td", { class: "fix" }, remedy(r))))))
-        : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."));
-  }
-  function drawHead() {
-    const rep = medic?.report;
-    fill(head, h("div", { class: "head" }, h("h2", {}, "Library jobs"),
-        rep ? h("span", { class: "muted" }, `Checked ${ago(rep.at)} · ${rep.files.toLocaleString()} files`) : null, h("span", { class: "grow" }),
-        h("button", { class: "btn quiet", type: "button", disabled: medic?.running ? true : null, onclick: act(async () => { await api("POST", "/api/medic"); toast("Checking the library"); refresh(true); }) }, medic?.running ? "Checking…" : "Check now")),
-      h("p", { class: "muted" }, "Things in the library that could do with your attention, and imports waiting for you. Trill checks again by itself after the library changes and every day. Anything it removes goes to the removed-albums folder.",
-        intake?.enabled ? ` Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them.` : ""),
-      rep?.passed?.length ? h("p", { class: "issues-passed" }, "Fine: ", rep.passed.join(" · ")) : null);
+        : h("p", { class: "muted issues-empty" }, !medic?.report ? "Looking over the library for the first time…" : term ? "Nothing matches." : "Nothing needs doing."),
+      h("p", { class: "issues-passed" }, medic?.report ? `Library checked ${ago(medic.report.at)} · ${medic.report.files.toLocaleString()} files. ` : "",
+        intake?.enabled ? `Drop new music or audiobooks into ${intake.inboxes.map((i) => i.path).join(" or ")} to import them. ` : "",
+        medic?.report?.passed?.length ? "Fine: " + medic.report.passed.join(" · ") : ""));
   }
   let shownKey = null;
   async function refresh(force) {
@@ -6582,10 +6583,11 @@ function issuesTab(initialKind = "") {
     // Rows fixed here stay hidden until the next check has looked again.
     if (fixed.size && medic?.report?.at !== fixedFor) fixed.clear();
     const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
-    if (force || key !== shownKey) { shownKey = key; drawHead(); drawTable(); }
+    if (force || key !== shownKey) { shownKey = key; drawTable(); }
     const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
     timer = setTimeout(() => refresh(false), busy ? 4000 : 20000);
   }
+  songs.redraw = () => { if (medic || intake) drawTable(); };
   refresh(true);
   return box;
 }

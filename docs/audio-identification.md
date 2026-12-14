@@ -1,6 +1,6 @@
 # Identify a recording by audio
 
-In **Medic → Jobs**, choose **Identify by audio** beside a missing album tag. For other recordings, open the album menu and choose **Identify by audio**. Use **Identify** for one file or **Identify all** for the folder's album. **Stop** finishes the current lookup and skips the rest.
+In **Medic → Scan and fix**, choose **Identify by audio** beside a missing album tag. For other recordings, open the album menu and choose **Identify by audio**. Use **Identify** for one file or **Identify all** for the folder's album. **Stop** finishes the current lookup and skips the rest.
 
 An administrator can listen to a file in the browser, compare artists, durations and releases, and open each candidate on MusicBrainz. The audio score measures the fingerprint match. Different artist credits can share exactly the same score. The source count is the number of sources linking that recording to the fingerprint. Neither figure guarantees that the credit is correct.
 
