@@ -7,7 +7,7 @@ The corresponding engine and application sources are included as
 licenses/player.tar.gz. Extract the archive, edit the engine and rebuild
 with Rust 1.98 and libpulse-dev using the following command.
 
-    cargo build --locked --release --no-default-features --features pulse
+    cargo build --locked --release --no-default-features --features pulse,aac
 
 Replace bin/amd64/trill-player or bin/arm64/trill-player with
 target/release/slimproto-player for your architecture and rebuild the local

@@ -21,7 +21,7 @@ over the code and assets before distribution. Preserve any existing grants.
 | Component | Evidence | Decision or work |
 | --- | --- | --- |
 | Trill server | Root Cargo manifest declares GPL-3.0-or-later. No root licence file | Confirm the intended policy. If distributing under the [GPL](https://www.gnu.org/licenses/gpl-3.0.html), include the text, notices, corresponding source and build/install materials as applicable. Review contributor grants before any change. |
-| Player | LGPL-2.1-only engine and Apache-2.0 Linux frontend in the player submodule | Include both licences and corresponding source for relinking. Desktop and Android retain local AAC. HAOS explicitly omits it. |
+| Player | LGPL-2.1-only engine and Apache-2.0 Linux frontend in the player submodule | Include both licences and corresponding source for relinking. Desktop, Android and HAOS (since 0.1.5) decode AAC-LC locally with Symphonia. |
 | Relay and Android Rust wrapper | Apache-2.0 in their manifests | Include notices and text in their own releases. The wrapper's declaration does not settle the entire Android app. |
 | HAOS packaging | New launcher, metadata and recipes | Apache-2.0. Publish only the app files and binaries with notices. System packages are installed by the user's local Docker build. |
 | HA Songboard | New Python and browser code. No firmware, font file, Python wheels or JavaScript libraries vendored | Apache-2.0. The card uses an original pixel alphabet. Home Assistant Core 2026.12.2 and yarl declare Apache-2.0. aiohttp declares Apache-2.0 AND MIT. They are supplied by HA. |
@@ -49,13 +49,13 @@ Apache-2.0). The AAC patent note below applies to rusty_aac in server builds
 too. Re-run the inventory to refresh the counts above. MP3 encoding uses the
 separately installed Debian `lame` package.
 
-### HAOS player 0.1.1
+### HAOS player 0.1.1 (AAC updated for 0.1.5)
 
-- The selected dependency tree has 20 external Rust crates. Eight are
+- The selected dependency tree has 21 external Rust crates (20 before 0.1.5 added AAC). Nine are
   unmodified Symphonia 0.5.5 crates. [MPL 2.0 sections 3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/)
   permit separately licensed code in a larger work while requiring source
   availability and notices for covered files. The app includes the exact
-  eight .crate source archives, MPL text and directions in THIRD-PARTY.md.
+  nine .crate source archives, MPL text and directions in THIRD-PARTY.md.
   If patching them, include the actual modified source. See the
   [Mozilla distribution guidance](https://www.mozilla.org/en-US/MPL/2.0/FAQ/).
 - The other 12 offer an Apache option. encoding_rs also carries BSD-3-Clause
@@ -70,9 +70,13 @@ separately installed Debian `lame` package.
 - The [AAC patent licensing programme](https://www.via-la.com/licensing-programs/aac/)
   covers decoder products. Patent applicability depends on implementation,
   territory, distribution and existing rights. Get specialist advice before
-  distributing an AAC-enabled product. HAOS omits that decoder and capability,
-  leaving Trill to send compatible audio. This does not clear patents for
-  other builds, codecs or jurisdictions.
+  distributing an AAC-enabled product commercially. HAOS 0.1.1–0.1.4 omitted
+  the decoder. From 0.1.5 (14 December 2026) it includes Symphonia's AAC-LC
+  decoder, as the desktop and Android players do. The owner accepted the risk
+  for a free, self-hosted player: AAC-LC's core patents date from the late
+  1990s and the pool's enforcement targets shipped products. This is not
+  patent clearance. Revisit it before selling Trill or bundling it on
+  hardware. The player does not decode HE-AAC; Trill converts that.
 - HAOS ships no FFmpeg binary. Review [FFmpeg's distribution checklist](https://ffmpeg.org/legal.html)
   against the precise build and configure flags for other releases that bundle it.
 

@@ -1,3 +1,7 @@
+# 0.1.5
+
+- Decode AAC-LC in the player, like Trill's phone and TV apps. Trill now sends M4A and M4B files as their own AAC instead of decoding them on the server, and lone players get internet radio as AAC.
+
 # 0.1.4
 
 - When playback runs dry, the log now says whether the player stalled or had no audio ready, to track down occasional slow playback.
