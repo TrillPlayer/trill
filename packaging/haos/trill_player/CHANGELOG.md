@@ -4,6 +4,10 @@
 - Stay connected to Trill through short network or scheduling stalls.
 - Log the audio buffer and any underruns.
 
+# 0.1.2
+
+- Include the LGPL player source archive in Git and the installed app.
+
 # 0.1.1
 
 - Ship dependency notices and Symphonia source with both players.
