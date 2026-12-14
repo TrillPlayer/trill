@@ -151,7 +151,8 @@ pub(super) fn relink(
         let added = row.get(1)?;
         let path = row.get::<_, String>(2)?;
         let hash = row.get::<_, Option<String>>(3)?;
-        if !gone.contains(&id) || rows.next()?.is_some() || hash != r.analysis.audio_hash {
+        let mismatch = matches!((&hash, &r.analysis.audio_hash), (Some(a), Some(b)) if a != b);
+        if !gone.contains(&id) || rows.next()?.is_some() || mismatch {
             continue;
         }
         r.id = Some(id);
@@ -210,8 +211,8 @@ fn updates(db: &Path, paths: &[PathBuf]) -> rusqlite::Result<Vec<Update>> {
         let mut rows = q.query(params![p.to_string_lossy(), size, ns])?;
         let Some(row) = rows.next()? else { continue };
         let uuid: String = row.get(3)?;
-        let hash: String = row.get(4)?;
-        if !valid_uuid(&uuid) || !valid_hash(&hash) {
+        let hash: Option<String> = row.get(4)?;
+        if !valid_uuid(&uuid) || hash.as_deref().is_some_and(|h| !valid_hash(h)) {
             continue;
         }
         let Ok(mut data) = serde_json::from_str::<Analysis>(&row.get::<_, String>(7)?) else {
@@ -221,7 +222,7 @@ fn updates(db: &Path, paths: &[PathBuf]) -> rusqlite::Result<Vec<Update>> {
             continue;
         };
         data.uuid = Some(uuid);
-        data.audio_hash = Some(hash);
+        data.audio_hash = hash;
         data.model = Some(row.get(6)?);
         data.bpm = receipt.bpm.and_then(|s| s.parse().ok());
         data.moods = super::scan::split_multi(receipt.moods.iter().map(String::as_str));
@@ -345,6 +346,11 @@ mod tests {
     }
     #[test]
     fn only_matching_receipts_skip_scans() {
+        check_receipt(Some("b".repeat(64)));
+        check_receipt(None);
+    }
+
+    fn check_receipt(hash: Option<String>) {
         let root = dir();
         let l = Library::open(&root.join("trill.db")).unwrap();
         let path = root.join("test.mp3");
@@ -372,7 +378,7 @@ mod tests {
             params![
                 id,
                 U,
-                "b".repeat(64),
+                hash,
                 r#"{"moods":["Relaxed"],"genres":["Jazz"]}"#,
                 path.to_str(),
                 size,
@@ -386,7 +392,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(import(&l, &mut paths).unwrap(), 0);
-        db.execute("UPDATE recordings SET mtime_ns=?", [ns])
+        db.execute("UPDATE recordings SET mtime_ns=?, audio_hash='bad'", [ns])
+            .unwrap();
+        assert_eq!(import(&l, &mut paths).unwrap(), 0);
+        db.execute("UPDATE recordings SET audio_hash=?", [hash])
             .unwrap();
         assert_eq!(import(&l, &mut paths).unwrap(), 1);
         assert_eq!(paths, vec![other]);
@@ -404,10 +413,7 @@ mod tests {
             let p = entry.unwrap().path();
             let r = read_file(&p, p.metadata().unwrap().len(), 0);
             eprintln!("{} {:?} {:?}", p.display(), r.genres, r.analysis);
-            if r.analysis.uuid.is_none()
-                || r.analysis.audio_hash.is_none()
-                || r.analysis.energy.is_none()
-            {
+            if r.analysis.uuid.is_none() || r.analysis.energy.is_none() {
                 failures.push(p)
             }
         }
