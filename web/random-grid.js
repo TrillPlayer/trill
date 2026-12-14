@@ -351,16 +351,56 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
   }
 
   for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(event, endPointer, { signal });
+  // The wheel follows the grid, not the window: down is the next row of
+  // covers along the tilt, and sideways is along the row. A notched mouse
+  // wheel steps one cover per notch; a trackpad pans smoothly, held to one
+  // axis when the swipe is mostly along it, then settles on the nearest cover.
+  let wheelPan = null;
+  function stepTo(dx, dy) {
+    clearTimeout(wheelTimer);
+    const x = motion?.kind === "snap" ? motion.toX : Math.round(session.x);
+    const y = motion?.kind === "snap" ? motion.toY : Math.round(session.y);
+    snap(x + dx, y + dy);
+  }
+  function notched(event) {
+    if (event.deltaMode !== 0) return true;
+    const legacy = event.wheelDeltaY || event.wheelDeltaX || 0;
+    if (legacy && legacy % 120 === 0 && !(event.deltaX && event.deltaY)) return true;
+    const big = Math.max(Math.abs(event.deltaX), Math.abs(event.deltaY));
+    return big >= 50 && Number.isInteger(event.deltaX) && Number.isInteger(event.deltaY) && !(event.deltaX && event.deltaY);
+  }
   canvas.addEventListener("wheel", (event) => {
     if (event.ctrlKey || gesture || !size) return;
     event.preventDefault();
+    let ddx = event.deltaX, ddy = event.deltaY;
+    // Shift turns a plain wheel sideways where the browser hasn't already.
+    if (event.shiftKey && !ddx) [ddx, ddy] = [ddy, 0];
+    if (notched(event)) {
+      wheelPan = null;
+      if (Math.abs(ddx) > Math.abs(ddy)) stepTo(Math.sign(ddx), 0);
+      else if (ddy) stepTo(0, Math.sign(ddy));
+      return;
+    }
     motion = null;
-    const unit = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? size : 1;
-    const [dx, dy] = localDelta(event.deltaX * unit, event.deltaY * unit);
-    session.x += dx;
-    session.y += dy;
+    const unit = 1 / size;
+    if (!wheelPan) wheelPan = { x: 0, y: 0, axis: null };
+    wheelPan.x += ddx;
+    wheelPan.y += ddy;
+    if (!wheelPan.axis && Math.hypot(wheelPan.x, wheelPan.y) > 6) {
+      const ax = Math.abs(wheelPan.x), ay = Math.abs(wheelPan.y);
+      wheelPan.axis = ay > ax * 2 ? "y" : ax > ay * 2 ? "x" : "free";
+    }
+    if (wheelPan.axis !== "y") session.x += ddx * unit;
+    if (wheelPan.axis !== "x") session.y += ddy * unit;
     clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => snap(), 110);
+    wheelTimer = setTimeout(() => {
+      const pan = wheelPan;
+      wheelPan = null;
+      // Settle on the cover the swipe was heading for once it's most of the way.
+      const lean = (v, d) => Math.round(v + Math.sign(d) * .2);
+      snap(pan?.axis === "y" ? Math.round(session.x) : lean(session.x, pan?.x || 0),
+        pan?.axis === "x" ? Math.round(session.y) : lean(session.y, pan?.y || 0));
+    }, 140);
     schedule();
   }, { passive: false, signal });
 
@@ -369,10 +409,8 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
     const step = arrows[event.key];
     if (step && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
-      clearTimeout(wheelTimer);
-      const x = motion?.kind === "snap" ? motion.toX : Math.round(session.x);
-      const y = motion?.kind === "snap" ? motion.toY : Math.round(session.y);
-      snap(x + step[0], y + step[1]);
+      wheelPan = null;
+      stepTo(step[0], step[1]);
     } else if (event.key === "Enter" && event.target === canvas && !event.repeat) {
       event.preventDefault();
       if (!motion && !gesture) activate();

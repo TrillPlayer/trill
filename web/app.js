@@ -1518,6 +1518,8 @@ const ICONS = {
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
   grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
+  // Random picks (the random album grid).
+  dice: '<rect x="4" y="4" width="16" height="16" rx="3.5"/><g style="fill:currentColor;stroke:none"><circle cx="8.5" cy="8.5" r="1.4"/><circle cx="15.5" cy="8.5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="8.5" cy="15.5" r="1.4"/><circle cx="15.5" cy="15.5" r="1.4"/></g>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
   move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
@@ -1542,7 +1544,7 @@ const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.or
       type: "button", class: "side-action", title: "Random album grid",
       "aria-label": "Random album grid", "aria-haspopup": "dialog",
       onclick: () => openRandomGrid({ player: S.pid }),
-    }, svgIcon("grid")));
+    }, svgIcon("dice")));
   }
 }
 // And from the header, between search and Ask, on every page.
@@ -2247,7 +2249,7 @@ async function featuredBody() {
     type: "button", class: "btn quiet random-grid-launch", title: "Random album grid",
     "aria-label": "Random album grid", "aria-haspopup": "dialog",
     onclick: () => openRandomGrid({ player: P, initial: random.albums_loop, seed: randomSeed, count: random.count }),
-  }, svgIcon("grid"));
+  }, svgIcon("dice"));
   return h("div", { class: "music-featured" },
     books.books_loop?.length ? [h("h2", {}, "Continue listening"), musicRail("Continue listening", asPage(books, "books_loop"), (b) => bookTile(b),
       async (start) => asPage(await inProgress(start), "books_loop", start)).rail] : null,
