@@ -37,7 +37,7 @@ const ASSISTANT: &[&str] = &[
     "assistant.effort",
     "assistant.command",
 ];
-const BACKENDS: &[&str] = &["claude", "api", "off"];
+const BACKENDS: &[&str] = &["claude", "codex", "copilot", "api", "off"];
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// The key file Trill writes for a key pasted into the Agent page, beside
 /// the config file.
@@ -174,6 +174,7 @@ async fn assistant_overview(server: &Arc<Server>) -> Value {
     });
     out["status"] = crate::assistant::describe(server);
     out["choices"] = json!({"assistant.backend": BACKENDS, "assistant.effort": EFFORTS});
+    out["agents"] = crate::assistant::installed_agents();
     out["defaults"] = json!({"assistant.backend": "claude", "assistant.command": "claude", "assistant.model": "", "assistant.effort": "medium"});
     out
 }

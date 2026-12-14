@@ -195,21 +195,24 @@
 # The Ask panel: an assistant that plays music, DJs with a mood, takes you on
 # tours of your library and looks after it, with admin rights. Outside agents
 # reach the same tools over MCP at /mcp with a token from agent-tokens.
-# "claude" runs the Claude Code CLI on this machine with its own sign-in;
-# "api" calls the Claude API with a key; "off" turns the panel off.
+# "claude", "codex" or "copilot" runs that agent's CLI on this machine with
+# its own sign-in, given only Trill's tools; "api" calls the Claude API with a
+# key; "off" turns the panel off.
 #backend = "claude"
 
-# The Claude Code command (backend "claude").
+# The agent's command. A bare agent name means the chosen backend's own
+# command (claude, codex or copilot); a path picks a particular copy.
 #command = "claude"
 
-# The model. Default: Claude Code's own choice, or claude-opus-5-5 for "api".
+# The model. Default: the agent's own choice, or claude-opus-5-5 for "api".
 #model = ""
 
 # A file holding a Claude API key (backend "api"). Default: ANTHROPIC_API_KEY.
 # Settings > Agent saves a pasted key as anthropic-key beside this file.
 #api_key_file = "/home/me/.config/trill/anthropic-key"
 
-# How hard the model thinks (backend "api"): low, medium, high, xhigh or max.
+# How hard the model thinks (backends "api" and "codex", and "copilot" with a
+# model set): low, medium, high, xhigh or max.
 #effort = "medium"
 
 

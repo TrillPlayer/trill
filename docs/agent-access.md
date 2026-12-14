@@ -65,12 +65,27 @@ in every request, to take screenshots) skips the "Who's listening?" picker.
 ## The Ask panel
 
 Admins get an **Ask** button in the web app. The conversation runs an agent
-on the server with the same tools: the Claude Code CLI on this machine, with
-its own sign-in (the default), or the Claude API with a key. Set it in
-**Settings → Agent** (saved into `[assistant]` in the config; the API key goes
-into `anthropic-key` beside it and is never sent back to the browser) or in
-the file itself. The agent can turn a conversation into a
-session on a player:
+on the server with the same tools. Choose it in **Settings → Agent** (saved
+into `[assistant]` in the config; an API key pasted there goes into
+`anthropic-key` beside it and is never sent back to the browser):
+
+| Backend | Runs | Sign-in | Tools it gets |
+| --- | --- | --- | --- |
+| `claude` (default) | The Claude Code CLI | Its own (`claude` once, or `ANTHROPIC_API_KEY`) | Trill's MCP tools, web search and fetch |
+| `codex` | `codex exec` | Its own (`codex login`, or `CODEX_API_KEY`) | Trill's MCP tools; its shell runs in Codex's read-only sandbox |
+| `copilot` | GitHub Copilot CLI in prompt mode | Its own (`copilot` then `/login`, or `COPILOT_GITHUB_TOKEN`) | Trill's MCP tools and web fetch; shell and file writes denied |
+| `api` | The Claude API directly | An API key | Trill's tools |
+
+The agent CLIs run with none of your own settings for them (no other MCP
+servers, instructions or project files), in `<data_dir>/assistant`, and reach
+Trill at `http://127.0.0.1:<http_port>/mcp` with a token Trill makes at each
+start. Settings → Agent shows which of them are installed. Codex can't switch
+its shell off, only sandbox it read-only, so it can read files Trill's user
+can read; choose Claude Code, Copilot or the API if that matters. Other agents
+(Gemini CLI, opencode and the like) aren't supported yet: each needs its own
+way of being given Trill's tools and nothing else, and its own output parser.
+
+The agent can turn a conversation into a session on a player:
 
 - **DJ:** Trill wakes the agent when the queue is down to two songs or the
   listener skips songs, so it tops the set up and steers away from skips.
@@ -80,3 +95,26 @@ session on a player:
 Sessions end when stopped in the panel, when the player is switched off, or
 after four hours. The agent's runs use a token Trill makes at each start and
 keeps only in memory.
+
+## Trill in Docker
+
+The Ask panel works in Docker, but the image has no agent CLIs in it. Out of
+the box, use the API backend: mount a key file read-only and point at it.
+
+```toml
+[assistant]
+backend = "api"
+api_key_file = "/run/secrets/anthropic-key"
+```
+
+To use an agent CLI instead, build on the image and install it, for example
+`FROM ghcr.io/trillplayer/trill:$VERSION`, then as root put the `claude`,
+`codex` or `copilot` binary in `/usr/local/bin` and switch back to user
+`65532`. Its sign-in lives under Trill's home, `/var/lib/trill` (`.claude`,
+`.codex` or `.copilot`), which is the state volume, so sign in once with
+`docker exec -it <container> claude` (or `codex login --device-auth`, or
+`copilot` then `/login`), or pass the agent's own key in the environment
+(`ANTHROPIC_API_KEY`, `CODEX_API_KEY`, `COPILOT_GITHUB_TOKEN`). The agent
+reaches Trill's tools inside the container, so nothing else needs opening,
+but it needs outbound HTTPS. Codex's sandbox uses Linux namespaces, which
+some Docker hosts block, as with Trill's media isolation.

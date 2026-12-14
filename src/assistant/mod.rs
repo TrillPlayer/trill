@@ -8,7 +8,7 @@
 //! listener skips songs, in a tour at every new song.
 
 mod backend;
-pub use backend::describe;
+pub use backend::{describe, installed_agents};
 mod files;
 pub mod mcp;
 pub mod tools;

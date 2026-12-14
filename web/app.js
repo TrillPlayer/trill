@@ -6051,12 +6051,12 @@ async function librarySettingsCard() {
 // The Ask panel's agent ([assistant] in the config), saved into the file like
 // the library settings. The API key is write-only: the server says only
 // whether there is one and where it comes from.
-const AGENT_BACKENDS = { claude: "Claude Code on this computer", api: "Claude API", off: "Off" };
+const AGENT_BACKENDS = { claude: "Claude Code", codex: "Codex", copilot: "GitHub Copilot CLI", api: "Claude API", off: "Off" };
 const AGENT_FIELDS = [
-  ["assistant.backend", "Runs with", "choice", "Claude Code uses its own sign-in on this computer. The Claude API needs a key. Off hides the Ask button."],
-  ["assistant.model", "Model", "text", "Blank: Claude Code's own choice, or claude-opus-5-5 with the API."],
-  ["assistant.effort", "Effort", "choice", "How hard the model thinks. Claude API only."],
-  ["assistant.command", "Claude Code command", "text", "The claude command, or its full path. Claude Code only."],
+  ["assistant.backend", "Runs with", "choice", "Claude Code, Codex and Copilot run on this computer with their own sign-in, and get only Trill's tools. The Claude API needs a key. Off hides the Ask button."],
+  ["assistant.model", "Model", "text", "Blank: the agent's own choice, or claude-opus-5-5 with the API."],
+  ["assistant.effort", "Effort", "choice", "How hard the model thinks: the Claude API and Codex, and Copilot when a model is set."],
+  ["assistant.command", "Agent command", "text", "Blank or an agent's name: the chosen agent's own command. A full path picks a particular copy."],
 ];
 async function agentSettingsCard() {
   const card = h("section", { class: "card library-settings agent-settings" });
@@ -6067,6 +6067,13 @@ async function agentSettingsCard() {
     data = r;
     toast(r.saved?.restart ? `${message}. Takes effect when Trill restarts` : message);
     draw();
+  };
+  // A bare agent name as the command means the chosen agent's own command.
+  const shown = (k, v) => (k === "assistant.command" && AGENT_BACKENDS[v] ? "" : v || "");
+  // Agents that run on this computer say whether they were found.
+  const agentChoice = (v) => {
+    const agent = (data.agents || []).find((a) => a.backend === v);
+    return `${AGENT_BACKENDS[v] || v}${agent && !agent.path ? " (not installed)" : ""}`;
   };
   const draw = () => {
     const by = Object.fromEntries((data.settings || []).map((s) => [s.key, s]));
@@ -6083,7 +6090,7 @@ async function agentSettingsCard() {
         const s = by[k], el = form.elements[k];
         if (!s || s.set_by || !el) continue;
         const v = el.value.trim() || null;
-        const was = s.value ?? (el.tagName === "SELECT" ? data.defaults?.[k] : null) ?? null;
+        const was = el.tagName === "SELECT" ? s.value ?? data.defaults?.[k] ?? null : shown(k, s.value) || null;
         if (v !== was) set[k] = v;
       }
       const change = { set };
@@ -6100,8 +6107,8 @@ async function agentSettingsCard() {
         const value = s.value ?? data.defaults?.[k] ?? "";
         const control = type === "choice"
           ? h("select", { name: k, disabled: fixed ? true : null }, (data.choices?.[k] || []).map((v) =>
-            h("option", { value: v, selected: v === value ? true : null }, AGENT_BACKENDS[v] && k === "assistant.backend" ? AGENT_BACKENDS[v] : v)))
-          : h("input", { type: "text", name: k, value: s.value || "", placeholder: data.defaults?.[k] || "Default", disabled: fixed ? true : null, spellcheck: "false" });
+            h("option", { value: v, selected: v === value ? true : null }, k === "assistant.backend" ? agentChoice(v) : v)))
+          : h("input", { type: "text", name: k, value: shown(k, s.value), placeholder: k === "assistant.command" ? "The chosen agent's own" : "Default", disabled: fixed ? true : null, spellcheck: "false" });
         return h("div", { class: "field" }, h("span", {}, label, h("small", {}, fixed ? `Set by ${s.set_by} when Trill starts.` : hint),
           waiting ? h("small", { class: "warn" }, "Saved; applies after a restart.") : null), control);
       }),
@@ -6116,7 +6123,7 @@ async function agentSettingsCard() {
         h("span", { class: "muted" }, "Saved into ", h("code", {}, data.file || "the config file"), ", keeping its comments."), h("span", { class: "grow" }),
         h("button", { class: "btn", type: "submit" }, "Save")));
     const status = data.status || {};
-    const now = status.ready ? h("p", { class: "muted" }, `Running now: ${AGENT_BACKENDS[status.backend] || status.backend}${status.model ? `, ${status.model}` : ""}.`)
+    const now = status.ready ? h("p", { class: "muted" }, `Running now: ${AGENT_BACKENDS[status.backend] || status.backend}${status.model ? `, ${status.model}` : ""}${status.command ? ` (${status.command})` : ""}.`)
       : h("p", { class: "warn" }, status.problem || "The agent isn't ready.");
     fill(card, h("h2", {}, "Agent"),
       h("p", {}, "The agent behind the Ask button: it plays music, DJs, gives tours and tidies the library, with admin rights. Outside agents use tokens from ",
