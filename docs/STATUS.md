@@ -67,9 +67,10 @@ Beyond the LMS compatibility layer described in the README:
   decoding. Everything else that a player can't take is decoded.
 * Per-player sound settings for speech: soften voices, even out the volume
   (slow compressor and limiter) and left/right balance, for audiobooks only or
-  everything. Squeezelite players apply the balance themselves through their
-  left and right volumes, so a balance alone sends the file untouched; soften
-  and even out (and balance on other players) decode it.
+  everything. All three are applied in Trill's own DSP, so any of them decodes
+  the stream; players always get the same left and right volume (a
+  squeezelite on a mono or joined ALSA mixer can't apply separate gains).
+  Changing one restarts what's playing from where it is.
 * Slow links: when a player (squeezelite or hardware, not Trill's own apps)
   runs out of audio while playing a library track, Trill restarts the track
   where it was as MP3 at about half the rate (192, 128, 96, 64, 48 or 32

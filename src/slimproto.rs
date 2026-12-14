@@ -299,21 +299,19 @@ pub fn volume_to_gain(vol: u8) -> u32 {
     }
 }
 
-/// Volume with a left/right balance (-100 left only .. 100 right only),
-/// for players that apply the two gains separately (squeezelite): the
-/// audio itself is then sent untouched.
-pub fn audg_balanced(vol: u8, balance: i8, digital_volume: bool) -> Bytes {
-    let g = volume_to_gain(vol) as f64;
-    let b = f64::from(balance.clamp(-100, 100)) / 100.0;
-    let (l, r) = ((g * (1.0 - b).min(1.0)).round() as u32, (g * (1.0 + b).min(1.0)).round() as u32);
+/// Volume, the same gain on both channels. A balance is applied in Trill's
+/// own DSP: a squeezelite on a mono or joined hardware mixer writes both
+/// gains to one control, so separate left and right gains can't be trusted.
+pub fn audg(vol: u8, digital_volume: bool) -> Bytes {
+    let g = volume_to_gain(vol);
     let old = (vol as u32 * 128) / 100;
     let mut b = BytesMut::with_capacity(18);
     b.put_u32(old);
     b.put_u32(old);
     b.put_u8(digital_volume as u8);
     b.put_u8(255);
-    b.put_u32(l);
-    b.put_u32(r);
+    b.put_u32(g);
+    b.put_u32(g);
     frame(b"audg", &b)
 }
 

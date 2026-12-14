@@ -186,9 +186,6 @@ pub struct PlayerRt {
     pub tr: Transport,
     pub plans: VecDeque<(u32, Plan)>,
     pub sleep_at: Option<Instant>,
-    /// The balance the player itself applies through its left and right
-    /// volumes (see [`Core::send_volume`]), for what it's playing now.
-    pub balance_live: std::cell::Cell<i8>,
     /// When this player (on, connected) last stopped playing; it switches
     /// itself off after IDLE_OFF.
     pub idle_since: Option<Instant>,
@@ -566,7 +563,6 @@ impl Core {
                 tr: Transport::new(),
                 plans: VecDeque::new(),
                 sleep_at,
-                balance_live: Default::default(),
                 idle_since: None,
                 seq_no: 0,
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
@@ -1083,17 +1079,11 @@ impl Core {
                 let Some(tr) = lib.track(*t) else { return false };
                 let path = tr.path.clone();
                 let src = SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels };
-                // Sound settings (speech softening, balance) mean decoding,
-                // except a balance the player applies with its own volumes.
+                // Sound settings (speech softening, balance) mean decoding.
                 let applies = p.prefs.sound_all || tr.kind == crate::library::Kind::Audiobook;
-                let own_balance = self.player_balances(id);
-                let balance_live = if applies && own_balance { p.prefs.balance } else { 0 };
                 let sound = applies
-                    .then(|| crate::stream::sound(p.prefs.soften, p.prefs.even_out, if own_balance { 0 } else { p.prefs.balance }))
+                    .then(|| crate::stream::sound(p.prefs.soften, p.prefs.even_out, p.prefs.balance))
                     .flatten();
-                if p.balance_live.replace(balance_live) != balance_live {
-                    self.send_volume(id, self.output_volume(id));
-                }
                 let planned = match sound {
                     Some(sound) => Some(crate::stream::sound_plan(&path, src, &p.caps, playing.offset_ms, sound)),
                     None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms),
@@ -2146,7 +2136,6 @@ impl Core {
         let mut baby_change = None;
         let mut sync_delay_changed = false;
         let mut renamed = None;
-        let mut balance_change = false;
         if let (Some(p), Some(pr)) = (self.players.get_mut(id), prefs) {
             if let Some(name) = pr.name.filter(|name| *name != p.name) {
                 p.name = name.clone();
@@ -2165,12 +2154,6 @@ impl Core {
             p.prefs.crossfade_secs = pr.crossfade_secs;
             p.prefs.soften = pr.soften;
             p.prefs.even_out = pr.even_out;
-            if p.prefs.balance != pr.balance && p.balance_live.get() != 0 {
-                // Takes effect at once through the volume; the next stream
-                // starts with the new value.
-                p.balance_live.set(pr.balance);
-                balance_change = true;
-            }
             p.prefs.balance = pr.balance;
             p.prefs.sound_all = pr.sound_all;
             p.prefs.keep_queue = pr.keep_queue;
@@ -2214,9 +2197,6 @@ impl Core {
         }
         if dj_change {
             self.dj_mode_changed(id);
-        }
-        if balance_change {
-            self.send_volume(id, self.output_volume(id));
         }
         // Re-apply volume clamp.
         if let Some(p) = self.players.get(id) {
@@ -2715,16 +2695,9 @@ impl Core {
         let _ = self.start_item(&m, pos, ms);
     }
 
-    /// Does this player apply a balance itself, with separate left and
-    /// right volumes? Then a balance alone needs no decoding.
-    pub fn player_balances(&self, id: &str) -> bool {
-        self.players.get(id).is_some_and(|p| p.model == "squeezelite")
-    }
-
-    /// Send the volume `vol`, with the player's own balance where it applies one.
+    /// Send the volume `vol`, the same on both channels (balance is in the stream).
     pub fn send_volume(&self, id: &str, vol: u8) {
-        let balance = self.players.get(id).map_or(0, |p| p.balance_live.get());
-        self.send(id, slimproto::audg_balanced(vol, balance, true));
+        self.send(id, slimproto::audg(vol, true));
     }
 
     /// Output gain before transient fades. Local-volume clients still honour
