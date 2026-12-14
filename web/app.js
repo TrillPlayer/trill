@@ -3015,6 +3015,19 @@ async function albumView(id, onlyArtist, showAll) {
       d.sources?.credits ? h("small", { class: "muted" }, "Credits from ", d.urls?.[d.sources.credits] ? h("a", { href: d.urls[d.sources.credits], target: "_blank", rel: "noopener noreferrer" }, d.sources.credits) : d.sources.credits,
         named.length > 1 ? [". Facts also from ", named.filter(([n]) => n !== d.sources.credits).map(([n]) => n).join(" and ")] : null) : from || "");
   }).catch(() => {});
+  // Admins can see where each song is on disk, to sort out duplicates and
+  // strays. Closed until asked for; the server only tells admins.
+  const files = S.admin ? h("details", { class: "album-files" }, h("summary", {}, "Files")) : null;
+  files?.addEventListener("toggle", async () => {
+    if (!files.open || files.dataset.loaded) return;
+    files.dataset.loaded = "1";
+    const r = await api("GET", `/api/albums/${id}/files`).catch((e) => ({ error: e.message }));
+    if (r.error) { files.append(h("p", { class: "muted" }, r.error)); delete files.dataset.loaded; return; }
+    const discs = new Set(r.files.map((f) => f.disc)).size > 1;
+    files.append(h("ol", {}, r.files.map((f) => h("li", {},
+      h("span", { class: "muted" }, f.track ? `${discs ? `${f.disc}-` : ""}${f.track}. ` : ""), f.title,
+      h("code", { title: `${(f.size / 1048576).toFixed(1)} MB` }, f.path)))));
+  });
   return splitPage("album-page", [
     h("div", { class: "hero" }, heroCover,
       h("div", {}, h("h1", {}, a.album),
@@ -3051,7 +3064,7 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits]);
+  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits, files].filter(Boolean));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.

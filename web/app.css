@@ -612,6 +612,10 @@ a.chip { text-decoration: none; }
 .album-facts dt, .album-credits dt { color: var(--ink-2); }
 .album-facts dd, .album-credits dd { margin: 0; }
 .album-credits h2 { margin: 20px 0 8px; }
+.album-files { max-width: 72ch; margin: 0 0 18px; }
+.album-files summary { cursor: pointer; color: var(--ink-2); }
+.album-files ol { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 8px; }
+.album-files code { display: block; font-size: 0.85em; color: var(--ink-2); overflow-wrap: anywhere; user-select: all; }
 .related-online { display: block; margin: 10px 0 6px; }
 .genre-row { display: flex; gap: 8px; }
 .genre-row .inp { flex: 1; }

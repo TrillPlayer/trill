@@ -21,6 +21,10 @@ Local analysis samples up to 36 seconds, normally in three windows. Trill implem
 
 **DJ** reads the indexed scores immediately. Seed a queue with a few songs and enable DJ. The last eight manual choices anchor the sound. Recent playback smooths transitions, and a new manual pick has extra weight. Removing a suggestion excludes that track and discourages similar choices for the current queue. Clearing the queue resets feedback. Feedback is in memory. Explicit filters and all grouped players’ library restrictions still apply.
 
+## Where an album's files are
+
+On an album page administrators see a closed **Files** section under the credits. Open it to list each song's full path on the server; hover a path for the file size. Use it to spot a stray copy that forms its own album, then choose **Remove album…** from that album's menu. Removal moves the files to the removed-albums folder, from where they can be restored. Other users never see the section, and the server refuses paths to anyone but an administrator.
+
 ## Incoming music
 
 Enable automatic intake in Trill and select **Include new music** for enrichment. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. A conflict opens a review in **Jobs**. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.

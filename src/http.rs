@@ -66,6 +66,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/genres/lookup", get(api_genres_status).post(api_genres_start).delete(api_genres_cancel))
         .route("/api/genres/apply", get(api_genres_progress).post(api_genres_apply))
         .route("/api/albums/{id}/remove", post(api_album_remove))
+        .route("/api/albums/{id}/files", get(api_album_files))
         .route("/api/activity", get(api_activity))
         .route("/api/albums/{id}/cover", post(api_album_cover).layer(axum::extract::DefaultBodyLimit::max(30 << 20)))
         .route("/api/albums/{id}/cover/restore", post(api_album_cover_restore))
@@ -698,6 +699,24 @@ async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
     match crate::audit::list(&server.lib.db, &filter).and_then(|events| summary.map(|s| (events, s))) {
         Ok((events, summary)) => axum::Json(json!({"events":events, "summary":summary})).into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
+    }
+}
+
+/// Where an album's songs are on disk, for admins only: the album page
+/// shows it in a closed "Files" section, to sort out duplicates and strays.
+async fn api_album_files(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path(id): Path<u32>,
+) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let lib = server.lib.clone();
+    let files = tokio::task::spawn_blocking(move || -> Option<Vec<Value>> {
+        lib.album(id)?;
+        Some(lib.tracks_info(&lib.album_track_ids(id)).iter().map(|t| json!({"id": t.id, "title": t.title,
+            "track": t.track_no, "disc": t.disc, "path": t.path, "size": t.size, "duration_ms": t.duration_ms})).collect())
+    }).await.ok().flatten();
+    match files {
+        Some(files) => axum::Json(json!({"files": files})).into_response(),
+        None => (StatusCode::NOT_FOUND, axum::Json(json!({"error": "unknown album"}))).into_response(),
     }
 }
 
