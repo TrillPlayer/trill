@@ -136,6 +136,39 @@ pub fn configure(s: &Server, p: &Policy) -> Result<()> {
         .set_setting("medic.policy", Some(&serde_json::to_string(p)?));
     Ok(())
 }
+/// Direct copies into an established music library bypass inbox staging.
+/// Record the exact revision with the new track in the same transaction.
+pub(crate) fn queue_import(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    r: &RawTrack,
+) -> rusqlite::Result<()> {
+    if r.duration_ms == 0 || r.path.parent().is_some_and(crate::intake::published) {
+        return Ok(());
+    }
+    let Ok((size, ns)) = writer::stamp(&r.path) else {
+        return Ok(());
+    };
+    if size != r.size || ns / 1_000_000_000 != r.mtime {
+        return Ok(());
+    }
+    tx.prepare_cached(&format!(
+        "INSERT OR IGNORE INTO medic_work(id,path,size,ns,status,patch)
+        SELECT t.id,?,t.size,?,'pending',? FROM tracks t WHERE t.id=? AND t.kind=0 AND NOT {}",
+        crate::library::dj::LIKELY_BOOK
+    ))?
+    .execute(params![
+        r.path.to_string_lossy(),
+        ns,
+        r#"{"auto_import":true}"#,
+        id
+    ])?;
+    Ok(())
+}
+pub(crate) fn wake() {
+    WAKE.notify_one();
+}
+
 pub fn overlay(tx: &rusqlite::Transaction<'_>, raws: &mut [RawTrack]) -> rusqlite::Result<()> {
     if !tx
         .prepare("SELECT 1 FROM medic_layers LIMIT 1")?
@@ -192,7 +225,11 @@ pub fn sweep(s: &Server) -> Result<usize> {
         let mut q = c.prepare("SELECT id,path FROM medic_work WHERE backup IS NULL AND status NOT IN ('write','publishing','accept','undo','remove')")?;
         q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()
     })?;
-    let stale: Vec<u32> = rows.into_iter().filter(|(_, p)| !Path::new(p).exists()).map(|(id, _)| id).collect();
+    let stale: Vec<u32> = rows
+        .into_iter()
+        .filter(|(_, p)| !Path::new(p).exists())
+        .map(|(id, _)| id)
+        .collect();
     let n = s.lib.db.write(|c| {
         let tx = c.transaction()?;
         let mut n = tx.execute("DELETE FROM medic_work WHERE backup IS NULL AND status NOT IN ('write','publishing','accept','undo','remove') AND id NOT IN (SELECT id FROM tracks)", [])?;
@@ -287,7 +324,10 @@ pub async fn command(s: &Arc<Server>, v: Value) -> Result<Value> {
         // ready changes, failures) stays, and approved writes carry on. A song
         // being analysed right now finishes and is then discarded.
         let n = s.lib.db.write(|c| {
-            c.execute("DELETE FROM medic_work WHERE status IN ('pending','deferred') AND backup IS NULL", [])
+            c.execute(
+                "DELETE FROM medic_work WHERE status IN ('pending','deferred') AND backup IS NULL",
+                [],
+            )
         })?;
         s.lib.db.set_setting("medic.error", None);
         WAKE.notify_one();
@@ -438,7 +478,7 @@ pub async fn incoming(
         return Err("Track moved outside the music inbox".into());
     }
     let (size, ns) = writer::stamp(path)?;
-    let key = format!("inbox:{revision}:{path:?}:{size}:{ns}:{policy:?}");
+    let key = format!("inbox-auto:{revision}:{path:?}:{size}:{ns}:{policy:?}");
     let previous = s
         .lib
         .db
@@ -468,12 +508,12 @@ pub async fn incoming(
         raw.album_artists.push(artist.to_owned())
     }
     let (mut patch, mut retry) = enrich::plan(s, &raw, &policy, None, seed).await;
-    if retry.is_some() && attempts >= 4 {
+    patch.for_import(&policy);
+    if retry.is_some() && (attempts >= 4 || sufficient(&raw, &patch, &policy)) {
         retry = None;
-        patch.review = true;
         patch
             .evidence
-            .push("Catalogue still unavailable. Retry or approve local results.".into());
+            .push("Catalogue unavailable. Used local results.".into());
     }
     if let Some(t) = &mut retry {
         *t = (*t).max(provider::now() + 30 * (1 << attempts));
@@ -487,6 +527,15 @@ pub async fn incoming(
     })?;
     Ok((patch, retry))
 }
+// Don't keep a complete, tagged album waiting for an optional service.
+// A missing credit or genre can still benefit from a delayed lookup.
+fn sufficient(raw: &RawTrack, p: &Patch, policy: &Policy) -> bool {
+    (!policy.repair
+        || ((!raw.title.is_empty() || p.title.is_some())
+            && (!raw.artists.is_empty() || p.artist.is_some())
+            && (!raw.album.is_empty() || p.album.is_some())))
+        && (!policy.genres || !raw.genres.is_empty() || p.genre.is_some())
+}
 async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
     let Task {
         id,
@@ -495,7 +544,7 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         ns,
         action,
         attempts,
-        patch,
+        mut patch,
     } = task;
     writer::validate(&s, id, &path)?;
     let current = writer::stamp(&path)?;
@@ -528,6 +577,23 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         })?;
         return Ok(());
     }
+    let automatic = patch.auto_import;
+    if automatic && matches!(action.as_str(), "pending" | "deferred" | "write") {
+        let current_policy = policy(&s);
+        patch.for_import(&current_policy);
+        if !current_policy.incoming || (action == "write" && patch.empty()) {
+            s.lib.db.write(|c| {
+                c.execute(
+                    "DELETE FROM medic_work WHERE id=? AND status=? AND ns=?",
+                    params![id, action, ns],
+                )
+            })?;
+            return Ok(());
+        }
+        if current != (size, ns) {
+            return Err("Import changed before automatic tagging".into());
+        }
+    }
     if action != "pending" && action != "deferred" {
         if patch.empty() && !matches!(action.as_str(), "remove" | "undo") {
             return Err("No approved changes for this track".into());
@@ -551,6 +617,7 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
             .await?;
     raw.id = Some(id);
     let seed = Patch {
+        auto_import: automatic,
         analysis: if ns == current.1 && pol.analysis && pol.mtg {
             patch.analysis
         } else {
@@ -577,7 +644,8 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
     if pol.checks.unnumbered_discs && p.disc.is_none() {
         let lib = s.lib.clone();
         let file = path.clone();
-        if let Some(disc) = tokio::task::spawn_blocking(move || super::disc_hint(&lib, id, &file)).await?
+        if let Some(disc) =
+            tokio::task::spawn_blocking(move || super::disc_hint(&lib, id, &file)).await?
             && disc != u32::from(raw.disc)
         {
             p.disc = Some(disc as u16);
@@ -589,8 +657,17 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         p.evidence
             .push("Audio or tags could not be read safely.".into());
     }
-    let state = if wait.is_some() && attempts < 5 {
+    if automatic {
+        p.for_import(&policy(&s));
+        // Filename-only guesses cannot displace an existing position.
+        if p.position.is_none() && raw.track_no != 0 {
+            p.track = None;
+        }
+    }
+    let state = if wait.is_some() && attempts < 5 && !(automatic && sufficient(&raw, &p, &pol)) {
         "deferred"
+    } else if automatic {
+        if p.empty() { "unchanged" } else { "write" }
     } else if p.review || wait.is_some() || p.suggestion.is_some() {
         "review"
     } else if p.empty() {
@@ -598,21 +675,21 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
     } else {
         "ready"
     };
-    let reason = wait.map(|_| {
+    let reason = wait.filter(|_| state == "deferred" || !automatic).map(|_| {
         if attempts >= 5 {
             "Provider still unavailable. Review local results."
         } else {
             "Waiting for catalogue service"
         }
     });
-    let retry = wait.map_or(0, |t| {
+    let retry = wait.filter(|_| state == "deferred").map_or(0, |t| {
         t.max(provider::now() + 30 * (1i64 << attempts.min(7)))
     });
     let txt = serde_json::to_string(&p)?;
     s.lib.db.write(|c|c.execute("UPDATE medic_work SET ns=?,patch=?,status=?,reason=?,attempts=attempts+1,retry=?,changed=unixepoch() WHERE id=? AND status=?",params![current.1,txt,state,reason,retry,id,action]))?;
     Ok(())
 }
-async fn run(s: Arc<Server>) -> Result<()> {
+pub(super) async fn run(s: Arc<Server>) -> Result<()> {
     let mut failures = 0;
     loop {
         if paused(&s) {

@@ -314,7 +314,7 @@ export async function runSetup(info) {
       h("p", {}, "These options are voluntary. You can change them later in Medic. Nothing here rewrites your existing library."),
       choice("mtg", "Download models and analyse music locally", ["I accept the non-commercial ", h("a", { href: "https://creativecommons.org/licenses/by-nc-sa/4.0/", target: "_blank", rel: "noopener" }, "CC BY-NC-SA 4.0 terms"), " of the Music Technology Group models."]),
       choice("mb_genres", "Look up MusicBrainz genre votes", ["Send identifiers or artist and album searches. I accept the non-commercial ", h("a", { href: "https://musicbrainz.org/doc/About/Data_License", target: "_blank", rel: "noopener" }, "supplementary data terms"), "."]),
-      choice("incoming", "Enrich newly imported music", "Include the selected analysis and genre information when filing an incoming album."));
+      choice("incoming", "Enrich newly imported music", "Automatically write enabled changes when filing an album or finding new music after the first library scan."));
     add(foot, btn("Back", back, "btn quiet"), btn("Next", next));
   }
 

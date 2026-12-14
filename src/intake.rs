@@ -2,7 +2,7 @@
 
 mod layout;
 mod media;
-pub(crate) use media::rename_exclusive;
+pub(crate) use media::{published, rename_exclusive};
 mod research;
 
 use crate::library::Kind;
@@ -488,10 +488,6 @@ async fn process(
                 let plan=crate::medic::jobs::incoming(server,&track.source,&drop.revision,&inspected.metadata.artist,&inspected.metadata.title).await;
                 match plan {
                     Ok((patch,None)) => {
-                        if patch.review {
-                            let file=track.source.file_name().unwrap_or_default().to_string_lossy();
-                            issues.push(format!("{file} · {} {} · {}", patch.artist.as_deref().unwrap_or(""),patch.title.as_deref().unwrap_or(""),patch.evidence.join(" · ")));
-                        }
                         track.medic=patch;
                     }
                     Ok((_,Some(_)))=>{entry.status="deferred";return false;}
@@ -522,6 +518,7 @@ async fn process(
             if !review.medic.is_empty() {
                 for track in &mut inspected.tracks {
                     track.medic=review.medic.get(&track.source).cloned().unwrap_or_default();
+                    track.medic.for_import(&crate::medic::jobs::policy(server));
                 }
                 inspected.resolve_order();
             }

@@ -672,7 +672,7 @@ fn books_without_year(lib: &Library) -> Option<Finding> {
 /// Set when the folders may have changed in ways the Medic's walk would
 /// see (any scan, which Trill's own tag writes don't start).
 static FOLDERS_CHANGED: AtomicBool = AtomicBool::new(true);
-static LAST_WALK: Mutex<Option<(std::time::Instant, Walk)>> = Mutex::new(None);
+static LAST_WALK: Mutex<Option<(std::time::Instant, Vec<(PathBuf, Kind)>, Walk)>> = Mutex::new(None);
 
 /// The folders may have changed: walk them again next check.
 pub fn folders_changed() {
@@ -685,14 +685,15 @@ pub fn folders_changed() {
 fn folders(roots: &[(PathBuf, Kind)]) -> Walk {
     let mut last = LAST_WALK.lock();
     let changed = FOLDERS_CHANGED.swap(false, Ordering::SeqCst);
-    if let Some((at, w)) = last.as_ref()
+    if let Some((at, previous_roots, w)) = last.as_ref()
+        && previous_roots == roots
         && !changed
         && at.elapsed().as_secs() < 86400
     {
         return w.clone();
     }
     let w = walk(roots, &skip_dirs(roots));
-    *last = Some((std::time::Instant::now(), w.clone()));
+    *last = Some((std::time::Instant::now(), roots.to_vec(), w.clone()));
     w
 }
 
@@ -1189,6 +1190,53 @@ mod tests {
         server.lib.db.set_setting("medic.policy", Some(r#"{"library":false}"#));
         assert!(run(&server).findings.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn import_permission_only_applies_to_new_music() {
+        let dir = std::env::temp_dir().join(format!("trill-new-music-{}", crate::security::random_hex(8)));
+        let music = dir.join("music");
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = dir.join("data");
+        cfg.library.music_dirs = vec![music.clone()];
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let (s, _rx) = Server::new(cfg);
+        let roots = [(music.clone(), Kind::Music)];
+        let scan = || crate::library::scan::scan(&s.lib, &roots, &[], true, false, &Default::default());
+        let jobs = || s.lib.db.read(|db| {
+            db.prepare("SELECT path, status FROM medic_work ORDER BY id")?
+                .query_map([], |row| Ok((row.get::<_, String>(0)?,row.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()
+        }).unwrap();
+        let mut opt = jobs::Policy { incoming: true, ..Default::default() };
+        jobs::configure(&s, &opt).unwrap();
+        let old = music.join("Old/01 One.flac");
+        tagged(&old, 200, "One", "Old", 0, None, true, true);
+        scan();
+        assert!(jobs().is_empty(), "first inventory");
+        let new = music.join("New/03 Three.flac");
+        tagged(&new, 200, "Three", "New", 0, None, true, true);
+        tagged(&music.join("Staged/02 Two.flac"), 200, "Two", "Staged", 2, None, true, true);
+        std::fs::write(music.join("Staged/.trill-import.json"), "{}").unwrap();
+        tagged(&music.join("Book/My Audiobook.flac"), 4000, "My Audiobook", "Book", 1, None, true, true);
+        scan();
+        assert_eq!(jobs(),vec![(new.display().to_string(),"pending".into())]);
+        jobs::run(s.clone()).await.unwrap();
+        assert_eq!(jobs()[0].1,"done");
+        assert_eq!(crate::library::scan::read_file(&new,new.metadata().unwrap().len(),0).track_no,3);
+        scan();
+        assert_eq!(jobs().len(),1);
+        assert_eq!(jobs()[0].1,"done");
+        opt.incoming = false;
+        jobs::configure(&s, &opt).unwrap();
+        tagged(&music.join("Other/04 Four.flac"), 200, "Four", "Other", 0, None, true, true);
+        scan();
+        assert_eq!(jobs().len(),1);
+        let id=s.lib.find_track_by_path(&old).unwrap();
+        jobs::command(&s,serde_json::json!({"action":"scan","id":id})).await.unwrap();
+        jobs::run(s.clone()).await.unwrap();
+        assert!(jobs().iter().any(|(path,state)|path==old.to_str().unwrap() && state=="review"));
+        assert_eq!(crate::library::scan::read_file(&old,old.metadata().unwrap().len(),0).track_no,0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

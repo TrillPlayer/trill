@@ -636,8 +636,14 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bo
     let changed = !raws.is_empty() || !removed.is_empty();
     progress.set_phase("updating library");
     if changed {
-        if let Err(e) = lib.db.write(|c| apply(c, &roots, raws, &removed)) {
+        // First inventory and ordinary re-reads must never auto-tag an existing library.
+        let incoming = since != i64::MAX && lib.db.get_setting("medic.policy")
+            .and_then(|s| serde_json::from_str::<crate::medic::jobs::Policy>(&s).ok())
+            .is_some_and(|p| p.incoming && (p.analysis || p.genres || p.repair));
+        if let Err(e) = lib.db.write(|c| apply_scan(c, &roots, raws, &removed, incoming)) {
             tracing::error!("library update failed: {e}");
+        } else if incoming {
+            crate::medic::jobs::wake();
         }
         lib.bump_generation();
     } else {
@@ -748,8 +754,20 @@ impl Ids<'_> {
 }
 
 /// Apply scanned changes to the database in one transaction.
-pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: Vec<RawTrack>, removed: &[TrackId]) -> rusqlite::Result<()> {
+pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<RawTrack>, removed: &[TrackId]) -> rusqlite::Result<()> {
+    apply_scan(c, roots, raws, removed, false)
+}
+
+fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: Vec<RawTrack>, removed: &[TrackId], incoming: bool) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
+    let mut established = HashSet::new();
+    if incoming {
+        for (root,kind) in roots {
+            if *kind == Kind::Music && tx.prepare_cached("SELECT 1 FROM dirs WHERE path=? AND parent IS NULL")?.exists([root.to_string_lossy()])? {
+                established.insert(root);
+            }
+        }
+    }
     let mut affected: HashSet<i64> = HashSet::new();
     {
         for (root, kind) in roots {
@@ -887,6 +905,9 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: 
             let id: i64 = tx.last_insert_rowid();
             if kind == Kind::Music {
                 r.analysis.store(&tx, id)?;
+                if incoming && r.id.is_none() && established.iter().any(|root|r.path.starts_with(root)) {
+                    crate::medic::jobs::queue_import(&tx, id, &r)?;
+                }
             } else {
                 tx.execute("DELETE FROM track_analysis WHERE track_id = ?1", [id])?;
             }

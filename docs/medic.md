@@ -12,7 +12,7 @@ Sign in as an administrator and open **Medic** above **Settings**. The badge cou
 
 ## What can change
 
-Medic checks MusicBrainz IDs and can compare track names, credits, duration and release positions. A recording can occur twice on one release. Inconclusive matches stay open. A number at the start of a name is a hint. **Identify by audio** lets you audition alternatives. The optional automatic fingerprint step is for missing credits. Existing genre tags need approval before replacement. Blank genres can use recording votes or an audio prediction. A failed lookup never clears a genre.
+Medic checks MusicBrainz IDs and can compare track names, credits, duration and release positions. A recording can occur twice on one release. Inconclusive matches stay open. A number at the start of a name is a hint. **Identify by audio** lets you audition alternatives. The optional automatic fingerprint step is for missing credits. Manual previews require approval for genre replacements. Blank genres can use recording votes or an audio prediction. A failed lookup never clears a genre.
 
 Local analysis samples up to 36 seconds, normally in three windows. Trill implements the input features in Rust and runs Discogs EffNet and classification heads through ONNX Runtime. It preserves existing BPM, mood and identifiers. See [portable tags and identity](track-analysis.md). The worker uses no Essentia library. A recording too short to analyse can still have catalogue proposals.
 
@@ -24,7 +24,9 @@ Local analysis samples up to 36 seconds, normally in three windows. Trill implem
 
 ## Incoming music
 
-Enable automatic intake in Trill and select **Include new music** for enrichment. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. A conflict opens a review in **Scan and fix**. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.
+**Include new music** authorises Medic to write the enabled categories automatically, including genre replacements. It applies to inbox imports and new tracks copied directly into an established Music folder. The first inventory and rescans of existing files do not authorise writes. Manual previews retain their review controls. Direct copies use your configured write safety and speed. Inbox imports keep the original drop.
+
+Enable automatic intake in Trill for the inbox workflow. Drop one release per folder into the configured music inbox. The default is `incoming` under the music root. Medic waits for the copy to settle, checks identity and order, then collects the enabled analysis and catalogue results. An album mapping needs one edition and a distinct position for every file. An unresolved destination or track order opens a review in **Scan and fix**. An optional provider failure leaves existing tags alone and lets independent analysis proceed. Confirm the details or fix the drop and retry. Existing catalogue plugins have their own settings.
 
 New imports use the existing private staging folder and original archive. Each staged song receives the approved tags in one save. Publication makes the album visible in the library and moves the original drop under `.trill-imported` in the inbox. The existing library backup switch does not disable this archive. Music and books have separate inboxes. Long files with audiobook markers in Music appear for review and are excluded from DJ and music repair.
 

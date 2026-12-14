@@ -8,6 +8,8 @@ use std::path::Path;
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patch {
+    /// Only scanner-created jobs have permission to publish on completion.
+    pub auto_import: bool,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -23,6 +25,30 @@ pub struct Patch {
     pub recording: Option<String>,
 }
 impl Patch {
+    /// Apply only enabled categories. A catalogue warning about a credit
+    /// does not invalidate the independent audio measurements.
+    pub fn for_import(&mut self, policy: &Policy) {
+        if !policy.incoming || !policy.repair {
+            self.title = None;
+            self.artist = None;
+            self.album = None;
+            self.track = None;
+            self.disc = None;
+            self.position = None;
+        }
+        if !policy.incoming || !policy.analysis || !policy.mtg {
+            self.analysis = None;
+        }
+        if policy.incoming && policy.genres {
+            if self.genre.is_none() {
+                self.genre = self.suggestion.take();
+            }
+        } else {
+            self.genre = None;
+        }
+        self.suggestion = None;
+        self.review = false;
+    }
     pub fn empty(&self) -> bool {
         self.title.is_none()
             && self.artist.is_none()
@@ -240,6 +266,34 @@ pub(super) async fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imports_respect_category_switches_and_keep_independent_results() {
+        let mut p = Patch {
+            review: true,
+            suggestion: Some("Jazz".into()),
+            track: Some(4),
+            analysis: Some(Default::default()),
+            ..Default::default()
+        };
+        let mut q = p.clone();
+        let mut policy = Policy {
+            incoming: true,
+            mtg: true,
+            analysis: true,
+            repair: false,
+            ..Default::default()
+        };
+        p.for_import(&policy);
+        assert!(p.analysis.is_some() && p.genre.is_none() && p.track.is_none() && !p.review);
+        policy.genres = true;
+        policy.analysis = false;
+        q.for_import(&policy);
+        assert_eq!(q.genre.as_deref(), Some("Jazz"));
+        assert!(q.analysis.is_none());
+        policy.incoming = false;
+        q.for_import(&policy);
+        assert!(q.empty());
+    }
     #[test]
     fn prefix_is_only_a_hint() {
         assert_eq!(numeric_prefix(Path::new("02 - Song.mp3")), Some(2));

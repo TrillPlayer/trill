@@ -65,37 +65,28 @@ impl Inspected {
     // Only one verified edition and a distinct release slot for every file
     // may displace the filename fallback. Preserve the original fallback on ties.
     pub(super) fn resolve_order(&mut self) {
-        let mut slots=HashSet::new();
-        let mut releases=HashSet::new();
-        let mut changed=false;
-        for t in &self.tracks {
-            let Some((id,disc,n))=&t.medic.position else {
-                if self.tracks.iter().any(|t|t.medic.track.is_some() && t.medic.position.is_some()){
-                    self.issues.push("Only part of this release matched. Check the existing track order.".into());
-                }
-                return;
-            };
-            if !slots.insert((*disc,*n)) || (releases.insert(id) && releases.len()>1) {
-                self.issues.push("Conflicting editions or duplicate release positions. Check the existing track order.".into());
+        let mut slots = HashSet::new();
+        let mut releases = HashSet::new();
+        for track in &self.tracks {
+            let Some((id, disc, n)) = &track.medic.position else { return };
+            releases.insert(id);
+            if !slots.insert((*disc, *n)) || releases.len() > 1 {
                 return;
             }
-            changed|= t.number!=*n || t.disc!=*disc;
         }
+        // Leave the existing order (and any unresolved intake issue) alone
+        // unless a complete one-to-one mapping has been established.
         if self.needs_order {
-            self.needs_order=false;
-            self.issues.retain(|v|!v.starts_with("Track order is unclear."));
-        } else if changed {
-            self.issues.push("Check the proposed release order before filing this album.".into());
+            self.needs_order = false;
+            self.issues.retain(|v| !v.starts_with("Track order is unclear."));
         }
-        for t in &mut self.tracks {
-            if let Some((_,disc,n))=&t.medic.position {t.disc=*disc;t.number=*n;}
-        }
-        self.tracks.sort_by_key(|t|(t.disc,t.number));
-        if changed {
-            for t in &self.tracks {
-                self.issues.push(format!("Disc {} · {} · {}",t.disc,t.number,t.title));
+        for track in &mut self.tracks {
+            if let Some((_, disc, n)) = &track.medic.position {
+                track.disc = *disc;
+                track.number = *n;
             }
         }
+        self.tracks.sort_by_key(|t| (t.disc, t.number));
     }
 }
 
@@ -635,6 +626,10 @@ struct Published {
     id: String,
     revision: String,
     metadata: Metadata,
+}
+
+pub(crate) fn published(folder:&Path)->bool {
+    folder.join(MANIFEST).is_file()
 }
 
 fn manifest(folder: &Path) -> Option<Published> {
