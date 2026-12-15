@@ -177,8 +177,10 @@ Rebuild it with `./plugins/lrclib/build.sh`.
 and programme queries, feed parsing, stream selection, and broadcast metadata.
 Trill renders its catalogue in the browser and existing Squeezebox menus.
 BBC Sounds appears under both **Radio → Live** and **Radio → Recorded**.
-Live stations play from each stream's master playlist, so Trill takes its
-best rendition (320 kbit/s AAC-LC), which Trill's own players decode as it comes.
+Live stations play from each stream's master playlist, so Trill picks the
+rendition for each player: the best its connection carries (320 kbit/s AAC-LC
+at home), preferring ones the player decodes as they come. Trill's own players
+decode AAC-LC and HE-AAC v1 and v2.
 
 BBC programme pages include catch-up episodes, and station cards open
 the available past schedules. Subscribe to a programme to keep it on your

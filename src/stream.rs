@@ -76,17 +76,29 @@ pub enum Carry {
     /// plain AAC-LC no faster than `max_rate` (BBC's HLS, for one);
     /// otherwise (HE-AAC, Ogg and the rest, which the player can't decode
     /// as they come) converted. The worker decides from the first frames.
-    Aac { max_rate: u32 },
+    /// `he`: the player decodes HE-AAC (v1 and v2) too, so that is kept as
+    /// well. `max_kbps`: what the player's connection should carry (0: no
+    /// limit), for choosing an HLS rendition and any conversion's bitrate.
+    Aac { max_rate: u32, he: bool, max_kbps: u32 },
 }
 
 impl Carry {
     /// From the source's detected format (a strm format letter).
-    pub fn for_source(url: &str, format: u8, tunnelled: bool, max_rate: u32) -> Carry {
+    pub fn for_source(url: &str, format: u8, tunnelled: bool, caps: &Caps, max_kbps: u32) -> Carry {
+        let aac = Carry::Aac { max_rate: caps.max_rate, he: caps.has("heaac"), max_kbps };
         match format {
-            _ if url.contains(".m3u8") => Carry::Aac { max_rate },
+            _ if url.contains(".m3u8") => aac,
             b'm' => Carry::Mp3,
             b'f' if !tunnelled => Carry::Flac,
-            _ => Carry::Aac { max_rate },
+            _ => aac,
+        }
+    }
+
+    /// Which HLS rendition to take for this player.
+    pub fn want(self) -> crate::adaptive::Want {
+        match self {
+            Carry::Aac { he, max_kbps, .. } => crate::adaptive::Want { max_kbps, aac: true, he },
+            _ => crate::adaptive::Want::default(),
         }
     }
 

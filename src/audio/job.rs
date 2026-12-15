@@ -35,7 +35,8 @@ pub enum Output {
     /// AAC-LC at 32 kHz or more and no faster than `max_rate`; anything else
     /// (HE-AAC, Ogg, a rate the player can't take) encoded as `Aac`. The
     /// worker says on standard error which it did ([`KEPT`] or [`ENCODED`]).
-    AacKeep { rate: u32, bitrate: u32, max_rate: u32 },
+    /// `he`: the player decodes HE-AAC too, so that is kept as well.
+    AacKeep { rate: u32, bitrate: u32, max_rate: u32, #[serde(default)] he: bool },
     /// The MP3 frames of an MP3 file, not decoded (for starting part-way).
     Mp3,
     /// Decoded audio as FLAC on standard output, for a player: like `Pcm`,
@@ -99,8 +100,8 @@ fn run_file(job: &Job, path: &Path, ext: &str, out: &mut dyn Write) -> Result<()
 }
 
 fn run_stream(job: &Job, input: Box<dyn std::io::Read + Send + Sync>, out: &mut dyn Write) -> Result<(), Error> {
-    if let Output::AacKeep { rate, bitrate, max_rate } = job.output {
-        return aac_keep(input, rate, bitrate, max_rate, job, out);
+    if let Output::AacKeep { rate, bitrate, max_rate, he } = job.output {
+        return aac_keep(input, rate, bitrate, max_rate, he, job, out);
     }
     let media = Box::new(symphonia::core::io::ReadOnlySource::new(input));
     match job.output {
@@ -193,19 +194,21 @@ fn adts_start(head: &[u8]) -> Option<(usize, rusty_aac::AdtsHeader)> {
 
 /// Can a player take these ADTS frames as they are? Plain AAC-LC (object
 /// type 2) at 32 kHz or more: HE-AAC in ADTS says LC at half the rate, and
-/// a player that only decodes AAC-LC would play just that dull core.
-fn adts_keepable(head: &[u8], at: usize, h: &rusty_aac::AdtsHeader, max_rate: u32) -> bool {
+/// a player that only decodes AAC-LC would play just that dull core. A
+/// player that decodes HE-AAC (`he`) takes those low core rates too.
+fn adts_keepable(head: &[u8], at: usize, h: &rusty_aac::AdtsHeader, max_rate: u32, he: bool) -> bool {
     let one_block = head[at + 6] & 3 == 0;
-    h.object_type == 2 && (32_000..=max_rate).contains(&h.sample_rate) && (1..=2).contains(&h.channels) && one_block
+    let lowest = if he { 8_000 } else { 32_000 };
+    h.object_type == 2 && (lowest..=max_rate).contains(&h.sample_rate) && (1..=2).contains(&h.channels) && one_block
 }
 
 /// Read into `head` until the start of the stream says whether to keep it:
 /// `Some(offset)` of the first ADTS frame to keep, `None` to encode.
-fn aac_decide(input: &mut dyn std::io::Read, head: &mut Vec<u8>, max_rate: u32) -> std::io::Result<Option<usize>> {
+fn aac_decide(input: &mut dyn std::io::Read, head: &mut Vec<u8>, max_rate: u32, he: bool) -> std::io::Result<Option<usize>> {
     let mut buf = [0; 4096];
     loop {
         if let Some((at, h)) = adts_start(head) {
-            return Ok(adts_keepable(head, at, &h, max_rate).then_some(at));
+            return Ok(adts_keepable(head, at, &h, max_rate, he).then_some(at));
         }
         if head.len() >= PEEK || head.starts_with(b"OggS") || head.starts_with(b"fLaC") {
             return Ok(None);
@@ -219,10 +222,11 @@ fn aac_decide(input: &mut dyn std::io::Read, head: &mut Vec<u8>, max_rate: u32) 
     }
 }
 
-fn aac_keep(mut input: Box<dyn std::io::Read + Send + Sync>, rate: u32, bitrate: u32, max_rate: u32, job: &Job, out: &mut dyn Write) -> Result<(), Error> {
+#[allow(clippy::too_many_arguments)]
+fn aac_keep(mut input: Box<dyn std::io::Read + Send + Sync>, rate: u32, bitrate: u32, max_rate: u32, he: bool, job: &Job, out: &mut dyn Write) -> Result<(), Error> {
     use std::io::Read;
     let mut head = Vec::with_capacity(PEEK + 4096);
-    let keep = aac_decide(&mut input, &mut head, max_rate)?;
+    let keep = aac_decide(&mut input, &mut head, max_rate, he)?;
     eprintln!("{}", if keep.is_some() { KEPT } else { ENCODED });
     match keep {
         Some(at) => copy_adts(std::io::Cursor::new(head).chain(input), at, job.seek_ms, out),
@@ -888,8 +892,8 @@ mod tests {
 
     fn keep(input: Vec<u8>, max_rate: u32, seek_ms: u32) -> Vec<u8> {
         let mut out = Vec::new();
-        let job = Job { seek_ms, ..job(Output::AacKeep { rate: 44100, bitrate: 160_000, max_rate }) };
-        aac_keep(Box::new(std::io::Cursor::new(input)), 44100, 160_000, max_rate, &job, &mut out).unwrap();
+        let job = Job { seek_ms, ..job(Output::AacKeep { rate: 44100, bitrate: 160_000, max_rate, he: false }) };
+        aac_keep(Box::new(std::io::Cursor::new(input)), 44100, 160_000, max_rate, false, &job, &mut out).unwrap();
         out
     }
 

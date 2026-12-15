@@ -26,10 +26,47 @@ async fn request(client: &Client, url: &Url) -> Result<reqwest::Response, String
     Ok(res)
 }
 
+/// Which of an HLS stream's renditions to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Want {
+    /// The most the player's connection should carry, in kbit/s (0: no limit).
+    pub max_kbps: u32,
+    /// The player decodes AAC itself: prefer renditions it can take as they
+    /// come (`he`: HE-AAC too, not just AAC-LC).
+    pub aac: bool,
+    pub he: bool,
+}
+
+impl Want {
+    /// Can the player take a rendition with these RFC 6381 codecs as it comes?
+    fn as_it_comes(self, codecs: Option<&str>) -> bool {
+        let Some(codecs) = codecs else { return false };
+        self.aac && codecs.split(',').map(str::trim).all(|c| c == "mp4a.40.2" || (self.he && (c == "mp4a.40.5" || c == "mp4a.40.29")))
+    }
+
+    /// The best rendition: the fattest the connection carries, among those
+    /// the player takes as they come if any fit; the thinnest if none fit.
+    fn pick<'a>(self, variants: &'a [m3u8_rs::VariantStream]) -> Option<&'a m3u8_rs::VariantStream> {
+        let audio: Vec<_> = variants.iter().filter(|v| !v.is_i_frame && v.resolution.is_none()).collect();
+        let kbps = |v: &m3u8_rs::VariantStream| v.average_bandwidth.unwrap_or(v.bandwidth) / 1000;
+        let fits: Vec<_> = audio.iter().copied().filter(|v| self.max_kbps == 0 || kbps(v) <= u64::from(self.max_kbps)).collect();
+        let native: Vec<_> = fits.iter().copied().filter(|v| self.as_it_comes(v.codecs.as_deref())).collect();
+        if let Some(best) = native.iter().max_by_key(|v| v.bandwidth) {
+            return Some(best);
+        }
+        fits.iter().max_by_key(|v| v.bandwidth).or_else(|| audio.iter().min_by_key(|v| v.bandwidth)).copied()
+    }
+}
+
 /// Fetch `url` into `out`. For a live HLS stream, `origin` hears the
 /// broadcast time (unix ms) of the first segment fetched, when the playlist
 /// dates its segments.
 pub async fn feed(url: &str, out: &mut (impl AsyncWrite + Unpin), origin: &(dyn Fn(i64) + Send + Sync)) -> Result<(), String> {
+    feed_wanting(url, out, origin, Want::default()).await
+}
+
+/// [`feed`], taking the HLS rendition that suits `want`.
+pub async fn feed_wanting(url: &str, out: &mut (impl AsyncWrite + Unpin), origin: &(dyn Fn(i64) + Send + Sync), want: Want) -> Result<(), String> {
     let url = outbound::url(url)?;
     if is_manifest(url.as_str()) {
         // Never let a nested URI expand the provider's host permissions.
@@ -45,7 +82,7 @@ pub async fn feed(url: &str, out: &mut (impl AsyncWrite + Unpin), origin: &(dyn 
             }
             return Ok(());
         }
-        return hls(&client, url, out, origin).await;
+        return hls(&client, url, out, origin, want).await;
     }
     let client = outbound::client()
         .read_timeout(Duration::from_secs(15))
@@ -100,6 +137,7 @@ async fn hls(
     mut url: Url,
     out: &mut (impl AsyncWrite + Unpin),
     origin: &(dyn Fn(i64) + Send + Sync),
+    want: Want,
 ) -> Result<(), String> {
     use m3u8_rs::{AlternativeMediaType, Playlist};
     let mut next = None;
@@ -119,13 +157,7 @@ async fn hls(
                     .iter()
                     .filter(|a| a.media_type == AlternativeMediaType::Audio)
                     .find_map(|a| a.uri.as_deref())
-                    .or_else(|| {
-                        m.variants
-                            .iter()
-                            .filter(|v| !v.is_i_frame && v.resolution.is_none())
-                            .max_by_key(|v| v.bandwidth)
-                            .map(|v| v.uri.as_str())
-                    })
+                    .or_else(|| want.pick(&m.variants).map(|v| v.uri.as_str()))
                     .ok_or("No audio rendition")?;
                 url = resolve(&url, path)?;
                 master = true;
@@ -392,5 +424,35 @@ mod tests {
         for bad in [&b"\0"[..], b"\0\0\0\x05a", b"\0\0\0\0", b"\xff\xff\xff\xff"] {
             assert!(Segments::new(bad).read_to_end(&mut Vec::new()).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod want_tests {
+    use super::Want;
+
+    const BBC: &str = "#EXTM3U\n#EXT-X-VERSION:3\n\
+#EXT-X-STREAM-INF:BANDWIDTH=56000,AVERAGE-BANDWIDTH=51000,CODECS=\"mp4a.40.5\"\na48.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=112000,AVERAGE-BANDWIDTH=102000,CODECS=\"mp4a.40.5\"\na96.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=150000,AVERAGE-BANDWIDTH=136000,CODECS=\"mp4a.40.2\"\na128.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=374000,AVERAGE-BANDWIDTH=340000,CODECS=\"mp4a.40.2\"\na320.m3u8\n";
+
+    fn pick(want: Want) -> String {
+        let Ok(m3u8_rs::Playlist::MasterPlaylist(m)) = m3u8_rs::parse_playlist_res(BBC.as_bytes()) else { panic!() };
+        want.pick(&m.variants).unwrap().uri.clone()
+    }
+
+    #[test]
+    fn best_rendition_for_each_player() {
+        let any = Want::default();
+        let lc = Want { aac: true, ..any };
+        let he = Want { aac: true, he: true, ..any };
+        assert_eq!(pick(any), "a320.m3u8");
+        assert_eq!(pick(he), "a320.m3u8");
+        assert_eq!(pick(Want { max_kbps: 200, ..lc }), "a128.m3u8");
+        assert_eq!(pick(Want { max_kbps: 128, ..he }), "a96.m3u8");
+        // No AAC-LC fits: the fattest that does, converted on the way.
+        assert_eq!(pick(Want { max_kbps: 128, ..lc }), "a96.m3u8");
+        assert_eq!(pick(Want { max_kbps: 20, ..he }), "a48.m3u8");
     }
 }

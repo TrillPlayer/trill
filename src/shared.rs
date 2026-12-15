@@ -145,7 +145,10 @@ impl Source {
                 return Ok(Source { out: Box::new(rx), feed, child: None });
             }
             Some(Carry::Flac) => Output::Pcm { rate: RATE, bits: 16, channels: 2 },
-            Some(Carry::Aac { max_rate }) => Output::AacKeep { rate: RATE, bitrate: 160_000, max_rate },
+            // A conversion stays within what the player's connection carries.
+            Some(Carry::Aac { max_rate, he, max_kbps }) => Output::AacKeep {
+                rate: RATE, bitrate: if max_kbps == 0 { 160_000 } else { (max_kbps * 1000).clamp(48_000, 160_000) }, max_rate, he,
+            },
         };
         let job = Job { input: if manifest { Input::Segments } else { Input::Pipe }, output, seek_ms: from_ms, sound: None, strict: false };
         let mut child = crate::audio::job::spawn(&job, None)?;
@@ -155,7 +158,8 @@ impl Source {
         let out = child.stdout.take().ok_or_else(|| std::io::Error::other("no worker output"))?;
         let mut input = child.stdin.take().ok_or_else(|| std::io::Error::other("no worker input"))?;
         let feed = Box::pin(async move {
-            let result = crate::adaptive::feed(&url, &mut input, &origin).await;
+            let want = carry.map(|c| c.want()).unwrap_or_default();
+            let result = crate::adaptive::feed_wanting(&url, &mut input, &origin, want).await;
             drop(input);
             result
         });
