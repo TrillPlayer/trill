@@ -1,3 +1,7 @@
+# 0.1.8
+
+- Fix slippy playback on Raspberry Pi audio (Kitchen): the sound card takes about 0.9 s at a time, so the player now keeps 2 s queued and gathers 1 s before it starts. It ran dry eight times a second before, and the position in Trill stood still.
+
 # 0.1.7
 
 - Decode HE-AAC v1 and v2 too, so Trill sends those stations as they come instead of converting them.
