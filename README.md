@@ -37,7 +37,7 @@ Start the server once, then connect as many players as you like.
 On Ubuntu 24.04, download the server deb for your CPU. From that folder run
 
 ```sh
-sudo apt install ./trill_0.1.3_$(dpkg --print-architecture).deb
+sudo apt install ./trill_0.1.4_$(dpkg --print-architecture).deb
 trill --music "$HOME/Music"
 ```
 

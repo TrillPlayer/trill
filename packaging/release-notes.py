@@ -1,5 +1,6 @@
 """Validate all draft downloads and produce the Markdown release notes."""
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -22,6 +23,13 @@ if actual != expected or len(assets) != len(expected):
 for asset in assets:
     if asset['size'] <= 0 or not re.fullmatch('sha256:[0-9a-f]{64}', asset.get('digest') or ''):
         sys.exit('Missing size or checksum for ' + asset['name'])
+
+# The curated notes for this tag come from the docs' What's new page.
+page = (Path(__file__).resolve().parents[1] / 'docs/src/content/docs/releases.md').read_text()
+section = re.search(rf'^## {re.escape(tag)}\n(.*?)(?=^## |\Z)', page, re.M | re.S)
+if not section:
+    sys.exit(f"Add a ## {tag} section to docs/src/content/docs/releases.md")
+print(section.group(1).strip().replace('\n### ', '\n## ').replace('### ', '## ', 1) + '\n\n## Downloads\n')
 
 print(f"""Testing build for Android and Linux.
 

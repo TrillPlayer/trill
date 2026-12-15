@@ -15,7 +15,7 @@ export default defineConfig({
     sidebar: [
       { label: 'First listen', items: ['server', 'android', 'tv'] },
       { label: 'Around the house', items: ['rooms', 'books', 'medic', 'preferences', 'home-assistant'] },
-      { label: 'Reference', items: ['containers', 'troubleshooting'] },
+      { label: 'Reference', items: ['releases', 'containers', 'troubleshooting'] },
     ],
   })],
 });
