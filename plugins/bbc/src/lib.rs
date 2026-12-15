@@ -168,10 +168,27 @@ fn live_url(station: &Value) -> Result<Value, String> {
     if sources.is_empty() {
         return Err(format!("No stream found for {name}"));
     }
-    let urls: Vec<_> = sources
-        .into_iter()
-        .map(|(_, url)| url.replacen("http://", "https://", 1))
-        .collect();
+    // Radio Browser lists the 96k (or 48k) HE-AAC rendition. The stream's own
+    // master playlist also offers 320k plain AAC-LC at 48 kHz, which Trill
+    // takes (it picks the best audio), so Trill's own players (phone, TV,
+    // Home Assistant) get the AAC as it comes instead of a re-encode, and the
+    // rest get the best quality. The listed address follows as a fallback.
+    let mut urls: Vec<String> = Vec::new();
+    for (_, url) in sources {
+        let url = url.replacen("http://", "https://", 1);
+        if let Some((dir, file)) = url.rsplit_once('/')
+            && dir.ends_with(&format!("/{service}.isml"))
+            && file.starts_with(&format!("{service}-audio"))
+        {
+            let master = format!("{dir}/{service}.m3u8");
+            if !urls.contains(&master) {
+                urls.push(master);
+            }
+        }
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
     Ok(json!({"urls": urls}))
 }
 
