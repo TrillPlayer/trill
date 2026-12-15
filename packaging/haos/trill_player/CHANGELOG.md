@@ -1,3 +1,8 @@
+# 0.1.6
+
+- New **Power switch** option: a Home Assistant switch (an amplifier, say) turns on and off with the player in Trill. Each extra player can have its own.
+- BBC live radio now reaches the player as its own 320 kbit/s AAC (needs a Trill server from 15 December 2026 or later).
+
 # 0.1.5
 
 - Decode AAC-LC in the player, like Trill's phone and TV apps. Trill now sends M4A and M4B files as their own AAC instead of decoding them on the server, and lone players get internet radio as AAC.

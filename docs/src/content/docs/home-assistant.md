@@ -13,6 +13,9 @@ to Trill on port 9000. Each player appears as a media player.
 Add [Trill apps](https://github.com/TrillPlayer/home-assistant-apps) to the
 Home Assistant app store. Install **Trill Player**, name the room, choose
 an audio output and start it. Leave the server blank to discover it on the LAN.
+To switch an amplifier with the player, set **Power switch** to its Home
+Assistant entity (such as `switch.amplifier`): it turns on and off as you
+switch the player on and off in Trill.
 
 ## Follow lyrics
 

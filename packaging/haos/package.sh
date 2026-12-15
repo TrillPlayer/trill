@@ -9,7 +9,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 app="$stage/trill_player"
 mkdir -p "$app/translations"
-cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,DOCS.md,CHANGELOG.md} "$app/"
+cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,power.sh,DOCS.md,CHANGELOG.md} "$app/"
 cp trill_player/translations/en.yaml "$app/translations/"
 # Updating the lockfile requires a fresh review of distribution terms.
 echo "a4a151f3e4332165f1891e3de5ed12fa750a83622bf1c8f83573f0c9c6ca31bc  ../../slimproto-player/Cargo.lock" | sha256sum --check

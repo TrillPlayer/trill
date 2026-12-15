@@ -11,15 +11,16 @@ fi
 
 # Keep other rooms playing if one audio device is unplugged.
 run_player() {
-    local key=$1 name=$2 server=$3 sink=$4 child="" rc
+    local key=$1 name=$2 server=$3 sink=$4 power=$5 child="" rc
     local args=(--id-file "./$key.id" --name "$name")
     [[ -z $server ]] || args+=(--server "$server")
+    [[ -z $power ]] || args+=(--power-command /opt/trill/power.sh)
     args+=(--pulse)
     [[ -z $sink ]] || args+=("$sink")
     trap 'if [[ -n $child ]] && kill "$child" 2>/dev/null; then wait "$child" || true; fi; exit 0' TERM INT
     while true; do
         printf '[%s] %s on %s via %s\n' "$key" "$name" "${sink:-HA audio output}" "${server:-LAN discovery}"
-        trill-player "${args[@]}" &
+        TRILL_POWER_ENTITY=$power trill-player "${args[@]}" &
         child=$!
         rc=0
         wait "$child" || rc=$?
@@ -42,7 +43,7 @@ stop_players() {
 trap 'exit 0' TERM INT
 trap stop_players EXIT
 while IFS= read -r player; do
-    mapfile -t args < <(jq -r '.id, .name, .server, .sink' <<< "$player")
+    mapfile -t args < <(jq -r '.id, .name, .server, .sink, .power_entity' <<< "$player")
     run_player "${args[@]}" &
     workers+=("$!")
 done <<< "$players"

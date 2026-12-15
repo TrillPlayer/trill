@@ -6,6 +6,12 @@ test ! -L /data/players
 install -d -m 700 -o trill -g trill /data/players /tmp/trill
 # /data itself can be private to root. Retain access only to the ID directory.
 cd /data/players
+# Supervisor's API token reaches the players only to switch the power
+# entities chosen in the options.
+token=
+if jq -e '[.power_entity, (.extra_players // [])[].power_entity] | any(. != null and . != "")' /data/options.json >/dev/null; then
+    token=${SUPERVISOR_TOKEN:-}
+fi
 exec setpriv --reuid=trill --regid=trill --clear-groups --no-new-privs \
     --bounding-set=-all env -i PATH=/usr/local/bin:/usr/bin:/bin \
-    HOME=/tmp/trill XDG_RUNTIME_DIR=/tmp/trill LANG=C.UTF-8 /bin/bash /opt/trill/players.sh < /data/options.json
+    HOME=/tmp/trill XDG_RUNTIME_DIR=/tmp/trill LANG=C.UTF-8 SUPERVISOR_TOKEN="$token" /bin/bash /opt/trill/players.sh < /data/options.json

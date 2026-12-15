@@ -25,7 +25,7 @@ class Options(unittest.TestCase):
             result = parse(**options)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), {
-                "id": "main", "name": "Café & Bar", "server": "", "sink": "",
+                "id": "main", "name": "Café & Bar", "server": "", "sink": "", "power_entity": "",
             })
 
     def test_explicit_outputs(self):
@@ -33,9 +33,15 @@ class Options(unittest.TestCase):
             result = parse(server=server, sink="kitchen", extra_players=[STUDY])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
-                {"id": "main", "name": "Café & Bar", "sink": "kitchen", "server": server},
-                {**STUDY, "server": server},
+                {"id": "main", "name": "Café & Bar", "sink": "kitchen", "power_entity": "", "server": server},
+                {**STUDY, "power_entity": "", "server": server},
             ])
+
+    def test_power_entities(self):
+        result = parse(power_entity="switch.kitchen_amp", extra_players=[{**STUDY, "power_entity": "light.study"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line)["power_entity"] for line in result.stdout.splitlines()],
+                         ["switch.kitchen_amp", "light.study"])
 
     def test_bad_settings_do_not_start_partial_group(self):
         cases = [{"server": value} for value in (
@@ -46,7 +52,9 @@ class Options(unittest.TestCase):
         ))
         cases.extend({"extra_players": [{**STUDY, **value}]} for value in (
             {"id": "../room"}, {"id": "main"}, {"sink": ""}, {"sink": "--clock"},
+            {"power_entity": "amplifier"}, {"power_entity": "switch.amp; reboot"}, {"power_entity": "script.x"},
         ))
+        cases.extend({"power_entity": value} for value in ("--clock", "switch.", "Switch.Amp"))
         cases.extend([
             {"sink": STUDY["sink"], "extra_players": [STUDY]},
             {"extra_players": [STUDY, {**STUDY, "sink": "other"}]},

@@ -1,6 +1,6 @@
 name: Trill Player
 slug: trill_player
-version: "0.1.5"
+version: "0.1.6"
 url: https://github.com/TrillPlayer/home-assistant-apps
 description: Play Trill through Home Assistant audio outputs, with a separate player for each room.
 arch:
@@ -14,6 +14,8 @@ host_network: true
 # The process supervising the rooms receives stop signals directly.
 init: false
 tmpfs: true
+# Only to switch the power entities chosen in the options.
+homeassistant_api: true
 options:
   name: Home Assistant
   extra_players: []
@@ -21,7 +23,9 @@ schema:
   name: str
   server: "str?"
   sink: "str?"
+  power_entity: "str?"
   extra_players:
     - id: str
       name: str
       sink: str
+      power_entity: "str?"

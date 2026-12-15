@@ -61,6 +61,26 @@ extra_players:
   hyphen. A name saved on the server may take precedence.
 - Players have independent queues. Group them in Trill for shared playback.
 
+## Switching an amplifier with the player
+
+Set **Power switch** to a Home Assistant entity, such as `switch.amplifier`,
+and the app turns it on when you switch the player on in Trill and off when
+you switch the player off. It's set to match once when the player starts, too.
+Each extra player can have its own `power_entity`:
+
+```yaml
+name: Kitchen
+power_entity: switch.kitchen_amplifier
+extra_players:
+  - id: study
+    name: Study speakers
+    sink: alsa_output.usb-Study-00.analog-stereo
+    power_entity: switch.study_amplifier
+```
+
+Switches, input booleans, lights, fans and media players can be used. A
+failed switch shows as **Power on** or **Power off** in the app log.
+
 ## Troubleshooting
 
 If the room is missing, check the app log for a configuration error or a
@@ -71,4 +91,6 @@ A player that exits is retried after five seconds.
 
 Use on a trusted network. Discovery is unauthenticated. The app uses host
 networking and the shared Home Assistant audio service. It does not need a
-music share, a Home Assistant token or direct sound device access.
+music share or direct sound device access. Its Home Assistant access is used
+only to switch the power entities you set, and the players get it only when
+one is set.

@@ -8,6 +8,9 @@ configuration:
   sink:
     name: Override audio output
     description: Leave blank to follow the Audio output selector. To override it, enter a PulseAudio sink name from the app log.
+  power_entity:
+    name: Power switch
+    description: Optional. A Home Assistant entity, such as switch.amplifier, turned on and off with the main player in Trill.
   extra_players:
     name: Additional players
     description: Give each extra output a unique ID, a display name and a PulseAudio sink. Keep the ID when renaming or moving a player.
@@ -19,3 +22,6 @@ configuration:
         name: Player name
       sink:
         name: Audio output
+      power_entity:
+        name: Power switch
+        description: Optional entity, such as switch.study_amplifier, turned on and off with this player.
