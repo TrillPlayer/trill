@@ -123,7 +123,7 @@ pub async fn dispatch(plugin: &Arc<Plugin>, db: &crate::library::Db, listener: O
             let shelves = plugin.programme_shelves().await?;
             let items = shelves.iter().flat_map(|shelf| shelf["shows"].as_array().into_iter().flatten())
                 .filter(|show| permitted(show))
-                .map(|show| json!({"text": show["title"], "icon":show["image"], "actions":{"go":{"cmd":[id,"items"],
+                .map(|show| json!({"text": show["title"], "icon": crate::jive::remote_icon(show["image"].as_str().unwrap_or_default()), "actions":{"go":{"cmd":[id,"items"],
                     "params":{"mode":"show","pid":show["id"],"menu":1}}}})).collect();
             Ok(menu(name, items))
         }
@@ -136,7 +136,7 @@ pub async fn dispatch(plugin: &Arc<Plugin>, db: &crate::library::Db, listener: O
                     "actions": {"go": {"cmd": [id, "items"], "params": {"mode": "show", "pid": show["id"], "menu": 1}}}
                 });
                 if let Some(image) = show["image"].as_str() {
-                    row["icon"] = json!(image);
+                    row["icon"] = json!(crate::jive::remote_icon(image));
                 }
                 row
             }).collect();

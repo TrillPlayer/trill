@@ -38,6 +38,19 @@ fn icon(name: &str) -> Value {
     json!(format!("icons/{name}.png"))
 }
 
+/// Internet artwork as Squeezebox controllers should ask for it: through our
+/// `/imageproxy/`, as Lyrion does. SqueezePlay sends any `http…` icon to
+/// mysqueezebox.com's (long gone) resizer, and can't speak modern HTTPS anyway.
+/// The address is fully escaped so the only `.` is the one SqueezePlay puts its
+/// size before (`image_300x300_m.jpg`).
+pub fn remote_icon(url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        format!("/imageproxy/{}/image.jpg", percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC))
+    } else {
+        url.to_string()
+    }
+}
+
 /// Christmas shows from 1 December to Twelfth Night (as in the web app).
 fn christmas_season() -> bool {
     use chrono::Datelike;
@@ -68,19 +81,24 @@ pub fn books_menu() -> Value {
     json!({"count": items.len(), "offset": 0, "item_loop": items, "window": {"text": "Audiobooks"}})
 }
 
+/// My Music is Lyrion's own `myMusic` node. SqueezePlay (Radio, Touch,
+/// Controller) has a built-in My Music (with Switch Library in it) and files
+/// the server's `myMusic` items into it; a node of our own made a second one.
+pub const MUSIC_NODE: &str = "myMusic";
+
 /// The home menu. My Music holds everything to play (music, Christmas in
 /// season, media providers, podcasts, audiobooks and favourites). Ids are our own
 /// (not Lyrion's) so controllers show these icons, not their built-in ones.
 pub fn home_menu(bedtime: Option<Value>, plugins: &crate::plugins::Catalogue, rules: &[crate::parental::Profile]) -> Value {
     let favs = json!({"cmd": ["favorites", "items"], "params": {"menu": "favorites"}});
     let mut items = vec![
-        json!({"node": "home", "id": "sqMusic", "text": "My Music", "weight": 11, "isANode": 1, "icon": icon("mymusic")}),
+        json!({"node": "home", "id": MUSIC_NODE, "text": "My Music", "weight": 11, "isANode": 1, "icon": icon("mymusic")}),
         json!({"node": "home", "id": "sqBooks", "text": "Audiobooks", "weight": 12, "isANode": 1, "icon": icon("audiobooks")}),
         json!({"node": "home", "id": "sqFavorites", "text": "Favorites", "weight": 35, "icon": icon("favorites"), "actions": {"go": favs.clone()}}),
     ];
     items.extend(bedtime);
     if christmas_season() {
-        items.push(json!({"node": "sqMusic", "id": "christmas", "text": "Christmas!", "weight": 1, "icon": icon("christmas"),
+        items.push(json!({"node": MUSIC_NODE, "id": "christmas", "text": "Christmas!", "weight": 1, "icon": icon("christmas"),
             "actions": {"go": go(json!({"menu": 1, "mode": "christmas"}))}}));
     }
     for (id, text, w, ic, mut p) in [
@@ -92,17 +110,17 @@ pub fn home_menu(bedtime: Option<Value>, plugins: &crate::plugins::Catalogue, ru
         ("sqRandomAlbums", "Random Albums", 55, "random", json!({"mode": "albums", "sort": "random"})),
     ] {
         p["menu"] = json!(1);
-        items.push(json!({"node": "sqMusic", "id": id, "text": text, "weight": w, "icon": icon(ic), "actions": {"go": go(p)}}));
+        items.push(json!({"node": MUSIC_NODE, "id": id, "text": text, "weight": w, "icon": icon(ic), "actions": {"go": go(p)}}));
     }
     if crate::plugins::radio::available(plugins, rules) {
-        items.push(json!({"node": "sqMusic", "id": "sqRadio", "text": "Radio", "weight": 60, "icon": icon("radio"),
+        items.push(json!({"node": MUSIC_NODE, "id": "sqRadio", "text": "Radio", "weight": 60, "icon": icon("radio"),
             "actions": {"go": {"cmd": ["radio", "items"], "params": {"menu": 1}}}}));
     }
-    items.push(json!({"node": "sqMusic", "id": "sqMusicBooks", "text": "Audiobooks", "weight": 70, "icon": icon("audiobooks"),
+    items.push(json!({"node": MUSIC_NODE, "id": "sqMusicBooks", "text": "Audiobooks", "weight": 70, "icon": icon("audiobooks"),
         "actions": {"go": go(json!({"menu": 1, "mode": "booksmenu"}))}}));
-    items.push(json!({"node": "sqMusic", "id": "sqMusicFavorites", "text": "Favorites", "weight": 75, "icon": icon("favorites"), "actions": {"go": favs}}));
+    items.push(json!({"node": MUSIC_NODE, "id": "sqMusicFavorites", "text": "Favorites", "weight": 75, "icon": icon("favorites"), "actions": {"go": favs}}));
     items.push(json!({
-        "node": "sqMusic", "id": "sqSearch", "text": "Search", "weight": 90, "icon": icon("search"),
+        "node": MUSIC_NODE, "id": "sqSearch", "text": "Search", "weight": 90, "icon": icon("search"),
         "input": {"len": 1, "processingPopup": {"text": "Searching"}, "help": {"text": "Search artists, albums and songs"}},
         "actions": {"go": go(json!({"menu": 1, "mode": "search", "search": "__TAGGEDINPUT__"}))}
     }));
@@ -121,7 +139,7 @@ pub fn bedtime_menu_item(current_book: Option<&crate::library::AlbumInfo>) -> Va
     } else {
         ("Choose a bedtime book".into(), go(json!({"menu": 1, "mode": "booksmenu"})))
     };
-    json!({"node": "sqMusic", "id": BEDTIME_MENU_ID, "text": text, "weight": 0,
+    json!({"node": MUSIC_NODE, "id": BEDTIME_MENU_ID, "text": text, "weight": 0,
         "icon": icon("bedtime"), "actions": {"go": action}})
 }
 
@@ -554,7 +572,7 @@ pub fn status_menu(mut st: Value, lib: &Library) -> Value {
             } else {
                 // Internet artwork: apps show `icon` as-is (LMS does the same).
                 if let Some(art) = it.get("artwork_url").and_then(|a| a.as_str()) {
-                    m["icon"] = json!(art);
+                    m["icon"] = json!(remote_icon(art));
                 }
                 m["remote"] = json!(1);
                 if let Some(pg) = it.get("programme") {

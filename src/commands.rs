@@ -448,7 +448,7 @@ pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>
             if a.p(0) == "menustatus" {
                 let (item, action) = match item {
                     Some(item) => (item, "add"),
-                    None => (json!({"id": crate::jive::BEDTIME_MENU_ID, "node": "sqMusic"}), "remove"),
+                    None => (json!({"id": crate::jive::BEDTIME_MENU_ID, "node": crate::jive::MUSIC_NODE}), "remove"),
                 };
                 Ok(json!(["menustatus", [item], action, pid]))
             } else {

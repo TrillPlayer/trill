@@ -287,7 +287,7 @@ pub(super) fn playable_item(url: &str, title: &str, caption: &str, image: Option
     let mut row = json!({"text": menu_text(title, caption), "style": "itemplay",
         "actions": {"go": play, "play": play, "add": {"cmd":["playlist","add",url,title]}}});
     if let Some(image) = image {
-        row["icon"] = json!(image);
+        row["icon"] = json!(crate::jive::remote_icon(image));
     }
     row
 }
@@ -302,7 +302,7 @@ pub(super) fn programme_item(provider: &str, programme: &super::bbc::Programme) 
     let mut row = json!({"text":menu_text(&programme.title, caption), "actions":{"go":{"cmd":[provider,"items"],
         "params":{"mode":"show","pid":programme.id,"menu":1}}}});
     if let Some(image) = &programme.image {
-        row["icon"] = json!(image);
+        row["icon"] = json!(crate::jive::remote_icon(image));
     }
     row
 }

@@ -46,7 +46,7 @@ pub(super) fn episode_item(e: &pc::Episode, with_show: bool) -> Value {
     let mut it = json!({"text": format!("{}\n{second}", e.title), "style": "itemplay",
         "actions": {"go": play(e.id, "play"), "play": play(e.id, "play"), "add": {"cmd": [APPLE_PODCASTS, "play"], "params": {"id": e.id.to_string(), "mode": "add"}}}});
     if let Some(i) = &e.image {
-        it["icon"] = json!(i);
+        it["icon"] = json!(crate::jive::remote_icon(i));
     }
     it
 }
@@ -93,7 +93,7 @@ pub(super) fn show_item(s: &pc::Show) -> Value {
     let mut it = json!({"text": format!("{}\n{second}", s.title),
         "actions": {"go": {"cmd": [APPLE_PODCASTS, "items"], "params": {"mode": "episodes", "id": s.key, "menu": 1}}}});
     if let Some(i) = &s.image {
-        it["icon"] = json!(i);
+        it["icon"] = json!(crate::jive::remote_icon(i));
     }
     it
 }
@@ -273,7 +273,7 @@ pub(crate) async fn dispatch(
             };
             let result = directory_results(provider, provider.call(input).await?, hide);
             let rows: Vec<_> = result["results"].as_array().into_iter().flatten().map(|show| {
-                json!({"text": show["title"], "icon": show["image"], "actions":{"go":{"cmd":[APPLE_PODCASTS, "items"],
+                json!({"text": show["title"], "icon": crate::jive::remote_icon(show["image"].as_str().unwrap_or_default()), "actions":{"go":{"cmd":[APPLE_PODCASTS, "items"],
                     "params":{"mode":"feed","apple_id":show["apple_id"],"menu":1}}}})
             }).collect();
             Ok(super::radio::menu_page("Apple Podcasts", rows, a))
