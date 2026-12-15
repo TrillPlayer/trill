@@ -129,10 +129,62 @@ pub(super) fn routes() -> Router<std::sync::Arc<crate::server::Server>> {
         .route("/api/songboards/image", get(image))
         .route("/api/songboards/{board}", axum::routing::delete(forget))
         .route("/board/songboard/{id}/hello", get(hello))
+        .route("/board/songboard/{id}/events", get(events))
+        .route("/board/songboard/{id}/lyrics", get(lyrics))
+        .route("/board/songboard/{id}/cover", get(cover))
         .route(
             "/api/songboards/{board}/{action}",
             post(control).layer(DefaultBodyLimit::max(MAX_UPLOAD)),
         )
+}
+
+/// The player a Songboard follows, for boards that ask Trill by their ID.
+pub(super) fn player_for(server: &crate::server::Server, id: &str) -> Option<String> {
+    let id = id.to_ascii_lowercase();
+    load(server).ok()?.into_iter().find(|board| board.id.as_deref() == Some(&id)).map(|board| board.player)
+}
+
+fn unknown_board() -> Response {
+    (StatusCode::NOT_FOUND, "Songboard isn’t set up in Trill").into_response()
+}
+
+async fn events(State(server): S, Path(id): Path<String>) -> Response {
+    match player_for(&server, &id) {
+        Some(player) => super::board_stream(server, player, Some(id)),
+        None => unknown_board(),
+    }
+}
+
+async fn lyrics(State(server): S, Path(id): Path<String>) -> Response {
+    let Some(player) = player_for(&server, &id) else { return unknown_board() };
+    match crate::board::lyrics_tsv(&server, &player).await {
+        Some(text) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
+        None => (StatusCode::NOT_FOUND, "no synced lyrics").into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CoverSize {
+    size: Option<u32>,
+    dim: Option<u32>,
+}
+
+async fn cover(State(server): S, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<CoverSize>) -> Response {
+    let Some(player) = player_for(&server, &id) else { return unknown_board() };
+    let (size, dim) = (q.size.unwrap_or(32).clamp(1, 64), q.dim.unwrap_or(100).min(100));
+    let Some(bytes) = crate::board::current_cover(&server, &player).await else {
+        return (StatusCode::NOT_FOUND, "no cover").into_response();
+    };
+    match tokio::task::spawn_blocking(move || crate::board::raw_rgb(&bytes, size, dim)).await.ok().flatten() {
+        Some(raw) => ([(axum::http::header::CONTENT_TYPE, "application/octet-stream")], raw).into_response(),
+        None => (StatusCode::BAD_GATEWAY, "unreadable cover").into_response(),
+    }
+}
+
+/// Firmware that asks Trill which player to follow, so changing it needs no
+/// restart.
+fn follows_trill(status: &Value) -> bool {
+    status["songboard"]["follows"].as_str() == Some("trill")
 }
 
 fn load(server: &crate::server::Server) -> Result<Vec<Board>, ApiError> {
@@ -382,14 +434,15 @@ async fn list(
             let release = &release;
             async move {
             let status = board.status(client).await.ok();
-            let reported = status.as_ref().and_then(|value| value["songboard"]["player"].as_str());
+            let via_trill = status.as_ref().is_some_and(follows_trill);
+            let reported = status.as_ref().and_then(|value| value["songboard"]["player"].as_str()).filter(|_| !via_trill);
             let player = reported.unwrap_or(&board.player);
             let waiting = board.address == Ipv4Addr::UNSPECIFIED;
             json!({
                 "id": board.id, "ref": board.id.clone().unwrap_or_else(|| board.address.to_string()),
                 "waiting": waiting, "name": board.name,
                 "address": (!waiting).then_some(board.address), "player": player,
-                "player_name": existing_players.get(player), "reported_player": reported.is_some(),
+                "player_name": existing_players.get(player), "reported_player": via_trill || reported.is_some(),
                 "online": status.is_some(), "status": status.as_ref().and_then(|value| value["ota"]["status"].as_str()),
                 "micropython": status.as_ref().map(|value| &value["version"]),
                 "update": status.as_ref().zip(release.as_deref())
@@ -548,22 +601,27 @@ async fn control(
                     .ok_or_else(|| bad("Choose a player."))?;
                 verify_player(&server, player).await?;
                 let status = board.status(&client).await?;
-                if !status["songboard"]["player"].is_string() {
+                if follows_trill(&status) {
+                    // The board picks this up from its event stream.
+                    board.player = player.into();
+                } else if !status["songboard"]["player"].is_string() {
                     return Err(bad(
                         "This board needs Songboard firmware with player settings.",
                     ));
+                } else {
+                    // Older firmware keeps its player in a file and restarts.
+                    board
+                        .install(
+                            &client,
+                            "songboard.json",
+                            Bytes::from(json!({"player": player}).to_string()),
+                        )
+                        .await?;
+                    if board.status(&client).await?["songboard"]["player"].as_str() != Some(player) {
+                        return Err(gateway("Songboard did not report the selected player."));
+                    }
+                    board.player = player.into();
                 }
-                board
-                    .install(
-                        &client,
-                        "songboard.json",
-                        Bytes::from(json!({"player": player}).to_string()),
-                    )
-                    .await?;
-                if board.status(&client).await?["songboard"]["player"].as_str() != Some(player) {
-                    return Err(gateway("Songboard did not report the selected player."));
-                }
-                board.player = player.into();
             }
             "app.mpy" | "ota.mpy" => board.install(&client, &action, body).await?,
             "update" => {

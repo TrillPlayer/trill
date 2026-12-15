@@ -2259,7 +2259,12 @@ async fn imageproxy(headers: HeaderMap, Path(rest): Path<String>) -> Response {
 
 /// A little display following a player: a line per change, and every 5 s.
 async fn board_events(State(server): S, Path(player): Path<String>) -> Response {
-    let player = player.to_ascii_lowercase();
+    board_stream(server, player.to_ascii_lowercase(), None)
+}
+
+/// Streams a player's state to a board. A Songboard known by its ID follows
+/// whichever player Trill has it set to, switching within a beat of a change.
+pub(crate) fn board_stream(server: Arc<Server>, mut player: String, songboard: Option<String>) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(4);
     let mut bus = server.events.subscribe();
     tokio::spawn(async move {
@@ -2267,7 +2272,14 @@ async fn board_events(State(server): S, Path(player): Path<String>) -> Response 
         let mut last = String::new();
         loop {
             tokio::select! {
-                _ = beat.tick() => {}
+                _ = beat.tick() => {
+                    if let Some(id) = &songboard {
+                        match songboards::player_for(&server, id) {
+                            Some(now) => player = now,
+                            None => return,
+                        }
+                    }
+                }
                 ev = bus.recv() => match ev {
                     Ok(e) if e.player.as_deref().map(|p| p == player).unwrap_or(true) => {
                         // Let a burst of changes settle; skip repeats between beats.
