@@ -1,3 +1,7 @@
+# 0.1.9
+
+- A settings page (**Open web UI**, or **Trill Player** in the sidebar): pick the Trill server from the ones found on your network, name the player, and choose its power switch and audio output from lists. Saving restarts the app.
+
 # 0.1.8
 
 - Fix slippy playback on Raspberry Pi audio (Kitchen): the sound card takes about 0.9 s at a time, so the player now keeps 2 s queued and gathers 1 s before it starts. It ran dry eight times a second before, and the position in Trill stood still.

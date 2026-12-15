@@ -9,7 +9,8 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 app="$stage/trill_player"
 mkdir -p "$app/translations"
-cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,power.sh,DOCS.md,CHANGELOG.md} "$app/"
+cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,power.sh,httpd.conf,DOCS.md,CHANGELOG.md} "$app/"
+cp -r trill_player/www "$app/"
 cp trill_player/translations/en.yaml "$app/translations/"
 # Updating the lockfile requires a fresh review of distribution terms.
 echo "e7cb8ca08a1a88fd980e45dbbea39d6a4cf2b44c6133869210d07d8737b3c098  ../../slimproto-player/Cargo.lock" | sha256sum --check
@@ -17,6 +18,7 @@ cp THIRD-PARTY.md "$app/"
 cp repository.yaml "$stage/"
 cp ../../branding/light/app-icon-256.png "$app/icon.png"
 cp ../../branding/light/logo-horizontal-transparent.png "$app/logo.png"
+cp ../../branding/dark/logo-horizontal-transparent.png "$app/logo-dark.png"
 cp ../../slimproto-player/LICENSE{,-APACHE} "$app/"
 docker buildx build --platform linux/amd64 -f build.Dockerfile \
     --output "type=local,dest=$app/bin" ../../slimproto-player

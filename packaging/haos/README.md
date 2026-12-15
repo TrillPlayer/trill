@@ -63,7 +63,9 @@ Bump `version` in `trill_player/config.yaml` for each update.
 allow LAN broadcast discovery and access to the shared PulseAudio service.
 The server override disables discovery but retains host networking, including
 reachability of host-local services. The audio permission is broader than
-playback. Use a trusted LAN. The app publishes no service and mounts no library or host devices. Startup prepares storage
+playback. Use a trusted LAN. The app's settings page is served only to Home Assistant's ingress proxy
+(172.30.32.2), as a separate unprivileged user. The app publishes no other
+service and mounts no library or host devices. Startup prepares storage
 and opens the options file as root. Players run as UID 65530 with no extra
 groups or capabilities. The app asks for Home Assistant API access to switch
 the optional power entities; Supervisor's token reaches the players only when

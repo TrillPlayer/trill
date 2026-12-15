@@ -4,6 +4,14 @@ Turn the speakers attached to your Home Assistant OS machine into a Trill
 player. You need a running Trill server and an audio output that Home Assistant
 can see. Your music stays on the server.
 
+## Settings page
+
+Open the app's **Web UI** (or turn on **Show in sidebar**) for a small
+settings page. It scans your network for Trill servers, lists your switches
+for the power switch and your audio outputs, and saves the main player's
+settings and restarts the app. Extra players are still set on the
+**Configuration** tab. The page is only reachable through Home Assistant.
+
 ## First listen
 
 1. In the app's **Configuration**, set **Player name** to the room name.

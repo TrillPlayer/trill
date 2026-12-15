@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trill Player</title>
+<style>
+  :root { color-scheme: light dark; --bg: #F8F5EF; --fg: #0D3654; --muted: #4f6578; --line: #d9d3c7; --accent: #FCAE1F; --field: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #101D2A; --fg: #DCEFF8; --muted: #93a9b8; --line: #2a3d4f; --field: #17293a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 26rem; margin: 0 auto; padding: 1.5rem 1rem 2rem; }
+  .logo { display: block; height: 3rem; margin: 0 auto 1.5rem; }
+  .logo.dark { display: none; }
+  @media (prefers-color-scheme: dark) { .logo.light { display: none; } .logo.dark { display: block; } }
+  label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
+  small { display: block; color: var(--muted); font-weight: 400; margin-top: .25rem; }
+  input, select { width: 100%; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: .5rem; padding: .55rem .65rem; }
+  .row { display: flex; gap: .5rem; }
+  .row select { flex: 1; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: .5rem; padding: .6rem 1rem; cursor: pointer; }
+  .scan { background: transparent; color: inherit; border: 1px solid var(--line); }
+  .save { width: 100%; margin-top: 1.5rem; background: var(--accent); color: #0D3654; }
+  button:disabled { opacity: .6; cursor: default; }
+  #status { min-height: 1.4em; margin-top: .9rem; text-align: center; color: var(--muted); }
+  #status.error { color: #c0392b; }
+</style>
+</head>
+<body>
+<main>
+  <img class="logo light" src="logo.png" alt="Trill">
+  <img class="logo dark" src="logo-dark.png" alt="">
+  <form id="form">
+    <label for="server">Trill server</label>
+    <div class="row">
+      <select id="server"></select>
+      <button type="button" class="scan" id="scan">Scan</button>
+    </div>
+    <small>Automatic finds the first Trill server that answers on your network.</small>
+
+    <label for="name">Player name</label>
+    <input id="name" maxlength="63" required autocomplete="off">
+
+    <label for="power">Power switch</label>
+    <select id="power"></select>
+    <small>Turned on and off with the player in Trill, for an amplifier.</small>
+
+    <label for="sink">Audio output</label>
+    <select id="sink"></select>
+    <small>Leave on the default to follow the Audio setting on the app's Configuration tab.</small>
+
+    <button class="save" id="save" disabled>Save and restart</button>
+    <div id="status">Loading…</div>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let current = {};
+
+function options(select, items, value, none) {
+  select.replaceChildren();
+  const add = (v, text) => { const o = new Option(text, v); select.add(o); return o; };
+  add("", none);
+  for (const [v, text] of items) add(v, text);
+  // Keep a saved value even when it isn't offered now (a server or switch that's away).
+  if (value && ![...select.options].some(o => o.value === value)) add(value, value + " (not found)");
+  select.value = value || "";
+}
+
+function status(text, error) { $("status").textContent = text; $("status").className = error ? "error" : ""; }
+
+async function load(scanning) {
+  status(scanning ? "Looking for Trill servers…" : "Loading…");
+  $("save").disabled = $("scan").disabled = true;
+  try {
+    const r = await fetch("cgi-bin/api", { cache: "no-store" });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    const o = d.options;
+    const server = $("server").options.length && scanning ? $("server").value : (o.server || "");
+    options($("server"), d.servers.map(s => [s.address, `${s.name || "Trill"} (${s.address})`]), server, "Automatic");
+    if (!scanning) {
+      current = o;
+      $("name").value = o.name || "";
+      options($("power"), d.switches.map(s => [s.entity_id, `${s.name} (${s.entity_id})`]), o.power_entity, "None");
+      options($("sink"), d.sinks.map(s => [s, s]), o.sink, "Default");
+    }
+    status(d.servers.length ? "" : "No Trill server answered. You can still choose Automatic.");
+  } catch (e) {
+    status("Couldn't load the settings: " + e.message, true);
+  } finally {
+    $("save").disabled = $("scan").disabled = false;
+  }
+}
+
+$("scan").onclick = () => load(true);
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  $("save").disabled = true;
+  status("Saving…");
+  try {
+    const body = { name: $("name").value, server: $("server").value, sink: $("sink").value, power_entity: $("power").value };
+    const r = await fetch("cgi-bin/api", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    status("Saved. The player is restarting; this page will be back in a few seconds.");
+    setTimeout(() => location.reload(), 8000);
+  } catch (e) {
+    status(e.message, true);
+    $("save").disabled = false;
+  }
+};
+load(false);
+</script>
+</body>
+</html>

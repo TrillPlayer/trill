@@ -1,0 +1,38 @@
+#!/bin/bash
+# The settings page's API. GET: the current settings and what can be chosen
+# (servers found on the network, audio outputs, power switches). POST: save
+# the settings through Supervisor and restart the app.
+set -uo pipefail
+supervisor() { curl -fsS --max-time 10 -H "Authorization: Bearer $SUPERVISOR_TOKEN" "$@"; }
+API=${TRILL_SUPERVISOR_URL:-http://supervisor}
+reply() { printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1"; exit 0; }
+fail() { reply "$(jq -cn --arg e "$1" '{error: $e}')"; }
+
+options=$(supervisor $API/addons/self/info | jq -c '.data.options') || fail "Couldn't read the app's settings"
+
+if [[ ${REQUEST_METHOD:-GET} == GET ]]; then
+    servers=$(timeout 5 trill-player --find-servers 2>/dev/null | jq -Rc '[inputs, . | select(length > 0) | split("\t") | {address: .[0], name: .[1]}] | unique_by(.address)' 2>/dev/null || echo '[]')
+    [[ -n $servers ]] || servers='[]'
+    sinks=$(timeout 4 pactl list short sinks 2>/dev/null | cut -f2 | jq -Rc '[inputs, . | select(length > 0)] | unique' 2>/dev/null || echo '[]')
+    [[ -n $sinks ]] || sinks='[]'
+    switches=$(supervisor $API/core/api/states | jq -c '[.[]
+        | select(.entity_id | test("^(switch|input_boolean|light|fan|media_player)\\."))
+        | {entity_id, name: (.attributes.friendly_name // .entity_id), state}] | sort_by(.name | ascii_downcase)' 2>/dev/null || echo '[]')
+    reply "$(jq -cn --argjson options "$options" --argjson servers "$servers" --argjson sinks "$sinks" --argjson switches "$switches" \
+        '{options: $options, servers: $servers, sinks: $sinks, switches: $switches}')"
+fi
+
+[[ $REQUEST_METHOD == POST ]] || fail "Unsupported request"
+(( ${CONTENT_LENGTH:-0} > 0 && ${CONTENT_LENGTH:-0} < 4096 )) || fail "Unexpected request"
+body=$(head -c "$CONTENT_LENGTH")
+# Only these four change; extra players stay as they are.
+merged=$(jq -c --argjson body "$body" '
+    . + ($body | {name, server, sink, power_entity} | with_entries(.value |= (if type == "string" then gsub("^\\s+|\\s+$"; "") else . end)))
+    | with_entries(select(.value != "" and .value != null))' <<< "$options" 2>/dev/null) || fail "Unexpected request"
+# Check them exactly as the app does at startup.
+problem=$(jq -ce -f /opt/trill/players.jq <<< "$merged" 2>&1 >/dev/null) || fail "${problem#jq: error (at <stdin>:*): }"
+result=$(supervisor -X POST -H "Content-Type: application/json" -d "$(jq -cn --argjson o "$merged" '{options: $o}')" \
+    $API/addons/self/options 2>&1) || fail "Home Assistant didn't accept the settings"
+# Restart once this reply is on its way.
+(sleep 1; supervisor -X POST $API/addons/self/restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+reply '{"ok": true}'
