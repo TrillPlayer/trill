@@ -1,8 +1,10 @@
-// Sets up a Songboard from Settings over USB. A blank board (or one sent to
-// its bootloader) is flashed over WebUSB with the Songboard image: Pimoroni's
-// MicroPython with Songboard already on its filesystem. Then, over Web Serial
-// and MicroPython's raw REPL, the browser writes the board's own settings:
-// Wi-Fi, Trill's address, the linked player and a key Trill makes for it.
+// Sets up a Songboard from Settings over USB. Songboard's image (Pimoroni's
+// MicroPython with Songboard on its filesystem) goes onto the board's
+// RPI-RP2 drive through the File System Access API, like a drag and drop.
+// Then, over Web Serial and MicroPython's raw REPL, the browser writes the
+// board's own settings: Wi-Fi, Trill's address, the linked player and a key
+// Trill makes for it. Neither needs drivers or udev rules: the drive is a
+// USB stick and the board's serial port is an ordinary one.
 // The Wi-Fi password goes from this page to the board only.
 // app.js loads this when an admin chooses "Set up a Songboard".
 
@@ -23,96 +25,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // JSON strings are valid Python string literals.
 const py = (value) => JSON.stringify(String(value));
 const RPI = 0x2e8a;
-const RP2_BOOT = 0x0003;
-const UDEV = 'SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", MODE="0660", TAG+="uaccess"';
-
-// ------------------------------------------------------------------ UF2 and the RP2040 bootloader
-
-/** The flash contents of a UF2 file, as 4 KB sectors keyed by address. */
-function uf2Sectors(buffer) {
-  const view = new DataView(buffer);
-  const sectors = new Map();
-  for (let at = 0; at + 512 <= buffer.byteLength; at += 512) {
-    if (view.getUint32(at, true) !== 0x0a324655 || view.getUint32(at + 4, true) !== 0x9e5d5157) throw new Error("The Songboard image is damaged.");
-    const flags = view.getUint32(at + 8, true);
-    const addr = view.getUint32(at + 12, true);
-    const size = view.getUint32(at + 16, true);
-    if (flags & 1) continue;
-    if ((flags & 0x2000) && view.getUint32(at + 28, true) !== 0xe48bff56) throw new Error("The Songboard image isn’t for this board.");
-    if (addr < 0x10000000 || addr + size > 0x10200000 || size > 476) throw new Error("The Songboard image is damaged.");
-    const data = new Uint8Array(buffer, at + 32, size);
-    for (let i = 0; i < size; ) {
-      const base = (addr + i) & ~0xfff;
-      if (!sectors.has(base)) sectors.set(base, new Uint8Array(4096).fill(0xff));
-      const off = addr + i - base;
-      const n = Math.min(size - i, 4096 - off);
-      sectors.get(base).set(data.subarray(i, i + n), off);
-      i += n;
-    }
-  }
-  if (!sectors.size) throw new Error("The Songboard image is empty.");
-  return [...sectors].sort((a, b) => a[0] - b[0]);
-}
-
-/** Raspberry Pi's PICOBOOT protocol, as picotool speaks it to the RP2040 boot ROM. */
-class Picoboot {
-  constructor(device) {
-    this.device = device;
-    this.token = 1;
-  }
-
-  async open() {
-    await this.device.open();
-    if (!this.device.configuration) await this.device.selectConfiguration(1);
-    const iface = this.device.configuration.interfaces.find((i) => i.alternates[0].interfaceClass === 0xff);
-    if (!iface) throw new Error("This board’s bootloader doesn’t offer flashing over USB.");
-    this.iface = iface.interfaceNumber;
-    await this.device.claimInterface(this.iface);
-    const endpoints = iface.alternates[0].endpoints;
-    this.in = endpoints.find((e) => e.direction === "in").endpointNumber;
-    this.out = endpoints.find((e) => e.direction === "out").endpointNumber;
-    await this.device.controlTransferOut({ requestType: "vendor", recipient: "interface", request: 0x41, value: 0, index: this.iface });
-  }
-
-  async command(id, args = [], data = null) {
-    const cmd = new DataView(new ArrayBuffer(32));
-    cmd.setUint32(0, 0x431fd10b, true);
-    cmd.setUint32(4, this.token++, true);
-    cmd.setUint8(8, id);
-    cmd.setUint8(9, args.length * 4);
-    cmd.setUint32(12, data ? data.length : 0, true);
-    args.forEach((value, i) => cmd.setUint32(16 + i * 4, value, true));
-    await this.device.transferOut(this.out, cmd.buffer);
-    if (data) await this.device.transferOut(this.out, data);
-    const ack = await this.device.transferIn(this.in, 64);
-    if (ack.status !== "ok") throw new Error("The board’s bootloader refused a command.");
-  }
-
-  async flash(sectors, progress) {
-    // Exclusive access, ejecting the RPI-RP2 drive so nothing else writes.
-    const exclusive = new DataView(new ArrayBuffer(32));
-    exclusive.setUint32(0, 0x431fd10b, true);
-    exclusive.setUint32(4, this.token++, true);
-    exclusive.setUint8(8, 0x01);
-    exclusive.setUint8(9, 1);
-    exclusive.setUint8(16, 2);
-    await this.device.transferOut(this.out, exclusive.buffer);
-    await this.device.transferIn(this.in, 64);
-    await this.command(0x06); // leave execute-in-place so flash can be written
-    for (let i = 0; i < sectors.length; i++) {
-      const [addr, data] = sectors[i];
-      await this.command(0x03, [addr, 4096]); // erase
-      await this.command(0x05, [addr, 4096], data); // write
-      progress((i + 1) / sectors.length);
-    }
-  }
-
-  async reboot() {
-    try { await this.command(0x02, [0, 0x20042000, 500]); } catch {}
-    try { await this.device.close(); } catch {}
-  }
-}
-
 // ------------------------------------------------------------------ MicroPython's raw REPL
 
 class Repl {
@@ -313,40 +225,26 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
 
   start();
 
+  const forget = async () => {
+    await repl?.close();
+    repl = null;
+  };
+  const pickPort = () => navigator.serial.requestPort({ filters: [{ usbVendorId: RPI }] });
+
   function start() {
     say("");
     fill(body,
-      h("p", {}, "Plug the Songboard into this computer with a USB data cable, choose Connect, and pick the board. A new board is listed as “RP2 Boot”."),
-      h("p", { class: "muted" }, "Trill installs Songboard on it, then asks for your Wi-Fi details and which player it follows."),
+      h("p", {}, "Plug the Songboard into this computer with a USB data cable, choose Connect, and pick the board."),
+      h("p", { class: "muted" }, "A brand-new board isn’t listed, as it has nothing installed yet. Choose “New board” instead."),
       message);
-    fill(foot, btn("Cancel", close, "btn quiet"), btn("Connect", step(async () => {
-      const device = await navigator.usb.requestDevice({ filters: [{ vendorId: RPI }] });
-      if (device.productId === RP2_BOOT) await flash(device);
-      else running();
-    })));
-  }
-
-  // The board already runs MicroPython: change its settings, or reinstall.
-  function running() {
-    fill(body, h("p", {}, "This board is already running. Choose Continue and pick it again, so Trill can talk to it."), message);
-    fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(async () => {
-      await openSerial(await navigator.serial.requestPort({ filters: [{ usbVendorId: RPI }] }));
-      const board = await probe();
-      if (!board.songboard) return reinstall();
-      fill(body, h("p", {}, "This board already has Songboard. You can change its settings, or reinstall it from scratch."), message);
-      fill(foot, btn("Cancel", close, "btn quiet"), btn("Reinstall", step(reinstall), "btn quiet"),
-        btn("Change settings", step(async () => details(board))));
-    })));
-  }
-
-  async function reinstall() {
-    await repl.bootloader();
-    await repl.close();
-    repl = null;
-    fill(body, h("p", {}, "The board has restarted ready for installing. Choose Continue and pick “RP2 Boot”."), message);
-    fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(async () => {
-      await flash(await navigator.usb.requestDevice({ filters: [{ vendorId: RPI, productId: RP2_BOOT }] }));
-    })));
+    fill(foot, btn("Cancel", close, "btn quiet"), btn("New board", step(async () => { await forget(); installImage(false); }), "btn quiet"),
+      btn("Connect", step(async () => {
+        await forget();
+        await openSerial(await pickPort());
+        const board = await probe();
+        if (board.songboard) await details(board);
+        else installImage(true);
+      })));
   }
 
   async function loadImage() {
@@ -357,74 +255,72 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
     return image;
   }
 
-  async function flash(device) {
-    fill(body, h("p", {}, "Keep the board plugged in until this finishes."), progress, message);
+  // Puts the image on the board's RPI-RP2 drive. A running board is sent
+  // there from the page; a new board shows the drive by itself.
+  async function installImage(running) {
+    say("Getting Songboard from Trill…");
+    fill(body, message);
     fill(foot, btn("Cancel", close, "btn quiet"));
-    fill(progress);
-    const picoboot = new Picoboot(device);
-    try {
-      mark("Getting Songboard from Trill…");
-      const sectors = uf2Sectors(await loadImage());
-      const writing = mark("Installing MicroPython and Songboard…");
-      try {
-        await picoboot.open();
-      } catch (error) {
-        failed();
-        return byHand(error);
-      }
-      await picoboot.flash(sectors, (part) => { writing.textContent = `Installing MicroPython and Songboard… ${Math.round(part * 100)}%`; });
-      await picoboot.reboot();
-      mark("Waiting for the board to restart…");
-      await afterFlash();
-    } catch (error) {
-      failed();
-      await picoboot.reboot();
-      say(error.message || String(error), true);
-      fill(foot, btn("Close", close, "btn quiet"), btn("Try again", () => start()));
+    await loadImage();
+    if (running) {
+      await repl.bootloader();
+      await forget();
     }
-  }
-
-  // WebUSB couldn't open the bootloader (on Linux, usually a missing udev
-  // rule). The same image can be copied onto the RPI-RP2 drive instead.
-  function byHand(error) {
-    const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+    say("");
     const url = URL.createObjectURL(new Blob([image], { type: "application/octet-stream" }));
     fill(body,
-      h("p", {}, `This browser couldn’t open the board’s bootloader (${error.message}).`),
-      linux ? h("p", {}, "On Linux, let your browser use Raspberry Pi boards with a udev rule, then unplug the board, plug it back in and try again:",
-        h("pre", {}, `echo '${UDEV}' | sudo tee /etc/udev/rules.d/60-raspberry-pi.rules\nsudo udevadm control --reload && sudo udevadm trigger`)) : null,
-      h("p", {}, linux ? "Or install by hand: " : "Install by hand instead: ",
-        h("a", { href: url, download: "songboard.uf2" }, "download songboard.uf2"),
-        " and drag it onto the RPI-RP2 drive. The board restarts by itself when the copy finishes. Then choose Continue."),
+      h("p", {}, running ? "The board has restarted as a USB drive called RPI-RP2. "
+        : "A new board appears as a USB drive called RPI-RP2. If it doesn’t, hold its BOOT button while you tap RST. ",
+        "Choose “Install” and pick that drive."),
+      h("p", { class: "muted" }, "Or ", h("a", { href: url, download: "songboard.uf2" }, "download songboard.uf2"),
+        " and drag it onto the drive yourself, then choose Continue."),
       message);
-    fill(foot, btn("Cancel", close, "btn quiet"), btn("Try again", () => start(), "btn quiet"),
-      btn("Continue", step(async () => {
-        await openSerial(await navigator.serial.requestPort({ filters: [{ usbVendorId: RPI }] }));
-        details(await probe());
-      })));
+    const install = btn("Install", step(async () => {
+      const drive = await window.showDirectoryPicker({ id: "rpi-rp2", mode: "readwrite" });
+      const info = await drive.getFileHandle("INFO_UF2.TXT").then((f) => f.getFile()).then((f) => f.text()).catch(() => "");
+      if (!/Board-ID: RPI-RP2\b/.test(info)) throw new Error("That isn’t the board’s RPI-RP2 drive. Pick the drive itself.");
+      say("Installing… the board restarts by itself when it’s done.");
+      const file = await drive.getFileHandle("songboard.uf2", { create: true });
+      const out = await file.createWritable();
+      try {
+        await out.write(image);
+        await out.close();
+      } catch {
+        // The board restarts as soon as it has every block, which can cut
+        // off the browser finishing the file. That's success.
+      }
+      await waitForBoard();
+    }));
+    fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(waitForBoard), "btn quiet"), install);
   }
 
-  // After flashing, the board comes back as MicroPython's serial port. The
-  // browser may already have permission for it; if not, ask.
-  async function afterFlash() {
-    for (let i = 0; i < 10; i++) {
+  // After installing, the board comes back as a serial port. The browser
+  // may already have permission for it; if not, ask.
+  async function waitForBoard() {
+    say("Waiting for the board to restart…");
+    fill(foot, btn("Cancel", close, "btn quiet"));
+    for (let i = 0; i < 15; i++) {
       await sleep(1000);
-      const port = (await navigator.serial.getPorts()).find((p) => p.getInfo().usbVendorId === RPI);
-      if (port) {
+      for (const port of await navigator.serial.getPorts()) {
+        if (port.getInfo().usbVendorId !== RPI) continue;
         try {
           await openSerial(port);
-          return details(await probe());
+          const board = await probe();
+          if (board.songboard) return details(board);
+          await forget();
         } catch {
-          await repl?.close();
-          repl = null;
+          await forget();
         }
       }
     }
-    progress.querySelector("li.on")?.classList.replace("on", "done");
-    fill(body, h("p", {}, "Songboard is installed. Choose Continue and pick the board once more, so Trill can give it its settings."), progress, message);
+    say("");
+    fill(body, h("p", {}, "Songboard is installed. Choose Continue and pick the board, so Trill can give it its settings."), message);
     fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(async () => {
-      await openSerial(await navigator.serial.requestPort({ filters: [{ usbVendorId: RPI }] }));
-      details(await probe());
+      await forget();
+      await openSerial(await pickPort());
+      const board = await probe();
+      if (!board.songboard) throw new Error("Songboard didn’t install. Choose Cancel and start again with “New board”.");
+      await details(board);
     })));
   }
 
@@ -447,11 +343,6 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
   }
 
   async function details(board) {
-    if (!board.songboard) {
-      say("Songboard isn’t on this board. Start again to install it.", true);
-      fill(foot, btn("Close", close, "btn quiet"), btn("Start again", () => start()));
-      return;
-    }
     const setup = await api("GET", "/api/songboards/install");
     if (setup.error) throw new Error(setup.error);
     say("");
@@ -478,7 +369,9 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
         h("label", { class: "field" }, h("span", {}, "Port"), port)),
       message);
     fill(body, form);
-    fill(foot, btn("Cancel", close, "btn quiet"), h("button", { class: "btn", type: "submit", form: form.id }, "Finish"));
+    fill(foot, btn("Cancel", close, "btn quiet"),
+      btn("Reinstall Songboard", step(() => installImage(true)), "btn quiet"),
+      h("button", { class: "btn", type: "submit", form: form.id }, "Finish"));
     name.focus();
     name.select();
   }
