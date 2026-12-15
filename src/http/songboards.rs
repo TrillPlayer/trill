@@ -328,7 +328,7 @@ impl Board {
             .signed(client, Method::POST, "/commit", Bytes::new())
             .await;
         let mut pending = false;
-        for _ in 0..24 {
+        for _ in 0..45 {
             tokio::time::sleep(Duration::from_secs(3)).await;
             if let Ok(status) = self.status(client).await {
                 match status["ota"]["status"].as_str() {
@@ -525,7 +525,7 @@ async fn control(
         let _write = server.songboard_write.try_lock().map_err(|_| {
             ApiError(
                 StatusCode::CONFLICT,
-                "Another Songboard operation is in progress.".into(),
+                "Trill is still waiting for a Songboard to finish a change. Try again in a minute or two.".into(),
             )
         })?;
         let mut boards = load(&server)?;
