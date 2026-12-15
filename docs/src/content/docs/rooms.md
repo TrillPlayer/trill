@@ -8,6 +8,10 @@ different machine. Start by playing an album in one room, then use the player
 picker to group a second room with the one already playing. Adjust each
 speaker's level separately. Ungroup a room to give it its own queue again.
 
+Switch a grouped room off and on again, or let it lose its connection, and
+it picks up at the group's place in the track within a few seconds, without
+interrupting the other rooms.
+
 ![Artist page showing the available albums](../../assets/artist.webp)
 
 ## Use desktop speakers

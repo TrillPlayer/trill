@@ -1182,18 +1182,14 @@ impl Core {
             ip: 0,
             request: format!("GET /stream.mp3?player={}&seq={}{native} HTTP/1.0\r\n\r\n", id, playing.seq),
         };
-        p.plans.push_back((playing.seq, plan));
-        while p.plans.len() > 4 {
-            p.plans.pop_front();
-        }
+        // A re-join sends the same track again from a new place: the new plan
+        // replaces the old one, or the player would be served the old start.
+        remember(&mut p.plans, playing.seq, plan);
         p.tr.sent.push_back(playing.seq);
         while p.tr.sent.len() > 4 {
             p.tr.sent.pop_front();
         }
-        p.tr.offsets.push_back((playing.seq, playing.offset_ms));
-        while p.tr.offsets.len() > 4 {
-            p.tr.offsets.pop_front();
-        }
+        remember(&mut p.tr.offsets, playing.seq, playing.offset_ms);
         let b = strm.encode();
         self.send(id, b);
         self.seed_native_sync(id, playing.seq);
@@ -3418,6 +3414,36 @@ async fn resolve_remote_url(url: &str, restricted: Option<(&reqwest::Client, &cr
         url = next;
     }
     Err("too many playlist redirects".into())
+}
+
+/// Keep `value` for stream `seq`, replacing what an earlier send of the same
+/// stream left, and only the last few streams.
+fn remember<T>(list: &mut VecDeque<(u32, T)>, seq: u32, value: T) {
+    list.retain(|(s, _)| *s != seq);
+    list.push_back((seq, value));
+    while list.len() > 4 {
+        list.pop_front();
+    }
+}
+
+#[cfg(test)]
+mod remember_tests {
+    use super::*;
+
+    #[test]
+    fn a_rejoin_replaces_the_stream_it_sent_before() {
+        let mut plans = VecDeque::new();
+        remember(&mut plans, 7, 0);
+        remember(&mut plans, 8, 0);
+        // Re-joined part-way through stream 8: it must be served from there.
+        remember(&mut plans, 8, 55_806);
+        assert_eq!(plans.iter().find(|(s, _)| *s == 8).map(|(_, o)| *o), Some(55_806));
+        assert_eq!(plans.len(), 2);
+        for seq in 9..20 {
+            remember(&mut plans, seq, 0);
+        }
+        assert_eq!(plans.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [16, 17, 18, 19]);
+    }
 }
 
 #[cfg(test)]
