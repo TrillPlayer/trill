@@ -12,7 +12,7 @@ mkdir -p "$app/translations"
 cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,power.sh,DOCS.md,CHANGELOG.md} "$app/"
 cp trill_player/translations/en.yaml "$app/translations/"
 # Updating the lockfile requires a fresh review of distribution terms.
-echo "a4a151f3e4332165f1891e3de5ed12fa750a83622bf1c8f83573f0c9c6ca31bc  ../../slimproto-player/Cargo.lock" | sha256sum --check
+echo "e7cb8ca08a1a88fd980e45dbbea39d6a4cf2b44c6133869210d07d8737b3c098  ../../slimproto-player/Cargo.lock" | sha256sum --check
 cp THIRD-PARTY.md "$app/"
 cp repository.yaml "$stage/"
 cp ../../branding/light/app-icon-256.png "$app/icon.png"

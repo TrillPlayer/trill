@@ -11,7 +11,7 @@ alone is enough.
 The app repository is [TrillPlayer/home-assistant-apps](https://github.com/TrillPlayer/home-assistant-apps).
 Once published, add its URL under **Settings → Apps → Install app → Repositories**.
 The repository ships compiled players and [distribution notices](THIRD-PARTY.md).
-Since 0.1.5 the player decodes AAC-LC itself, like the phone and TV apps. See the [distribution review](../../docs/licensing/README.md).
+Since 0.1.5 the player decodes AAC-LC itself, and since 0.1.7 HE-AAC v1 and v2 too, like the phone and TV apps. See the [distribution review](../../docs/licensing/README.md).
 
 To publish a release, bump `version` in `trill_player/config.yaml`, add a
 `CHANGELOG.md` entry and [build the bundle](#build-the-bundle). Copy the

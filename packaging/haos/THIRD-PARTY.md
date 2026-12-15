@@ -22,6 +22,11 @@ source archives are included in `licenses/source/` beside the player.
 Each .crate is a gzip-compressed tar archive. See `licenses/MPL-2.0` for
 the licence, which continues to apply to those files.
 
+## AAC
+
+AAC, HE-AAC and HE-AAC v2 are decoded by rusty_aac, a pure-Rust decoder
+used under Apache-2.0 (see LICENSE-APACHE).
+
 ## Other Rust components
 
 For the other crates in the supplied list we use the Apache-2.0 option.

@@ -1,3 +1,8 @@
+# 0.1.7
+
+- Decode HE-AAC v1 and v2 too, so Trill sends those stations as they come instead of converting them.
+- Fix playback running dry several times a second (slippy audiobooks): the player no longer asks Home Assistant's audio service to shrink the sound card's buffer, and keeps 750 ms of its own.
+
 # 0.1.6
 
 - New **Power switch** option: a Home Assistant switch (an amplifier, say) turns on and off with the player in Trill. Each extra player can have its own.

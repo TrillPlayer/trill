@@ -21,7 +21,7 @@ RUN mkdir -p /licenses/source /licenses/encoding_rs && \
     done < /licenses/dependencies.txt && \
     cp "$CARGO_HOME"/registry/src/*/encoding_rs-*/COPYRIGHT "$CARGO_HOME"/registry/src/*/encoding_rs-*/LICENSE-WHATWG /licenses/encoding_rs/ && \
     cp /usr/share/common-licenses/MPL-2.0 /licenses/ && \
-    test -f /licenses/source/symphonia-0.5.5.crate && test -f /licenses/source/symphonia-codec-aac-0.5.5.crate
+    test -f /licenses/source/symphonia-0.5.5.crate && grep -qx "rusty_aac v2.3.0" /licenses/dependencies.txt
 
 FROM scratch
 COPY --from=build /licenses /licenses
