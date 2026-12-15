@@ -240,8 +240,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
     fill(foot, btn("Cancel", close, "btn quiet"), btn("New board", step(async () => { await forget(); installImage(false); }), "btn quiet"),
       btn("Connect", step(async () => {
         await forget();
-        await openSerial(await pickPort());
-        const board = await probe();
+        const board = await connect(await pickPort());
         if (board.songboard) await details(board);
         else installImage(true);
       })));
@@ -303,25 +302,34 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
       await sleep(1000);
       for (const port of await navigator.serial.getPorts()) {
         if (port.getInfo().usbVendorId !== RPI) continue;
-        try {
-          await openSerial(port);
-          const board = await probe();
-          if (board.songboard) return details(board);
-          await forget();
-        } catch {
-          await forget();
-        }
+        const board = await connect(port).catch(() => null);
+        if (board?.songboard) return details(board);
+        await forget();
       }
     }
     say("");
     fill(body, h("p", {}, "Songboard is installed. Choose Continue and pick the board, so Trill can give it its settings."), message);
     fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(async () => {
       await forget();
-      await openSerial(await pickPort());
-      const board = await probe();
-      if (!board.songboard) throw new Error("Songboard didn’t install. Choose Cancel and start again with “New board”.");
+      const board = await connect(await pickPort());
+      if (!board.songboard) {
+        await forget();
+        throw new Error("MicroPython is on the board but Songboard’s files aren’t. Choose Cancel and install again.");
+      }
       await details(board);
     })));
+  }
+
+  // Opens the board's serial port and reads what's on it. The port is let go
+  // again if anything fails, so the next try can open it.
+  async function connect(port) {
+    await openSerial(port);
+    try {
+      return await probe();
+    } catch (error) {
+      await forget();
+      throw error;
+    }
   }
 
   async function openSerial(port) {

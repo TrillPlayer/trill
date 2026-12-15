@@ -581,7 +581,9 @@ async fn image(
                 let web = Client::builder().timeout(Duration::from_secs(60)).build().map_err(storage)?;
                 let firmware = download(&web, MICROPYTHON_URL, "MicroPython from Pimoroni").await?;
                 let songboard = download(&web, SONGBOARD_URL, "Songboard from GitHub").await?;
-                Bytes::from(join_uf2(&[&firmware, &songboard]))
+                // Songboard's filesystem first: with MicroPython first, the
+                // RP2040 boot ROM restarts before the filesystem is written.
+                Bytes::from(join_uf2(&[&songboard, &firmware]))
             }
             Err(e) => return Err(storage(e)),
         };
