@@ -30,6 +30,47 @@ const MICROPYTHON_URL: &str =
 const SONGBOARD_URL: &str =
     "https://github.com/TrillPlayer/songboard/releases/latest/download/songboard-fs.uf2";
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
+/// Songboard's own modules, as published with each release. Boards whose
+/// copies differ are offered the update.
+const RELEASE_FILES: [&str; 2] = ["ota.mpy", "app.mpy"];
+const RELEASE_URL: &str = "https://github.com/TrillPlayer/songboard/releases/latest/download/";
+
+type Release = Vec<(&'static str, Bytes, String)>;
+
+/// The latest release's modules with their SHA-256, fetched at most hourly.
+async fn release() -> Option<std::sync::Arc<Release>> {
+    static CACHE: tokio::sync::Mutex<Option<(std::time::Instant, Option<std::sync::Arc<Release>>)>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((at, files)) = cache.as_ref()
+        && at.elapsed() < Duration::from_secs(if files.is_some() { 3600 } else { 300 })
+    {
+        return files.clone();
+    }
+    let fetch = async {
+        let web = Client::builder().timeout(Duration::from_secs(20)).build().ok()?;
+        let mut files = Vec::new();
+        for name in RELEASE_FILES {
+            let reply = web.get(format!("{RELEASE_URL}{name}")).send().await.ok()?.error_for_status().ok()?;
+            let bytes = reply.bytes().await.ok()?;
+            // A compiled MicroPython module, small enough to send to the board.
+            if bytes.first() != Some(&b'M') || bytes.len() > MAX_UPLOAD {
+                return None;
+            }
+            let hash = hex(&Sha256::digest(&bytes));
+            files.push((name, bytes, hash));
+        }
+        Some(std::sync::Arc::new(files))
+    };
+    let files = fetch.await;
+    *cache = Some((std::time::Instant::now(), files.clone()));
+    files
+}
+
+/// The release modules that differ from the board's, given its status.
+fn outdated<'a>(release: &'a Release, status: &Value) -> Vec<&'a (&'static str, Bytes, String)> {
+    release.iter().filter(|(name, _, hash)| status["files"][*name].as_str() != Some(hash.as_str())).collect()
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Board {
@@ -325,6 +366,7 @@ async fn list(
     let result = async {
         let client = client()?;
         let boards = load(&server)?;
+        let release = release().await;
         let mut existing_players = server.call(|core| {
             core.players.iter().map(|(id, player)| (id.clone(), player.name.clone()))
                 .collect::<std::collections::HashMap<_, _>>()
@@ -337,6 +379,7 @@ async fn list(
         let views: Vec<_> = stream::iter(boards.into_iter().map(|board| {
             let client = &client;
             let existing_players = &existing_players;
+            let release = &release;
             async move {
             let status = board.status(client).await.ok();
             let reported = status.as_ref().and_then(|value| value["songboard"]["player"].as_str());
@@ -349,6 +392,8 @@ async fn list(
                 "player_name": existing_players.get(player), "reported_player": reported.is_some(),
                 "online": status.is_some(), "status": status.as_ref().and_then(|value| value["ota"]["status"].as_str()),
                 "micropython": status.as_ref().map(|value| &value["version"]),
+                "update": status.as_ref().zip(release.as_deref())
+                    .is_some_and(|(status, release)| !outdated(release, status).is_empty()),
             })
         }})).buffered(8).collect().await;
         Ok::<_, ApiError>(Json(json!({"boards": views})))
@@ -521,6 +566,15 @@ async fn control(
                 board.player = player.into();
             }
             "app.mpy" | "ota.mpy" => board.install(&client, &action, body).await?,
+            "update" => {
+                let release = release().await
+                    .ok_or_else(|| gateway("Couldn’t download the latest Songboard release."))?;
+                let status = board.status(&client).await?;
+                // The update module first, so it installs the app with its own fixes.
+                for (name, bytes, _) in outdated(&release, &status) {
+                    board.install(&client, name, bytes.clone()).await?;
+                }
+            }
             _ => return Err(bad("Unknown Songboard operation.")),
         }
         server.audit(

@@ -5065,95 +5065,92 @@ async function playersView(remembered) {
 }
 
 async function songboardsView(players) {
-  const section = h("section", { class: "card songboards" },
-    h("h2", {}, "Songboards"));
   const result = await api("GET", "/api/songboards").catch((error) => ({ error: error.message }));
+  const serialProblem = !window.isSecureContext ? "Open Trill over HTTPS, or at localhost on this computer, to set up a Songboard over USB."
+    : !("serial" in navigator && "showDirectoryPicker" in window) ? "Setting up a Songboard over USB needs Chrome or Edge on a computer." : null;
+  const setUp = h("button", { class: "btn quiet", type: "button", disabled: !!serialProblem, title: serialProblem || "",
+    onclick: act(async () => {
+      const { openSongboardInstaller } = await import("/ui/songboard-install.js");
+      openSongboardInstaller({ players: activePlayers(), api, webFetch, done: route });
+    }) }, "Set up a Songboard");
+  const section = h("section", { class: "rooms songboards" },
+    h("div", { class: "head" }, h("h2", {}, "Songboards"), setUp));
   if (result.error) {
     section.append(h("p", { role: "status" }, result.error));
     return section;
   }
 
+  // Players that are on now, plus whichever one a board already follows.
+  const connected = new Set(S.players.filter((p) => p.connected !== 0).map((p) => p.playerid));
+  function activePlayers(keep) {
+    return players.filter((p) => connected.has(p.playerid) || p.playerid === keep)
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }
   const playerOptions = (selected, placeholder) => [
-    h("option", { value: "", selected: !selected }, placeholder),
-    ...players.map((p) => h("option", { value: p.playerid, selected: selected === p.playerid }, p.name || p.playerid)),
+    placeholder ? h("option", { value: "", selected: !selected }, placeholder) : null,
+    ...activePlayers(selected).map((p) => h("option", { value: p.playerid, selected: selected === p.playerid },
+      (p.name || p.playerid) + (connected.has(p.playerid) ? "" : " (off)"))),
   ];
   const check = (result) => {
     if (result.error) throw new Error(result.error);
   };
 
+  const list = h("ul", { class: "room-list songboard-list" });
   for (const board of result.boards) {
     const path = `/api/songboards/${enc(board.ref)}`;
     const linked = board.player_name || players.find((p) => p.playerid === board.player)?.name || board.player;
-    const micropython = Array.isArray(board.micropython) ? `MicroPython ${board.micropython.join(".")}` : null;
     const changing = board.status === "pending" || board.status === "applying";
-    const availability = changing ? "Updating" : board.waiting ? "Waiting for it to connect" : !board.online ? "Offline" : board.status === "rolled_back" ? "Update rolled back" : "Online";
-    const controls = h("fieldset", { class: "songboard-controls", disabled: changing });
+    const availability = changing ? "Updating" : board.waiting ? "Waiting to connect" : !board.online ? "Offline"
+      : board.status === "rolled_back" ? "Update rolled back" : "Online";
+    const row = h("li", { class: `songboard-row${board.online ? "" : " disconnected"}` });
+    const feedback = h("small", { class: "muted", role: "status" });
+    const busy = (on) => row.querySelectorAll("button, select").forEach((el) => { el.disabled = on; });
     const run = (status, success, work) => act(async () => {
-      controls.disabled = true;
+      busy(true);
       feedback.textContent = status;
       try {
         check(await work());
         toast(success);
         await route();
       } finally {
-        controls.disabled = false;
+        busy(false);
         feedback.textContent = "";
       }
     });
-    const feedback = h("small", { class: "muted", role: "status" });
-    if (board.reported_player && players.length) {
-      const select = h("select", {}, playerOptions(board.player, linked));
-      const save = h("button", { class: "btn", disabled: true, type: "button",
-        onclick: run("Changing player and waiting for Songboard to restart…", "Linked player updated",
-          () => api("POST", `${path}/player`, { player: select.value })) }, "Apply");
-      select.onchange = () => { save.disabled = !select.value || select.value === board.player; };
-      controls.append(h("div", { class: "field" }, h("label", {}, "Linked player ", select), save));
-    }
-    const reboot = h("button", { class: "btn quiet", type: "button",
-      onclick: run("Restarting…", "Songboard restart requested", () => api("POST", `${path}/reboot`)) }, "Restart");
-    const filePicker = h("input", { type: "file", accept: ".mpy", hidden: true, onchange: (event) => {
-      const file = event.currentTarget.files[0];
-      event.currentTarget.value = "";
-      if (!file) return;
-      if (!["app.mpy", "ota.mpy"].includes(file.name)) {
-        toast("Choose an app.mpy or ota.mpy file for this board.", true);
-        return;
-      }
-      if (!confirm(`Install ${file.name} on ${board.name}?`)) return;
-      run("Installing update and waiting for confirmation…", "Songboard confirmed the update", async () => {
-        const reply = await webFetch(`${path}/${file.name}`, {
-          method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
-        });
-        return reply.json().catch(() => ({ error: `Firmware upload failed (HTTP ${reply.status}).` }));
-      })();
-    } });
-    const update = h("button", { class: "btn quiet", type: "button", onclick: () => filePicker.click() }, "Install update");
-    const remove = h("button", { class: "btn quiet", type: "button", onclick: () => {
-      if (confirm(`Forget ${board.name}?`)) run("Removing Songboard…", "Songboard removed", () => api("DELETE", path))();
-    } }, "Forget");
-    controls.append(h("div", { class: "form-actions" }, board.online ? [reboot, update, filePicker] : null, remove), feedback);
-    section.append(h("article", { class: "songboard" },
-      h("div", { class: "head" }, h("h3", {}, board.name), h("small", { class: "muted" }, availability)),
-      h("div", {}, "Linked to ", h("strong", {}, linked)),
-      h("small", { class: "muted" }, [board.address, micropython].filter(Boolean).join(" · ")), controls));
+    const follows = board.online && board.reported_player && !changing
+      ? h("select", { class: "songboard-player", "aria-label": `Player ${board.name} follows`,
+        onchange: (event) => {
+          const player = event.currentTarget.value;
+          run("Switching player…", "Songboard now follows " + (players.find((p) => p.playerid === player)?.name || "that player"),
+            () => api("POST", `${path}/player`, { player }))();
+        } }, playerOptions(board.player))
+      : h("span", {}, linked || "No player");
+    const button = (label, onclick, extra = "") => h("button", { class: `btn quiet small${extra}`, type: "button", onclick }, label);
+    row.append(
+      h("div", { class: "room-name" }, h("b", {}, board.name),
+        h("small", {}, [board.address, Array.isArray(board.micropython) ? `MicroPython ${board.micropython.join(".")}` : null].filter(Boolean).join(" · "))),
+      h("div", { class: "songboard-follow" }, h("small", { class: "muted" }, "Follows"), follows),
+      h("div", { class: "room-status" }, h("span", { class: availability === "Online" ? "playing" : null }, availability), feedback),
+      h("div", { class: "room-actions" },
+        board.update && !changing ? button("Update", run("Updating and waiting for the board to confirm…", "Songboard updated",
+          () => api("POST", `${path}/update`)), " accent") : null,
+        board.online && !changing ? button("Restart", run("Restarting…", "Songboard restarting", () => api("POST", `${path}/reboot`))) : null,
+        button("Forget", () => {
+          if (confirm(`Forget ${board.name}?`)) run("Removing…", "Songboard removed", () => api("DELETE", path))();
+        })));
+    list.append(row);
   }
+  if (!result.boards.length) list.append(h("li", {}, empty("No Songboards yet",
+    serialProblem || "Plug a Songboard into this computer over USB and choose Set up a Songboard.")));
+  section.append(list);
 
-  if (!result.boards.length) section.append(h("p", { class: "muted" }, "No Songboards added."));
-  const serialProblem = !window.isSecureContext ? "Open Trill over HTTPS, or at localhost on this computer, to set up a Songboard over USB."
-    : !("serial" in navigator && "showDirectoryPicker" in window) ? "Setting up a Songboard over USB needs Chrome or Edge on a computer." : null;
-  section.append(h("div", { class: "form-actions" },
-    h("button", { class: "btn", type: "button", disabled: !!serialProblem, onclick: act(async () => {
-      const { openSongboardInstaller } = await import("/ui/songboard-install.js");
-      openSongboardInstaller({ players, api, webFetch, done: route });
-    }) }, "Set up a Songboard")));
-  if (serialProblem) section.append(h("small", { class: "muted" }, serialProblem));
-  const name = h("input", { required: true, maxlength: 80, autocomplete: "off" });
+  const name = h("input", { required: true, maxlength: 80, autocomplete: "off", placeholder: "Kitchen Songboard" });
   const address = h("input", { required: true, inputmode: "decimal", autocomplete: "off", placeholder: "192.168.1.40" });
   const key = h("input", { required: true, type: "password", autocomplete: "new-password" });
-  const player = h("select", {}, playerOptions(null, "Read from Songboard"));
-  const submit = h("button", { class: "btn", type: "submit" }, "Add Songboard");
-  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a board set up with the command-line installer"),
-    h("form", { onsubmit: act(async (event) => {
+  const player = h("select", {}, playerOptions(null, "As set on the board"));
+  const submit = h("button", { class: "btn small", type: "submit" }, "Add");
+  section.append(h("details", { class: "songboard-add" }, h("summary", {}, "Add a board set up from the command line"),
+    h("form", { class: "songboard-add-form", onsubmit: act(async (event) => {
       event.preventDefault();
       submit.disabled = true;
       try {
@@ -5164,10 +5161,10 @@ async function songboardsView(players) {
         await route();
       } finally { submit.disabled = false; }
     }) },
-    h("label", { class: "field" }, h("span", {}, "Name"), name),
-    h("label", { class: "field" }, h("span", {}, "IP address"), address),
-    h("label", { class: "field" }, h("span", {}, "OTA key"), key),
-    h("label", { class: "field" }, h("span", {}, "Linked player", h("small", {}, "For older firmware, choose the player already set on the board.")), player),
+    h("label", {}, h("span", {}, "Name"), name),
+    h("label", {}, h("span", {}, "IP address"), address),
+    h("label", {}, h("span", {}, "OTA key"), key),
+    h("label", {}, h("span", {}, "Player"), player),
     submit)));
   return section;
 }
