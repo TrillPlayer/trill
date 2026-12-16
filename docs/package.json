@@ -1,1 +1,1 @@
-{"name":"trill-docs","private":true,"type":"module","scripts":{"build":"astro build","dev":"astro dev"},"dependencies":{"@astrojs/starlight":"0.43.3","astro":"7.5.1"}}
+{"name":"trill-docs","private":true,"type":"module","scripts":{"build":"astro build","dev":"astro dev"},"dependencies":{"@astrojs/starlight":"0.43.3","astro":"7.5.2"}}
