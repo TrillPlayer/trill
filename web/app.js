@@ -5140,6 +5140,17 @@ async function songboardsView(players) {
         })));
     list.append(row);
   }
+  // Trill learns of new Songboard releases nightly, or when asked here.
+  const release = result.release;
+  const checkUpdates = h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+    checkUpdates.disabled = true;
+    try {
+      const r = await api("POST", "/api/songboards/release");
+      if (r.error) throw new Error(r.error);
+      toast(r.release?.tag === release?.tag ? `Songboard ${r.release.tag} is the latest` : `Found Songboard ${r.release.tag}`);
+      await route();
+    } finally { checkUpdates.disabled = false; }
+  }) }, "Check for updates");
   if (!result.boards.length) list.append(h("li", {}, empty("No Songboards yet",
     serialProblem || "Plug a Songboard into this computer over USB and choose Set up a Songboard.")));
   section.append(list);

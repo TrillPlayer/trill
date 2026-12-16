@@ -308,6 +308,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         watch::start(server.clone());
     }
     backup::start(server.clone());
+    http::songboards::start(server.clone());
 
     let restarting = tokio::select! {
         _ = tokio::signal::ctrl_c() => false,

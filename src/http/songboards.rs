@@ -33,67 +33,107 @@ const MAX_IMAGE: usize = 8 * 1024 * 1024;
 /// Songboard's own modules, as published with each release. Boards whose
 /// copies differ are offered the update.
 const RELEASE_FILES: [&str; 2] = ["ota.mpy", "app.mpy"];
-const RELEASE_URL: &str = "https://github.com/TrillPlayer/songboard/releases/latest/download/";
+/// The latest release's description: its tag and each file's SHA-256, a few
+/// kilobytes. The modules themselves are downloaded only to update a board.
+const RELEASE_API: &str = "https://api.github.com/repos/TrillPlayer/songboard/releases/latest";
+const RELEASE_DOWNLOAD: &str = "https://github.com/TrillPlayer/songboard/releases/download/";
 
-type Release = Vec<(&'static str, Bytes, String)>;
-
-type Cached = Option<(std::time::Instant, Option<std::sync::Arc<Release>>)>;
-static RELEASE: parking_lot::Mutex<Cached> = parking_lot::Mutex::new(None);
-static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// The cached release and whether it is still fresh: kept an hour, or five
-/// minutes after a failed download.
-fn cached_release() -> (Option<std::sync::Arc<Release>>, bool) {
-    match RELEASE.lock().as_ref() {
-        Some((at, files)) => (
-            files.clone(),
-            at.elapsed() < Duration::from_secs(if files.is_some() { 3600 } else { 300 }),
-        ),
-        None => (None, false),
-    }
+/// What the last release check found, kept in `songboard/release.json`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct Release {
+    tag: String,
+    /// When it was checked, in seconds since 1970.
+    checked: i64,
+    /// SHA-256 of each module, by file name.
+    hashes: std::collections::BTreeMap<String, String>,
 }
 
-/// The latest release's modules with their SHA-256, fetched at most hourly.
-async fn release() -> Option<std::sync::Arc<Release>> {
-    let _fetching = FETCHING.lock().await;
-    let (files, fresh) = cached_release();
-    if fresh {
-        return files;
-    }
-    let fetch = async {
-        let web = crate::http_client().timeout(Duration::from_secs(20)).build().ok()?;
-        let mut files = Vec::new();
-        for name in RELEASE_FILES {
-            let reply = web.get(format!("{RELEASE_URL}{name}")).send().await.ok()?.error_for_status().ok()?;
-            let bytes = reply.bytes().await.ok()?;
-            // A compiled MicroPython module, small enough to send to the board.
-            if bytes.first() != Some(&b'M') || bytes.len() > MAX_UPLOAD {
-                return None;
-            }
-            let hash = hex(&Sha256::digest(&bytes));
-            files.push((name, bytes, hash));
+fn release_path(server: &crate::server::Server) -> std::path::PathBuf {
+    server.cfg.data_dir.join("songboard").join("release.json")
+}
+
+/// The release as last checked, if it ever has been. Reads a small file and
+/// never asks GitHub.
+fn known_release(server: &crate::server::Server) -> Option<Release> {
+    serde_json::from_slice(&std::fs::read(release_path(server)).ok()?).ok()
+}
+
+/// Asks GitHub for the latest release's tag and checksums, and keeps them.
+/// Runs nightly and when someone presses Check for updates; never because a
+/// page asked for the list of boards.
+async fn check_release(server: &crate::server::Server) -> Result<Release, ApiError> {
+    let failed = || gateway("Couldn’t check GitHub for the latest Songboard release.");
+    let web = crate::http_client().user_agent("Trill").timeout(Duration::from_secs(20)).build().map_err(storage)?;
+    let body = web.get(RELEASE_API).header("accept", "application/vnd.github+json")
+        .send().await.and_then(|r| r.error_for_status()).map_err(|_| failed())?
+        .bytes().await.map_err(|_| failed())?;
+    let reply: Value = serde_json::from_slice(&body).map_err(|_| failed())?;
+    let release = parse_release(&reply, chrono::Utc::now().timestamp())
+        .ok_or_else(|| gateway("The latest Songboard release doesn’t list its modules’ checksums."))?;
+    let path = release_path(server);
+    let saved = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| {
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, serde_json::to_vec_pretty(&release).unwrap_or_default())?;
+        std::fs::rename(&temp, &path)
+    });
+    saved.map_err(storage)?;
+    Ok(release)
+}
+
+/// The tag and module checksums from GitHub's description of a release.
+fn parse_release(reply: &Value, checked: i64) -> Option<Release> {
+    let tag = reply["tag_name"].as_str().filter(|tag| !tag.is_empty() && !tag.contains(['/', '?', '#']))?;
+    let mut hashes = std::collections::BTreeMap::new();
+    for name in RELEASE_FILES {
+        let asset = reply["assets"].as_array()?.iter().find(|asset| asset["name"].as_str() == Some(name))?;
+        let hash = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
         }
-        Some(std::sync::Arc::new(files))
-    };
-    let files = fetch.await;
-    *RELEASE.lock() = Some((std::time::Instant::now(), files.clone()));
-    files
-}
-
-/// The release as last downloaded, without waiting for GitHub: the list of
-/// boards shouldn't take seconds while it downloads. A missing or stale copy
-/// is fetched in the background, for the next look.
-fn release_now() -> Option<std::sync::Arc<Release>> {
-    let (files, fresh) = cached_release();
-    if !fresh && FETCHING.try_lock().is_ok() {
-        tokio::spawn(release());
+        hashes.insert(name.to_string(), hash.to_ascii_lowercase());
     }
-    files
+    Some(Release { tag: tag.into(), checked, hashes })
 }
 
-/// The release modules that differ from the board's, given its status.
-fn outdated<'a>(release: &'a Release, status: &Value) -> Vec<&'a (&'static str, Bytes, String)> {
-    release.iter().filter(|(name, _, hash)| status["files"][*name].as_str() != Some(hash.as_str())).collect()
+/// Checks for a new release each night, a little after 4am.
+pub(crate) fn start(server: std::sync::Arc<crate::server::Server>) {
+    use chrono::Timelike;
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            let now = chrono::Local::now();
+            let today = now.date_naive();
+            let checked_today = known_release(&server)
+                .and_then(|release| chrono::DateTime::from_timestamp(release.checked, 0))
+                .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == today);
+            if now.hour() == 4 && !checked_today
+                && let Err(error) = check_release(&server).await
+            {
+                tracing::warn!(error = %error.1, "Nightly Songboard release check");
+            }
+        }
+    });
+}
+
+/// The modules that differ from the board's, given its status.
+fn outdated<'a>(release: &'a Release, status: &Value) -> Vec<(&'a str, &'a str)> {
+    release.hashes.iter().filter(|(name, hash)| status["files"][name.as_str()].as_str() != Some(hash.as_str()))
+        .map(|(name, hash)| (name.as_str(), hash.as_str())).collect()
+}
+
+/// A release module, downloaded to update a board and checked against the
+/// release's checksum.
+async fn download_module(release: &Release, name: &str, hash: &str) -> Result<Bytes, ApiError> {
+    let failed = || gateway(format!("Couldn’t download {name} from Songboard {}.", release.tag));
+    let web = crate::http_client().timeout(Duration::from_secs(20)).build().map_err(storage)?;
+    let bytes = web.get(format!("{RELEASE_DOWNLOAD}{}/{name}", release.tag)).send().await
+        .and_then(|r| r.error_for_status()).map_err(|_| failed())?
+        .bytes().await.map_err(|_| failed())?;
+    // A compiled MicroPython module, small enough to send to the board.
+    if hex(&Sha256::digest(&bytes)) != hash || bytes.first() != Some(&b'M') || bytes.len() > MAX_UPLOAD {
+        return Err(gateway(format!("{name} from Songboard {} doesn’t match its checksum.", release.tag)));
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -149,6 +189,7 @@ fn storage(error: impl std::fmt::Display) -> ApiError {
 pub(super) fn routes() -> Router<std::sync::Arc<crate::server::Server>> {
     Router::new()
         .route("/api/songboards", get(list).post(adopt))
+        .route("/api/songboards/release", post(check))
         .route("/api/songboards/install", get(install_info).post(install_board))
         .route("/api/songboards/image", get(image))
         .route("/api/songboards/{board}", axum::routing::delete(forget))
@@ -431,6 +472,25 @@ impl Board {
     }
 }
 
+fn release_view(release: Option<&Release>) -> Value {
+    release.map_or(Value::Null, |release| json!({"tag": release.tag, "checked": release.checked}))
+}
+
+/// Check for updates: asks GitHub for the latest release's tag and checksums.
+async fn check(
+    State(server): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = check_admin(&server, addr, &headers).await {
+        return error;
+    }
+    match check_release(&server).await {
+        Ok(release) => Json(json!({"release": release_view(Some(&release))})).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
 async fn list(
     State(server): S,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -442,7 +502,7 @@ async fn list(
     let result = async {
         let client = client()?;
         let boards = load(&server)?;
-        let release = release_now();
+        let release = known_release(&server);
         let mut existing_players = server.call(|core| {
             core.players.iter().map(|(id, player)| (id.clone(), player.name.clone()))
                 .collect::<std::collections::HashMap<_, _>>()
@@ -469,11 +529,11 @@ async fn list(
                 "player_name": existing_players.get(player), "reported_player": via_trill || reported.is_some(),
                 "online": status.is_some(), "status": status.as_ref().and_then(|value| value["ota"]["status"].as_str()),
                 "micropython": status.as_ref().map(|value| &value["version"]),
-                "update": status.as_ref().zip(release.as_deref())
+                "update": status.as_ref().zip(release.as_ref())
                     .is_some_and(|(status, release)| !outdated(release, status).is_empty()),
             })
         }})).buffered(8).collect().await;
-        Ok::<_, ApiError>(Json(json!({"boards": views})))
+        Ok::<_, ApiError>(Json(json!({"boards": views, "release": release_view(release.as_ref())})))
     }.await;
     result.into_response()
 }
@@ -649,12 +709,15 @@ async fn control(
             }
             "app.mpy" | "ota.mpy" => board.install(&client, &action, body).await?,
             "update" => {
-                let release = release().await
-                    .ok_or_else(|| gateway("Couldn’t download the latest Songboard release."))?;
+                let release = known_release(&server)
+                    .ok_or_else(|| bad("Check for updates first."))?;
                 let status = board.status(&client).await?;
+                let mut files = outdated(&release, &status);
                 // The update module first, so it installs the app with its own fixes.
-                for (name, bytes, _) in outdated(&release, &status) {
-                    board.install(&client, name, bytes.clone()).await?;
+                files.sort_by_key(|(name, _)| *name != "ota.mpy");
+                for (name, hash) in files {
+                    let bytes = download_module(&release, name, hash).await?;
+                    board.install(&client, name, bytes).await?;
                 }
             }
             _ => return Err(bad("Unknown Songboard operation.")),
@@ -876,6 +939,20 @@ async fn hello(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_checksums_come_from_githubs_description() {
+        let hash = "ab".repeat(32);
+        let asset = |name: &str| json!({"name": name, "digest": format!("sha256:{hash}")});
+        let reply = json!({"tag_name": "v0.1.4", "assets": [asset("app.mpy"), asset("ota.mpy"), asset("songboard-fs.uf2")]});
+        let release = parse_release(&reply, 7).unwrap();
+        assert_eq!((release.tag.as_str(), release.checked, release.hashes.len()), ("v0.1.4", 7, 2));
+        let status = json!({"files": {"ota.mpy": hash, "app.mpy": "old"}});
+        assert_eq!(outdated(&release, &status).iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["app.mpy"]);
+        let missing = json!({"tag_name": "v0.1.4", "assets": [asset("app.mpy")]});
+        assert!(parse_release(&missing, 7).is_none());
+        assert!(parse_release(&json!({"tag_name": "../x", "assets": [asset("app.mpy"), asset("ota.mpy")]}), 7).is_none());
+    }
 
     fn block(addr: u32, number: u32, total: u32) -> Vec<u8> {
         let mut b = vec![0u8; 512];

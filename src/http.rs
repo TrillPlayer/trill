@@ -20,7 +20,7 @@ use std::sync::Arc;
 mod mobile;
 mod settings;
 mod setup;
-mod songboards;
+pub(crate) mod songboards;
 
 type S = State<Arc<Server>>;
 

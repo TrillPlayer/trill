@@ -28,7 +28,9 @@ description: The main changes in each Trill release.
 - **Songboard setup from Settings.** Plug a Songboard in over USB and install
   it from the browser. Boards appear under Devices, update in one click from
   the latest Songboard release, and follow the player you choose for them
-  with no restart.
+  with no restart. Trill looks up the latest release's version each night,
+  or when you press **Check for updates**, and downloads its files only when
+  you update a board.
 - **Medic workspace for admins.** One Scan and fix list with a switch for
   each library check, identification of recordings by their audio with
   AcoustID, automatic publishing of inbox imports, and imported track
