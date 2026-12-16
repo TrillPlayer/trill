@@ -13,7 +13,7 @@ The TV launcher opens the native D-pad interface.
 ## Requirements
 
 - Android 9 or newer on an ARM64 or ARMv7 phone or TV.
-- JDK 21, Android SDK platform 36 and Android NDK r27c.
+- JDK 21, Android SDK platform 37 and Android NDK r27c.
 - Rust with both Android ARM targets and a Linux x86-64 build host.
 
 Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` to the respective

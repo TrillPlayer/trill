@@ -3,8 +3,7 @@ import java.time.temporal.ChronoUnit
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.kapt")
+    id("com.android.legacy-kapt")
 }
 
 val tv = rootProject.file("../android-tv")
@@ -25,7 +24,7 @@ require(major in 0..2099 && minor in 0..999 && patch in 0..999)
 
 android {
     namespace = "com.trillplayer.android"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.trillplayer.android"
@@ -37,12 +36,14 @@ android {
         versionName = releaseVersion
     }
 
+    // Generated directories go in as plain files (AGP 9 refuses providers
+    // here); preBuild depends on the tasks that fill them.
     sourceSets.getByName("main").apply {
         java.srcDir(tv.resolve("app/src/main/java"))
-        res.srcDirs(tv.resolve("app/src/main/res"), tvArt)
-        assets.srcDirs(buildInfo, presets, notices)
+        res.srcDirs(tv.resolve("app/src/main/res"), tvArt.get().asFile)
+        assets.srcDirs(buildInfo.get().asFile, presets.get().asFile, notices.get().asFile)
         // Ignore stale binaries in the original source tree.
-        jniLibs.setSrcDirs(listOf(nativeLibs))
+        jniLibs.setSrcDirs(listOf(nativeLibs.get().asFile))
     }
     packaging {
         jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
@@ -64,16 +65,18 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.activity:activity:1.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
-    implementation("androidx.webkit:webkit:1.14.0")
-    implementation("androidx.media3:media3-exoplayer:1.8.0")
-    implementation("androidx.media3:media3-session:1.8.0")
-    implementation("androidx.room:room-runtime:2.8.3")
-    implementation("androidx.work:work-runtime-ktx:2.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    constraints { implementation("com.google.guava:guava:33.7.2-android") { because("CVE-2026-102554") } }
-    kapt("androidx.room:room-compiler:2.8.3")
+    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
+    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    constraints { implementation("com.google.guava:guava:33.8.0-android") { because("CVE-2026-102554") } }
+    kapt("androidx.room:room-compiler:2.8.5")
+    // Room 2.8's compiler reads Kotlin metadata only up to 2.3 on its own.
+    kapt("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
 }
 
 val webAssets = layout.buildDirectory.dir("generated/trillWeb")
@@ -118,9 +121,9 @@ val syncIcon by tasks.registering(Sync::class) {
     }
     includeEmptyDirs = false
 }
-android.sourceSets.getByName("main").res.srcDir(iconRes)
+android.sourceSets.getByName("main").res.srcDir(iconRes.get().asFile)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncIcon) }
-android.sourceSets.getByName("main").assets.srcDir(webAssets)
+android.sourceSets.getByName("main").assets.srcDir(webAssets.get().asFile)
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncWeb) }
 
 val syncTvArt by tasks.registering(Sync::class) {
@@ -222,7 +225,7 @@ tasks.named("preBuild") { dependsOn(syncTvArt, writeBuildStamp, buildNative, bui
 // Include the selected runtime versions (including transitive dependencies)
 // alongside the licence and notice files retained by the Android packager.
 val androidLibraries = layout.buildDirectory.dir("generated/libraries")
-android.sourceSets.getByName("main").assets.srcDir(androidLibraries)
+android.sourceSets.getByName("main").assets.srcDir(androidLibraries.get().asFile)
 val listLibraries by tasks.registering {
     val runtime = configurations.named("debugRuntimeClasspath")
     val inventory = androidLibraries.map { it.file("licenses/android-libraries.txt") }
