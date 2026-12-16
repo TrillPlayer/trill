@@ -37,15 +37,28 @@ const RELEASE_URL: &str = "https://github.com/TrillPlayer/songboard/releases/lat
 
 type Release = Vec<(&'static str, Bytes, String)>;
 
+type Cached = Option<(std::time::Instant, Option<std::sync::Arc<Release>>)>;
+static RELEASE: parking_lot::Mutex<Cached> = parking_lot::Mutex::new(None);
+static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The cached release and whether it is still fresh: kept an hour, or five
+/// minutes after a failed download.
+fn cached_release() -> (Option<std::sync::Arc<Release>>, bool) {
+    match RELEASE.lock().as_ref() {
+        Some((at, files)) => (
+            files.clone(),
+            at.elapsed() < Duration::from_secs(if files.is_some() { 3600 } else { 300 }),
+        ),
+        None => (None, false),
+    }
+}
+
 /// The latest release's modules with their SHA-256, fetched at most hourly.
 async fn release() -> Option<std::sync::Arc<Release>> {
-    static CACHE: tokio::sync::Mutex<Option<(std::time::Instant, Option<std::sync::Arc<Release>>)>> =
-        tokio::sync::Mutex::const_new(None);
-    let mut cache = CACHE.lock().await;
-    if let Some((at, files)) = cache.as_ref()
-        && at.elapsed() < Duration::from_secs(if files.is_some() { 3600 } else { 300 })
-    {
-        return files.clone();
+    let _fetching = FETCHING.lock().await;
+    let (files, fresh) = cached_release();
+    if fresh {
+        return files;
     }
     let fetch = async {
         let web = crate::http_client().timeout(Duration::from_secs(20)).build().ok()?;
@@ -63,7 +76,18 @@ async fn release() -> Option<std::sync::Arc<Release>> {
         Some(std::sync::Arc::new(files))
     };
     let files = fetch.await;
-    *cache = Some((std::time::Instant::now(), files.clone()));
+    *RELEASE.lock() = Some((std::time::Instant::now(), files.clone()));
+    files
+}
+
+/// The release as last downloaded, without waiting for GitHub: the list of
+/// boards shouldn't take seconds while it downloads. A missing or stale copy
+/// is fetched in the background, for the next look.
+fn release_now() -> Option<std::sync::Arc<Release>> {
+    let (files, fresh) = cached_release();
+    if !fresh && FETCHING.try_lock().is_ok() {
+        tokio::spawn(release());
+    }
     files
 }
 
@@ -418,7 +442,7 @@ async fn list(
     let result = async {
         let client = client()?;
         let boards = load(&server)?;
-        let release = release().await;
+        let release = release_now();
         let mut existing_players = server.call(|core| {
             core.players.iter().map(|(id, player)| (id.clone(), player.name.clone()))
                 .collect::<std::collections::HashMap<_, _>>()

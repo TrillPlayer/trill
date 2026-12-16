@@ -5275,8 +5275,20 @@ async function settingsView(tab, player) {
     else {
       const { players: remembered = [] } = await api("GET", "/api/players/remembered");
       const known = new Map([...remembered, ...S.players].map((p) => [p.playerid, p]));
-      const [players, boards] = await Promise.all([playersView(remembered), S.admin ? songboardsView([...known.values()]) : null]);
-      body = h("div", {}, players, boards);
+      // Songboards are asked over the network, so the players don't wait for
+      // them: the section fills in when they answer, and a redraw keeps the
+      // last one showing until then.
+      let boards = null;
+      if (S.admin) {
+        boards = h("div", {}, S.songboardsSection);
+        const ask = S.songboardsAsk = (S.songboardsAsk || 0) + 1;
+        songboardsView([...known.values()]).then((section) => {
+          if (ask !== S.songboardsAsk) return;
+          S.songboardsSection = section;
+          fill(boards, section);
+        }, () => {});
+      }
+      body = h("div", {}, await playersView(remembered), boards);
     }
   }
   else if (tab === "parental") body = parentalTab(house);
