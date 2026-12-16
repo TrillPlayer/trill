@@ -157,7 +157,7 @@ fn sensitive_header(value: String) -> Option<header::HeaderValue> {
 }
 
 fn client() -> Result<Client, &'static str> {
-    Client::builder()
+    crate::http_client()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8))

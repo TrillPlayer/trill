@@ -103,7 +103,7 @@ pub fn open_media(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option
 // ---------------------------------------------------------------------------
 
 enum Codec {
-    Symphonia(Box<dyn symphonia::core::codecs::Decoder>),
+    Symphonia(Box<dyn symphonia::core::codecs::audio::AudioDecoder>),
     Aac(Box<rusty_aac::AacDecoder>),
 }
 
@@ -118,10 +118,10 @@ pub struct Media {
     trim: f64,
 }
 
-static CODECS: std::sync::LazyLock<symphonia::core::codecs::CodecRegistry> = std::sync::LazyLock::new(|| {
-    let mut registry = symphonia::core::codecs::CodecRegistry::new();
+static CODECS: std::sync::LazyLock<symphonia::core::codecs::registry::CodecRegistry> = std::sync::LazyLock::new(|| {
+    let mut registry = symphonia::core::codecs::registry::CodecRegistry::new();
     symphonia::default::register_enabled_codecs(&mut registry);
-    registry.register_all::<symphonia_adapter_libopus::OpusDecoder>();
+    registry.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
     registry
 });
 
@@ -136,11 +136,12 @@ pub fn lc_config(rate: u32, channels: u8) -> Option<[u8; 2]> {
 
 impl Media {
     pub fn open(source: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, seek_ms: u32) -> Result<Media, Error> {
-        use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_NULL, DecoderOptions};
-        use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
+        use symphonia::core::codecs::audio::AudioDecoderOptions;
+        use symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+        use symphonia::core::formats::probe::Hint;
+        use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
         use symphonia::core::io::MediaSourceStream;
         use symphonia::core::meta::MetadataOptions;
-        use symphonia::core::probe::Hint;
         use symphonia::core::units::Time;
 
         let mss = MediaSourceStream::new(source, Default::default());
@@ -148,36 +149,34 @@ impl Media {
         if let Some(ext) = ext {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe().format(
-            &hint,
-            mss,
-            &FormatOptions { enable_gapless: true, ..Default::default() },
-            &MetadataOptions::default(),
-        )?;
-        let mut format = probed.format;
-        let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no audio track")?;
-        let (id, params) = (track.id, track.codec_params.clone());
-        let codec = if params.codec == CODEC_TYPE_AAC {
+        // Gapless trimming is always on in Symphonia 0.6.
+        let mut format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?;
+        let track = format.first_track_known_codec(TrackType::Audio).ok_or("no audio track")?;
+        let (id, time_base) = (track.id, track.time_base);
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio track")?.clone();
+        let codec = if params.codec == CODEC_ID_AAC {
             let decoder = match params.extra_data.as_deref() {
                 Some(asc) if !asc.is_empty() => rusty_aac::AacDecoder::with_config_bytes(asc).map_err(|e| format!("AAC: {e:?}"))?,
                 _ => {
                     let rate = params.sample_rate.ok_or("AAC without a sample rate")?;
-                    let channels = params.channels.map_or(2, |c| c.count()) as u8;
+                    let channels = params.channels.as_ref().map_or(2, |c| c.count()) as u8;
                     let asc = lc_config(rate, channels).ok_or("AAC with an unusual sample rate")?;
                     rusty_aac::AacDecoder::with_config_bytes(&asc).map_err(|e| format!("AAC: {e:?}"))?
                 }
             };
             Codec::Aac(Box::new(decoder))
         } else {
-            Codec::Symphonia(CODECS.make(&params, &DecoderOptions::default())?)
+            Codec::Symphonia(CODECS.make_audio_decoder(&params, &AudioDecoderOptions::default())?)
         };
         let mut trim = 0.0;
         if seek_ms > 0 {
-            match format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from(seek_ms as f64 / 1000.0), track_id: Some(id) }) {
+            match format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from_millis(seek_ms as i64), track_id: Some(id) }) {
                 Ok(to) => {
-                    if let (Some(tb), true) = (params.time_base, to.required_ts > to.actual_ts) {
-                        let t = tb.calc_time(to.required_ts - to.actual_ts);
-                        trim = (t.seconds as f64 + t.frac).min(60.0);
+                    if let Some(tb) = time_base
+                        && to.required_ts > to.actual_ts
+                        && let (Some(want), Some(got)) = (tb.calc_time(to.required_ts), tb.calc_time(to.actual_ts))
+                    {
+                        trim = (want.as_secs_f64() - got.as_secs_f64()).min(60.0);
                     }
                 }
                 // A pipe can't seek: decode up to the time wanted instead.
@@ -190,16 +189,16 @@ impl Media {
 
 impl Source for Media {
     fn next(&mut self) -> Result<Option<Block>, Error> {
-        use symphonia::core::audio::SampleBuffer;
         use symphonia::core::errors::Error as SErr;
         loop {
             let packet = match self.format.next_packet() {
-                Ok(p) => p,
+                Ok(Some(p)) => p,
+                Ok(None) => return Ok(None),
                 Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
                 Err(SErr::ResetRequired) => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
-            if packet.track_id() != self.track {
+            if packet.track_id != self.track {
                 continue;
             }
             let block = match &mut self.codec {
@@ -216,14 +215,13 @@ impl Source for Media {
                 },
                 Codec::Symphonia(decoder) => match decoder.decode(&packet) {
                     Ok(decoded) => {
-                        let spec = *decoded.spec();
-                        let channels = spec.channels.count();
+                        let (rate, channels) = (decoded.spec().rate(), decoded.spec().channels().count());
                         if channels == 0 || decoded.capacity() > MAX_BLOCK_SAMPLES / channels || decoded.frames() > decoded.capacity() {
                             return Err("invalid decoded audio buffer".into());
                         }
-                        let mut buf = SampleBuffer::<f64>::new(decoded.capacity() as u64, spec);
-                        buf.copy_interleaved_ref(decoded);
-                        Block { rate: spec.rate, channels, samples: buf.samples().to_vec() }
+                        let mut samples = Vec::with_capacity(decoded.frames() * channels);
+                        decoded.copy_to_vec_interleaved::<f64>(&mut samples);
+                        Block { rate, channels, samples }
                     }
                     Err(SErr::DecodeError(_)) => {
                         self.bad += 1;

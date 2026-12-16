@@ -48,7 +48,7 @@ async fn release() -> Option<std::sync::Arc<Release>> {
         return files.clone();
     }
     let fetch = async {
-        let web = Client::builder().timeout(Duration::from_secs(20)).build().ok()?;
+        let web = crate::http_client().timeout(Duration::from_secs(20)).build().ok()?;
         let mut files = Vec::new();
         for name in RELEASE_FILES {
             let reply = web.get(format!("{RELEASE_URL}{name}")).send().await.ok()?.error_for_status().ok()?;
@@ -226,7 +226,7 @@ impl Board {
 }
 
 fn client() -> Result<Client, ApiError> {
-    Client::builder()
+    crate::http_client()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(4))
@@ -690,7 +690,7 @@ async fn image(
                 Bytes::from(bytes)
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                let web = Client::builder().timeout(Duration::from_secs(60)).build().map_err(storage)?;
+                let web = crate::http_client().timeout(Duration::from_secs(60)).build().map_err(storage)?;
                 let firmware = download(&web, MICROPYTHON_URL, "MicroPython from Pimoroni").await?;
                 let songboard = download(&web, SONGBOARD_URL, "Songboard from GitHub").await?;
                 // Songboard's filesystem first: with MicroPython first, the

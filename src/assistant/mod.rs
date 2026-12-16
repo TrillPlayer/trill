@@ -65,7 +65,7 @@ static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(Mutex::default);
 
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(600)).build().expect("HTTP client"))
+    CLIENT.get_or_init(|| crate::http_client().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(600)).build().expect("HTTP client"))
 }
 
 fn now() -> i64 {

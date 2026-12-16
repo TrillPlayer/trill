@@ -13,8 +13,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 lofty = "0.22"
-symphonia = { version = "0.5", default-features = false, features = ["flac", "mp1", "mp2", "mp3", "aac", "alac", "isomp4", "mkv", "vorbis", "ogg", "wav", "aiff", "pcm"] }
-symphonia-adapter-libopus = "0.2"
+symphonia = { version = "0.6", default-features = false, features = ["flac", "mp1", "mp2", "mp3", "aac", "alac", "isomp4", "mkv", "vorbis", "ogg", "wav", "aiff", "pcm"] }
+symphonia-adapter-libopus = "0.3"
 # Pure-Rust codecs for what FFmpeg used to do: HE-AAC decoding and AAC-LC
 # encoding, WavPack and Monkey's Audio decoding, and FLAC encoding.
 rusty_aac = "2.3"
@@ -25,13 +25,13 @@ m3u8-rs = "6"
 mpeg2ts = "0.6"
 jpeg-decoder = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4", features = ["derive"] }
-toml = "0.8"
-toml_edit = "0.22"
-notify = { version = "8", default-features = false }
+toml = "1.2"
+toml_edit = "0.25"
+notify = { version = "9", default-features = false }
 deunicode = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 fastrand = "2"
@@ -43,22 +43,22 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 percent-encoding = "2"
 mimalloc = { version = "0.1", default-features = false, optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "form", "query"] }
 cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
-scraper = { version = "0.24", default-features = false }
-rubato = "0.16"
+scraper = { version = "0.29", default-features = false }
+rubato = "5.1"
 rustfft = "6"
 httpdate = "1"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
-rusqlite = { version = "0.43.0", features = ["bundled", "array"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "array"] }
 sha2 = "0.11.3"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-mdns-sd = "0.22.0"
+mdns-sd = "0.23.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 ring = "0.17.14"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 # Use the iterative interpreter on all Rust toolchains so guest execution cannot grow the native stack per instruction.
-wasmi = { version = "2.0.5", default-features = false, features = ["std", "validate", "portable-dispatch", "prefer-btree-collections"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch", "prefer-btree-collections"] }
 roxmltree = "0.21"
 
 [features]

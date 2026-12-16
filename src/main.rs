@@ -95,6 +95,22 @@ pub const LMS_VERSION: &str = "8.5.2";
 pub const PRODUCT_NAME: &str = "Trill";
 pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)");
 
+/// rustls with *ring*, which keeps the build free of aws-lc's C toolchain.
+/// rustls deprecates it because it has no post-quantum key exchange.
+#[allow(deprecated)]
+pub fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// A reqwest client builder, with the TLS provider it needs installed first.
+pub fn http_client() -> reqwest::ClientBuilder {
+    static TLS: std::sync::Once = std::sync::Once::new();
+    TLS.call_once(|| {
+        let _ = ring_provider().install_default();
+    });
+    reqwest::Client::builder()
+}
+
 fn main() {
     let mode = std::env::args_os().nth(1);
     if mode.as_deref().and_then(|v|v.to_str())==Some("medic") {

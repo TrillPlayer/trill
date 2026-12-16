@@ -142,12 +142,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
         Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+        crate::ring_provider().signature_verification_algorithms.supported_schemes()
     }
 }
 
 fn tls_config() -> Arc<rustls::ClientConfig> {
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(crate::ring_provider()))
         .with_safe_default_protocol_versions()
         .expect("tls versions")
         .dangerous()

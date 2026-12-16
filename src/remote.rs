@@ -235,7 +235,7 @@ fn self_signed(pair: &ring::signature::EcdsaKeyPair, rng: &dyn SecureRandom) -> 
 
 fn acceptor(id: &Identity) -> std::io::Result<tokio_rustls::TlsAcceptor> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::ring_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(std::io::Error::other)?

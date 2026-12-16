@@ -262,7 +262,7 @@ pub fn save(db: &Db, id: Option<i64>, e: &UserEdit) -> Result<i64, String> {
         Ok(id)
     })
     .map_err(|e: rusqlite::Error| match &e {
-        rusqlite::Error::SqliteFailure(code, _) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
+        rusqlite::Error::SqliteFailure(code, _) if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
             "That IP address is already linked to another person".into()
         }
         rusqlite::Error::QueryReturnedNoRows => "unknown person".into(),

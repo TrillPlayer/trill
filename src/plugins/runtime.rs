@@ -45,7 +45,7 @@ fn client_builder() -> reqwest::ClientBuilder {
 }
 
 fn lan_client_builder(lan: Vec<String>) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    crate::http_client()
         .user_agent(crate::USER_AGENT)
         .no_proxy()
         .dns_resolver(Arc::new(PublicDns { lan }))

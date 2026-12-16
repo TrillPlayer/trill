@@ -60,7 +60,7 @@ pub fn endpoint(address: &str) -> Result<(String, String), String> {
 
 pub async fn read(address: &str) -> Result<Found, String> {
     let (url, host) = endpoint(address)?;
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+    let client = crate::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(120)).build().map_err(|e| e.to_string())?;
     let l = Lyrion { client, url };
     let status = l.ask("", json!(["serverstatus", 0, 999])).await?;

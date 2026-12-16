@@ -97,7 +97,7 @@ pub fn url(value: &str) -> Result<reqwest::Url, String> {
 }
 
 pub fn client() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    crate::http_client()
         .user_agent(crate::USER_AGENT)
         .no_proxy()
         .dns_resolver(Arc::new(PublicDns::default()))

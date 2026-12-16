@@ -123,48 +123,47 @@ fn adts_header(object_type: u8, rate: u32, channels: u8, len: usize) -> Result<V
 }
 
 fn rewrap(media: Box<dyn symphonia::core::io::MediaSource>, ext: Option<&str>, job: &Job, out: &mut dyn Write) -> Result<(), Error> {
-    use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3};
+    use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
     use symphonia::core::errors::Error as SErr;
+    use symphonia::core::formats::probe::Hint;
     use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
     use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::probe::Hint;
     use symphonia::core::units::Time;
 
     let mut hint = Hint::new();
     if let Some(ext) = ext {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe().format(&hint, MediaSourceStream::new(media, Default::default()), &FormatOptions::default(), &Default::default())?;
-    let mut format = probed.format;
-    let track = format.default_track().ok_or("no audio track")?;
-    let (id, params) = (track.id, track.codec_params.clone());
+    let mut format = symphonia::default::get_probe().probe(&hint, MediaSourceStream::new(media, Default::default()), FormatOptions::default(), Default::default())?;
+    let (id, time_base, params) = audio_track(&*format)?;
     // ADTS wants the core: plain AAC, with any SBR or PS found by the player.
     let adts = match job.output {
-        Output::Adts if params.codec == CODEC_TYPE_AAC => match params.extra_data.as_deref().filter(|d| !d.is_empty()) {
+        Output::Adts if params.codec == CODEC_ID_AAC => match params.extra_data.as_deref().filter(|d| !d.is_empty()) {
             Some(asc) => {
                 let c = rusty_aac::config::parse(asc).map_err(|e| format!("AAC config: {e:?}"))?;
                 let object = if matches!(c.object_type, 5 | 29) { 2 } else { c.object_type };
                 Some((object, c.sample_rate, c.channel_config))
             }
-            None => Some((2, params.sample_rate.ok_or("AAC without a rate")?, params.channels.map_or(2, |c| c.count()) as u8)),
+            None => Some((2, params.sample_rate.ok_or("AAC without a rate")?, params.channels.as_ref().map_or(2, |c| c.count()) as u8)),
         },
-        Output::Mp3 if [CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3].contains(&params.codec) => None,
+        Output::Mp3 if [CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3].contains(&params.codec) => None,
         _ => return Err("this file can't be passed on without decoding".into()),
     };
-    let time = Time::from(job.seek_ms as f64 / 1000.0);
+    let time = Time::from_millis(job.seek_ms as i64);
     // A pipe can't seek: skip whole frames up to the time wanted instead.
     let mut skip_to = None;
     if job.seek_ms > 0 && format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(id) }).is_err() {
-        skip_to = Some(params.time_base.ok_or("can't tell where to start")?.calc_timestamp(time));
+        skip_to = Some(time_base.and_then(|tb| tb.calc_timestamp(time)).ok_or("can't tell where to start")?);
     }
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(()),
             Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(SErr::ResetRequired) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        if packet.track_id() != id || skip_to.is_some_and(|ts| packet.ts() + packet.dur() <= ts) {
+        if packet.track_id != id || skip_to.is_some_and(|ts| packet.pts.saturating_add(full_dur(&packet)) <= ts) {
             continue;
         }
         if let Some((object, rate, channels)) = adts {
@@ -282,23 +281,34 @@ fn copy_adts(mut input: impl std::io::Read, skip: usize, seek_ms: u32, out: &mut
     }
 }
 
+/// The first audio track: its ID, time base and codec parameters.
+fn audio_track(format: &dyn symphonia::core::formats::FormatReader) -> Result<(u32, Option<symphonia::core::units::TimeBase>, symphonia::core::codecs::audio::AudioCodecParameters), Error> {
+    let track = format.default_track(symphonia::core::formats::TrackType::Audio).ok_or("no audio track")?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("no audio track")?;
+    Ok((track.id, track.time_base, params.clone()))
+}
+
+/// A packet's length including any encoder delay and padding, which
+/// re-wrapping keeps (the container's own edit list handles them).
+fn full_dur(packet: &symphonia::core::packet::Packet) -> symphonia::core::units::Duration {
+    packet.dur.saturating_add(packet.trim_start).saturating_add(packet.trim_end)
+}
+
 /// A plugin song's audio, re-wrapped for the library without re-encoding.
 type Opener<'a> = &'a dyn Fn() -> std::io::Result<Box<dyn symphonia::core::io::MediaSource>>;
 
 fn keep(open: Opener<'_>, ext: &str, output: Output, out: &mut dyn Write) -> Result<(), Error> {
-    use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_OPUS};
+    use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
     use symphonia::core::errors::Error as SErr;
     use symphonia::core::formats::FormatOptions;
+    use symphonia::core::formats::probe::Hint;
     use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::probe::Hint;
     const MAX: usize = 512 << 20;
     let mut hint = Hint::new();
     hint.with_extension(ext);
-    let probed = symphonia::default::get_probe().format(&hint, MediaSourceStream::new(open()?, Default::default()), &FormatOptions::default(), &Default::default())?;
-    let mut format = probed.format;
-    let track = format.default_track().ok_or("no audio track")?;
-    let (id, params) = (track.id, track.codec_params.clone());
-    let wanted = if output == Output::Mp4 { CODEC_TYPE_AAC } else { CODEC_TYPE_OPUS };
+    let mut format = symphonia::default::get_probe().probe(&hint, MediaSourceStream::new(open()?, Default::default()), FormatOptions::default(), Default::default())?;
+    let (id, time_base, params) = audio_track(&*format)?;
+    let wanted = if output == Output::Mp4 { CODEC_ID_AAC } else { CODEC_ID_OPUS };
     if params.codec != wanted {
         return Err("this song can't be kept without re-encoding".into());
     }
@@ -306,29 +316,30 @@ fn keep(open: Opener<'_>, ext: &str, output: Output, out: &mut dyn Write) -> Res
     let mut total = 0;
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
+            Ok(Some(p)) => p,
+            Ok(None) => break,
             Err(SErr::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e.into()),
         };
-        if packet.track_id() != id {
+        if packet.track_id != id {
             continue;
         }
         total += packet.data.len();
         if total > MAX {
             return Err("song too large".into());
         }
-        packets.push((packet.data.to_vec(), packet.dur() as u32));
+        packets.push((packet.data.to_vec(), full_dur(&packet).get() as u32));
     }
     let extra = params.extra_data.as_deref().unwrap_or_default();
     let bytes = if output == Output::Mp4 {
-        let tb = params.time_base.ok_or("no time base")?;
-        let timescale = if tb.numer == 1 { tb.denom } else { params.sample_rate.ok_or("no sample rate")? };
+        let tb = time_base.ok_or("no time base")?;
+        let timescale = if tb.numer.get() == 1 { tb.denom.get() } else { params.sample_rate.ok_or("no sample rate")? };
         let asc = if extra.is_empty() {
-            super::source::lc_config(params.sample_rate.ok_or("no sample rate")?, params.channels.map_or(2, |c| c.count()) as u8).ok_or("unusual rate")?.to_vec()
+            super::source::lc_config(params.sample_rate.ok_or("no sample rate")?, params.channels.as_ref().map_or(2, |c| c.count()) as u8).ok_or("unusual rate")?.to_vec()
         } else {
             extra.to_vec()
         };
-        let channels = params.channels.map_or(2, |c| c.count()) as u16;
+        let channels = params.channels.as_ref().map_or(2, |c| c.count()) as u16;
         let media: u64 = packets.iter().map(|p| p.1 as u64).sum();
         let edit = super::chapters::mp4_edit(&mut std::io::BufReader::new(open()?))?
             .map(|(skip, seconds)| (skip, ((seconds * timescale as f64).round() as u64).min(media.saturating_sub(skip))))
@@ -425,38 +436,37 @@ fn fold(block: &Block, channels: usize) -> Vec<f32> {
 
 struct Resampler {
     from: u32,
-    inner: rubato::FftFixedIn<f32>,
-    pending: Vec<Vec<f32>>,
+    inner: rubato::Fft<f32>,
+    channels: usize,
+    /// Interleaved frames waiting for a whole chunk.
+    pending: Vec<f32>,
 }
 
 impl Resampler {
     fn new(from: u32, to: u32, channels: usize) -> Result<Resampler, Error> {
-        Ok(Resampler { from, inner: rubato::FftFixedIn::new(from as usize, to as usize, 1024, 2, channels)?, pending: vec![Vec::new(); channels] })
+        let inner = rubato::Fft::new_custom(from as usize, to as usize, 1024, 2, channels, rubato::WindowFunction::BlackmanHarris2, rubato::FixedSync::Input)?;
+        Ok(Resampler { from, inner, channels, pending: Vec::new() })
     }
 
     fn push(&mut self, interleaved: &[f32], out: &mut Vec<f32>, last: bool) -> Result<(), Error> {
         use rubato::Resampler as _;
-        let ch = self.pending.len();
-        for frame in interleaved.chunks_exact(ch) {
-            for (p, &v) in self.pending.iter_mut().zip(frame) {
-                p.push(v);
-            }
-        }
-        let mut emit = |planes: Vec<Vec<f32>>| {
-            for i in 0..planes[0].len() {
-                out.extend(planes.iter().map(|p| p[i]));
-            }
-        };
-        while self.pending[0].len() >= self.inner.input_frames_next() {
+        use rubato::audioadapter_buffers::direct::InterleavedSlice;
+        let ch = self.channels;
+        self.pending.extend_from_slice(&interleaved[..interleaved.len() / ch * ch]);
+        let mut start = 0;
+        while (self.pending.len() - start) / ch >= self.inner.input_frames_next() {
             let n = self.inner.input_frames_next();
-            let chunk: Vec<&[f32]> = self.pending.iter().map(|p| &p[..n]).collect();
-            emit(self.inner.process(&chunk, None)?);
-            self.pending.iter_mut().for_each(|p| drop(p.drain(..n)));
+            let chunk = InterleavedSlice::new(&self.pending[start..start + n * ch], ch, n)?;
+            out.extend(self.inner.process(&chunk, None)?.take_data());
+            start += n * ch;
         }
-        if last && !self.pending[0].is_empty() {
-            let chunk: Vec<&[f32]> = self.pending.iter().map(|p| p.as_slice()).collect();
-            emit(self.inner.process_partial(Some(&chunk), None)?);
-            self.pending.iter_mut().for_each(Vec::clear);
+        self.pending.drain(..start);
+        if last && !self.pending.is_empty() {
+            let n = self.pending.len() / ch;
+            let chunk = InterleavedSlice::new(&self.pending, ch, n)?;
+            let indexing = rubato::Indexing { input_offset: 0, output_offset: 0, partial_len: Some(n), active_channels_mask: None };
+            out.extend(self.inner.process(&chunk, Some(&indexing))?.take_data());
+            self.pending.clear();
         }
         Ok(())
     }

@@ -310,7 +310,7 @@ impl Bridge {
         let (tx, rx) = mpsc::channel::<Bytes>(4);
         let task = tokio::spawn(async move {
             // Fetch Trill's own stream: always the encoder's raw PCM format.
-            let Ok(client) = reqwest::Client::builder().no_proxy()
+            let Ok(client) = crate::http_client().no_proxy()
                 .redirect(reqwest::redirect::Policy::none()).build() else { return };
             let Ok(mut response) = client.get(url).send().await else { return };
             if !response.status().is_success() { return; }
