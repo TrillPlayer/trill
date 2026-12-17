@@ -504,6 +504,7 @@ function renderPicker() {
     const ps = pstate[id] || {};
     const mode = ps.mode || (cur ? st?.mode : null) || (pl.isplaying ? "play" : "stop");
     const state = connectPhone ? pickerBadge("play", "Enable playback on this phone") : !pl.power ? null
+      : ["Starting", "Buffering"].includes(pl.playback_state) ? pickerBadge("hourglass", pl.playback_state)
       : mode === "play" ? pickerBadge("play", "Playing")
       : mode === "pause" ? pickerBadge("pause", "Paused") : pickerBadge("idle", "Idle");
     const inGroup = !cur && groupFor(id) === currentGroup;
@@ -5418,6 +5419,142 @@ async function songboardsView(players) {
 }
 
 // ---------------------------------------------------------------- player settings
+// The time axis uses the server's monotonic clock. Request only new points
+// after the first window, and stop renewing the faster sampling when hidden.
+function playerDiagnostics(id) {
+  const details = h("div", { class: "diag-details" }, "Reading player status…");
+  const canvas = h("canvas", { role: "img", "aria-label": "Latency, throughput and buffer fill over time" });
+  const note = h("small", { class: "muted" });
+  const period = h("select", { "aria-label": "Graph duration", onchange: draw },
+    [1, 5, 10].map(m => h("option", { value: m }, m + " min")));
+  const panel = h("section", { class: "card diagnostics" },
+    h("div", { class: "diag-head" }, h("h2", {}, "Playback diagnostics"), period), details, canvas, note);
+  let samples = [], now = 0, cursor = null, synced = false;
+  const rate = v => v >= 1000 ? (v / 1000).toFixed(2) + " Mbps" : v + " kbps";
+  const metrics = [
+    ["Latency", v => v + " ms", "--ink", 10],
+    ["Throughput", rate, "--success", 100],
+    ["Buffer", v => v + "%", "--warning", 100],
+    ["Sync drift", v => (v > 0 ? "+" : "") + v + " ms", "--danger", 10, true],
+  ];
+  function draw() {
+    const w = canvas.clientWidth, scale = window.devicePixelRatio || 1;
+    if (!w) return;
+    const series = synced ? metrics : metrics.slice(0, 3);
+    const height = series.length * 66 + 20;
+    canvas.style.height = height + "px";
+    canvas.setAttribute("aria-label", series.map(([name]) => name).join(", ") + " over time");
+    canvas.width = w * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext("2d"), style = getComputedStyle(panel);
+    ctx.scale(scale, scale);
+    ctx.font = "12px system-ui";
+    const duration = Number(period.value) * 60000;
+    const points = samples.filter(s => s[0] >= now - duration);
+    const x = t => 1 + (w - 2) * (1 - (now - t) / duration);
+    const selected = cursor == null ? points.at(-1) : points.reduce((best, s) =>
+      !best || Math.abs(x(s[0]) - cursor) < Math.abs(x(best[0]) - cursor) ? s : best, null);
+    const reading = selected && (cursor != null || now - selected[0] < 6500) ? selected : null;
+    ctx.fillStyle = style.color;
+    for (let i = 0; i <= 4; i++) {
+      const pos = i * (w - 1) / 4;
+      ctx.globalAlpha = .1;
+      ctx.fillRect(pos, 20, 1, height - 42);
+      ctx.globalAlpha = 1;
+      ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+      ctx.fillText(i === 4 ? "Now" : "−" + fmt((4 - i) * duration / 4000), pos, height - 4);
+    }
+    series.forEach(([label, format, color, minimum, signed], index) => {
+      const k = index + 1, top = index * 66;
+      const maximum = Math.max(minimum, ...points.map(s => Math.abs(s[k] ?? 0)));
+      const y = v => top + (signed ? 42 - 20 * v / maximum : 62 - 40 * v / maximum);
+      ctx.fillStyle = ctx.strokeStyle = style.getPropertyValue(color).trim();
+      ctx.textAlign = "left";
+      ctx.fillText(label + "   " + (reading?.[k] == null ? "—" : format(reading[k])), 0, top + 14);
+      ctx.textAlign = "right";
+      ctx.fillText(signed ? "±" + maximum + " ms" : "0 – " + format(maximum), w, top + 14);
+      ctx.globalAlpha = .15;
+      ctx.fillRect(0, y(0), w, 1);
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      let last;
+      for (const s of points) {
+        if (s[k] == null) { last = null; continue; }
+        const px = x(s[0]), py = y(s[k]);
+        if (last && s[0] - last <= 6500) ctx.lineTo(px, py);
+        else { ctx.moveTo(px, py); ctx.fillRect(px - 1, py - 1, 2, 2); }
+        last = s[0];
+      }
+      ctx.stroke();
+      if (reading?.[k] != null) {
+        ctx.beginPath();
+        ctx.arc(x(reading[0]), y(reading[k]), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+    if (cursor != null && selected) {
+      ctx.fillStyle = style.color;
+      ctx.globalAlpha = .45;
+      ctx.fillRect(x(selected[0]), 18, 1, height - 40);
+    }
+    note.textContent = (cursor != null && selected ? fmtMs(now - selected[0]) + " ago · " : "") +
+      (points.some(s => s.slice(1).some(v => v != null))
+        ? (synced ? "Positive drift means ahead, negative means behind. The reference shows its offset from the furthest player. " : "") +
+          "Gaps indicate missing readings."
+        : "Waiting for player readings. Some players don’t report these metrics.");
+  }
+  canvas.onpointermove = e => { cursor = e.offsetX; draw(); };
+  canvas.onpointerleave = () => { cursor = null; draw(); };
+  function render(d) {
+    const n = d.network || {}, sr = d.stream;
+    const codec = sr && [sr.input !== sr.codec && sr.input, sr.codec].filter(Boolean).join(" → ");
+    const conversion = !sr ? null : sr.how === "internet" && sr.why ? "Checking AAC compatibility"
+      : ["direct", "internet"].includes(sr.how) ? "Direct play · No transcoding"
+      : (sr.codec === "PCM" ? "Decoded to PCM" : "Transcoded") +
+        (sr.why ? " because " + sr.why : " for player compatibility");
+    const buffer = n.target_ms ? fmtMs(n.buffered_ms) + " of " + fmtMs(n.target_ms) + " target"
+      : n.buffered_ms != null ? fmtMs(n.buffered_ms) + " buffered"
+      : d.output_percent != null ? d.output_percent + "% output buffer"
+      : n.buffer_percent != null ? n.buffer_percent + "% stream buffer" : null;
+    fill(details,
+      h("div", {}, [d.address, d.uptime_s != null ? "Player uptime " + fmt(d.uptime_s) : "Connected for " + fmt(d.connected_s)].filter(Boolean).join(" · ")),
+      h("div", {}, h("strong", {}, [d.state, codec].filter(Boolean).join(" · ")),
+        buffer ? " · " + buffer : "", n.buffering && d.state !== "Buffering" ? " · Buffering" : ""),
+      conversion ? h("div", { class: "muted" }, conversion) : null);
+  }
+  async function poll() {
+    if (!panel.isConnected) return;
+    if (!document.hidden) {
+      try {
+        const d = await api("GET", `/api/players/${enc(id)}/diagnostics?since=${samples.at(-1)?.[0] || 0}`);
+        if (!panel.isConnected) return;
+        if (d.now == null) {
+          details.textContent = d.state || d.error || "Diagnostics unavailable";
+          canvas.hidden = period.hidden = true;
+          note.textContent = "";
+          samples = [];
+        } else {
+          canvas.hidden = period.hidden = false;
+          if (d.now < now) samples = [];
+          now = d.now;
+          synced = !!d.synced;
+          samples = samples.concat(d.samples).filter(s => s[0] >= now - 600000);
+          render(d);
+          draw();
+        }
+      } catch (error) {
+        details.textContent = "Couldn’t refresh diagnostics. Retrying…";
+        note.textContent = "";
+        canvas.hidden = true;
+      }
+    }
+    if (panel.isConnected) setTimeout(poll, 1000);
+  }
+  requestAnimationFrame(poll);
+  return panel;
+}
+
 async function playerView(id) {
   if (!canEditPlayer(id)) return empty("Player settings are locked", "An admin can change this player’s settings.");
   const prefsUrl = `/api/players/${enc(id)}/prefs`;
@@ -5435,9 +5572,10 @@ async function playerView(id) {
     toast(msg);
   })();
   return h("div", {},
-    h("p", { class: "crumb" }, h("a", { href: "#/settings/devices" }, "All devices")),
-    h("h2", {}, name),
-    h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
+    h("div", { class: "head player-heading" }, h("h2", {}, name),
+      h("a", { href: "#/settings/devices" }, "All devices")),
+    offline ? null : playerDiagnostics(id),
+    h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null].filter(Boolean).join(", ")),
       h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { if (offline) { await save({ name: e.target.value }, "Renamed"); route(); }
         else { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); } })() })),
       S.admin ? h("div", { class: "field" },

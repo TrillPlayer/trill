@@ -27,11 +27,11 @@ type S = State<Arc<Server>>;
 
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
-        .merge(subsonic::routes())
         .route("/", get(ui_index))
         .route("/ui/{file}", get(ui_asset))
         .route("/icons/{file}", get(ui_icon))
         .route("/jsonrpc.js", post(jsonrpc))
+        .merge(subsonic::routes())
         .route("/cometd", post(crate::cometd::handle))
         .route("/stream.mp3", get(stream))
         .route("/music/{id}/{file}", get(artwork))
@@ -45,6 +45,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/players/remembered", get(api_remembered_players))
         .route("/api/me/prefs", get(api_my_prefs).put(api_put_my_prefs))
         .route("/api/players/{id}/prefs", get(api_get_player_prefs).put(api_player_prefs))
+        .route("/api/players/{id}/diagnostics", get(api_player_diagnostics))
         .route("/api/players/{id}/timer", post(api_player_timer))
         .route("/api/scan", get(api_scan).post(api_rescan))
         .route("/api/intake", get(api_intake))
@@ -200,7 +201,7 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
-    if headers.contains_key(header::SET_COOKIE) || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim"
+    if headers.contains_key(header::SET_COOKIE) || uri_s == "/api/players/{id}/diagnostics" || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim"
         || uri_s.starts_with("/rest/") || uri_s.contains("/subsonic") {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
@@ -215,7 +216,8 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
         resp = compress_json(resp).await;
     }
     // What apps ask for, for debugging compatibility (`--log info,wire=debug`).
-    if !uri_s.starts_with("/events") && !uri_s.starts_with("/ui/") {
+    if !uri_s.starts_with("/events") && !uri_s.starts_with("/ui/")
+        && uri_s != "/api/players/{id}/diagnostics" {
         tracing::debug!(target: "wire", "{} {method_s} {uri_s} -> {}", addr.ip(), resp.status().as_u16());
     }
     if cross_ok {
@@ -2636,6 +2638,18 @@ struct PrefsPatch {
 
 fn double_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
     Ok(Some(Option::deserialize(d)?))
+}
+
+async fn api_player_diagnostics(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap,
+    Path(id): Path<String>, Query(params): Query<HashMap<String, String>>) -> Response {
+    let id = id.to_ascii_lowercase();
+    let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
+    let locked = server.profile_for_player(&id).is_some_and(|(_, profile)| profile.lock_settings);
+    if !caller.may_control(&id) || !caller.admin && (caller.restriction.is_some() || locked) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let since = params.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+    axum::Json(server.call(move |c| c.diagnostics(&id, since)).await).into_response()
 }
 
 async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<String>) -> Response {

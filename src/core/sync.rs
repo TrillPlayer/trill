@@ -118,6 +118,7 @@ pub struct SyncState {
     hist: VecDeque<(i64, i64)>,
     corrections: VecDeque<(i64, i64, &'static str)>,
     last_err: Option<i64>,
+    comparison: Option<(Instant, u32, String)>,
     threshold: i64,
     jitter: f64,
     native: Option<NativeSample>,
@@ -133,6 +134,7 @@ pub struct SyncState {
 impl SyncState {
     pub fn clear_samples(&mut self) {
         self.samples.clear();
+        self.comparison = None;
         self.pending = None;
         self.native = None;
         self.drift_anchor = None;
@@ -298,6 +300,7 @@ impl Core {
                 let st = &mut self.players.get_mut(mac).unwrap().tr.sync;
                 tracing::trace!("{mac}: drift {err} ms vs {reference} (native, rate {base_rate:+} ppm)");
                 st.last_err = Some(err);
+                st.comparison = Some((sample.at, sample.seq, reference.clone()));
                 st.threshold = threshold;
                 st.hist.push_back((unix_ms(), err));
                 if st.hist.len() > 120 { st.hist.pop_front(); }
@@ -374,6 +377,33 @@ impl Core {
         }
     }
 
+    // A positive offset means this player is ahead. The reference has no
+    // error of its own, so show the inverse of its furthest peer's error.
+    pub(super) fn sync_drift_ms(&self, id: &str, master: &str, at: Instant) -> Option<i32> {
+        let player = &self.players[id];
+        let seq = player.tr.playing_seq?;
+        if !player.power || player.tr.paused || self.players[master].mode != Mode::Play {
+            return None;
+        }
+        let members = self.active_members(master);
+        if members.len() < 2 { return None; }
+        let error = |peer: &str| {
+            let tr = &self.players[peer].tr;
+            let (when, stream, reference) = tr.sync.comparison.as_ref()?;
+            if *stream != seq || tr.playing_seq != Some(seq) || tr.paused
+                || at.saturating_duration_since(*when) > Duration::from_millis(1250)
+                || !members.contains(reference) || self.players[reference].tr.playing_seq != Some(seq)
+            {
+                return None;
+            }
+            Some((reference, i32::try_from(tr.sync.last_err?).ok()?))
+        };
+        error(id).map(|(_, ms)| ms).or_else(|| members.iter()
+            .filter_map(|peer| error(peer).filter(|(reference, _)| *reference == id))
+            .filter_map(|(_, ms)| ms.checked_neg())
+            .max_by_key(|ms| ms.unsigned_abs()))
+    }
+
     fn sync_reference(&self, m: &str) -> Option<String> {
         let members = self.active_members(m);
         let ok = |id: &String| self.players.get(id).map(|p| !p.tr.sync.native_unstable() && p.tr.sync.samples.len() >= MIN_SAMPLES).unwrap_or(false);
@@ -407,6 +437,7 @@ impl Core {
         st.jitter = jit;
         st.threshold = cfg_threshold.max((2.5 * (jit + ref_jit)).ceil() as i64);
         st.last_err = Some(err);
+        st.comparison = Some((p.tr.stat_at, st.samples_seq, reference.clone()));
         st.hist.push_back((unix_ms(), err));
         if st.hist.len() > 120 {
             st.hist.pop_front();

@@ -52,6 +52,7 @@ pub struct Conn {
     pub id: u64,
     pub tx: mpsc::Sender<Bytes>,
     pub ip: IpAddr,
+    connected_at: Instant,
     // SqueezePlay refreshes volume then soft power when it first subscribes.
     startup: Option<StartupRefresh>,
 }
@@ -78,6 +79,7 @@ pub(crate) mod books;
 mod display;
 mod forget;
 mod history;
+mod diagnostics;
 mod network;
 mod casting;
 mod sync;
@@ -101,6 +103,8 @@ pub struct Transport {
     pub offsets: VecDeque<(u32, u32)>,
     pub signal: u16,
     pub last_status_req: Instant,
+    waiting_since: Option<Instant>,
+    history: diagnostics::History,
     network: network::LinkHealth,
 }
 
@@ -123,10 +127,19 @@ impl Transport {
             offsets: VecDeque::new(),
             signal: 0,
             last_status_req: now - Duration::from_secs(10),
+            waiting_since: None,
+            history: diagnostics::History::default(),
             network: network::LinkHealth::default(),
         }
     }
+    fn start_timed_out(&self, now: Instant) -> bool {
+        self.waiting_since.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(120))
+            && self.playing_seq.is_none() && self.output_buf.1 == 0 && self.stream_buf.1 == 0
+            && !self.network.native.as_ref().is_some_and(|r| r.buffered_ms > 0 && now.saturating_duration_since(r.at).as_secs() < 5)
+    }
+
     fn reset_stream(&mut self) {
+        self.waiting_since = None;
         self.sent.clear();
         self.playing_seq = None;
         self.decoded_seq = None;
@@ -601,7 +614,7 @@ impl Core {
         let p = self.players.get_mut(&mac).unwrap();
         let startup = (!p.power && (helo.device_id == 9 || matches!(model.as_str(), "baby" | "fab4" | "touch" | "radio")))
             .then(|| StartupRefresh { connected: Instant::now(), volume: None });
-        p.conn = Some(Conn { id: conn_id, tx, ip, startup });
+        p.conn = Some(Conn { id: conn_id, tx, ip, connected_at: Instant::now(), startup });
         p.display = display::LegacyDisplay::for_device(helo.device_id);
         p.helo = helo;
         p.model = model;
@@ -723,7 +736,9 @@ impl Core {
         let playing: Vec<&String> = ids.iter().filter(|id| self.players[*id].mode == Mode::Play).collect();
         tracing::info!("noting where players are before stopping: playing {playing:?}");
         for id in ids {
-            let place = self.playback_place(&id);
+            // A pending URL that never produced audio must not be retried on every restart.
+            let place = self.playback_place(&id).filter(|place| place.paused ||
+                !self.players[&id].cur.as_ref().is_some_and(|c| !c.started && matches!(c.item, Item::Url { .. })));
             if let Some(place) = &place {
                 tracing::info!("{id}: will carry on from item {} at {} ms{}", place.index, place.ms, if place.paused { ", paused" } else { "" });
             }
@@ -890,6 +905,7 @@ impl Core {
         if fresh && matches!(ev.as_str(), "STMt" | "STMs") {
             self.sync_on_status(mac);
         }
+        if ev == "STMt" { self.record_stat(mac, &s, at); }
     }
 
     fn on_track_started(&mut self, m: &str, mac: &str, elapsed_ms: u32) {
@@ -916,6 +932,7 @@ impl Core {
         // Squeezebox firmware ignores a pause that arrives while it is still
         // buffering, then starts playing anyway: pause it again once it has.
         let paused_early = p.tr.paused && p.tr.playing_seq != Some(seq);
+        p.tr.waiting_since = None;
         p.tr.playing_seq = Some(seq);
         while p.tr.sent.len() > 2 && p.tr.sent.front() != Some(&seq) {
             p.tr.sent.pop_front();
@@ -1205,6 +1222,7 @@ impl Core {
         // A re-join sends the same track again from a new place: the new plan
         // replaces the old one, or the player would be served the old start.
         remember(&mut p.plans, playing.seq, plan);
+        if p.tr.playing_seq.is_none() { p.tr.waiting_since = Some(Instant::now()); }
         p.tr.sent.push_back(playing.seq);
         while p.tr.sent.len() > 4 {
             p.tr.sent.pop_front();
@@ -1836,7 +1854,17 @@ impl Core {
             let m = self.master_of(id);
             let playing = self.players.get(&m).map(|mp| mp.mode == Mode::Play).unwrap_or(false);
             let grouped = self.group(&m).len() > 1;
+            // A failed internet fetch can leave a player connected indefinitely
+            // without ever starting. Never stop a group for one missing member.
+            if playing && !grouped && p.tr.start_timed_out(now)
+                && p.cur.as_ref().is_some_and(|c| !c.started && matches!(c.item, Item::Url { .. }))
+            {
+                tracing::warn!("{id}: no playback start or buffered audio after two minutes");
+                self.stop_group(id);
+                continue;
+            }
             let interval = match (playing, grouped) {
+                _ if p.tr.history.watching(self.server.now_ms()) => Duration::from_millis(500),
                 (true, true) => Duration::from_millis(500),
                 (true, false) => Duration::from_millis(1000),
                 _ => Duration::from_secs(5),
@@ -2269,18 +2297,22 @@ impl Core {
 
     pub fn player_json(&self, id: &str, index: usize) -> Value {
         let p = &self.players[id];
+        let playback = self.playback_state(id);
         json!({
             "playerindex": index.to_string(),
             "playerid": id,
             "cast_device": p.prefs.cast_device,
             "uuid": p.helo.uuid,
+            "playback_state": playback,
+            "current_seq": p.tr.playing_seq,
+            "address": p.conn.as_ref().map(|c| c.ip.to_canonical().to_string()),
             "ip": p.conn.as_ref().map(|c| c.ip.to_string() + ":3483").unwrap_or_default(),
             "name": p.name,
             "seq_no": p.seq_no,
             "model": p.model,
             "modelname": p.model_name,
             "power": p.power as u8,
-            "isplaying": (self.players.get(&self.master_of(id)).map(|m| m.mode == Mode::Play).unwrap_or(false)) as u8,
+            "isplaying": (playback == "Playing") as u8,
             "displaytype": p.display.as_ref().map(display::LegacyDisplay::name).unwrap_or("none"),
             "isplayer": 1,
             "canpoweroff": 1,
@@ -2410,16 +2442,8 @@ impl Core {
             }
             let cur_item = mp.queue.get(idx);
             // How the audio gets to this player, and why the server had to step in.
-            if let Some(c) = &mp.cur
-                && let Some((_, plan)) = p.plans.iter().find(|(s, _)| *s == c.seq)
-            {
-                let src = match &c.item {
-                    Item::Track(t) => lib.track(*t).map(|tr| SourceInfo { format: tr.format, sample_rate: tr.sample_rate, bits: tr.bits, channels: tr.channels }),
-                    _ => None,
-                };
-                let shared_by_group = matches!(plan, Plan::Shared { .. }) && self.active_members(&m).len() > 1;
-                let (how, why) = crate::stream::describe(plan, src, &p.caps, shared_by_group);
-                r.insert("stream".into(), json!({"how": how, "why": why}));
+            if let Some(stream) = self.stream_details(p, &m) {
+                r.insert("stream".into(), stream);
             }
             match cur_item {
                 Some(Item::Track(t)) => {
@@ -2658,7 +2682,9 @@ impl Core {
                         self.players.get_mut(id).unwrap().tr.paused = false;
                     }
                 }
-                self.players.get_mut(&m).unwrap().mode = Mode::Play;
+                let player = self.players.get_mut(&m).unwrap();
+                player.mode = Mode::Play;
+                if player.tr.waiting_since.is_some() { player.tr.waiting_since = Some(Instant::now()); }
                 for id in self.group(&m) {
                     self.notify(&id, &["playlist", "pause", "0"]);
                 }
