@@ -1493,6 +1493,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- shared pieces
+const repeatArrows = '<path d="M3 13V9a4 4 0 0 1 4-4h13m-3-3 3 3-3 3M21 11v4a4 4 0 0 1-4 4H4m3-3-3 3 3 3"/>';
 const ICONS = {
   chevron: '<path d="m9 5 7 7-7 7"/>',
   previous: '<path d="M6 5h2v14H6zM20 5v14L9 12z"/>',
@@ -1524,8 +1525,8 @@ const ICONS = {
   move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
-  repeat: '<path d="M19 9H7a4 4 0 0 0-4 4v1m12-9 4 4-4 4M5 17h12a4 4 0 0 0 4-4v-1M9 13l-4 4 4 4"/>',
-  repeatOne: '<path d="M19 7H7a4 4 0 0 0-4 4v1m12-9 4 4-4 4M5 18h12a4 4 0 0 0 4-4v-1m-12 1-4 4 4 4m3-12 1-1v5"/>',
+  repeat: repeatArrows,
+  repeatOne: repeatArrows + '<path d="M10 10l2.5-2v8M10 16h5" stroke-width="2.2"/>',
   baby: '<path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/>',
   save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
   radio: '<use href="#nav-radio"/>',
@@ -4767,8 +4768,8 @@ async function loadQueue() {
     if (status?.baby_mode != null) baby.setAttribute("aria-pressed", String(status.baby_mode));
   };
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
-    h("div", { class: "queue-tools" }, repeatButtons, dj, baby, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, keepButton, h("span", { class: "bar-row" }, sleepButton(player, st), earlier, clear)));
+    h("div", { class: "queue-tools" }, keepButton, earlier, clear, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
+    items, h("footer", { class: "queue-footer" }, sleepButton(player, st), repeatButtons, dj, baby));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = onScroll;
@@ -4855,7 +4856,7 @@ function openMoreMenu(anchor, content) {
 // it off when the time is up, so it works with this device closed.
 function sleepButton(player, st) {
   const secs = Number(st.will_sleep_in ?? st.sleep ?? 0);
-  const deadline = secs > 0 ? Date.now() + secs * 1000 : null;
+  let deadline = secs > 0 ? Date.now() + secs * 1000 : null;
   const left = h("span", { class: "sleep-left" });
   const button = h("button", { type: "button", class: "ico sleepq", title: "Sleep timer", "aria-label": "Sleep timer", "aria-pressed": String(!!deadline),
     "aria-expanded": "false", onclick: (e) => openMoreMenu(e.currentTarget, (close) => {
@@ -4875,13 +4876,17 @@ function sleepButton(player, st) {
         deadline ? [h("hr"), set(0, "Sleep timer off")] : null];
     }) }, svgIcon("moon"), left);
   const tick = () => {
-    if (!button.isConnected) return clearInterval(timer);
-    const ms = deadline ? deadline - Date.now() : 0;
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      deadline = null;
+      button.setAttribute("aria-pressed", "false");
+      clearInterval(timer);
+    }
     left.textContent = ms > 0 ? (ms >= 60_000 ? `${Math.ceil(ms / 60_000)}m` : `${Math.ceil(ms / 1000)}s`) : "";
     button.title = ms > 0 ? `Sleep timer: ${left.textContent} left` : "Sleep timer";
   };
-  const timer = deadline ? setInterval(tick, 1000) : null;
-  tick();
+  const timer = deadline ? setInterval(() => button.isConnected ? tick() : clearInterval(timer), 1000) : null;
+  if (deadline) tick();
   return button;
 }
 function moreMenu(anchor, it, player) {
