@@ -170,6 +170,13 @@
 # Offer Chromecast and other Google Cast devices on the network as players.
 #enabled = true
 
+# Discover speakers on the LAN (experimental, independent of Google Cast).
+#airplay_players = false
+#ariacast_players = false
+
+# Legacy import only. Manage incoming casting in Settings → Devices.
+#inputs = []
+
 
 [log]
 # Write the log to this file instead of standard error (where systemd and

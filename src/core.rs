@@ -79,6 +79,7 @@ mod display;
 mod forget;
 mod history;
 mod network;
+mod casting;
 mod sync;
 mod vfd;
 use sync::{Clock, SyncState};
@@ -140,6 +141,7 @@ impl Transport {
 
 #[derive(Clone, Debug)]
 pub struct Playing {
+    input: Option<Arc<crate::casting::Input>>,
     pub seq: u32,
     pub pos: usize,
     pub item: Item,
@@ -195,6 +197,7 @@ pub struct PlayerRt {
     pub seq_no: u32,
     pub playlist_ts: f64,
     pub remote_title: Option<String>,
+    interrupted: Option<(Item, u32)>,
     /// The broadcast being heard on the current live stream.
     pub radio: Option<crate::plugins::Broadcast>,
     pub denied: Option<String>,
@@ -505,7 +508,7 @@ impl Core {
 
     // ------------------------------------------------------------ connection lifecycle
 
-    fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr) {
+    pub(crate) fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr) {
         let mac = helo.mac.clone();
         let (model, model_name) = device_model(helo.device_id);
         let model = helo.cap("Model").map(|s| s.to_string()).unwrap_or_else(|| model.to_string());
@@ -531,7 +534,7 @@ impl Core {
             } else {
                 Queue::from_items(items)
             };
-            let name = prefs.name.clone().unwrap_or_else(|| {
+            let name = prefs.name.clone().or_else(|| prefs.cast_device.as_ref().and(prefs.last_name.clone())).unwrap_or_else(|| {
                 let short = mac.replace(':', "");
                 format!("{} {}", model_name, &short[short.len().saturating_sub(4)..])
             });
@@ -567,6 +570,7 @@ impl Core {
                 seq_no: 0,
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
                 remote_title: None,
+                interrupted: None,
                 radio: None,
                 denied: None,
                 prefs,
@@ -587,7 +591,8 @@ impl Core {
         // A replacement process has no decoder buffer. Capture the old clock
         // before replacing its transport, even if its socket is still open.
         let restart = if !resume && !is_new && model == "trill-player"
-            && network::native_session(&helo).is_some() && self.native_restartable(&mac)
+            && network::native_session(&helo).is_some()
+            && (self.native_restartable(&mac) || self.is_cast(&mac) && self.players[&mac].prefs.cast_device.is_some())
         {
             self.playback_place(&mac)
         } else {
@@ -870,6 +875,7 @@ impl Core {
                 }
             }
             "STMn" => {
+                if self.casting(&m) { self.stop_group(&m); return; }
                 tracing::warn!("{mac}: player could not decode stream");
                 if mac == m || !self.connected(&m) {
                     self.skip_forward(&m);
@@ -928,7 +934,7 @@ impl Core {
                 cur.started = true;
                 cur.started_at = Some(Instant::now());
                 mp.index = cur.pos;
-                mp.remote_title = None;
+                if cur.input.is_none() { mp.remote_title = None; }
                 mp.radio = None;
                 newsong = Some((cur.item.clone(), cur.pos));
             }
@@ -964,6 +970,7 @@ impl Core {
         if reference != mac {
             return;
         }
+        if cur.input.is_some() { self.stop_group(m); return; }
         let finite = matches!(&cur.item, Item::Track(_)) || cur.recorded_listener.is_some();
         self.recorded_save(m, true);
         if finite {
@@ -1041,7 +1048,7 @@ impl Core {
         let from_ms = if recorded.is_some() { seek_ms } else { 0 };
         let recorded_listener = recorded.map(|_| self.server.listener_key(master));
         let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
-        Playing { seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
+        Playing { input: None, seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
             started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms }
     }
 
@@ -1075,6 +1082,11 @@ impl Core {
             return false;
         }
         let (plan, fmt, gain) = match &playing.item {
+            _ if let Some(input) = &playing.input => {
+                let rate = input.rate;
+                let start = (playing.offset_ms as u64 * rate as u64 / 1000) * 4;
+                (Plan::Live { input: Arc::downgrade(input), start, rate }, StrmFormat::pcm(rate, 16, 2), 0)
+            }
             Item::Track(t) => {
                 let Some(tr) = lib.track(*t) else { return false };
                 let path = tr.path.clone();
@@ -1136,17 +1148,19 @@ impl Core {
                 }
             }
         };
-        // The lightweight browser encoder accepts only 44.1 kHz stereo s16le.
+        // These bridges consume stereo s16le at the output rate.
+        let pcm = p.model == crate::webplayer::MODEL || crate::casting::is_output(&p.model);
+        let rate = if p.model == "ariacast" { 48000 } else { 44100 };
         let (plan, fmt) = match plan {
-            Plan::Pcm { path, sound, .. } if p.model == crate::webplayer::MODEL => {
-                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound, flac: false },
-                    StrmFormat::pcm(44100, 16, 2))
+            Plan::Pcm { path, sound, .. } if pcm => {
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: rate, bits: 16, channels: 2, sound, flac: false },
+                    StrmFormat::pcm(rate, 16, 2))
             }
             Plan::Direct { path, .. } | Plan::FlacFrom { path, .. } | Plan::Adts { path, .. } | Plan::LowBandwidth { path, .. }
-                if p.model == crate::webplayer::MODEL =>
+                if pcm =>
             {
-                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: 44100, bits: 16, channels: 2, sound: None, flac: false },
-                    StrmFormat::pcm(44100, 16, 2))
+                (Plan::Pcm { path, seek_ms: playing.offset_ms, out_rate: rate, bits: 16, channels: 2, sound: None, flac: false },
+                    StrmFormat::pcm(rate, 16, 2))
             }
             plan => (plan, fmt),
         };
@@ -1163,7 +1177,9 @@ impl Core {
         tracing::debug!("{id}: stream seq {} -> {:?}", playing.seq, plan);
         self.send_network_settings(id, false);
         let p = self.players.get_mut(id).unwrap();
-        let native = if plan.resumable() {
+        let native = if let Some(input) = &playing.input {
+            format!("&input={}", input.token)
+        } else if plan.resumable() {
             p.native_session().map(|session| format!("&native={session}")).unwrap_or_default()
         } else {
             String::new()
@@ -1175,7 +1191,7 @@ impl Core {
             fmt,
             // A player on a slow link gathers more before it starts, to
             // ride out the gaps.
-            threshold_kb: if matches!(plan, Plan::Shared { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Shared { .. } | Plan::Live { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1298,6 +1314,7 @@ impl Core {
         }
         {
             let mp = self.players.get_mut(&m).unwrap();
+            mp.interrupted = None;
             mp.index = pos;
             mp.mode = if paused { Mode::Pause } else { Mode::Play };
             mp.next = None;
@@ -1727,6 +1744,7 @@ impl Core {
         if let Some(mp) = self.players.get_mut(m) {
             let was = mp.mode;
             mp.mode = Mode::Stop;
+            if mp.cur.as_ref().is_some_and(|c| c.input.is_some()) { mp.remote_title = None; }
             mp.cur = None;
             mp.next = None;
             mp.sync_wait = None;
@@ -1800,6 +1818,10 @@ impl Core {
         let ids: Vec<String> = self.players.keys().cloned().collect();
         let now32 = server_ms32(&self.server, now);
         for id in &ids {
+            if self.casting(id) && !self.can_cast(id) {
+                self.stop_group(id);
+                continue;
+            }
             let p = &self.players[id];
             if p.conn.is_none() {
                 if p.tr.network.disconnected.is_some_and(|t| t.elapsed() > Duration::from_secs(315))
@@ -2082,6 +2104,7 @@ impl Core {
             if p.model != crate::webplayer::MODEL {
                 p.prefs.last_name = Some(p.name.clone());
                 p.prefs.last_model = Some(p.model_name.clone());
+                p.prefs.last_model_key = Some(p.model.clone());
             }
             if p.conn.is_some() {
                 p.prefs.last_seen = Some(chrono::Utc::now().timestamp());
@@ -2115,6 +2138,7 @@ impl Core {
             p.prefs.sound_all = shared.sound_all;
             p.prefs.keep_queue = shared.keep_queue;
             p.prefs.baby_mode = shared.baby_mode;
+            p.prefs.casting = shared.casting;
             p.prefs.network_mode = shared.network_mode;
             p.prefs.network_buffer_secs = shared.network_buffer_secs;
             p.prefs.stop_at = shared.stop_at;
@@ -2161,6 +2185,7 @@ impl Core {
                 baby_change = Some(pr.baby_mode);
             }
             p.prefs.baby_mode = pr.baby_mode;
+            p.prefs.casting = pr.casting;
             p.prefs.network_mode = pr.network_mode;
             p.prefs.network_buffer_secs = pr.network_buffer_secs;
             p.prefs.stop_at = pr.stop_at;
@@ -2247,6 +2272,7 @@ impl Core {
         json!({
             "playerindex": index.to_string(),
             "playerid": id,
+            "cast_device": p.prefs.cast_device,
             "uuid": p.helo.uuid,
             "ip": p.conn.as_ref().map(|c| c.ip.to_string() + ":3483").unwrap_or_default(),
             "name": p.name,
@@ -2262,6 +2288,7 @@ impl Core {
             "firmware": p.firmware,
             "local_volume": p.local_volume(),
             "network": self.player_network(id),
+            "casting": p.prefs.casting.unwrap_or(false),
         })
     }
 
@@ -2290,6 +2317,10 @@ impl Core {
 
     pub fn resolve_player(&self, key: &str) -> Option<String> {
         let k = key.to_ascii_lowercase();
+        if k.starts_with("02:ca:") && !self.connected(&k)
+            && let Some(p) = self.players.values().find(|p| p.prefs.cast_device.as_ref() == Some(&k)) {
+            return Some(p.id.clone());
+        }
         if self.players.contains_key(&k) {
             return Some(k);
         }
@@ -2355,6 +2386,18 @@ impl Core {
             if let Some(ra) = resume_at {
                 r.insert("parental_resume_at".into(), json!(ra));
             }
+        }
+        if let Some(cur) = &mp.cur && cur.input.is_some() && let Item::Url { title, url } = &cur.item {
+            let name = mp.remote_title.as_ref().unwrap_or(title);
+            let meta = json!({"id":url, "title":name, "artist":title, "url":url, "remote":1, "playlist index":0});
+            r.insert("current_title".into(), json!(name));
+            r.insert("playlist_tracks".into(), json!(1));
+            r.insert("playlist_cur_index".into(), json!("0"));
+            r.insert("remoteMeta".into(), meta.clone());
+            r.insert("can_seek".into(), json!(0));
+            r.insert("time".into(), json!(self.elapsed_ms(&m) as f64 / 1000.0));
+            if count > 0 { r.insert("playlist_loop".into(), json!([meta])); }
+            return Value::Object(r);
         }
         if !mp.queue.is_empty() {
             let idx = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
@@ -2537,7 +2580,8 @@ impl Core {
                         let _ = self.cmd_bedtime(id, album, None);
                         return;
                     }
-                    let seek = self.resume_point(&m, i);
+                    let seek = mp.interrupted.as_ref().filter(|(item, _)| mp.queue.get(i) == Some(item))
+                        .map_or_else(|| self.resume_point(&m, i), |(_, ms)| *ms);
                     let _ = self.start_item(&m, i, seek);
                 }
             }
@@ -2575,6 +2619,7 @@ impl Core {
         let m = self.master_of(id);
         let Some(mode) = self.players.get(&m).map(|p| p.mode) else { return };
         let on = on.unwrap_or(mode == Mode::Play);
+        if on && self.casting(&m) { self.stop_group(&m); return; }
         if !on && self.check_power_on(id).is_err() {
             return;
         }
@@ -2687,6 +2732,7 @@ impl Core {
 
     pub fn cmd_seek(&mut self, id: &str, ms: u32) {
         let m = self.master_of(id);
+        if self.casting(&m) { return; }
         let Some(mp) = self.players.get(&m) else { return };
         let pos = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index);
         if mp.queue.is_empty() {
@@ -2872,6 +2918,12 @@ impl Core {
         if !self.players.contains_key(target) || id == target {
             return Err("unknown player".into());
         }
+        if self.casting(&self.master_of(id)) || self.casting(&self.master_of(target)) {
+            return Err("Stop casting before changing the group".into());
+        }
+        if [id, target].iter().any(|id| self.players.get(*id).is_some_and(|p| crate::casting::is_output(&p.model))) {
+            return Err("AirPlay and AriaCast speakers play independently".into());
+        }
         if self.is_cast(id) || self.is_cast(target) {
             return Err("Cast devices can't play in sync with other players".into());
         }
@@ -2916,6 +2968,7 @@ impl Core {
 
     pub fn cmd_unsync(&mut self, id: &str) {
         let m = self.master_of(id);
+        if self.casting(&m) { self.stop_group(&m); }
         let group = self.group(&m);
         if group.len() < 2 {
             if let Some(p) = self.players.get_mut(id) {

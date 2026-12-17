@@ -39,6 +39,7 @@ internal class TvPlaybackService : Service() {
     private val output = Executors.newSingleThreadExecutor()
     private lateinit var connection: TrillConnection
     private lateinit var session: MediaSession
+    private val cast by lazy { TvCast(connection, scope) }
     private lateinit var audio: AudioManager
     private lateinit var connectivity: ConnectivityManager
     private lateinit var focus: AudioFocusRequest
@@ -119,7 +120,15 @@ internal class TvPlaybackService : Service() {
             started = true
             scope.launch { run() }
         }
+        activeService = this
+        updateReceiver()
         return START_NOT_STICKY
+    }
+
+    // SlimProto stays connected in the background. Release the Cast session
+    // when idle so a later launch registers a fresh Android receiver.
+    private fun updateReceiver() {
+        if (visible || playing) cast.start(session) else cast.stop()
     }
 
     private suspend fun run() {
@@ -233,6 +242,7 @@ internal class TvPlaybackService : Service() {
                 or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
                 or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND).build())
         session.isActive = state != PlaybackState.STATE_STOPPED
+        updateReceiver()
         val now = title to artist
         if (shownTitle != now) {
             shownTitle = now
@@ -258,11 +268,20 @@ internal class TvPlaybackService : Service() {
         output.shutdown()
         if (focused) audio.abandonAudioFocusRequest(focus)
         runCatching { unregisterReceiver(volumeChanged) }
+        if (activeService === this) activeService = null
+        cast.stop()
         session.release()
         super.onDestroy()
     }
 
     companion object {
+        private var activeService: TvPlaybackService? = null
+        private var visible = false
+        fun setVisible(value: Boolean) {
+            visible = value
+            activeService?.updateReceiver()
+        }
+
         // Only set while the activity is in front of the media session.
         var playFocusedAlbum: (() -> Boolean)? = null
         const val STOP = "com.trillplayer.tv.STOP"

@@ -10,7 +10,7 @@
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
     </queries>
-    <application android:banner="@drawable/trill_tv_banner" android:label="${trillLabel}" android:icon="@mipmap/trill_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
+    <application android:name="com.trillplayer.tv.TrillApplication" android:banner="@drawable/trill_tv_banner" android:label="${trillLabel}" android:icon="@mipmap/trill_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
@@ -31,10 +31,16 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
         </provider>
-        <activity android:name="com.trillplayer.tv.TvActivity" android:exported="true" android:theme="@style/TrillTvTheme" android:screenOrientation="landscape">
+        <meta-data android:name="com.google.android.gms.cast.tv.RECEIVER_OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.trillplayer.tv.TrillReceiverOptions" />
+        <activity android:name="com.trillplayer.tv.TvActivity" android:launchMode="singleTop" android:exported="true" android:theme="@style/TrillTvTheme" android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.cast.tv.action.LAUNCH" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
         <service android:name="com.trillplayer.tv.TvPlaybackService" android:foregroundServiceType="mediaPlayback" android:exported="false" />

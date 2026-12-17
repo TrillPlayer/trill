@@ -173,6 +173,15 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     };
     let method = req.method().clone();
     if method == axum::http::Method::OPTIONS && origin.is_some() {
+        // The hosted Cast receiver can read only its own audio response.
+        if req.uri().path() == "/stream.mp3" && origin.as_deref() == Some(crate::cast::RECEIVER_ORIGIN) {
+            let mut r = StatusCode::NO_CONTENT.into_response();
+            let h = r.headers_mut();
+            h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static(crate::cast::RECEIVER_ORIGIN));
+            h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, HEAD"));
+            h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Range"));
+            return r;
+        }
         if !cross_ok {
             return deny("Cross-site requests aren't allowed");
         }
@@ -2092,23 +2101,34 @@ struct StreamQ {
     seq: u32,
     /// Wrap raw PCM in a WAV header (for Cast devices).
     wav: Option<u8>,
+    input: Option<String>,
     native: Option<String>,
     offset: Option<u64>,
 }
 
-async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
+async fn stream(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, Query(q): Query<StreamQ>) -> Response {
     let player = q.player.to_ascii_lowercase();
     let seq = q.seq;
     let framed = q.native.is_some();
     let offset = q.offset.unwrap_or(0);
     let token = q.native;
-    let plan = server.call(move |c| match token {
-        Some(token) => c.native_media(&player, seq, &token),
-        None => c.plan_for(&player, seq),
+    let (plan, cast_peer) = server.call(move |c| {
+        let cast_peer = c.is_cast(&player) && c.players[&player].conn.as_ref()
+            .is_some_and(|conn| conn.ip.to_canonical() == peer.ip().to_canonical());
+        let plan = match token {
+            Some(token) => c.native_media(&player, seq, &token),
+            None => c.plan_for(&player, seq),
+        };
+        (plan, cast_peer)
     }).await;
     let Some(plan) = plan else {
         return (StatusCode::NOT_FOUND, "no such stream").into_response();
     };
+    if let crate::stream::Plan::Live { input, .. } = &plan
+        && !input.upgrade().is_some_and(|s| q.input.as_ref() == Some(&s.token))
+    {
+        return (StatusCode::NOT_FOUND, "no such stream").into_response();
+    }
     tracing::debug!("serving stream {} seq {}: {:?}", q.player, q.seq, plan);
     let paced = matches!(plan, crate::stream::Plan::LowBandwidth { .. });
     if framed {
@@ -2149,6 +2169,9 @@ async fn stream(State(server): S, Query(q): Query<StreamQ>) -> Response {
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("audio/flac")));
             headers.insert(header::SERVER, HeaderValue::from_static(crate::PRODUCT_NAME));
             headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+            if cast_peer {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static(crate::cast::RECEIVER_ORIGIN));
+            }
             if framed {
                 headers.insert("x-trill-pcm", HeaderValue::from_static("framed"));
             } else if let Some(l) = len {
@@ -2423,7 +2446,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
                 json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model,
                        "profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
                        "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue,
-                       "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
+                       "casting": v.casting.unwrap_or(false), "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
                        "assumed_user": v.assumed_user, "stop_at": if active { v.stop_at } else { None }, "resume_at": if active { v.resume_at } else { None },
                        "locked": v.profile.as_ref().and_then(|p| st.profiles.get(p)).map(|p| p.lock_settings).unwrap_or(false)}),
             )
@@ -2571,13 +2594,16 @@ async fn api_remembered_players(State(server): S, ConnectInfo(addr): ConnectInfo
     let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
     let connected = server.call(|c| c.connected_ids()).await;
     let st = server.state.lock();
+    let linked: std::collections::HashSet<_> = st.players.values().filter_map(|p| p.cast_device.as_ref()).collect();
     let players: Vec<Value> = st.players.iter().filter(|(id, prefs)| {
-        caller.may_control(id) && !connected.contains(id) && !st.security.blocked_players.contains(id)
+        !linked.contains(id) && caller.may_control(id) && !connected.contains(id) && !st.security.blocked_players.contains(id)
             && (prefs.last_model.is_some() || !id.starts_with("02:eb:"))
     }).map(|(id, prefs)| json!({
         "playerid": id,
         "name": prefs.name.as_ref().or(prefs.last_name.as_ref()).unwrap_or(id),
         "modelname": prefs.last_model,
+        "model": prefs.last_model_key,
+        "casting": prefs.casting.unwrap_or(false),
         "connected": 0,
         "settings_locked": prefs.profile.as_ref().and_then(|name| st.profiles.get(name)).is_some_and(|profile| profile.lock_settings),
     })).collect();
@@ -2599,6 +2625,7 @@ struct PrefsPatch {
     sound_all: Option<bool>,
     keep_queue: Option<bool>,
     baby_mode: Option<bool>,
+    casting: Option<bool>,
     network_mode: Option<u8>,
     network_buffer_secs: Option<u16>,
     /// Person this player is usually listened to by (0 = nobody).
@@ -2622,7 +2649,7 @@ async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<S
     axum::Json(json!({
         "name": p.name.or(p.last_name), "modelname": p.last_model, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
         "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue,
-        "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
+        "casting": p.casting.unwrap_or(false), "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
     })).into_response()
 }
 
@@ -2631,13 +2658,21 @@ async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     let locked = server.profile_for_player(&id).map(|(_, pr)| pr.lock_settings).unwrap_or(false);
     let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
     // Rule assignment and locked players need an admin; children can't change any room settings.
-    if (p.profile.is_some() || p.assumed_user.is_some() || locked || caller.restriction.is_some())
+    if (p.casting.is_some() || p.profile.is_some() || p.assumed_user.is_some() || locked || caller.restriction.is_some())
         && let Err(r) = check_admin(&server, addr, &headers).await
     {
         return r;
     }
     {
         let mut st = server.state.lock();
+        if let Some(enable) = p.casting {
+            let Some(current) = st.players.get(&id) else {
+                return (StatusCode::NOT_FOUND, axum::Json(json!({"error":"Unknown player"}))).into_response();
+            };
+            if enable && current.casting != Some(true) && st.players.values().filter(|p| p.casting == Some(true)).count() >= crate::casting::MAX_INPUTS {
+                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":"Up to 32 players can receive casts"}))).into_response();
+            }
+        }
         let e = st.players.entry(id.clone()).or_default();
         if let Some(name) = p.name {
             let name = name.trim();
@@ -2679,6 +2714,9 @@ async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         }
         if let Some(v) = p.keep_queue {
             e.keep_queue = v;
+        }
+        if p.casting.is_some() {
+            e.casting = p.casting;
         }
         if let Some(v) = p.baby_mode {
             e.baby_mode = v;

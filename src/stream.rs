@@ -41,6 +41,8 @@ pub enum Input {
 
 #[derive(Debug, Clone)]
 pub enum Plan {
+    /// A temporary LAN input. Old stream requests cannot keep it alive.
+    Live { input: std::sync::Weak<crate::casting::Input>, start: u64, rate:u32 },
     Direct { path: PathBuf, mime: &'static str },
     /// A FLAC file from part-way: its header, then the file from the frame
     /// at `offset` (as Lyrion does), so nothing is decoded.
@@ -206,7 +208,7 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::Shared { carry: Some(_), .. } | Plan::Passthrough { .. } => ("internet", None),
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
-        Plan::Shared { .. } => ("decoded", None),
+        Plan::Shared { .. } | Plan::Live { .. } => ("decoded", None),
     }
 }
 
@@ -445,6 +447,7 @@ pub fn estimated_kbps(plan: &Plan, file_kbps: u32) -> u32 {
         // less for speech. Never less than the file itself.
         Plan::Pcm { out_rate, bits, channels, flac: true, .. } => (out_rate * u32::from(*bits) * u32::from(*channels) / 2000).max(file),
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => out_rate * u32::from(*bits) * u32::from(*channels) / 1000,
+        Plan::Live { rate, .. } => rate * 32 / 1000,
         Plan::Shared { .. } => 1411,
     }
 }
@@ -456,6 +459,7 @@ pub const LOW_BANDWIDTH_KBPS: [u32; 6] = [192, 128, 96, 64, 48, 32];
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => Some((*out_rate, *bits, *channels)),
+        Plan::Live { rate, .. } => Some((*rate,16,2)),
         Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         _ => None,
     }
@@ -596,6 +600,10 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
             Ok(("audio/aac".into(), None, job::file(&path, Output::Aac { rate: 44100, bitrate: 192_000 }, seek_ms, sound, "AAC encoder failed")?))
         }
         Plan::LowBandwidth { path, seek_ms, sound, kbps } => Ok(("audio/mpeg".into(), None, job::mp3(&path, seek_ms, sound, kbps)?)),
+        Plan::Live { input, start, rate } => {
+            let tee = input.upgrade().ok_or_else(|| std::io::Error::other("Cast ended"))?;
+            Ok((format!("audio/L16;rate={rate};channels=2"), None, crate::shared::read(tee.tee.clone(), start)))
+        }
         Plan::Shared { key, url, start, from_ms, on_demand, carry } => {
             drop(tx);
             let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry);

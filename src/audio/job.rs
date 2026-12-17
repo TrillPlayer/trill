@@ -434,7 +434,7 @@ fn fold(block: &Block, channels: usize) -> Vec<f32> {
     out
 }
 
-struct Resampler {
+pub(crate) struct Resampler {
     from: u32,
     inner: rubato::Fft<f32>,
     channels: usize,
@@ -443,12 +443,12 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(from: u32, to: u32, channels: usize) -> Result<Resampler, Error> {
+    pub(crate) fn new(from: u32, to: u32, channels: usize) -> Result<Resampler, Error> {
         let inner = rubato::Fft::new_custom(from as usize, to as usize, 1024, 2, channels, rubato::WindowFunction::BlackmanHarris2, rubato::FixedSync::Input)?;
         Ok(Resampler { from, inner, channels, pending: Vec::new() })
     }
 
-    fn push(&mut self, interleaved: &[f32], out: &mut Vec<f32>, last: bool) -> Result<(), Error> {
+    pub(crate) fn push(&mut self, interleaved: &[f32], out: &mut Vec<f32>, last: bool) -> Result<(), Error> {
         use rubato::Resampler as _;
         use rubato::audioadapter_buffers::direct::InterleavedSlice;
         let ch = self.channels;

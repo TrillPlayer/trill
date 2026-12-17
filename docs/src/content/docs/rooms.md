@@ -37,3 +37,58 @@ parental controls is never forgotten automatically, so a child's player can't
 come back without its restrictions. A forgotten player that reconnects starts
 with fresh settings; its audiobook places are kept. Change the periods in the
 `[players]` section of `trill.toml`.
+
+## AirPlay, AriaCast and Chromecast
+
+An admin can manage casting under **Settings → Devices**. Trill discovers
+Chromecast speakers by default. AirPlay and AriaCast are experimental
+and off by default. The player table shows which players allow incoming
+audio.
+
+### Play phone audio in a room
+
+1. Select the player’s name and turn on **Enable casting**. Trill advertises
+   the connected player under its existing name on AirPlay and AriaCast.
+   Changes take effect within a few seconds.
+2. Connect the phone to the same network. On an iPhone
+   or iPad, play something and select the destination in Control Centre's
+   AirPlay picker. On Android, use **Send** in the
+   [AriaCast app](https://github.com/AriaCast/AriaCast-app). Android apps
+   can prevent audio capture.
+3. Control the programme on the phone. Use Trill for room volume. Disconnect
+   on the phone or stop playback in Trill to end the session. Press Play in
+   Trill to return to the room's queue.
+
+Only advertise rooms on a trusted network. There is no Trill sign-in for
+incoming audio. Anyone with network access to a receiver can interrupt a
+room and turn it on. A grouped destination plays on the active members of
+its current group. Every member must allow casting. Trill refuses the
+session if any member has a parental profile, baby mode, a blocking timer
+or an active bedtime story. End casting before regrouping. The phone can
+briefly list disconnected rooms and can still list blocked rooms.
+
+### Use a network speaker
+
+Under **Discovery** below the player table, select the type of speaker
+you own and save. For AriaCast, enable **Receive** on the other device.
+After restarting Trill, choose the speaker in the player picker and start
+a track. The speaker must be discoverable over local IPv4 multicast DNS.
+New player approval still applies.
+
+Choose **Chromecast** to play from Trill on Google Cast devices. To send
+phone audio to one of those speakers through Trill, open its player settings
+and enable casting, then use AirPlay or AriaCast. Trill rooms do not appear
+as Google Cast receivers.
+
+On supported Android TVs, pair the Trill app with the same server first.
+Start playback on the TV’s Chromecast entry. Once the app identifies its
+player, Trill moves the queue to that player and remembers the link. The TV
+then uses SlimProto for audio and keeps its native player name and settings.
+If the app is unavailable, Trill tries its web receiver and then the standard
+Google Cast receiver.
+
+AirPlay output supports classic RAOP and AirPlay 2 receivers that accept
+temporary pairing. Receivers requiring a PIN, a password or an Apple Home
+invitation are unsupported. These speakers play individually. Expect a
+delay when starting or changing tracks. Gapless playback, video and
+synchronisation with other rooms are unavailable on these outputs.

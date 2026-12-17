@@ -269,8 +269,17 @@ class TvActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == "com.google.android.gms.cast.tv.action.LAUNCH" && connection.account != null) {
+            connectPlayer()
+            if (screen == Screen.PLAYER) backToLyrics() else playerScreen()
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        TvPlaybackService.setVisible(true)
         if (connection.account != null) {
             connectPlayer()
             switchOn()
@@ -297,6 +306,7 @@ class TvActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        TvPlaybackService.setVisible(false)
         mediaPress.clear()
         releaseVisualiser()
         super.onStop()

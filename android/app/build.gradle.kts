@@ -39,7 +39,7 @@ android {
     // Generated directories go in as plain files (AGP 9 refuses providers
     // here); preBuild depends on the tasks that fill them.
     sourceSets.getByName("main").apply {
-        java.srcDir(tv.resolve("app/src/main/java"))
+        kotlin.srcDir(tv.resolve("app/src/main/java"))
         res.srcDirs(tv.resolve("app/src/main/res"), tvArt.get().asFile)
         assets.srcDirs(buildInfo.get().asFile, presets.get().asFile, notices.get().asFile)
         // Ignore stale binaries in the original source tree.
@@ -66,6 +66,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
+    implementation("com.google.android.gms:play-services-cast-tv:21.1.1")
+    implementation("com.google.android.gms:play-services-cast:23.0.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")

@@ -207,6 +207,12 @@ function receivePlayers(players, states, local) {
     S.pid = mobile?.phoneId || S.players[0]?.playerid || null;
     if (S.pid) store.set("player", S.pid);
   }
+  const linked = S.pid && S.players.find((p) => p.cast_device === S.pid);
+  if (linked) {
+    S.pid = linked.playerid;
+    store.set("player", S.pid);
+    S.status = null;
+  }
   const selected = S.players.find((p) => p.playerid === S.pid);
   if (selected && S.pid === store.get("player") && selected.name !== store.get("player_name")) {
     store.set("player_name", selected.name);
@@ -432,6 +438,22 @@ async function refreshSubsonicPlaying() {
     renderPicker();
   }
 }
+// The output protocol is independent of permission to receive casts.
+const castProtocols = new Map([["chromecast", "Chromecast"], ["airplay", "AirPlay"], ["ariacast", "AriaCast"]]);
+function castProtocol(player) {
+  return castProtocols.get(player.model ?? player.modelname?.toLowerCase());
+}
+function playerOption(player) {
+  const protocol = castProtocol(player);
+  const name = player.name || player.playerid;
+  return protocol ? `${name} (${protocol})` : name;
+}
+function deviceDescription(player) {
+  const protocol = castProtocol(player);
+  const model = player.modelname || protocol || player.model || "Unknown player";
+  return protocol && protocol !== model ? `${protocol} · ${model}` : model;
+}
+
 function renderPicker() {
   const p = $("#picker");
   if (mobile && !mobile.online) return mobile.offlinePicker(p);
@@ -477,6 +499,7 @@ function renderPicker() {
     const id = pl.playerid, mine = id === WP.player, cur = id === from;
     const phone = mobile?.isPhone(id), connectPhone = phone && pl.connected === 0;
     const name = mine ? "This browser" : playerName(id);
+    const protocol = castProtocol(pl);
     const target = mine ? "this browser" : name;
     const ps = pstate[id] || {};
     const mode = ps.mode || (cur ? st?.mode : null) || (pl.isplaying ? "play" : "stop");
@@ -521,7 +544,8 @@ function renderPicker() {
         if (connectPhone) await mobile.streamTo(id);
         if (S.pid === from) choosePlayer(id);
       }) },
-        h("b", { title: name }, name),
+        h("span", { class: "pick-label" }, h("b", { title: name }, name),
+          protocol ? h("small", {}, protocol) : null),
         h("span", { class: "pick-status" }, state,
           ps.profile ? pickerBadge("shield", `Parental controls, ${ps.profile}`) : null,
           pl.power && ps.sleepUntil != null ? pickerBadge("moon", "Sleep timer", ps.sleepUntil) : null,
@@ -5046,8 +5070,9 @@ async function playersView(remembered) {
     return h("li", { class: `room-row${active ? " current" : ""}${p.connected === 0 && !p.dormant ? " disconnected" : ""}` },
       h("div", { class: "room-icon" }, song ? h("img", { src: artOf(song, 100), alt: "" }) : svgIcon("speaker")),
       h("div", { class: "room-name" },
-        h("div", {}, h("b", {}, name), active ? h("span", { class: "room-current" }, "Selected") : null),
-        h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : p.modelname || p.model || ""),
+        h("div", {}, h("b", {}, name), active ? h("span", { class: "room-current" }, "Selected") : null,
+          !p.dormant ? h("span", { class: p.casting ? "room-sync" : "room-current" }, p.casting ? "Casting on" : "Casting off") : null),
+        h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : deviceDescription(p)),
         group && p.connected !== 0 ? h("small", {}, `Synced with ${group.members.filter((member) => member.id !== id).map((member) => member.name).join(", ")}`) : null,
         roomNetworkStatus(id, p.network)),
       h("div", { class: "room-status" }, h("span", { class: mode === "play" && p.power && p.connected !== 0 ? "playing" : null }, status),
@@ -5283,7 +5308,7 @@ async function songboardsView(players) {
   const setUp = h("button", { class: "btn quiet", type: "button", disabled: !!serialProblem, title: serialProblem || "",
     onclick: act(async () => {
       const { openSongboardInstaller } = await import("/ui/songboard-install.js");
-      openSongboardInstaller({ players: activePlayers(), api, webFetch, done: route });
+      openSongboardInstaller({ players: activePlayers().map(p => ({ ...p, name: playerOption(p) })), api, webFetch, done: route });
     }) }, "Set up a Songboard");
   const section = h("section", { class: "rooms songboards" },
     h("div", { class: "head" }, h("h2", {}, "Songboards"), setUp));
@@ -5301,7 +5326,7 @@ async function songboardsView(players) {
   const playerOptions = (selected, placeholder) => [
     placeholder ? h("option", { value: "", selected: !selected }, placeholder) : null,
     ...activePlayers(selected).map((p) => h("option", { value: p.playerid, selected: selected === p.playerid },
-      (p.name || p.playerid) + (connected.has(p.playerid) ? "" : " (off)"))),
+      playerOption(p) + (connected.has(p.playerid) ? "" : " (off)"))),
   ];
   const check = (result) => {
     if (result.error) throw new Error(result.error);
@@ -5415,6 +5440,21 @@ async function playerView(id) {
     h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null, p.ip ? p.ip.split(":")[0] : null].filter(Boolean).join(", ")),
       h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { if (offline) { await save({ name: e.target.value }, "Renamed"); route(); }
         else { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); } })() })),
+      S.admin ? h("div", { class: "field" },
+        h("span", {}, "Enable casting", h("small", {}, "Anyone on your network can play audio here using AirPlay or AriaCast, even if this player is a Chromecast device. Every player in a group must opt in. Bedtime stories, parental controls and baby mode block casting.")),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", "aria-label": "Enable casting", checked: pr.casting, onchange: act(async (event) => {
+          const toggle = event.target;
+          toggle.disabled = true;
+          try {
+            const result = await api("PUT", prefsUrl, { casting: toggle.checked });
+            if (!result.ok) throw new Error(result.error || "Couldn’t save casting preference");
+            await refreshPlayers();
+            toast("Saved");
+          } catch (error) {
+            toggle.checked = !toggle.checked;
+            throw error;
+          } finally { toggle.disabled = false; }
+        }) }), "On")) : null,
       offline ? null : h("div", { class: "field" }, h("span", {}, "Power"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: st.power ? true : null, onchange: (e) => act(async () => { await rpc(id, ["power", e.target.checked ? 1 : 0]); })() }), "On")),
       h("label", { class: "field" }, h("span", {}, "Sync delay", h("small", {}, "Milliseconds this player's speakers lag, e.g. Bluetooth.")), h("input", { type: "number", value: pr.sync_delay_ms ?? 0, step: 10, onchange: (e) => save({ sync_delay_ms: Number(e.target.value) }) })),
       h("label", { class: "field" }, h("span", {}, "Volume levelling"), h("select", { onchange: (e) => save({ replay_gain: Number(e.target.value) }) }, ["Off", "Per track", "Per album", "Smart"].map((n, i) => h("option", { value: i, selected: (pr.replay_gain ?? 3) === i ? true : null }, n)))),
@@ -5478,6 +5518,7 @@ const SETTINGS_TABS = [["preferences", "Preferences"], ["devices", "Devices"], [
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"]];
 async function settingsView(tab, player) {
+  if (tab === "casting") tab = "devices";
   if (S.admin && ["medic","issues","intake","genres","artwork"].includes(tab)) {
     const kind = { genres: "missing_genres", artwork: "missing_covers", intake: "import" }[tab] || "";
     history.replaceState(history.state, "", "#/medic" + (kind ? "/" + kind : ""));
@@ -5511,7 +5552,8 @@ async function settingsView(tab, player) {
           fill(boards, section);
         }, () => {});
       }
-      body = h("div", {}, await playersView(remembered), subsonicDevices(), boards);
+      const discovery = S.admin ? await discoveryCard().catch(() => h("p", { class: "muted" }, "Couldn’t load discovery settings.")) : null;
+      body = h("div", {}, await playersView(remembered), subsonicDevices(), discovery, boards);
     }
   }
   else if (tab === "parental") body = parentalTab(house);
@@ -5626,7 +5668,7 @@ async function preferencesView(section) {
     h("section", { class: "card", id: "prefs-app" }, h("h2", {}, "This app"),
       field("Theme", null, pick("theme", [["auto", "Same as this device"], ["light", "Light"], ["dark", "Dark"]])),
       field("Open at", "When Trill opens without a page to go to.", pick("start_page", [["music", "Music"], ["books", "Audiobooks"], ["radio", "Radio"], ["now", "Now playing"]])),
-      field("Player to control", "Which player Trill picks when it opens.", pick("home_player", [[null, "The last one used on this device"], ...players.map((p) => [p.playerid, p.name])]))));
+      field("Player to control", "Which player Trill picks when it opens.", pick("home_player", [[null, "The last one used on this device"], ...players.map((p) => [p.playerid, playerOption(p)])]))));
   if (section) requestAnimationFrame(() => $(`#prefs-${section}`, page)?.scrollIntoView({ block: "start" }));
   return page;
 }
@@ -5668,7 +5710,7 @@ async function activityView() {
   const st = { range: "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
   const search = h("input", { class: "inp", type: "search", placeholder: "Search", "aria-label": "Search activity" });
   const player = h("select", { class: "inp", "aria-label": "Player" }, h("option", { value: "" }, "All players"),
-    S.players.map((p) => h("option", { value: p.playerid }, p.name)));
+    S.players.map((p) => h("option", { value: p.playerid }, playerOption(p))));
   const person = h("select", { class: "inp", "aria-label": "Person" }, h("option", { value: "" }, "Everyone"),
     (S.people || []).map((p) => h("option", { value: p.name }, p.name)));
   const kind = h("select", { class: "inp", "aria-label": "Kind of event" },
@@ -6234,6 +6276,38 @@ function restartNote(data, redraw) {
       if (r.waiting_for?.length) { data.restart_waiting = true; redraw(); } else setTimeout(() => location.reload(), 6000);
     }) }, "Restart now")) : null;
 }
+async function discoveryCard() {
+  const path = "/api/settings/casting";
+  const card = h("section", { class: "card library-settings" });
+  let data = await api("GET", path);
+  const draw = () => {
+    const options = [["cast.ariacast_players", "AriaCast"], ["cast.airplay_players", "AirPlay"], ["cast.enabled", "Chromecast"]];
+    const values = Object.fromEntries(data.settings.map(s => [s.key, s.value]));
+    const form = h("form", { onsubmit: act(async event => {
+      event.preventDefault();
+      const set = {};
+      for (const [key] of options) {
+        const checked = form.elements.namedItem(key).checked;
+        if (checked !== values[key]) set[key] = checked;
+      }
+      if (!Object.keys(set).length) return toast("Nothing changed");
+      const result = await api("PUT", path, { set });
+      if (!result.ok) throw new Error(result.error || "Couldn’t save discovery settings");
+      data = result;
+      draw();
+      toast("Discovery settings saved");
+    }) },
+      h("div", { class: "field" }, h("span", {}, "Find network speakers", h("small", {}, "Experimental. Each speaker plays independently.")),
+        h("div", { class: "bar-row", style: "flex-wrap:wrap" },
+          options.map(([key, label]) => h("label", { class: "switch" }, h("input", { type: "checkbox", name: key, checked: values[key] }), label)),
+          h("label", { class: "switch muted" }, h("input", { type: "checkbox", disabled: true }), "UPnP (not yet supported)"))),
+      h("div", { class: "bar-row library-settings-save" }, h("span", { class: "muted" }, "Discovery changes apply after a restart."), h("span", { class: "grow" }), h("button", { class: "btn", type: "submit" }, "Save")));
+    fill(card, h("h2", {}, "Discovery"), restartNote(data, draw), data.file ? form : h("p", {}, "Start Trill with --config <file> to edit discovery settings."));
+  };
+  draw();
+  return card;
+}
+
 async function librarySettingsCard() {
   const card = h("section", { class: "card library-settings" });
   let data = await api("GET", "/api/settings/library");

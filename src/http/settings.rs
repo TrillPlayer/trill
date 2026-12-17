@@ -43,10 +43,15 @@ const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// the config file.
 const KEY_FILE: &str = "anthropic-key";
 
+const CASTING: &[&str] = &[
+    "cast.airplay_players", "cast.ariacast_players", "cast.enabled",
+];
+
 pub(super) fn routes() -> Router<Arc<Server>> {
     Router::new()
         .route("/api/settings/library", get(api_get).put(api_put))
         .route("/api/settings/assistant", get(assistant_get).put(assistant_put))
+        .route("/api/settings/casting", get(casting_get).put(casting_put))
         .route("/api/restart", post(api_restart))
 }
 
@@ -126,6 +131,26 @@ async fn api_put(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h
     let mut out = overview(&server).await;
     out["ok"] = json!(true);
     out["saved"] = json!(saved);
+    Json(out).into_response()
+}
+
+async fn casting_get(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    Json(settings_of(&server, CASTING).await).into_response()
+}
+
+async fn casting_put(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(change): Json<Change>) -> Response {
+    if let Err(response) = check_admin(&server, addr, &headers).await { return response; }
+    let refuse = |error: String| (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
+    let Some(file) = &server.cfg.source else { return refuse("No configuration file".into()); };
+    for (key, value) in &change.set {
+        if !CASTING.contains(&key.as_str()) { return refuse("Unknown casting option".into()); }
+        if !value.is_boolean() { return refuse("Expected a discovery switch".into()); }
+    }
+    let edits = change.set.into_iter().collect::<Vec<_>>();
+    if let Err(e) = crate::config::edit::set_many(file, &edits, &server.cfg.overridden) { return refuse(e); }
+    let mut out = settings_of(&server, CASTING).await;
+    out["ok"] = json!(true);
     Json(out).into_response()
 }
 
@@ -295,6 +320,16 @@ async fn api_restart(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromecast_discovery_is_independent() {
+        let key = "cast.enabled";
+        assert!(CASTING.contains(&key));
+        let before = "[cast]\nairplay_players = true\nariacast_players = true\n";
+        let after = crate::config::edit::edit_text(before, &[(key.into(), json!(false))], &[]).unwrap();
+        let cast = crate::config::parse(&after).unwrap().0.cast;
+        assert!(!cast.enabled && cast.airplay_players && cast.ariacast_players);
+    }
 
     #[test]
     fn api_key_is_saved_privately_and_removed() {

@@ -310,6 +310,8 @@ a.chip { text-decoration: none; }
 .picker .subsonic-playing { gap: 10px; align-items: center; padding: 8px 9px; font-size: 14px; overflow-wrap: anywhere; }
 .subsonic-playing img { border-radius: 5px; }
 .picker .pick-main { display: flex; justify-content: space-between; align-items: center; flex: 1; min-width: 0; min-height: 40px; gap: 8px; padding: 6px 9px; }
+.pick-label { display: grid; min-width: 0; text-align: start; }
+.pick-label small { color: var(--ink-2); font-size: 12px; }
 .picker .pick-main b { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
 .pick-status { display: flex; flex: none; align-items: center; gap: 6px; }
 .pick-badge { display: inline-flex; align-items: center; gap: 3px; color: var(--ink-2); }
@@ -756,7 +758,7 @@ a.chip { text-decoration: none; }
 .room-row.disconnected .room-icon { opacity: .45; }
 .room-row.disconnected :is(.room-name b, .room-status) { color: var(--ink-2); }
 .room-row.disconnected { background: color-mix(in srgb, var(--ink-2) 4%, var(--panel)); }
-.songboards { margin-top: 28px; }
+.rooms + .library-settings, .songboards { margin-top: 28px; }
 .sonic-devices { margin-top: 28px; }
 .sonic-devices .head { gap: 10px; margin-bottom: 6px; }
 .sonic-devices .head .btn { margin-left: auto; }

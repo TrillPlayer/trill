@@ -5,7 +5,7 @@
 //! fed the same SlimProto commands (`strm`, `audg`, `aude`) and answers with
 //! the same status reports (`STMs`, `STMd`, `STMu`, `STMt`). So queues,
 //! parental rules, bedtime, volume limits and every app work unchanged. The
-//! device plays our HTTP streams through Google's Default Media Receiver.
+//! device plays our HTTP streams through Trill Cast, falling back to Google’s default receiver.
 //!
 //! Cast devices can't do sample-accurate timing, so they are never synced
 //! with other players.
@@ -23,10 +23,14 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-const APP_ID: &str = "CC1AD845"; // Google's Default Media Receiver
+const APP_ID: &str = "3D4475C9";
+const DEFAULT_APP_ID: &str = "CC1AD845";
+pub(crate) const RECEIVER_ORIGIN: &str = "https://cast.trillplayer.com";
+const START_TIMEOUT: Duration = Duration::from_secs(15);
 const NS_CONN: &str = "urn:x-cast:com.google.cast.tp.connection";
 const NS_HEART: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
 const NS_RECV: &str = "urn:x-cast:com.google.cast.receiver";
+const NS_TRILL: &str = "urn:x-cast:com.trillplayer.slimproto";
 const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
 const SENDER: &str = "sender-squeeze";
 
@@ -233,8 +237,15 @@ pub fn start(server: Arc<Server>) {
 
 async fn run_device(server: Arc<Server>, dev: Device) {
     let mut backoff = 2;
+    let cast = mac_for(&dev.id);
     loop {
-        match session(&server, &dev).await {
+        let id = cast.clone();
+        let Some(slot) = server.call(move |c| c.cast_slot(&id)).await else {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            backoff = 2;
+            continue;
+        };
+        match session(&server, &dev, slot).await {
             Ok(()) => backoff = 2,
             Err(e) => tracing::debug!("cast {}: {e}", dev.name),
         }
@@ -261,7 +272,12 @@ struct Bridge {
     req: u64,
     session: Option<String>,
     transport: Option<String>,
-    launching: bool,
+    app_id: &'static str,
+    web_only: bool,
+    native: bool,
+    challenge: Option<String>,
+    launch_request: Option<u64>,
+    start_deadline: Option<Instant>,
     media_session: Option<i64>,
     state: String,
     current_time: f64,
@@ -273,6 +289,86 @@ struct Bridge {
 }
 
 impl Bridge {
+    fn new(mac: String, conn_id: u64, base: String, out: mpsc::Sender<Vec<u8>>) -> Self {
+        Self {
+            mac,
+            conn_id,
+            epoch: Instant::now(),
+            base,
+            out,
+            req: 0,
+            session: None,
+            transport: None,
+            app_id: APP_ID,
+            web_only: false,
+            native: false,
+            challenge: None,
+            launch_request: None,
+            start_deadline: None,
+            media_session: None,
+            state: "IDLE".into(),
+            current_time: 0.0,
+            status_at: Instant::now(),
+            loaded: None,
+            started: false,
+            next: None,
+            pending: None,
+        }
+    }
+
+    fn launch(&mut self) {
+        let types: &[&str] = if self.web_only || self.app_id == DEFAULT_APP_ID { &["WEB"] } else { &["ANDROID_TV", "WEB"] };
+        self.send("receiver-0", NS_RECV, json!({"type":"LAUNCH", "appId":self.app_id, "supportedAppTypes":types}));
+        self.launch_request = Some(self.req);
+        self.start_deadline = Some(Instant::now() + START_TIMEOUT);
+    }
+
+    fn cancel_start(&mut self) {
+        self.challenge = None;
+        self.pending = None;
+        self.launch_request = None;
+        self.start_deadline = None;
+    }
+
+    fn reset_receiver(&mut self) {
+        self.cancel_start();
+        self.transport = None;
+        self.session = None;
+        self.media_session = None;
+        self.app_id = APP_ID;
+        self.web_only = false;
+        self.native = false;
+    }
+
+    // Retry a failed native handshake on the web receiver before falling
+    // back to Google's default. Never retry once playback has started.
+    fn retry_receiver(&mut self) -> bool {
+        if self.start_deadline.take().is_none() {
+            return false;
+        }
+        let launching = self.launch_request.take().is_some();
+        self.transport = None;
+        self.session = None;
+        self.media_session = None;
+        if self.app_id == DEFAULT_APP_ID {
+            self.pending = None;
+            return false;
+        }
+        let Some(load) = self.pending.take().or_else(|| self.loaded.take()) else { return false };
+        if (self.native || launching) && !self.web_only {
+            tracing::info!("Cast {}: native handover unavailable, requesting Trill Web", self.mac);
+            self.web_only = true;
+        } else {
+            tracing::info!("Cast {}: Trill receiver unavailable, trying Google's default", self.mac);
+            self.app_id = DEFAULT_APP_ID;
+        }
+        self.native = false;
+        self.challenge = None;
+        self.pending = Some(load);
+        self.launch();
+        true
+    }
+
     fn send(&mut self, dest: &str, ns: &str, mut payload: Value) {
         if payload.get("requestId").is_none() && !matches!(ns, NS_CONN | NS_HEART) {
             self.req += 1;
@@ -314,14 +410,28 @@ impl Bridge {
     }
 
     async fn load(&mut self, server: &Arc<Server>, l: Load) {
+        if l.url.contains("&input=") {
+            self.web_only = true;
+            if self.native {
+                self.transport = None;
+                self.native = false;
+            }
+        }
         let Some(t) = self.transport.clone() else {
             self.pending = Some(l);
-            if !self.launching {
-                self.launching = true;
-                self.send("receiver-0", NS_RECV, json!({"type": "LAUNCH", "appId": APP_ID}));
+            if self.launch_request.is_none() {
+                self.launch();
             }
             return;
         };
+        if self.native {
+            self.pending = Some(l);
+            tracing::debug!("Cast {}: requesting native player identity", self.mac);
+            self.challenge = Some(crate::security::random_hex(16));
+            self.start_deadline = Some(Instant::now() + START_TIMEOUT);
+            self.identify(server);
+            return;
+        }
         let (mac, seq) = (self.mac.clone(), l.seq);
         let meta = server.call(move |c| c.cast_metadata(&mac, seq)).await;
         let live = meta.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -339,6 +449,7 @@ impl Bridge {
             },
         });
         self.send(&t, NS_MEDIA, payload);
+        self.start_deadline = Some(Instant::now() + START_TIMEOUT);
         self.loaded = Some(l);
         self.started = false;
         self.current_time = 0.0;
@@ -379,7 +490,7 @@ impl Bridge {
                     }
                     b'q' => {
                         self.next = None;
-                        self.pending = None;
+                        self.cancel_start();
                         if let Some(ms) = self.media_session {
                             self.media(json!({"type": "STOP", "mediaSessionId": ms}));
                         }
@@ -408,15 +519,23 @@ impl Bridge {
             }
             b"aude" if p.len() >= 1 => {
                 if p[0] == 0 {
+                    self.cancel_start();
                     // switched off: close the app on the device
                     if let Some(sid) = self.session.clone() {
                         self.send("receiver-0", NS_RECV, json!({"type": "STOP", "sessionId": sid}));
                     }
+                    self.reset_receiver();
                     self.loaded = None;
                     self.next = None;
                 }
             }
             _ => {}
+        }
+    }
+
+    fn identify(&mut self, server: &Server) {
+        if let (Some(nonce), Some(t)) = (&self.challenge, self.transport.clone()) {
+            self.send(&t, NS_TRILL, json!({"type":"IDENTIFY","nonce":nonce,"server":server.uuid}));
         }
     }
 
@@ -428,14 +547,50 @@ impl Bridge {
             }
             (NS_CONN, "CLOSE") => {
                 if Some(&m.source) == self.transport.as_ref() {
-                    self.transport = None;
-                    self.session = None;
+                    self.reset_receiver();
+                }
+            }
+            (NS_TRILL, "PLAYER") if self.native && self.transport.as_ref() == Some(&m.source) => {
+                let (Some(nonce), Some(load), Some(id)) = (&self.challenge, &self.pending, m.payload["player"].as_str()) else { return };
+                if m.payload["nonce"] != *nonce {return}
+                let (cast, conn, seq, native) = (self.mac.clone(), self.conn_id, load.seq, id.to_owned());
+                match server.call(move |c| c.handoff_cast(&cast,conn,seq,&native)).await {
+                    Ok(true) => self.cancel_start(),
+                    Ok(false) => tracing::debug!("Cast {}: waiting for matching SlimProto session", self.mac),
+                    Err(reason) => {
+                        tracing::warn!("Cast Connect refused: {reason}");
+                        self.cancel_start();
+                        let cast = self.mac.clone();
+                        server.call(move |c| c.stop_cast_attempt(&cast, conn, seq)).await;
+                    }
+                }
+            }
+            (NS_RECV, "LAUNCH_ERROR" | "INVALID_REQUEST") => {
+                if self.launch_request.is_some()
+                    && m.payload["requestId"].as_u64().is_none_or(|id| Some(id) == self.launch_request)
+                    && !self.retry_receiver()
+                {
+                    self.stat(server, b"STMn", 0);
                 }
             }
             (NS_RECV, "RECEIVER_STATUS") => {
-                let app = m.payload["status"]["applications"].as_array().and_then(|a| a.iter().find(|x| x["appId"] == APP_ID)).cloned();
+                let app = m.payload["status"]["applications"].as_array()
+                    .and_then(|apps| apps.iter().find(|app| {
+                        // Cast Connect assigns the Android app its own receiver ID.
+                        // The launch ID survives in universalAppId.
+                        app["transportId"].is_string() && (app["appId"] == self.app_id
+                            || self.app_id == APP_ID && app["appType"] == "ANDROID_TV"
+                                && app["universalAppId"] == APP_ID)
+                    }));
                 match app {
                     Some(app) => {
+                        let native = app["appType"] == "ANDROID_TV" || app["namespaces"].as_array()
+                            .is_some_and(|ns|ns.iter().any(|item| item["name"] == NS_TRILL));
+                        if self.web_only && native { return; }
+                        if native && self.challenge.is_some() && app["transportId"].as_str() == self.transport.as_deref() {
+                            return;
+                        }
+                        self.native = native;
                         let tid = app["transportId"].as_str().map(|s| s.to_string());
                         if tid != self.transport {
                             self.session = app["sessionId"].as_str().map(|s| s.to_string());
@@ -444,7 +599,7 @@ impl Bridge {
                                 let _ = self.out.try_send(encode(&t, NS_CONN, &json!({"type": "CONNECT"})));
                             }
                         }
-                        self.launching = false;
+                        self.launch_request = None;
                         if let Some(l) = self.pending.take() {
                             self.load(server, l).await;
                         }
@@ -452,8 +607,7 @@ impl Bridge {
                     None => {
                         if self.transport.is_some() {
                             // Someone else took over the device, or it was stopped.
-                            self.transport = None;
-                            self.session = None;
+                            self.reset_receiver();
                             if self.loaded.take().is_some() {
                                 self.state = "IDLE".into();
                                 self.stat(server, b"STMu", 0);
@@ -462,6 +616,7 @@ impl Bridge {
                     }
                 }
             }
+            (NS_MEDIA, _) if self.native || self.transport.as_ref() != Some(&m.source) => {}
             (NS_MEDIA, "MEDIA_STATUS") => {
                 let Some(st) = m.payload["status"].as_array().and_then(|a| a.first()).cloned() else { return };
                 if let Some(ms) = st["mediaSessionId"].as_i64() {
@@ -475,6 +630,7 @@ impl Bridge {
                 let prev = std::mem::replace(&mut self.state, state.clone());
                 match state.as_str() {
                     "PLAYING" if self.loaded.is_some() && !self.started => {
+                        self.start_deadline = None;
                         self.started = true;
                         self.stat(server, b"STMs", 0);
                         // Ask the core for the next track now, so it is ready to load.
@@ -492,6 +648,7 @@ impl Bridge {
                                     None => self.stat(server, b"STMu", 0),
                                 }
                             }
+                            "ERROR" if self.retry_receiver() => {}
                             "ERROR" => {
                                 self.loaded = None;
                                 self.stat(server, b"STMn", 0);
@@ -503,7 +660,8 @@ impl Bridge {
                 }
             }
             (NS_MEDIA, "LOAD_FAILED") | (NS_MEDIA, "INVALID_REQUEST") => {
-                tracing::warn!("cast: device couldn't play the stream: {}", m.payload);
+                if self.retry_receiver() { return; }
+                tracing::warn!("cast: device couldn't play the stream ({ty})");
                 self.loaded = None;
                 self.stat(server, b"STMn", 0);
             }
@@ -512,7 +670,7 @@ impl Bridge {
     }
 }
 
-async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
+async fn session(server: &Arc<Server>, dev: &Device, mac: String) -> Result<(), String> {
     let tcp = tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(dev.addr)).await.map_err(|_| "connect timeout")?.map_err(|e| e.to_string())?;
     let local_ip = tcp.local_addr().map_err(|e| e.to_string())?.ip();
     let name = rustls::pki_types::ServerName::IpAddress(dev.addr.ip().into());
@@ -550,28 +708,10 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
         }
     });
 
-    let mac = mac_for(&dev.id);
+    let cast = mac_for(&dev.id);
     let conn_id = CONN_IDS.fetch_add(1, Ordering::Relaxed);
     let (slim_tx, mut slim_rx) = mpsc::channel::<Bytes>(256);
-    let mut b = Bridge {
-        mac: mac.clone(),
-        conn_id,
-        epoch: Instant::now(),
-        base: format!("http://{}:{}", local_ip, server.cfg.network.http_port),
-        out: out_tx,
-        req: 0,
-        session: None,
-        transport: None,
-        launching: false,
-        media_session: None,
-        state: "IDLE".into(),
-        current_time: 0.0,
-        status_at: Instant::now(),
-        loaded: None,
-        started: false,
-        next: None,
-        pending: None,
-    };
+    let mut b = Bridge::new(mac.clone(), conn_id, format!("http://{}:{}", local_ip, server.cfg.network.http_port), out_tx);
     let _ = b.out.try_send(encode("receiver-0", NS_CONN, &json!({"type": "CONNECT", "origin": {}})));
     b.send("receiver-0", NS_RECV, json!({"type": "GET_STATUS"}));
 
@@ -590,16 +730,30 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
             ("MaxSampleRate".into(), "48000".into()),
         ],
     };
-    if !server.admit_player(&mac, "chromecast", dev.addr.ip()) {
+    if !server.admit_player(&cast, "chromecast", dev.addr.ip()) {
         reader.abort();
         writer.abort();
         return Err("not approved".into());
     }
-    server.core(CoreMsg::Connect { helo, conn_id, tx: slim_tx, ip: dev.addr.ip() });
-    server.core(CoreMsg::Slim { mac: mac.clone(), conn_id, msg: ClientMsg::Setd { id: 0, data: dev.name.as_bytes().to_vec() }, at: Instant::now() });
+    let ip = dev.addr.ip();
+    let linked = mac != cast;
+    if !server.call(move |c| {
+        if c.cast_slot(&cast).as_deref() != Some(&helo.mac) {return false;}
+        c.on_connect(helo,conn_id,slim_tx,ip);
+        true
+    }).await {
+        reader.abort();
+        writer.abort();
+        return Ok(());
+    }
+    if !linked {
+        server.core(CoreMsg::Slim { mac: mac.clone(), conn_id, msg: ClientMsg::Setd { id: 0, data: dev.name.as_bytes().to_vec() }, at: Instant::now() });
+    }
     tracing::info!("Cast device \"{}\" connected as player {mac}", dev.name);
 
     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+    let mut identify = tokio::time::interval(Duration::from_secs(1));
+    identify.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_heard = Instant::now();
     let result = loop {
         tokio::select! {
@@ -612,7 +766,12 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
                 let Some(f) = f else { break Ok(()) };
                 b.on_slim(server, &f).await;
             }
+            _ = identify.tick(), if b.challenge.is_some() => b.identify(server),
             _ = heartbeat.tick() => {
+                if b.start_deadline.is_some_and(|deadline| Instant::now() >= deadline) && !b.retry_receiver() {
+                    b.loaded = None;
+                    b.stat(server, b"STMn", 0);
+                }
                 if last_heard.elapsed() > Duration::from_secs(20) {
                     break Err("device stopped responding".into());
                 }
@@ -633,6 +792,105 @@ async fn session(server: &Arc<Server>, dev: &Device) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn receiver_launch_and_ordered_fallback() {
+        let (out, mut rx) = mpsc::channel(8);
+        let mut b = Bridge::new("test".into(), 1, String::new(), out);
+        b.pending = Some(Load { seq: 7, url: "http://trill/stream".into(), content_type: "audio/flac".into() });
+        b.launch();
+        let msg = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(msg.payload["appId"], "3D4475C9");
+        assert_eq!(msg.payload["supportedAppTypes"], json!(["ANDROID_TV","WEB"]));
+        assert!(b.retry_receiver());
+        assert_eq!(b.pending.as_ref().unwrap().seq, 7);
+        let msg = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(msg.payload["appId"], APP_ID);
+        assert_eq!(msg.payload["supportedAppTypes"], json!(["WEB"]));
+        assert!(b.retry_receiver());
+        let msg = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(msg.payload["appId"], "CC1AD845");
+        assert!(!b.retry_receiver());
+        assert!(b.pending.is_none());
+        b.launch();
+        b.cancel_start();
+        assert!(!b.retry_receiver());
+    }
+
+    #[tokio::test]
+    async fn receiver_status_routes_only_the_selected_transport() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-cast-{}", crate::security::random_hex(8)));
+        let (server, core) = Server::new(cfg);
+        let task = tokio::spawn(crate::core::run(server.clone(), core));
+        let (out, mut rx) = mpsc::channel(16);
+        let mut b = Bridge::new("test".into(), 1, String::new(), out);
+        let status = |app, transport| Msg {
+            ns: NS_RECV.into(), source: "receiver-0".into(),
+            payload: json!({"type":"RECEIVER_STATUS","status":{"applications":[
+                {"appId": app, "transportId": transport, "sessionId":"session"}
+            ]}}),
+        };
+        let load = Load { seq: 1, url: "http://trill/stream".into(), content_type: "audio/flac".into() };
+        b.load(&server, load).await;
+        b.on_cast(&server, status(DEFAULT_APP_ID, "other")).await;
+        assert!(b.pending.is_some());
+        b.on_cast(&server, status(APP_ID, "custom")).await;
+        assert_eq!(b.transport.as_deref(), Some("custom"));
+        let failed = || Msg { ns: NS_MEDIA.into(), source: "custom".into(), payload: json!({"type":"LOAD_FAILED"}) };
+        b.on_cast(&server, failed()).await;
+        b.on_cast(&server, status(DEFAULT_APP_ID, "fallback")).await;
+        b.on_cast(&server, failed()).await;
+        assert_eq!(b.transport.as_deref(), Some("fallback"));
+        assert_eq!(b.loaded.as_ref().unwrap().seq, 1);
+        for expected in ["LAUNCH", "CONNECT", "LOAD", "LAUNCH", "CONNECT", "LOAD"] {
+            let msg = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+            assert_eq!(msg.payload["type"], expected);
+        }
+        assert!(rx.try_recv().is_err());
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn native_receiver_identifies_before_web_fallback() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-identify-{}", crate::security::random_hex(8)));
+        let (server, core) = Server::new(cfg);
+        let task = tokio::spawn(crate::core::run(server.clone(), core));
+        let (out, mut rx) = mpsc::channel(16);
+        let mut b = Bridge::new("test".into(), 1, String::new(), out);
+        b.load(&server, Load { seq: 1, url: "http://trill/stream".into(), content_type: "audio/flac".into() }).await;
+        let status = || Msg {
+            ns: NS_RECV.into(), source: "receiver-0".into(),
+            payload: json!({"type":"RECEIVER_STATUS","status":{"applications":[
+                {"appId":"BB399F0E", "universalAppId":APP_ID, "appType":"ANDROID_TV", "transportId":"tv", "sessionId":"session"}
+            ]}}),
+        };
+        b.on_cast(&server, status()).await;
+        b.on_cast(&server, status()).await;
+        for expected in ["LAUNCH", "CONNECT", "IDENTIFY"] {
+            let msg = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+            assert_eq!(msg.payload["type"], expected);
+            if expected == "IDENTIFY" {
+                assert_eq!(msg.ns, NS_TRILL);
+                assert_eq!(msg.payload["server"], server.uuid);
+                assert_eq!(msg.payload["nonce"].as_str(), b.challenge.as_deref());
+            }
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(b.retry_receiver());
+        let fallback = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(fallback.payload["supportedAppTypes"], json!(["WEB"]));
+        assert_eq!(fallback.payload["appId"], APP_ID);
+        assert!(b.challenge.is_none());
+        b.reset_receiver();
+        b.launch();
+        let retry = decode(&rx.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(retry.payload["supportedAppTypes"], json!(["ANDROID_TV","WEB"]));
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
+    }
+
     #[test]
     fn protobuf_roundtrip() {
         let framed = encode("receiver-0", NS_RECV, &json!({"type": "GET_STATUS", "requestId": 1}));

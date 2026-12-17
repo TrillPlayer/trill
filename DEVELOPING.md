@@ -365,3 +365,24 @@ cargo run --locked -- --web-dir web --bind 127.0.0.1 \
 The default release profile uses incremental compilation. To build with full
 link-time optimisation, use `cargo build --locked --profile release-lto`.
 That binary is written to `target/release-lto/trill`.
+
+### Testing AirPlay and AriaCast
+
+Run `CI=1 cargo test --locked --offline casting::tests -- --include-ignored`
+with local TCP and UDP sockets available. CI suppresses the AirPlay library's
+Bonjour registrations during these loopback tests. They use a temporary
+library and test decoded audio reaching a Trill player. Verify discovery,
+pairing, reconnects, volume and track changes on actual hardware before
+listing a device as supported.
+
+The experimental bridges in `src/casting/` use mDNS for discovery. AriaCast
+inputs use TCP 12889 onwards. AirPlay Classic and AirPlay 2 share one
+receiver per player starting at TCP 7000, plus negotiated ports. Keep
+them inside the LAN.
+The AriaCast wire format is stereo 48 kHz signed 16-bit little-endian PCM.
+A live group chooses one rate for the session, preserving 48 kHz when
+every member takes it. Browser and AirPlay outputs use 44.1 kHz.
+
+The AirPlay receiver uses shairplay with AP2 and its default FairPlay
+feature. Review the upstream [provenance notice](https://github.com/metaneutrons/shairplay-rust/blob/main/docs/fairplay-provenance.md)
+before distributing builds. The sender uses cidermill-airplay.

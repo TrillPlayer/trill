@@ -69,6 +69,12 @@ pub struct PlayerPrefs {
     pub last_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_model: Option<String>,
+    /// Protocol model key, separate from the manufacturer's display name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_model_key: Option<String>,
+    /// Cast discovery ID confirmed by this TV's Cast Connect session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cast_device: Option<String>,
     pub volume: u8,
     pub muted: bool,
     pub power: bool,
@@ -125,6 +131,9 @@ pub struct PlayerPrefs {
     pub keep_queue: bool,
     /// Exclude explicit music when Trill chooses tracks for the queue.
     pub baby_mode: bool,
+    /// None until explicitly set or imported from the original [cast] list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub casting: Option<bool>,
     /// 0 off, 1 automatic, 2 low bandwidth (legacy players).
     pub network_mode: u8,
     /// Upper bound for adaptive solo playback in the native player.
@@ -183,6 +192,8 @@ impl Default for PlayerPrefs {
             name: None,
             last_name: None,
             last_model: None,
+            last_model_key: None,
+            cast_device: None,
             volume: 40,
             muted: false,
             power: true,
@@ -209,6 +220,7 @@ impl Default for PlayerPrefs {
             sound_all: false,
             keep_queue: false,
             baby_mode: false,
+            casting: None,
             network_mode: 1,
             network_buffer_secs: 300,
             listener: None,

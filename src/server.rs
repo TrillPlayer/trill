@@ -56,7 +56,12 @@ impl Server {
                 std::process::exit(1);
             }
         };
-        let state = Persisted::load(&lib.db);
+        let mut state = Persisted::load(&lib.db);
+        for entry in cfg.cast.inputs.iter().take(crate::casting::MAX_INPUTS) {
+            if let Some((id, _)) = crate::casting::destination(entry) {
+                state.players.entry(id).or_default().casting.get_or_insert(true);
+            }
+        }
         crate::prefs::migrate_player_bedtime(&lib.db, &state.players);
         let plugins = crate::plugins::Catalogue::load(&lib.db, &cfg.data_dir, cfg.lyrics.fetch);
         let c = lib.counts(Kind::Music);

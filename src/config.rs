@@ -86,7 +86,11 @@ pub const TEMPLATE: &str = include_str!("../contrib/trill.toml");
 
 /// Settings that were renamed or moved: (old path, new path). Old names keep
 /// working, with a warning that says what to change.
-const MOVED: &[(&str, &str)] = &[];
+const MOVED: &[(&str, &str)] = &[
+    ("cast.airplay_inputs", "cast.inputs"),
+    ("cast.raop_inputs", "cast.inputs"),
+    ("cast.ariacast_inputs", "cast.inputs"),
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -295,11 +299,14 @@ impl Default for PlayersConfig {
 #[serde(default)]
 pub struct CastConfig {
     pub enabled: bool,
+    pub airplay_players: bool,
+    pub ariacast_players: bool,
+    pub inputs: Vec<String>,
 }
 
 impl Default for CastConfig {
     fn default() -> Self {
-        CastConfig { enabled: true }
+        CastConfig { enabled: true, airplay_players: false, ariacast_players: false, inputs: vec![] }
     }
 }
 
@@ -489,6 +496,25 @@ pub fn parse(text: &str) -> anyhow_lite::Result<(Config, toml::Table)> {
             warnings.push("\"require_ffmpeg_sandbox\" is now \"require_media_sandbox\". It still works, but please rename it.".into());
             t.insert("require_media_sandbox".into(), v);
         }
+    }
+    // A destination used to have one opt-in per protocol. Merge by player,
+    // preferring the AirPlay 2 name. An explicit empty list opts everyone out.
+    if get_path(&t, "cast.inputs").is_none() {
+        let mut inputs = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &(old, new) in MOVED {
+            if new != "cast.inputs" { continue; }
+            if let Some(entries) = take_path(&mut t, old) {
+                warnings.push(format!("Imported {old}. Manage casting under Settings → Devices."));
+                for entry in entries.as_array().ok_or("Expected an array of casting destinations")? {
+                    let value = entry.as_str().ok_or("Expected a casting destination")?;
+                    if let Some((id, _)) = crate::casting::destination(value) && seen.insert(id) {
+                        inputs.push(entry.clone());
+                    }
+                }
+            }
+        }
+        if !inputs.is_empty() { put_path(&mut t, "cast.inputs", toml::Value::Array(inputs)); }
     }
     for (old, new) in MOVED {
         let is_old = get_path(&t, old).map(|v| !v.is_table()).unwrap_or(false);

@@ -18,6 +18,7 @@ mod audit;
 mod backup;
 mod board;
 mod cast;
+mod casting;
 mod webplayer;
 mod plugins;
 mod outbound;
@@ -301,6 +302,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if let Err(e)=medic::terminal::listen(server.clone()){tracing::warn!("Medic CLI unavailable: {e}");}
     assistant::start(server.clone());
     tours::start(server.clone());
+    casting::start(server.clone());
     if server.cfg.cast.enabled {
         cast::start(server.clone());
     }
