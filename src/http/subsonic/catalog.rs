@@ -222,7 +222,12 @@ impl Request<'_> {
     }
     fn search(&self, legacy: bool) -> Result<Value> {
         let p = self.p;
-        let term = p.get("query").ok_or(MISSING)?;
+        let term = match p.get("query") {
+            Some(term) => term,
+            // YesPlayMusic drops empty strings when encoding a search3 song page.
+            None if !legacy && p.get("songCount").is_some() => "",
+            None => return Err(MISSING),
+        };
         if term.len() > 512 {
             return Err(INVALID);
         }

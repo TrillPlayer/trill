@@ -67,3 +67,20 @@ and jukebox commands are unavailable through this API.
 
 See the [OpenSubsonic API reference](https://opensubsonic.github.io/docs/api-reference/)
 for parameter formats and error codes.
+
+### List all songs
+
+OpenSubsonic uses [search3](https://opensubsonic.github.io/docs/endpoints/search3/)
+with an empty query to list the library. To fetch songs only, add your usual
+authentication parameters to this request.
+
+```http
+GET /rest/search3.view?v=1.16.1&c=MyApp&f=json&query=&artistCount=0&albumCount=0&songCount=100&songOffset=0
+```
+
+Include `query=` as specified by OpenSubsonic. If an app drops empty
+parameters, Trill also accepts `search3` with `songCount` and no `query`.
+Read the songs from
+`response["subsonic-response"].searchResult3.song` and increase `songOffset`
+by the number returned until the array is empty. For a single song, use
+`/rest/getSong.view` with its `id`.

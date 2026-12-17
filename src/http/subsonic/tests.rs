@@ -137,6 +137,15 @@ async fn catalog_formats_and_paging() {
         assert!(!data.contains("Book"));
     }
     assert_eq!(f.ok("search3?query=&songOffset=1").await["searchResult3"]["song"], json!([]));
+    let page = "search3?songCount=500&songOffset=0&albumCount=0&artistCount=0";
+    let songs = f.ok(page).await;
+    assert_eq!(songs["searchResult3"], f.ok(&format!("{page}&query=")).await["searchResult3"]);
+    assert_eq!(songs["searchResult3"]["song"][0]["id"], "t1");
+    assert_eq!(
+        f.ok("search3?songCount=500&songOffset=500").await["searchResult3"]["song"],
+        json!([])
+    );
+    assert_eq!(f.json(&format!("search3?{}", f.auth())).await["error"]["code"], 10);
     assert_eq!(f.json(&format!("getSong?id=t2&{}", f.auth())).await["error"]["code"], 70);
 }
 
