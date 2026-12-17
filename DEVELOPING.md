@@ -24,7 +24,8 @@ the repository Actions secret `TRILL_DEBUG_KEYSTORE_B64`. It contains a base64
 JKS with the standard Android debug alias and passwords. The signing script
 checks the pinned certificate fingerprint and fails if the key changes.
 Keep a protected backup. Never use this test key for Play distribution.
-Local Gradle builds still use the developer's debug key.
+Local Gradle builds still use the developer's debug key. Before installing
+on a household phone or TV, follow the [signed update procedure](android/AGENTS.md#updating-olis-phone-or-tv).
 
 Each Linux runner tests its native images before uploading them to GHCR.
 The publishing job checks the exact download set and both image architectures,

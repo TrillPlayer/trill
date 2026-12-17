@@ -8,6 +8,10 @@ Use [branding/README.md](branding/README.md) for UI colours, typography, and lig
 
 The Rust package and executable are named `trill`, and the systemd unit is `trill.service`. The configuration is `~/.config/trill/trill.toml` and the data lives in `~/.local/share/trill`. Preserve configured server UUIDs so hardware and control apps keep their existing server identity.
 
+## Android phone and TV updates
+
+**Never install Gradle’s raw APK on Oli’s devices.** Both use the same Trill test signing key. Follow [the signed update procedure](android/AGENTS.md#updating-olis-phone-or-tv) before any install, including shared web changes. Verify the installed certificate first. Never uninstall or clear data to fix a mismatch.
+
 ## Local deployment
 
 See [DEPLOYMENT.local.md](DEPLOYMENT.local.md) for this household's setup. Deploy with `scripts/deploy.sh` from `/ned/projects/trill`: it backs up the source state, builds with `cargo build --release --locked --offline -j 8`, restarts `trill.service`, and records the deploy. Verify the live server afterwards.

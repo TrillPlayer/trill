@@ -23,10 +23,14 @@ installations. The NDK can also live in `.tooling/android-ndk-r27c`.
 rustup target add aarch64-linux-android armv7-linux-androideabi
 ./scripts/prepare-projectm.sh
 ./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The app ID is `com.trillplayer.android`. APK updates require the same signing key.
+The app ID is `com.trillplayer.android`. Gradle signs
+`app/build/outputs/apk/debug/app-debug.apk` with your local debug key.
+Use that APK only for your own development installs signed with that key.
+Updating a Trill test release requires the matching Trill signature.
+Agents updating household devices must follow the [signed update procedure](AGENTS.md#updating-olis-phone-or-tv).
+
 The debug app accepts a private HTTP address. Release connections use HTTPS.
 Gradle packages the shared Trill browser UI, artwork, and playback engine
 alongside the Android-specific networking, media and downloads code.

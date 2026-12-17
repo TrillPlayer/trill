@@ -39,7 +39,8 @@ spent in the TV or receiver after Android's playback timestamp.
 
 Follow [the Android build instructions](../android/README.md). The Android
 Gradle project includes the TV sources and resources directly. The TV
-wrapper forwards to that project. Install `../android/app/build/outputs/apk/debug/app-debug.apk`.
+wrapper forwards to that project. The phone and TV use the same signed APK.
+For household updates follow the [signed update procedure](../android/AGENTS.md#updating-olis-phone-or-tv).
 The old com.trillplayer.tv app is separate and its pairing data stays with it.
 
 ## Visualisations
