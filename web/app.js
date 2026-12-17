@@ -738,9 +738,9 @@ function connectEvents() {
   es.addEventListener("players", (e) => {
     if (events !== es) return;
     const d = JSON.parse(e.data);
-    const before = S.players.map((p) => p.playerid).join(",");
+    const before = devicesOverview() && roomSignature();
     if (receivePlayers(d.players, d.states, d.local_player)) connectEvents();
-    if (before !== S.players.map((p) => p.playerid).join(",") && devicesOverview()) {
+    if (devicesOverview() && before !== roomSignature()) {
       whenIdle("devices", () => { if (devicesOverview()) route(); });
     }
   });
@@ -5026,6 +5026,11 @@ const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S
 
 const devicesOverview = () => ["#/settings/devices", "#/settings/players"].includes(location.hash);
 
+function roomSignature() {
+  return JSON.stringify(S.players.map(p => [p.playerid, p.name, p.address, p.model, p.modelname, p.casting, p.power, p.playback_state,
+    pstate[p.playerid]?.sync_master, pstate[p.playerid]?.mode, p.current_seq]));
+}
+
 async function playersView(remembered) {
   const players = [...S.players];
   const connected = new Set(players.map((p) => p.playerid));
@@ -5040,24 +5045,22 @@ async function playersView(remembered) {
   ]);
   const byId = new Map(players.map((p, index) => [p.playerid, { ...p, st: statuses[index] }]));
   const groups = new Map((sync.groups || []).flatMap((group) => group.members.map((p) => [p.id, group])));
+  const syncMaster = id => groups.get(id)?.master || pstate[id]?.sync_master || id;
   const canGroup = (id) => S.admin || !pstate[id]?.settings_locked;
-  function roomRow(p, group) {
+  function roomRow(p, group, syncNumber) {
     const id = p.playerid, active = id === selected, info = p.st || {}, state = pstate[id] || {};
     const name = id === WP.player ? "This browser" : mobile?.isPhone(id) ? "This phone" : p.name;
     const mode = info.mode || state.mode;
-    const status = p.connected === 0 ? (p.dormant ? "Ready to connect" : "Disconnected") : !p.power ? "Off"
-      : mode === "play" ? "Playing" : mode === "pause" ? "Paused" : "Idle";
+    const status = p.dormant ? "Ready to connect" : p.connected === 0 ? "Disconnected"
+      : p.playback_state || (!p.power ? "Off" : mode === "play" ? "Playing" : mode === "pause" ? "Paused" : "Idle");
     const source = byId.get(selected);
-    const syncMaster = (player) => pstate[player]?.sync_master || player;
-    const linked = !active && syncMaster(id) === syncMaster(selected);
+    const linked = !active && !!selected && syncMaster(id) === syncMaster(selected);
     const canLink = !active && source && p.connected !== 0 && source.connected !== 0
       && p.model !== "webplayer" && source.model !== "webplayer" && canGroup(id)
       && (linked || canGroup(selected) && !state.power_blocked && !pstate[selected]?.power_blocked);
-    const song = !group && p.power && (mode === "play" || mode === "pause") ? info.playlist_loop?.[0] : null;
+    const song = p.power && (mode === "play" || mode === "pause") ? info.playlist_loop?.[0] : null;
     const volume = h("input", { type: "range", min: 0, max: 100, value: Math.abs(info["mixer volume"] ?? 0), "aria-label": `${name} volume`,
       onchange: act((event) => rpc(id, ["mixer", "volume", event.target.value])) });
-    const popup = nowVolumeButton("vol-btn", `${name} volume`);
-    popup.volumeControl = volume;
     const power = nowButton("power", `Turn ${name} ${p.power ? "off" : "on"}`, act(async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -5068,19 +5071,24 @@ async function playersView(remembered) {
       } finally { button.disabled = false; }
     }), { "aria-pressed": String(!!p.power), disabled: !p.power && !!state.power_blocked });
     if (power.disabled) power.title = state.power_blocked;
-    return h("li", { class: `room-row${active ? " current" : ""}${p.connected === 0 && !p.dormant ? " disconnected" : ""}` },
-      h("div", { class: "room-icon" }, song ? h("img", { src: artOf(song, 100), alt: "" }) : svgIcon("speaker")),
+    return h("li", { class: `room-row${active ? " current" : linked ? " linked" : ""}${p.connected === 0 && !p.dormant ? " disconnected" : ""}` },
       h("div", { class: "room-name" },
-        h("div", {}, h("b", {}, name), active ? h("span", { class: "room-current" }, "Selected") : null,
+        h("div", {},
+          canEditPlayer(id) && (S.admin || !p.settings_locked) && !p.dormant
+            ? h("a", { href: playerSettingsUrl(id), title: `Settings for ${name}` }, h("b", {}, name))
+            : h("b", {}, name),
+          group ? h("span", { class: "room-sync", title: group.members.map(m => m.name).join(" + ") }, svgIcon("link"), `Sync ${syncNumber}`) : null,
+          active ? h("span", { class: "room-current" }, "Selected") : null,
           !p.dormant ? h("span", { class: p.casting ? "room-sync" : "room-current" }, p.casting ? "Casting on" : "Casting off") : null),
-        h("small", {}, song ? [song.title, song.artist].filter(Boolean).join(" · ") : deviceDescription(p)),
-        group && p.connected !== 0 ? h("small", {}, `Synced with ${group.members.filter((member) => member.id !== id).map((member) => member.name).join(", ")}`) : null,
-        roomNetworkStatus(id, p.network)),
-      h("div", { class: "room-status" }, h("span", { class: mode === "play" && p.power && p.connected !== 0 ? "playing" : null }, status),
+        song ? h("small", {}, [song.title, song.artist].filter(Boolean).join(" · ")) : null),
+      h("div", { class: "room-device" }, deviceDescription(p),
+        h("small", {}, p.address || (p.connected === 0 ? "" : p.ip?.replace(/:3483$/, "")))),
+      h("div", { class: "room-link" }, roomNetworkStatus(id, p.network)),
+      h("div", { class: "room-status" }, h("span", { class: status === "Playing" ? "playing" : null }, status),
         state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
         state.sleepUntil != null ? pickerBadge("moon", "Sleep timer", state.sleepUntil) : null,
         state.profile ? pickerBadge("shield", `Parental controls, ${state.profile}`) : null),
-      p.connected !== 0 && !p.local_volume && !info.local_volume ? h("div", { class: "room-volume" }, volume, popup) : null,
+      p.connected !== 0 && !p.local_volume && !info.local_volume ? h("div", { class: "room-volume" }, volume) : null,
       h("div", { class: "room-actions" },
         p.dormant ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
           await mobile.streamTo(id);
@@ -5088,7 +5096,6 @@ async function playersView(remembered) {
         }) }, "Connect")
           : !active && p.connected !== 0 ? h("button", { type: "button", class: "btn quiet", onclick: () => choosePlayer(id) }, "Select") : null,
         p.connected !== 0 ? power : null,
-        canEditPlayer(id) && (S.admin || !p.settings_locked) && !p.dormant ? h("a", { class: "ico", href: playerSettingsUrl(id), title: `Settings for ${name}`, "aria-label": `Settings for ${name}` }, svgIcon("settings")) : null,
         group?.master === id && p.connected !== 0 && group.members.every((member) => canGroup(member.id))
           ? h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
               for (const member of group.members) if (member.id !== group.master) await rpc(member.id, ["sync", "-"]);
@@ -5101,16 +5108,46 @@ async function playersView(remembered) {
           route();
         }), { "aria-pressed": String(linked) }) : null));
   }
+  // Inserting the selected player first also puts its entire cluster first.
   const ordered = [...byId.values()].sort((a, b) =>
-    Number(a.connected === 0) - Number(b.connected === 0)
-    || Number(b.playerid === selected) - Number(a.playerid === selected)
+    Number(b.playerid === selected) - Number(a.playerid === selected)
+    || Number(a.connected === 0) - Number(b.connected === 0)
     || (a.name || a.playerid).localeCompare(b.name || b.playerid));
+  const clusters = new Map();
+  for (const player of ordered) {
+    const key = syncMaster(player.playerid);
+    if (!clusters.has(key)) clusters.set(key, []);
+    clusters.get(key).push(player);
+  }
+  const visible = [], all = [];
+  let syncNumber = 0;
+  for (const members of clusters.values()) {
+    const group = groups.get(members[0].playerid);
+    if (group) syncNumber++;
+    for (const p of members) {
+      const row = roomRow(p, group, syncNumber);
+      all.push(row);
+      if (group || members.length > 1 || p.connected !== 0 || p.dormant) visible.push(row);
+    }
+  }
+  const list = h("ul", { class: "room-list", id: "device-rows" });
+  const toggle = h("button", { type: "button", class: "btn quiet offline-toggle", "aria-controls": list.id, onclick: () => {
+    S.showOfflinePlayers = !S.showOfflinePlayers;
+    renderRows();
+  } }, "Show Offline");
+  const none = empty("No players connected", "Switch on a player or start Trill on another device to connect it.");
   const board = h("div", { class: "rooms" },
     h("div", { class: "head" }, h("h2", {}, "Players"),
-      players.length ? h("span", { class: "muted" }, `${players.filter((p) => p.connected !== 0).length} connected`) : null),
-    ordered.length ? h("ul", { class: "room-list" }, ordered.map((p) => roomRow(p, groups.get(p.playerid))))
-      : empty("No players connected", "Switch on a player or start Trill on another device to connect it."));
-  updatePickerTimers(board);
+      players.length ? h("span", { class: "muted" }, `${players.filter((p) => p.connected !== 0).length} connected`) : null,
+      all.length > visible.length ? toggle : null), list);
+  function renderRows() {
+    const show = !!S.showOfflinePlayers;
+    toggle.setAttribute("aria-pressed", String(show));
+    const rows = show ? all : visible;
+    fill(list, rows.length ? rows : h("li", {}, none));
+    updatePickerTimers(board);
+  }
+  renderRows();
   return board;
 }
 
@@ -5311,8 +5348,23 @@ async function songboardsView(players) {
       const { openSongboardInstaller } = await import("/ui/songboard-install.js");
       openSongboardInstaller({ players: activePlayers().map(p => ({ ...p, name: playerOption(p) })), api, webFetch, done: route });
     }) }, "Set up a Songboard");
+  // Trill learns of new Songboard releases nightly, or when asked here.
+  const release = result.release;
+  const checkUpdates = h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
+    checkUpdates.disabled = true;
+    try {
+      const r = await api("POST", "/api/songboards/release");
+      if (r.error) throw new Error(r.error);
+      toast(r.release?.tag === release?.tag ? `Songboard ${r.release.tag} is the latest` : `Found Songboard ${r.release.tag}`);
+      await route();
+    } finally { checkUpdates.disabled = false; }
+  }) }, "Check for updates");
   const section = h("section", { class: "rooms songboards" },
-    h("div", { class: "head" }, h("h2", {}, "Songboards"), setUp));
+    h("div", { class: "head" }, h("h2", {}, "Songboards"),
+      result.error ? null : h("small", { class: "muted" }, release
+        ? `Latest release ${release.tag}, checked ${new Date(release.checked * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
+        : "No release checked yet"),
+      setUp, result.error ? null : checkUpdates));
   if (result.error) {
     section.append(h("p", { role: "status" }, result.error));
     return section;
@@ -5378,17 +5430,6 @@ async function songboardsView(players) {
         })));
     list.append(row);
   }
-  // Trill learns of new Songboard releases nightly, or when asked here.
-  const release = result.release;
-  const checkUpdates = h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
-    checkUpdates.disabled = true;
-    try {
-      const r = await api("POST", "/api/songboards/release");
-      if (r.error) throw new Error(r.error);
-      toast(r.release?.tag === release?.tag ? `Songboard ${r.release.tag} is the latest` : `Found Songboard ${r.release.tag}`);
-      await route();
-    } finally { checkUpdates.disabled = false; }
-  }) }, "Check for updates");
   if (!result.boards.length) list.append(h("li", {}, empty("No Songboards yet",
     serialProblem || "Plug a Songboard into this computer over USB and choose Set up a Songboard.")));
   section.append(list);
