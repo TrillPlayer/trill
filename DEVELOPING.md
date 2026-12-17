@@ -5,11 +5,11 @@
 ## Tagged builds
 
 Initialise the shared engine with `git submodule update --init slimproto-player`.
-Use `python3 packaging/version.py --set 0.1.5` for the next patch, review
-the changed manifests and lockfiles, and add a `## v0.1.5` section of
+Use `python3 packaging/version.py --set 0.1.6` for the next patch, review
+the changed manifests and lockfiles, and add a `## v0.1.6` section of
 highlights and fixes to the [What's new](docs/src/content/docs/releases.md)
 page, which becomes the release notes. Then commit. Push the branch before
-pushing a matching tag such as `v0.1.5`. Only numeric vMAJOR.MINOR.PATCH
+pushing a matching tag such as `v0.1.6`. Only numeric vMAJOR.MINOR.PATCH
 tags start the release workflow. The top-level Cargo manifest supplies the
 version. Android versionCode is major × 1,000,000 + minor × 1,000 + patch.
 Player library and HAOS versions are independent.

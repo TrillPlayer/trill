@@ -16,3 +16,11 @@ playback controls to follow timed lyrics when available.
 If music trails other speakers, try **Settings → Speaker delay compensation**.
 Use **Settings → Audio output** to check the HDMI route. The lava lamp opens
 the visualiser. The distributed build includes three Trill presets.
+
+## Start from Chromecast
+
+On a supported Android TV, pair the Trill app with your server first.
+Then choose the TV's Chromecast entry in Trill and play an album. When
+the TV app identifies itself, the queue moves to its usual Trill player.
+Trill remembers the link for next time. If the app is unavailable, the
+server tries the web receiver and then the standard Google Cast receiver.

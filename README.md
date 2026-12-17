@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/TrillPlayer/trill/releases">Downloads</a> ·
+  <a href="docs/src/content/docs/releases.md">What's new</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/README.md">Guides</a> ·
   <a href="DEVELOPING.md">Developing</a>
@@ -37,7 +38,7 @@ Start the server once, then connect as many players as you like.
 On Ubuntu 24.04, download the server deb for your CPU. From that folder run
 
 ```sh
-sudo apt install ./trill_0.1.4_$(dpkg --print-architecture).deb
+sudo apt install ./trill_0.1.5_$(dpkg --print-architecture).deb
 trill --music "$HOME/Music"
 ```
 
@@ -69,6 +70,7 @@ Tagged debug builds after v0.1.3 share a test signature. Older builds may need a
 The previous standalone TV app keeps its own settings.
 
 [Add a room](docs/src/content/docs/rooms.md) ·
+[OpenSubsonic](docs/src/content/docs/opensubsonic.md) ·
 [Home Assistant](docs/src/content/docs/home-assistant.md) ·
 [Books at bedtime](docs/src/content/docs/books.md) ·
 [Troubleshooting](docs/src/content/docs/troubleshooting.md)

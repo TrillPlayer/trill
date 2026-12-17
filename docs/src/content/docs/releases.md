@@ -3,6 +3,126 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.5
+
+### Highlights
+
+- **Use your favourite Subsonic app.** Browse Trill's music, take an album
+  offline and star a song on your phone to find it in Trill's favourites
+  when you get home.
+- **Send phone audio to a Squeezebox.** AirPlay and AriaCast can turn a
+  room or a group of rooms into a destination on your phone. Both are
+  experimental and off by default.
+- **Hand a Chromecast queue to Trill on Android TV.** Start an album on
+  the TV's Cast entry and the paired Trill app can take over the queue.
+- **See why a room is falling behind.** Live graphs put sync drift,
+  latency, throughput and buffer levels together on the player's page.
+
+**One change you'll notice after upgrading.** Clicking a title now asks
+what to do, even if you used the old **Play from here** default. To go
+straight back to one-click playback, choose **Settings → Preferences →
+Clicking a title or play button → Play from here**.
+
+### Your music in OpenSubsonic apps
+
+In **Settings → Devices → OpenSubsonic**, an admin can create a login
+for each app on behalf of an adult listener. Use an API key or the supplied
+username and app password. Keep your Trill PIN for Trill.
+
+- Browse artists, albums, genres and songs, see cover art and follow
+  lyrics where available. This connection gives the app access to music
+  only. Books and podcasts stay in Trill.
+- Stream or download original files, seek within a track, or ask Trill for
+  a lower-bitrate MP3 stream on a slower connection.
+- Star songs and albums, edit private music playlists and save a queue
+  with your position in it. Your app queue is separate from the rooms at
+  home. Apps can also report plays for your listening statistics.
+- See what an app is playing in the player picker when it reports progress.
+  Playback controls stay in the app, so it can't join a room group.
+- Check when each device last connected, rename it or revoke its login
+  without disconnecting your other apps. Revoking access leaves any music
+  already downloaded on the device.
+
+[Connect a Subsonic app](https://github.com/TrillPlayer/trill/blob/main/docs/src/content/docs/opensubsonic.md)
+
+### Casting in both directions
+
+- **From your phone.** Open a player in **Settings → Devices** and turn
+  on **Enable casting**. Pick the room by name in AirPlay on iPhone or
+  iPad, or use **Send** in AriaCast on Android. When you're done, disconnect
+  and press Play in Trill to return to the room's queue.
+- **To a group.** Every player must allow casting. Trill refuses the
+  session if a member has parental controls, baby mode, a blocking timer
+  or a bedtime story in progress. Only enable receivers on a trusted
+  network. Anyone on that network can send audio without signing in.
+- **To a network speaker.** Enable AirPlay or AriaCast discovery in
+  **Devices** and restart Trill. Compatible speakers appear in the player
+  picker and play individually. AirPlay speakers that require a PIN,
+  password or Apple Home invitation aren't supported.
+- **To Android TV.** Pair the Trill app with the same server first. On
+  supported TVs, Trill remembers the link between Chromecast and the
+  native player, which keeps its name and settings. If the app can't take
+  over, Trill tries its web receiver and then the standard Cast receiver.
+
+[Set up casting and check compatibility](https://github.com/TrillPlayer/trill/blob/main/docs/src/content/docs/rooms.md#airplay-ariacast-and-chromecast)
+
+### A closer look at each room
+
+- **Devices** puts the selected room and its sync group first. See the
+  current song, player address, connection quality, playback state and
+  volume together. **Show Offline** brings back disconnected players.
+- Open a connected player and choose one, five or ten minutes of
+  **Playback diagnostics**. Point at a drop in buffer level to check
+  what happened to throughput and latency at the same moment.
+- For grouped rooms, see how many milliseconds a player is ahead or
+  behind. The reference player shows its offset from the furthest member.
+- Check the incoming and outgoing audio formats and see when Trill
+  plays a stream directly, decodes it or converts it for the player.
+
+### Everyday listening
+
+- **Ask** offers four choices for songs, audiobook chapters, radio
+  programmes and podcast episodes. Play from here, play just this item,
+  play it next or add it to the end of the queue. Pick a favourite in
+  Preferences to skip the question.
+- **Play from here** on an episode follows the list through the last
+  loaded episode. Clicking a track already in the queue still jumps to it.
+- Under **Music**, **New** shows the latest additions without changing
+  your usual album sort. **Random** opens the wall of album covers.
+  **Christmas** appears alongside them in season.
+- Playlist tools sit above the queue. The sleep timer, repeat, DJ and
+  baby mode sit below it. Repeat one has a clearer “1” on the button.
+
+### Smaller changes and fixes
+
+- Devices shows players straight away while the Songboard list loads.
+  Trill checks for Songboard releases nightly or when you press **Check
+  for updates**. It downloads and verifies the files when you update a board.
+- Medic puts **Start scan** or **Start album scan** beside the scan
+  status. The buttons to accept changes, write files and retry outstanding
+  work appear there when needed. Bulk actions still cover the whole library.
+- The sleep timer countdown keeps ticking after the queue opens.
+- A lone player stops waiting after two minutes if an internet stream
+  never starts and no audio arrives. One stalled room won't stop a group.
+- YesPlayMusic can page through songs even when it leaves the empty
+  search field out of its request.
+- Tours are ready for the first page request after a server restart.
+
+### For people building Trill
+
+- Incremental builds share more request handling code and embed web
+  assets as static data. Cargo can keep intermediate files on an SSD
+  while leaving the executable in the checkout.
+- Updated the Rust audio, networking and database libraries. HTTPS
+  requests now use the system certificate store.
+- The AirPlay receiver uses shairplay with its default FairPlay feature.
+  See the [upstream provenance notice](https://github.com/metaneutrons/shairplay-rust/blob/main/docs/fairplay-provenance.md)
+  before redistributing builds.
+- Updated the Android build tools, Media3 and OkHttp. The APK builds
+  against Android SDK 37 and still targets SDK 36.
+- Updated the documentation site dependencies and GitHub Actions used
+  for tagged builds.
+
 ## v0.1.4
 
 ### Highlights
@@ -28,9 +148,7 @@ description: The main changes in each Trill release.
 - **Songboard setup from Settings.** Plug a Songboard in over USB and install
   it from the browser. Boards appear under Devices, update in one click from
   the latest Songboard release, and follow the player you choose for them
-  with no restart. Trill looks up the latest release's version each night,
-  or when you press **Check for updates**, and downloads its files only when
-  you update a board.
+  with no restart.
 - **Medic workspace for admins.** One Scan and fix list with a switch for
   each library check, identification of recordings by their audio with
   AcoustID, automatic publishing of inbox imports, and imported track

@@ -12,7 +12,11 @@ device and player you use. Changes save as soon as you make them. For DJ mode
 and protection, **As each player is set** leaves the player's own setting
 (under **Settings → Devices**) in charge.
 
-## Playing music
+## Playing from a list
+
+After upgrading from v0.1.4, you may see a menu where a song used to
+start immediately. To get that behaviour back, set **Clicking a title
+or play button** to **Play from here**.
 
 * **Clicking a title or play button** defaults to **Ask**. Choose whether to play from here, play just this item now, play it next or add it to the queue. This applies to songs, audiobook chapters, radio programmes and podcast episodes. For episodes, **Play from here** follows the list in order through the last loaded episode. Clicking an item in the playing queue still jumps to it.
 * **DJ mode for new queues**: when a queue you start runs out, keep adding
