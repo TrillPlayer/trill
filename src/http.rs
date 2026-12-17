@@ -1294,7 +1294,14 @@ async fn api_remote_forget(State(server): S, ConnectInfo(addr): ConnectInfo<Sock
 
 // ------------------------------------------------------------------ web UI
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
+// Keep the embedded files in statics so editing one doesn't invalidate
+// the code of every handler that uses it during incremental builds.
+static INDEX_HTML: &str = include_str!("../web/index.html");
+static APP_JS: &str = include_str!("../web/app.js");
+static APP_CSS: &str = include_str!("../web/app.css");
+static RANDOM_GRID_JS: &str = include_str!("../web/random-grid.js");
+static SETUP_JS: &str = include_str!("../web/setup.js");
+static SONGBOARD_JS: &str = include_str!("../web/songboard-install.js");
 
 /// Identifies this build: the version, the web page and the executable's
 /// timestamp, so any upgrade gives a new id.
@@ -1308,11 +1315,6 @@ fn build_id() -> &'static str {
         format!("{:016x}", h.finish())
     })
 }
-const APP_JS: &str = include_str!("../web/app.js");
-const APP_CSS: &str = include_str!("../web/app.css");
-const RANDOM_GRID_JS: &str = include_str!("../web/random-grid.js");
-const SETUP_JS: &str = include_str!("../web/setup.js");
-const SONGBOARD_JS: &str = include_str!("../web/songboard-install.js");
 
 /// Menu icons for Squeezebox apps and controllers (the Jive menus).
 const ICONS: &[(&str, &[u8])] = &[

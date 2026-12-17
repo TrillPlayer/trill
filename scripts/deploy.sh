@@ -89,7 +89,20 @@ if [ -n "$now_playing" ]; then echo "$now_playing" > "$dir/playing"; fi
 if [ -n "$force_reason" ]; then echo "$force_reason" > "$dir/force-reason"; fi
 echo "Source state backed up to $dir"
 
-cargo build --release --locked --offline -j 8
+# Keep Cargo's intermediates and compiler scratch files on the household
+# SSD when available. Cargo still writes the executable to target/release.
+(
+  cache=/steam/trill-caches
+  if [[ -d "$cache" && -w "$cache" ]]; then
+    if [[ -z "${CARGO_BUILD_BUILD_DIR:-}" ]]; then
+      export CARGO_BUILD_BUILD_DIR="$cache/cargo/{workspace-path-hash}"
+    fi
+    mkdir -p "$cache/tmp"
+    export TMPDIR="$cache/tmp"
+    echo "Building with cache $CARGO_BUILD_BUILD_DIR"
+  fi
+  cargo build --release --locked --offline -j 8
+)
 
 systemctl --user restart trill.service
 for _ in $(seq 1 30); do

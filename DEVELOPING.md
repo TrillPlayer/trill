@@ -362,8 +362,22 @@ cargo run --locked -- --web-dir web --bind 127.0.0.1 \
   --http-port 19000 --cli-port 19090 --slimproto-port 13483
 ```
 
-The default release profile uses incremental compilation. To build with full
-link-time optimisation, use `cargo build --locked --profile release-lto`.
+The default release profile uses incremental compilation. If the checkout is
+on a spinning disk and your home directory is on an SSD with space to spare,
+Cargo can keep its intermediate files on the SSD while still producing
+`target/release/trill` in the checkout. Set this in the shell you build from
+and use the same setting for subsequent builds.
+
+```sh
+export CARGO_BUILD_BUILD_DIR="$HOME/.cache/trill/build/{workspace-path-hash}"
+```
+
+Cargo gives each checkout its own cache. The first build in a new cache
+recompiles dependencies. Allow several GB per profile and check usage with
+`du -sh "$HOME/.cache/trill/build"` as dependencies and toolchains change.
+
+To build with full link-time optimisation, use
+`cargo build --locked --profile release-lto`.
 That binary is written to `target/release-lto/trill`.
 
 ### Testing AirPlay and AriaCast

@@ -72,7 +72,16 @@ fn page<T: Copy>(v: &[T], start: usize, count: usize) -> &[T] {
     &v[s..e]
 }
 
-pub async fn execute(server: &Arc<Server>, caller: &Caller, player: Option<&str>, cmd: &[String]) -> Result<Value, String> {
+// Share one compiled dispatcher across HTTP, CLI, Cometd and player tasks.
+// Otherwise each caller can embed another copy of this large async state
+// machine, forcing them all to be recompiled for a single command edit.
+pub fn execute<'a>(
+    server: &'a Arc<Server>, caller: &'a Caller, player: Option<&'a str>, cmd: &'a [String],
+) -> futures_util::future::BoxFuture<'a, Result<Value, String>> {
+    Box::pin(dispatch(server, caller, player, cmd))
+}
+
+async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, cmd: &[String]) -> Result<Value, String> {
     if cmd.is_empty() {
         return err("empty command");
     }
