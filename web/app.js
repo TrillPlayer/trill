@@ -2097,7 +2097,7 @@ const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", ti
 const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
 function trackList(tracks, playFrom, opts = {}) {
   if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
-  const onplay = opts.chapters ? playFrom : (t, i, e) => trackClick(t, i, playFrom, e?.currentTarget);
+  const onplay = (t, i, e) => trackClick(e.currentTarget, t.id, t.title, () => playFrom(t, i), opts.chapters);
   const numbered = opts.numbers !== false;
   const hideExplicit = !opts.chapters && S.prefs?.hide_explicit;
   return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => (opts.only && !opts.only.has(t.id)) || (hideExplicit && t.explicit == 1) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
@@ -2106,7 +2106,7 @@ function trackList(tracks, playFrom, opts = {}) {
       h("small", {}, ...[artistLinks(t), t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
       : h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
     h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
-    h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${t.id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${t.id}`], "add")),
+    h("span", { class: "bar-row" }, miniBtn("play", "Play", e => onplay(t, i, e), `Play ${t.title}`),
       mobile?.downloadButton("track", t.id, t.title, true)))));
 }
 
@@ -3239,17 +3239,30 @@ function fillTopTracks(topBox, t, title) {
   const lo = Math.min(...scores), hi = Math.max(...scores);
   const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
   const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
+  const choose = (e, i) => trackClick(e.currentTarget, i.track_id, i.title,
+    () => play([`track_id:${have.slice(have.indexOf(i)).map(x => x.track_id).join(",")}`]));
+  function missing(i) {
+    const ctx = { artist: title, title: i.title, album: i.album || "" };
+    const label = h("button", { type: "button", class: "main-col", disabled: true, title: "Not in your library" },
+      h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library"));
+    const actions = h("span", { class: "bar-row" });
+    placeActions("top_track.missing").then(list => {
+      if (!list.length) return;
+      const click = e => playChoices(e.currentTarget, i.title, list.map(a => [a.label, () => runPluginAction(a, ctx)]));
+      label.disabled = false;
+      label.onclick = click;
+      actions.append(miniBtn("play", "Play", click, `Options for ${i.title}`));
+    });
+    return h("li", { class: "missing", style: pop(i) }, lead(i), label, h("span", { class: "d" }), actions);
+  }
   const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
     ? h("li", { style: pop(i), title: i.plays ? "Bar: how popular it is, against the others here" : null }, lead(i),
         h("div", { class: "main-col" },
-          h("button", { class: "main-col", onclick: () => play([`track_id:${have.slice(have.indexOf(i)).map((x) => x.track_id).join(",")}`]) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
+          h("button", { class: "main-col", onclick: e => choose(e, i) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
           h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
         h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
-        h("span", { class: "bar-row" }, miniBtn("next", "Play next", () => play([`track_id:${i.track_id}`], "insert")), miniBtn("add", "Add to queue", () => play([`track_id:${i.track_id}`], "add"))))
-    : h("li", { class: "missing", style: pop(i) }, lead(i),
-        h("span", { class: "main-col", title: "Not in your library" }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title), h("small", {}, i.album || "Not in your library")),
-        h("span", {}),
-        pluginActions("top_track.missing", { artist: title, title: i.title, album: i.album || "" }, true))));
+        h("span", { class: "bar-row" }, miniBtn("play", "Play", e => choose(e, i), `Play ${i.title}`)))
+    : missing(i)));
   draw();
   topBox.replaceChildren(
     h("div", { class: "head" }, h("h2", {}, "Top tracks"),
@@ -3320,7 +3333,7 @@ async function searchView(term) {
   const sections = [
     ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => h("a", { href: `#/artist/${a.id}` }, a.artist)))],
     ["albums", al.count, "Album", "Albums", () => grid(al.albums_loop, albumTile, ["", ""])],
-    ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, (t) => play([`track_id:${t.id}`]), { meta: true, numbers: false })],
+    ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, (t, i) => play([`track_id:${tr.titles_loop.slice(i).map(x => x.id).join(",")}`]), { meta: true, numbers: false })],
     ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, {}), ["", ""])],
     ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
@@ -4153,14 +4166,28 @@ function episodeRow(e, opts = {}) {
       toast(mode === "insert" ? "Playing next" : "Added to the queue");
     })();
   };
+  const fromHere = () => {
+    // Include pages appended with "Load more" in the displayed order.
+    const episodes = [];
+    for (let el = row; el?.episode; el = el.nextElementSibling) episodes.push(el.episode);
+    if (episodes.length === 1) return playEpisode("play");
+    return act(async () => {
+      const player = S.pid;
+      if (!player) throw new Error("Choose a player first");
+      if (S.prefs?.confirm_replace && S.status?.playlist_tracks > 0 && !S.status?.keep_queue && !confirm("Replace what's in the queue?")) return;
+      await mobile?.streamTo(player);
+      const r = await rpc(player, ["playlist", "play", `episodes:${JSON.stringify(episodes)}`]);
+      toast(r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
+      refreshStatus();
+    })();
+  };
+  const choose = event => listingPlay(event.currentTarget, e.title, remote ? "programme" : "episode", fromHere, playEpisode);
   const favourite = remote ? ["radio_episode", [`url:${e.url}`], e.url] : ["episode", [`id:${e.id}`], `podcast:ep:${e.id}`];
   const markPlayed = !!(e.finished || started);
   const favouriteItem = favouriteOption(favourite[0], favourite[1], e.title, opts.saved?.has(favourite[2]) ?? null);
   const more = rowOptions(e.title, "Episode options", (close) => {
     const choice = (label, run) => h("button", { type: "button", onclick: () => { close(); run(); } }, label);
     return [
-      choice("Play next", () => playEpisode("insert")),
-      choice("Add to queue", () => playEpisode("add")),
       favouriteItem(close),
       choice(markPlayed ? "Mark as not played" : "Mark as played", act(async () => {
         await rpc(S.pid, [provider, "played", remote ? `url:${e.url}` : `id:${e.id}`, `played:${markPlayed ? 0 : 1}`]);
@@ -4168,13 +4195,15 @@ function episodeRow(e, opts = {}) {
       })),
     ];
   });
-  return h("li", { class: `ep${e.finished ? " played" : ""}` },
+  const row = h("li", { class: `ep${e.finished ? " played" : ""}` },
     opts.art ? h("img", { src: remote || /^https?:/.test(e.image || "") ? programmeArt(e.image, 120) : e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
-    h("button", { class: "main-col", title: e.guidance || details, onclick: () => playEpisode("play") },
+    h("button", { class: "main-col", title: e.guidance || details, onclick: choose },
       h("b", {}, e.explicit && !opts.showExplicit ? [explicitMark(), " "] : null, e.title),
       details ? h("small", {}, details) : null,
       started && e.duration_ms ? h("span", { class: "ep-meter" }, h("span", { style: `width:${pct}%` })) : null),
-    more);
+    miniBtn("play", "Play", choose, `Play ${e.title}`), more);
+  row.episode = [e.url || `podcast:ep:${e.id}`, e.title];
+  return row;
 }
 // A show from the charts or a search: open it to look, or subscribe straight away.
 function showTile(f) {
@@ -5784,23 +5813,30 @@ async function savePrefs(change, message = "Saved") {
   applyTheme();
   toast(message);
 }
-const TRACK_CLICK = [["play", "Play from that song on"], ["play_one", "Play just that song"], ["next", "Play it next"], ["add", "Add it to the queue"], ["menu", "Show a menu"]];
-// What clicking a song in a list does (the person's choice; chapters of a
-// book always play from there).
-function trackClick(t, i, onplay, anchor) {
-  const ids = [`track_id:${t.id}`];
+const TRACK_CLICK = [["menu", "Ask"], ["play", "Play from here"], ["play_one", "Play just this item"], ["next", "Play next"], ["add", "Add to queue"]];
+// A listing's title and triangle share the same preference and actions.
+// The playing queue has its own jump controls.
+function listingPlay(anchor, title, noun, fromHere, one) {
   switch (S.prefs?.track_click) {
-    case "play_one": return play(ids);
-    case "next": return play(ids, "insert");
-    case "add": return play(ids, "add");
-    case "menu": return openMoreMenu(anchor, (close) => {
-      const item = (label, run) => h("button", { type: "button", onclick: () => { close(); run(); } }, label);
-      return [h("p", {}, h("b", {}, t.title)),
-        item("Play from here", () => onplay(t, i)), item("Play just this song", () => play(ids)),
-        item("Play next", () => play(ids, "insert")), item("Add to queue", () => play(ids, "add"))];
-    });
-    default: return onplay(t, i);
+    case "play": return fromHere();
+    case "play_one": return one("play");
+    case "next": return one("insert");
+    case "add": return one("add");
+    default: return playChoices(anchor, title, [
+      ["Play from here", fromHere],
+      [`Play just this ${noun} now`, () => one("play")],
+      ["Play next", () => one("insert")],
+      ["Add to queue", () => one("add")],
+    ]);
   }
+}
+function playChoices(anchor, title, choices) {
+  openMoreMenu(anchor, close => [h("p", {}, h("b", {}, title)),
+    choices.map(([label, run]) => h("button", { type: "button", onclick: () => { close(); run(); } }, label))]);
+}
+function trackClick(anchor, id, title, fromHere, chapter = false) {
+  return listingPlay(anchor, title, chapter ? "chapter" : "song", fromHere,
+    mode => play([`track_id:${id}`], mode === "play" ? "load" : mode));
 }
 async function preferencesView(section) {
   if (!S.me) return h("section", { class: "card" }, h("h2", {}, "Preferences"),
@@ -5830,7 +5866,7 @@ async function preferencesView(section) {
   const page = h("div", { class: "prefs" },
     h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
     h("section", { class: "card", id: "prefs-playing" }, h("h2", {}, "Playing music"),
-      field("Clicking a song", "In albums, playlists and search results.", pick("track_click", TRACK_CLICK)),
+      field("Clicking a title or play button", "Songs, audiobook chapters, radio programmes and podcast episodes.", pick("track_click", TRACK_CLICK)),
       field("DJ mode for new queues", "Keeps adding similar music when a queue you start runs out.", tri("new_queue_dj", "On", "Off")),
       field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
       h("div", { class: "field" }, h("span", {}, "Replacing a queue"), check("confirm_replace", "Ask before replacing a queue that has music in it")),

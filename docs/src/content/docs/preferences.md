@@ -14,9 +14,7 @@ and protection, **As each player is set** leaves the player's own setting
 
 ## Playing music
 
-* **Clicking a song**: play from that song on (the usual), play just that
-  song, play it next, add it to the queue, or show a menu with all four.
-  Chapters of an audiobook always play from where you click.
+* **Clicking a title or play button** defaults to **Ask**. Choose whether to play from here, play just this item now, play it next or add it to the queue. This applies to songs, audiobook chapters, radio programmes and podcast episodes. For episodes, **Play from here** follows the list in order through the last loaded episode. Clicking an item in the playing queue still jumps to it.
 * **DJ mode for new queues**: when a queue you start runs out, keep adding
   similar music. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue.
 * **Protect new queues**: a protected queue isn't replaced. What you play

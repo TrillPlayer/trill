@@ -23,8 +23,7 @@ pub const BEDTIME_NEW_MIN: u32 = 100;
 #[serde(default)]
 pub struct Prefs {
     // ---- Queue
-    /// What clicking a song in a list does: "play" (play from this song
-    /// on), "play_one" (just this song), "next", "add" or "menu".
+    /// Clicking a playable listing: ask ("menu"), "play" from here, "play_one", "next" or "add".
     pub track_click: String,
     /// DJ mode for queues this person starts; `None` = the player's setting.
     pub new_queue_dj: Option<bool>,
@@ -65,7 +64,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            track_click: "play".into(),
+            track_click: "menu".into(),
             new_queue_dj: None,
             new_queue_protected: None,
             confirm_replace: false,
@@ -124,6 +123,11 @@ pub fn get(db: &Db, user: i64) -> Prefs {
     let mut prefs = stored.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|mut v| {
         // Bedtime minutes could once be unset (null, "as the player is set").
         if let Some(o) = v.as_object_mut() {
+            // Older clients saved the default "play" with every unrelated edit.
+            // Distinguish it from a deliberate play-from-here choice made since.
+            if o.remove("listing_click_version").is_none() && o.get("track_click").and_then(Value::as_str) == Some("play") {
+                o.remove("track_click");
+            }
             o.retain(|key, value| !(value.is_null() && key.starts_with("bedtime_") && key.ends_with("_min")));
         }
         serde_json::from_value::<Prefs>(v).ok()
@@ -159,7 +163,9 @@ pub fn update(db: &Db, user: i64, patch: &Value) -> Result<Prefs, String> {
 }
 
 pub fn save(db: &Db, user: i64, prefs: &Prefs) -> Result<(), String> {
-    let text = serde_json::to_string(prefs).map_err(|e| e.to_string())?;
+    let mut stored = serde_json::to_value(prefs).map_err(|e| e.to_string())?;
+    stored["listing_click_version"] = Value::from(1);
+    let text = stored.to_string();
     db.write(|c| {
         let tx = c.transaction()?;
         tx.execute("INSERT OR REPLACE INTO user_prefs(user_id, prefs) VALUES(?1, ?2)", rusqlite::params![user, text])?;
@@ -232,6 +238,17 @@ mod tests {
         assert!(update(&db, 1, &serde_json::json!({"bedtime_new_min": null})).is_err());
         assert_eq!(p.track_click, "next");
         assert_eq!(get(&db, 2), Prefs::default());
+    }
+
+    #[test]
+    fn listing_click_defaults_to_ask_and_respects_later_choices() {
+        let (_d, db) = db();
+        assert_eq!(get(&db, 1).track_click, "menu");
+        db.write(|c| c.execute("INSERT INTO user_prefs VALUES(1, ?)", [r#"{"track_click":"play","confirm_replace":true}"#])).unwrap();
+        assert_eq!(get(&db, 1).track_click, "menu");
+        assert!(get(&db, 1).confirm_replace);
+        update(&db, 1, &serde_json::json!({"track_click":"play"})).unwrap();
+        assert_eq!(get(&db, 1).track_click, "play");
     }
 
     #[test]

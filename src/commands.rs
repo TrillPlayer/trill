@@ -810,6 +810,27 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             .await),
 
 
+        // Load the visible episode list in one operation, including mixed
+        // podcast/radio lists. Apply the single-URL rules to every item.
+        "playlist" if a.p(1) == "play" && a.tag("episodes").is_some() => {
+            let player = pid.as_ref().ok_or("choose a player first")?.clone();
+            let episodes: Vec<(String, String)> = serde_json::from_str(a.tag("episodes").unwrap()).map_err(|_| "Invalid episodes")?;
+            let (first, _) = episodes.first().ok_or("No episodes")?;
+            let rules = remote_rules();
+            let resume = who.as_deref().map_or(0, |listener| server.plugins.recorded_resume(&lib, listener, first));
+            let mut items = Vec::with_capacity(episodes.len());
+            for (url, title) in episodes {
+                if crate::podcasts::episode_id(&url).is_none() && !server.plugins.source(&url).is_some_and(|p| p.recorded_source(&url)) {
+                    return err("Invalid episode source");
+                }
+                check_favorite_access(server, &rules, &url)?;
+                items.push(Item::Url { url, title });
+            }
+            server.call(move |c| {
+                c.queue_load_at(&player, items, 0, true, resume)?;
+                Ok(json!({"resumed_ms":resume}))
+            }).await
+        }
         // ------------------------------------------------ player commands
         _ => {
             let Some(pid) = pid else { return err(format!("unknown command or missing player: {}", a.p(0))) };
