@@ -74,10 +74,16 @@ svg { flex: none; }
 .side { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
 .side a { padding: 10px 12px; border-radius: var(--r-s); color: var(--ink); text-decoration: none; font-weight: 600; }
 .side a[data-sec] { display: flex; align-items: center; gap: 10px; }
-.side a[data-sec] svg, .tabs svg { fill: none; stroke: currentColor; stroke-width: 1.8; }
+.side a[data-sec] svg, .tabs svg, .music-christmas svg { fill: none; stroke: currentColor; stroke-width: 1.8; }
 .side a[data-sec] svg { width: 20px; height: 20px; }
-.side a:hover { background: var(--alloy); }
+.side-music { display: grid; gap: 2px; margin: 0 0 6px 21px; padding-left: 20px; border-left: 2px solid var(--line); }
+.side-music a, .side-music button { padding: 6px 10px; border: 0; border-radius: var(--r-s); background: none; color: var(--ink-2); font-size: 14px; font-weight: 600; text-align: start; }
+.side a:hover, .side-music button:hover { background: var(--alloy); color: var(--ink); }
 .side a[aria-current="page"] { background: var(--signal); color: var(--signal-ink); }
+.music-christmas svg { width: 16px; height: 16px; vertical-align: middle; margin-right: 5px; }
+@media (min-width: 861px) {
+  .app:not(.sidebar-collapsed) .music-christmas { display: none; }
+}
 .side-head { display: flex; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 12px; }
 .side .brand { display: flex; align-items: center; gap: 5px; padding: 0 0 0 4px; min-width: 0; font-weight: 900; font-size: 26px; }
 .side .brand:hover { background: none; }
@@ -90,7 +96,7 @@ svg { flex: none; }
 .sidebar-collapsed .side .brand { padding: 0; }
 .sidebar-collapsed .side-toggle svg { transform: scaleX(-1); }
 .sidebar-collapsed .side a[data-sec] { justify-content: center; padding: 12px 0; }
-.sidebar-collapsed .side a[data-sec] span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
+.sidebar-collapsed .side-music, .sidebar-collapsed .side a[data-sec] span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
 .brand-bird { flex: none; width: 44px; height: 44px; background: var(--brand-bird) center / contain no-repeat; }
 #server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -152,6 +158,9 @@ svg { flex: none; }
 /* Settings: the section tabs, then a right-aligned link for reporting issues */
 .settings-tabs { flex: 1 1 auto; align-items: center; flex-wrap: nowrap; }
 .settings-tabs > .seg { flex: none; flex-wrap: nowrap; overflow: visible; max-width: none; }
+@media (min-width: 861px) {
+  .settings-tabs, .settings-tabs > .seg { flex-wrap: wrap; max-width: 100%; }
+}
 .issue-link { margin-inline-start: auto; padding: 6px 14px; border-radius: 999px; color: var(--ink-2); font-weight: 600; text-decoration: none; white-space: nowrap; }
 .issue-link:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .radio-tabs a, .subtabs a { padding: 6px 14px; border-radius: 999px; color: var(--ink-2); font-weight: 600; text-decoration: none; }
@@ -1176,6 +1185,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 @media (max-width: 860px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 60px minmax(0, 1fr) auto auto; }
   .side { display: none; }
+  .music-christmas { margin-inline-start: auto; }
   .search { padding: 0 12px; }
   .player-chip { padding-right: 10px; }
   .player-chip small { display: none; }
@@ -1731,6 +1741,8 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 a[data-sec=medic][hidden], .medic-count[hidden] { display:none !important; }
 a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-style:normal; }
 .medic-count { position:absolute; top:-7px; left:11px; border:1px solid var(--panel); border-radius:20px; min-width:17px; padding:0 3px; font-size:10px; text-align:center; line-height:15px; color:var(--panel); background:var(--danger); font-variant-numeric:tabular-nums; }
+.app:not(.sidebar-collapsed) .side a[data-sec=medic] i { display:contents; }
+.app:not(.sidebar-collapsed) .side .medic-count { position:static; order:1; margin-inline-start:auto; }
 .medic-page .head { flex-wrap:wrap; }
 .medic-page > .head h1 { margin-right:auto; }
 .medic-page nav a { text-decoration:none; color:var(--ink-2); font-weight:600; padding:6px 14px; border-radius:999px; white-space:nowrap; }

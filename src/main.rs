@@ -260,6 +260,8 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         });
     }
 
+    // HTTP navigation can request tours as soon as the listener opens.
+    tours::start(server.clone());
     // A player may reconnect immediately, before the startup scan finishes.
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
     let spawn_net = |name: &'static str, fut: std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>| {
@@ -301,7 +303,6 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     medic::jobs::start(server.clone());
     if let Err(e)=medic::terminal::listen(server.clone()){tracing::warn!("Medic CLI unavailable: {e}");}
     assistant::start(server.clone());
-    tours::start(server.clone());
     casting::start(server.clone());
     if server.cfg.cast.enabled {
         cast::start(server.clone());

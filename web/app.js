@@ -34,6 +34,7 @@ sidebarToggle.addEventListener("click", () => {
   const collapsed = !$(".app").classList.contains("sidebar-collapsed");
   store.set("sidebar_collapsed", collapsed ? "1" : "0");
   setSidebar(collapsed);
+  setSection(currentSection);
 });
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
 // Tile artwork at 1x and 2x, so HiDPI screens get a sharp cover. Only two sizes
@@ -1259,13 +1260,21 @@ $("#search").addEventListener("input", () => {
 // ---------------------------------------------------------------- routing
 const view = $("#view");
 // The Christmas menu shows from 1 December to Twelfth Night.
+const christmasLink = $('.side-music a[href="#/christmas"]');
 {
   const d = new Date(), m = d.getMonth();
   const season = m === 11 || (m === 0 && d.getDate() <= 6);
-  document.querySelectorAll('[data-sec="christmas"]').forEach((a) => (a.hidden = !season));
+  christmasLink.hidden = !season;
 }
+let currentSection = "";
 function setSection(sec) {
-  document.querySelectorAll("[data-sec]").forEach((a) => a.setAttribute("aria-current", a.dataset.sec === sec ? "page" : "false"));
+  currentSection = sec;
+  const active = sec === "music" && !$(".app").classList.contains("sidebar-collapsed")
+    && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === location.hash);
+  for (const a of document.querySelectorAll("[data-sec], .side-music a")) {
+    const current = active && a.closest(".side") ? a === active : a.dataset.sec === sec;
+    a.setAttribute("aria-current", current ? "page" : "false");
+  }
 }
 // ---------------------------------------------------------------- scroll memory
 // Pages scroll inside #view, so the browser can't restore the position on
@@ -1416,7 +1425,7 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music" }[top] ?? top;
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music" }[top] ?? top;
   setSection(sec);
   try {
     let content;
@@ -1520,7 +1529,8 @@ window.addEventListener("hashchange", () => {
     // Only go Back when this entry was opened from another page in the app.
     history.replaceState({ ...history.state, k: randomId(), nowHasBack, albumHasBack }, "");
   }
-  focusGridLauncher = lastHash === RANDOM_GRID_HASH && (!location.hash || page === "music");
+  focusGridLauncher = lastHash === RANDOM_GRID_HASH && (!location.hash || page === "music")
+    && !document.activeElement.closest(".side, .top");
   lastHash = location.hash;
   route();
 });
@@ -1574,13 +1584,15 @@ const ICONS = {
   baby: '<path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/>',
   save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
   radio: '<use href="#nav-radio"/>',
+  christmas: '<use href="#nav-christmas"/>',
   speaker: '<use href="#nav-players"/>',
   settings: '<use href="#nav-settings"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
 };
 const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
-// The random album grid from the header, between search and Ask, on every page.
-$("#random-btn")?.addEventListener("click", () => openRandomGrid({ player: S.pid }));
+for (const button of document.querySelectorAll("#random-btn, #side-random")) {
+  button.addEventListener("click", () => openRandomGrid({ player: S.pid }));
+}
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
 function tileActions(params, title, resumeLabel) {
   const b = (icon, label, mode, cls) => h("button", { class: `ta ${cls || ""}`, title: label, "aria-label": `${label}: ${title}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); play(params, mode); } }, svgIcon(icon));
@@ -2299,9 +2311,11 @@ async function featuredBody() {
 // ---------------------------------------------------------------- music
 const MUSIC_TABS = [["featured", "Featured"], ["albums", "Albums"], ["artists", "Artists"], ["genres", "Genres"], ["years", "Years"], ["playlists", "Playlists"]];
 async function musicView(tab) {
+  const newest = tab === "new";
+  if (newest) tab = "albums";
   if (!MUSIC_TABS.some(([k]) => k === tab)) tab = "featured";
   const P = S.pid;
-  const sort = store.get("albumSort") || "album";
+  const sort = newest ? "new" : store.get("albumSort") || "album";
   let body;
   if (tab === "featured") {
     body = await featuredBody();
@@ -2335,8 +2349,14 @@ async function musicView(tab) {
   }
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, "Music"),
+      tab === "featured" && !christmasLink.hidden
+        ? h("a", { class: "btn quiet small music-christmas", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null,
       h("div", { class: "seg", role: "tablist" }, MUSIC_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/music/${k}`) }, l))),
-      tab === "albums" ? h("select", { class: "inp", style: "width:auto;margin-left:auto", "aria-label": "Sort albums", onchange: (e) => { store.set("albumSort", e.target.value); route(); } },
+      tab === "albums" ? h("select", { class: "inp", style: "width:auto;margin-left:auto", "aria-label": "Sort albums", onchange: (e) => {
+        store.set("albumSort", e.target.value);
+        if (newest) location.hash = "#/music/albums";
+        else route();
+      } },
         [["album", "By title"], ["artistalbum", "By artist"], ["yearalbum", "By year"], ["new", "Recently added"], ["random", "Shuffled"]].map(([v, l]) => h("option", { value: v, selected: v === sort ? true : null }, l))) : null),
     body);
 }
@@ -6834,9 +6854,9 @@ function medicPoll() {
 async function medicView(tab = "", album) {
   if (!S.admin) return empty("Medic is for admins", "Switch to an admin profile to continue.");
   const page = h("div", { class: "medic-page" });
-  const panel = h("div", {}), controls = h("div", {}), live = h("div", {}), output = h("div", {});
+  const panel = h("div", {}), live = h("div", {}), output = h("div", {});
   // One list of jobs: per-song changes, library findings and imports.
-  // "#/medic/scan" (and an album to preview) and "#/medic/<kind>" open it too.
+  // "#/medic/scan" (and an album to scan) and "#/medic/<kind>" open it too.
   const policy = tab === "options", scan = !policy, kind = ["", "scan"].includes(tab) ? "" : tab;
   const songs = { rows: [], redraw: null };
   const title = h("div", { class: "head" }, h("h1", {}, "Medic"),
@@ -6942,6 +6962,8 @@ async function medicView(tab = "", album) {
     const c = d.counts, n = Object.values(c).reduce((a, b) => a + b, 0);
     const left = ["write", "accept", "undo", "remove", "publishing", "pending", "deferred"].reduce((a, k) => a + (c[k] || 0), 0);
     const state = d.paused ? "Paused" : d.installing ? "Downloading models" : d.running ? "Working" : left ? "Waiting" : "Idle";
+    const ready = c.ready || 0, writable = ready + (c.accepted || 0);
+    const target = album && /^\d+$/.test(album) ? Number(album) : null;
     fill(live, h("section", { class: "card medic-overview" },
       h("div", { class: "head" }, h("strong", {}, state), h("span", { class: "muted" }, n ? `${n - left} of ${n} processed · ${d.rate} in the last minute` : "No scan and fix jobs yet"),
         h("span", { class: "grow" }), (left || d.paused || d.running) ? button(d.paused ? "Resume" : "Pause", () => command(d.paused ? "resume" : "pause")) : null,
@@ -6953,24 +6975,17 @@ async function medicView(tab = "", album) {
           toast(`Abandoned ${r.abandoned.toLocaleString()} songs`);
           await refresh();
         }) : null,
-        null),
+        scan && button(target ? "Start album scan" : "Start scan", () => command("scan", { album: target }), "btn")),
+      scan && (writable || c.failed || c.deferred) ? h("div", { class: "bar-row" },
+        ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
+        writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
+        (c.failed || c.deferred) ? button("Retry outstanding", () => command("retry")) : null) : null,
       n && left ? h("progress", { max: n, value: n - left }) : null,
       h("div", { class: "medic-counts" }, Object.entries(c).map(([k, v]) => h("span", {}, h("b", {}, v.toLocaleString()), " ", k))),
       n ? h("small", {class:"muted"}, `Server ${Math.round(d.rss_kib / 1024)} MiB · ${(d.written_bytes_min / 62914560).toFixed(1)} MiB/s of music · ${(d.planned_bytes / 1048576).toFixed(1)} MiB queued or eligible`) : null,
       d.retry ? h("small", {}, "Next catalogue retry " + new Date(d.retry * 1000).toLocaleString()) : null,
       d.error ? h("p", { class: "err" }, d.error) : null));
     if (!scan) return;
-    const ready = c.ready || 0, writable = ready + (c.accepted || 0);
-    const target = album && /^\d+$/.test(album) ? Number(album) : null;
-    fill(controls, h("section", { class: "card" }, h("div", { class: "head" },
-      h("h2", {}, target ? "Album preview" : "Music library"), h("span", { class: "grow" }),
-      button(target ? "Preview album" : "Preview changes", () => command("scan", { album: target }), "btn")),
-      h("p", { class: "muted" }, "Preview leaves your songs untouched. Approve uncertain matches individually. Bulk actions cover all ready changes in the library. The library checks chosen in Options run at the same time, and anything Medic can't fix is listed below."),
-      h("div", { class: "head" },
-        ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
-        writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
-        (c.failed || c.deferred) ? button("Retry outstanding", () => command("retry")) : null,
-        h("a", { href: "#/medic/options" }, "Options"))));
     const key = JSON.stringify([d.rows, offset]);
     if (lastRows !== key) {
       lastRows = key;
@@ -6997,7 +7012,7 @@ async function medicView(tab = "", album) {
   }
   const d = await refresh();
   if (policy) panel.append(options(d));
-  else panel.append(controls, issuesTab(kind, songs), output);
+  else panel.append(issuesTab(kind, songs), output);
   return page;
 }
 
