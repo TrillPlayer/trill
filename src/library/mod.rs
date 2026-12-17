@@ -881,7 +881,7 @@ impl Library {
 /// then the file in it, both through unique indexes. (Matching folders by
 /// prefix compares every folder with every row.) CROSS JOIN keeps SQLite
 /// from starting at the tracks.
-const STATS_TRACK: &str = "CROSS JOIN dirs d ON d.path = rtrim(rtrim(s.path, replace(s.path, '/', '')), '/') \
+pub(crate) const STATS_TRACK: &str = "CROSS JOIN dirs d ON d.path = rtrim(rtrim(s.path, replace(s.path, '/', '')), '/') \
     CROSS JOIN tracks t ON t.dir_id = d.id AND t.file = substr(s.path, length(d.path) + 2)";
 
 #[cfg(test)]

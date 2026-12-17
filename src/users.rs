@@ -35,6 +35,31 @@ CREATE TABLE IF NOT EXISTS saved_playlists(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
   name TEXT NOT NULL COLLATE NOCASE, items TEXT NOT NULL, UNIQUE(user_id, name)
 );
+CREATE TABLE IF NOT EXISTS subsonic_devices(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, label TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
+  api_hash TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS subsonic_activity(
+  device INTEGER PRIMARY KEY, client TEXT NOT NULL, address TEXT NOT NULL, last_seen INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS subsonic_device_deleted AFTER DELETE ON subsonic_devices BEGIN
+  DELETE FROM subsonic_activity WHERE device=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS subsonic_queues(user_id INTEGER PRIMARY KEY, queue TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS subsonic_marks(
+  user_id INTEGER NOT NULL, media TEXT NOT NULL, starred INTEGER, rating INTEGER, PRIMARY KEY(user_id,media)
+);
+CREATE TABLE IF NOT EXISTS playlist_dates(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, changed INTEGER NOT NULL);
+INSERT OR IGNORE INTO playlist_dates SELECT id,unixepoch(),unixepoch() FROM saved_playlists;
+CREATE TRIGGER IF NOT EXISTS playlist_insert AFTER INSERT ON saved_playlists BEGIN
+  INSERT OR REPLACE INTO playlist_dates VALUES(NEW.id,unixepoch(),unixepoch());
+END;
+CREATE TRIGGER IF NOT EXISTS playlist_update AFTER UPDATE ON saved_playlists BEGIN
+  UPDATE playlist_dates SET changed=unixepoch() WHERE id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS playlist_delete AFTER DELETE ON saved_playlists BEGIN
+  DELETE FROM playlist_dates WHERE id=OLD.id;
+END;
 "#;
 
 pub const SESSION_COOKIE: &str = "sqrs_session";
@@ -243,6 +268,7 @@ pub fn save(db: &Db, id: Option<i64>, e: &UserEdit) -> Result<i64, String> {
             }
             if e.pin.is_some() || existing.as_ref().is_some_and(|u| u.role != role) {
                 tx.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+                tx.execute("DELETE FROM subsonic_devices WHERE user_id = ?1", [id])?;
             }
             id
         } else {
@@ -282,6 +308,9 @@ pub fn delete(db: &Db, id: i64) -> Result<(), String> {
         tx.execute("DELETE FROM user_control_ips WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM collapsed_book_shelves WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM saved_playlists WHERE user_id = ?1", [id])?;
+        tx.execute("DELETE FROM subsonic_devices WHERE user_id = ?1", [id])?;
+        tx.execute("DELETE FROM subsonic_queues WHERE user_id = ?1", [id])?;
+        tx.execute("DELETE FROM subsonic_marks WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM user_prefs WHERE user_id = ?1", [id])?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id])?;
         tx.commit()

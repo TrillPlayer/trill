@@ -42,6 +42,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 percent-encoding = "2"
+form_urlencoded = "1"
+md-5 = "0.10" # Subsonic's salted token challenge only
+subtle = "2"
 mimalloc = { version = "0.1", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "form", "query"] }
 cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
@@ -60,6 +63,9 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 # Use the iterative interpreter on all Rust toolchains so guest execution cannot grow the native stack per instruction.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch", "prefer-btree-collections"] }
 roxmltree = "0.21"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [features]
 # Faster allocator but ~10 MB higher idle RSS; off by default (memory matters more here).

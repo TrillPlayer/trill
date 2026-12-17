@@ -29,7 +29,7 @@ fn adult(server: &Server, headers: &HeaderMap) -> Result<User, Response> {
     Ok(user)
 }
 
-fn mime(track: &TrackInfo) -> Option<&'static str> {
+pub(super) fn mime(track: &TrackInfo) -> Option<&'static str> {
     match track
         .path
         .extension()?
@@ -37,8 +37,11 @@ fn mime(track: &TrackInfo) -> Option<&'static str> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "flac" => Some("audio/flac"),
-        "mp3" => Some("audio/mpeg"),
+        "flac" | "flc" => Some("audio/flac"),
+        "mp3" | "mp2" => Some("audio/mpeg"),
+        "aiff" | "aif" | "aifc" => Some("audio/aiff"),
+        "ape" => Some("audio/ape"),
+        "wv" => Some("audio/wavpack"),
         "m4a" | "m4b" | "mp4" | "alac" => Some("audio/mp4"),
         "aac" => Some("audio/aac"),
         "wav" => Some("audio/wav"),
@@ -136,6 +139,10 @@ pub(super) async fn media(
         .lib
         .track(id)
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Unknown track"))?;
+    serve_track(track, &headers).await
+}
+
+pub(super) async fn serve_track(track: TrackInfo, headers: &HeaderMap) -> Result<Response, Response> {
     let mime = mime(&track)
         .ok_or_else(|| failure(StatusCode::UNPROCESSABLE_ENTITY, "Unsupported format"))?;
     let mut file = tokio::fs::File::open(&track.path)

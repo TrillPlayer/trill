@@ -422,6 +422,16 @@ async function movePlayback(from, name, prepare) {
     if (pickerOpen()) renderPicker();
   }
 }
+let subsonicPlaying = [];
+async function refreshSubsonicPlaying() {
+  const user = S.me;
+  if (!user || user.role === "child" || !pickerOpen()) return;
+  const entries = await api("GET", "/api/subsonic/playing").catch(() => []);
+  if (pickerOpen() && user === S.me && Array.isArray(entries)) {
+    subsonicPlaying = entries;
+    renderPicker();
+  }
+}
 function renderPicker() {
   const p = $("#picker");
   if (mobile && !mobile.online) return mobile.offlinePicker(p);
@@ -549,6 +559,11 @@ function renderPicker() {
       "data-pick-key": "asleep", onclick: () => { pickerShowAsleep = !pickerShowAsleep; renderPicker(); } },
     h("span", {}, sleepLabel), svgIcon("chevron")) : null,
     ...(pickerShowAsleep ? sleeping.map(cluster) : []),
+    subsonicPlaying.map((item) => h("div", { class: "pick-row subsonic-playing" },
+      h("img", { src: `/music/${item.track}/cover_80.jpg`, width: 40, height: 40, alt: "" }),
+      h("div", {}, h("b", {}, `${item.client} · ${item.listener}`),
+        h("div", {}, [item.artist, item.title].filter(Boolean).join(" — ")),
+        h("small", { class: "muted" }, `OpenSubsonic · ${item.state} · ${fmt(item.position)} / ${fmt(item.duration)} · read only`)))),
     offerBrowser ? h("div", { class: "pick-row" }, h("button", { type: "button", class: "pick-main", "data-pick-key": "browser", onclick: act(() => playHere()) },
       h("b", {}, "This browser"), pickerBadge("play", "Play through this tab's speakers")), moveToBrowser) : null,
     players.length ? null : h("p", { class: "muted", style: "padding:8px 12px" }, "Switch on a Squeezebox or start squeezelite and it appears here."));
@@ -562,6 +577,7 @@ $("#picker .who button").addEventListener("click", () => { closePicker(); switch
 // still at its foot, and shrinks back into it when it closes.
 function openPicker() {
   pickerShowAsleep = false;
+  subsonicPlaying = [];
   renderPicker();
   const r = $("#player-chip").getBoundingClientRect(), p = $("#picker"), bar = $("#bar");
   const fromBar = phone() && bar.offsetParent !== null;
@@ -575,6 +591,9 @@ function openPicker() {
     paintPickerCard();
   } else if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
   p.showModal();
+  refreshSubsonicPlaying();
+  const refresh = setInterval(refreshSubsonicPlaying, 5000);
+  p.addEventListener("close", () => clearInterval(refresh), { once: true });
   $(".picker-players").scrollTop = 0;
 }
 $("#player-chip").addEventListener("click", openPicker);
@@ -5069,6 +5088,194 @@ async function playersView(remembered) {
   return board;
 }
 
+
+// OpenSubsonic devices have app credentials and may report playback. They
+// never join the list of controllable players or receive room commands.
+function subsonicDevices() {
+  if (!S.admin && S.me?.role !== "adult") return null;
+  const list = h("ul", { class: "room-list" });
+  const notice = h("p", { class: "muted", role: "status" }, "Loading devices…");
+  const add = S.admin ? h("button", { type: "button", class: "btn small", onclick: act(async () => {
+    add.disabled = true;
+    try {
+      const { people } = await api("GET", "/api/people");
+      const listeners = people.filter((p) => p.role === "admin" || p.role === "adult");
+      if (!listeners.length) return toast("Add an adult in Security → People first.");
+      if (section.isConnected) subsonicDialog({ listeners, server, refresh, watch: (id, status) => {
+        pending = { id, status };
+      } });
+    } finally { add.disabled = false; }
+  }) }, "Add device") : null;
+  const section = h("section", { class: "rooms sonic-devices" },
+    h("div", { class: "head" }, h("h2", {}, "OpenSubsonic"), add), notice, list);
+  let server, pending, request = 0, timer;
+  const rows = new Map();
+  function render(devices) {
+    if (pending) {
+      const matched = devices.find((d) => d.id === pending.id);
+      if (!pending.status.isConnected) pending = null;
+      else if (matched?.last_seen) {
+        pending.status.textContent = `${matched.client} connected`;
+        pending.status.classList.add("confirmed");
+        pending = null;
+      }
+    }
+    const ids = new Set(devices.map((d) => d.id));
+    for (const [id, row] of rows) if (!ids.has(id)) {
+      row.remove();
+      rows.delete(id);
+    }
+    devices.forEach((d, index) => {
+      let row = rows.get(d.id);
+      if (!row) {
+        row = h("li", { class: "sonic-row" }, h("div", { class: "sonic-id" }),
+          h("div", { class: "sonic-status" }), S.admin ? h("button", { type: "button", class: "btn quiet small",
+            onclick: () => subsonicDialog({ device: row.device, refresh }) }, "Manage") : null);
+        rows.set(d.id, row);
+      }
+      // Preserve focus on Manage as playback advances.
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+      const old = row.device, playing = d.playback;
+      row.device = d;
+      if (!old || old.label !== d.label || old.listener !== d.listener || old.client !== d.client || old.address !== d.address ||
+          old.playback?.track !== playing?.track) {
+        fill(row.firstChild, playing ? h("img", { src: `/music/${playing.track}/cover_100.jpg`, alt: "", width: 44, height: 44 })
+          : h("span", { class: "sonic-icon" }, svgIcon("speaker")),
+          h("div", {}, h("b", {}, d.label), h("small", {}, [d.listener, d.client, d.address].filter(Boolean).join(" · "))));
+        if (row.lastChild.tagName === "BUTTON") row.lastChild.setAttribute("aria-label", `Manage ${d.label}`);
+      }
+      const status = $(".sonic-status", row);
+      if (playing) {
+        const state = { starting: "Starting", playing: "Playing", paused: "Paused" }[playing.state];
+        fill(status, h("b", {}, [playing.title, playing.artist].filter(Boolean).join(" — ")),
+          h("small", {}, state, playing.duration ? ` · ${fmt(playing.position)} / ${fmt(playing.duration)}` : ""),
+          playing.duration ? h("progress", { "aria-label": "Playback position", max: playing.duration, value: playing.position }) : null);
+      } else {
+        fill(status, d.last_seen ? h("span", { title: new Date(d.last_seen * 1000).toLocaleString() }, `Last seen ${ago(d.last_seen)}`)
+          : "No activity recorded yet");
+      }
+    });
+    list.hidden = !devices.length;
+    section.hidden = !S.admin && !devices.length;
+    const hint = devices.length ? "Playback is controlled in the app. Track details appear when the app reports them."
+      : "Connect a Subsonic app to browse, stream and download your music.";
+    if (hint !== notice.textContent) notice.textContent = hint;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    const mine = ++request;
+    if (!section.isConnected) return;
+    try {
+      if (document.hidden) return;
+      const data = await api("GET", "/api/subsonic/devices");
+      if (mine !== request || !section.isConnected) return;
+      if (data.error) throw new Error(data.error);
+      server = data.server;
+      render(data.devices);
+    } catch (error) {
+      notice.textContent = "Couldn’t update OpenSubsonic devices. Retrying…";
+    } finally {
+      if (mine === request && section.isConnected) timer = setTimeout(refresh, 5000);
+    }
+  }
+  timer = setTimeout(refresh, 0);
+  return section;
+}
+
+function subsonicDialog({ device, listeners, server, refresh, watch }) {
+  const path = (id) => `/api/people/${id}/subsonic`;
+  const editPath = device && `${path(device.user)}/${device.id}`;
+  const field = (title, input) => h("label", { class: "person-field" }, h("span", {}, title), input);
+  const label = h("input", { class: "inp", required: true, maxlength: 48, value: device?.label || "",
+    placeholder: "e.g. Kitchen tablet", autocomplete: "off" });
+  const listener = device ? null : h("select", { class: "inp" }, listeners.map((u) =>
+    h("option", { value: u.id, selected: u.id === S.me?.id }, u.name)));
+  const heading = h("h2", { id: "sonic-heading" }, device ? "Manage device" : "Add OpenSubsonic device");
+  const error = h("p", { role: "alert", class: "person-error" });
+  const cancel = h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel");
+  const save = h("button", { class: "btn", type: "submit" }, device ? "Save name" : "Create credentials");
+  const revoke = device ? h("button", { type: "button", class: "btn danger", onclick: () => {
+    if (confirm(`Revoke access for ${device.label}? This app will need new credentials to connect again.`)) submit("DELETE");
+  } }, "Revoke access") : null;
+  const body = h("div", { class: "dlg-body" }, field("Device name", label),
+    listener ? field("Listener", listener) : null,
+    h("small", { class: "muted" }, device ? `Connected to ${device.listener}’s music. Renaming keeps the same credentials.`
+      : "Use a separate login for each device. The app can stream and download the listener’s music."), error);
+  const foot = h("div", { class: "dlg-foot" }, revoke, cancel, save);
+  const form = h("form", { onsubmit: (e) => { e.preventDefault(); submit(device ? "PUT" : "POST"); } }, body, foot);
+  const dialog = h("dialog", { class: "dlg sonic-dialog", "aria-labelledby": "sonic-heading" },
+    h("div", { class: "dlg-head" }, heading), form);
+  dialog.addEventListener("cancel", (e) => { if (save.disabled && save.isConnected) e.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  label.focus();
+  label.select();
+
+  async function submit(method) {
+    if (save.disabled) return;
+    const name = label.value.trim();
+    if (method !== "DELETE" && !name) { error.textContent = "Enter a device name."; label.focus(); return; }
+    for (const el of form.elements) el.disabled = true;
+    try {
+      const result = await api(method, editPath || path(listener.value), method === "DELETE" ? undefined : { label: name });
+      if (result.error) throw new Error(result.error);
+      refresh();
+      if (device) {
+        dialog.close();
+        toast(method === "DELETE" ? "Access revoked" : "Device renamed");
+      } else {
+        heading.textContent = `Connect ${name}`;
+        const origin = !mobile && !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) ? location.origin : server;
+        fill(body, ...subsonicCredentials(result, origin));
+        const done = h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Done");
+        const status = h("small", { class: "muted", role: "status" }, "Waiting for the app to connect…");
+        fill(foot, status, done);
+        watch(result.id, status);
+        done.focus();
+      }
+    } catch (e) {
+      error.textContent = e.message;
+      for (const el of form.elements) el.disabled = false;
+    }
+  }
+}
+
+function subsonicCredentials(result, origin) {
+  const message = h("small", { role: "status", class: "muted" });
+  function copyField(title, value) {
+    const input = h("input", { class: "inp", "aria-label": title, readonly: true, autocomplete: "off",
+      spellcheck: "false", value, onclick: () => input.select() });
+    const copy = h("button", { type: "button", class: "btn quiet small", "aria-label": `Copy ${title}`, onclick: async () => {
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
+        else {
+          // Local HTTP has no Clipboard API. Keep manual selection as a fallback.
+          input.focus(); input.select();
+          if (!document.execCommand("copy")) throw new Error();
+        }
+        message.textContent = `${title} copied`;
+      } catch {
+        input.focus(); input.select();
+        message.textContent = "Selected. Use your device’s Copy command.";
+      }
+    } }, "Copy");
+    return h("div", { class: "sonic-value" }, h("small", {}, title), input, copy);
+  }
+  const fields = h("div", { class: "sonic-fields" });
+  const method = h("div", { class: "seg", role: "group", "aria-label": "Sign-in method" },
+    ["Username and password", "API key"].map((title, i) => h("button", { type: "button", onclick: () => select(i) }, title)));
+  function select(index) {
+    Array.from(method.children).forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
+    fill(fields, index ? copyField("API key", result.apiKey)
+      : [copyField("Username", result.username), copyField("App password", result.password)]);
+    message.textContent = "";
+  }
+  select(0);
+  return [h("div", {}, "Choose Subsonic or OpenSubsonic in the app. Save these details before closing. They’re shown only once."),
+    origin ? copyField("Server address", origin) : h("small", {}, "Use Trill’s network address and port as the server."),
+    method, fields, message];
+}
 async function songboardsView(players) {
   const result = await api("GET", "/api/songboards").catch((error) => ({ error: error.message }));
   const serialProblem = !window.isSecureContext ? "Open Trill over HTTPS, or at localhost on this computer, to set up a Songboard over USB."
@@ -5304,7 +5511,7 @@ async function settingsView(tab, player) {
           fill(boards, section);
         }, () => {});
       }
-      body = h("div", {}, await playersView(remembered), boards);
+      body = h("div", {}, await playersView(remembered), subsonicDevices(), boards);
     }
   }
   else if (tab === "parental") body = parentalTab(house);

@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod mobile;
+pub(crate) mod subsonic;
 mod settings;
 mod setup;
 pub(crate) mod songboards;
@@ -26,6 +27,7 @@ type S = State<Arc<Server>>;
 
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
+        .merge(subsonic::routes())
         .route("/", get(ui_index))
         .route("/ui/{file}", get(ui_asset))
         .route("/icons/{file}", get(ui_icon))
@@ -189,7 +191,8 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
-    if headers.contains_key(header::SET_COOKIE) || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim" {
+    if headers.contains_key(header::SET_COOKIE) || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim"
+        || uri_s.starts_with("/rest/") || uri_s.contains("/subsonic") {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     if https && let Some(cookie) = headers.get_mut(header::SET_COOKIE)
