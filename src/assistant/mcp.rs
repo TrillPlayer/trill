@@ -25,7 +25,7 @@ pub struct McpQuery {
 pub const INSTRUCTIONS: &str = "Trill is this household's music server (Squeezebox-compatible). These tools \
 browse and play the music library on the house's players, read listening history and discovery data, and look \
 after the library (tags, genres, covers, the Medic health report) with admin rights. Call `players` first to \
-find player names. The Bedroom player is where people sleep: only act on it when asked to by name.";
+find player names. Only control a bedroom player or a player with an active bedtime timer when the user names it.";
 
 pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<McpQuery>,
     headers: HeaderMap, body: axum::body::Bytes) -> Response {

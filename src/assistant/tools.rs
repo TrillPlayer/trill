@@ -24,7 +24,7 @@ const PLAYER: &str = "A player's name (e.g. \"Kitchen\") or MAC address, from `p
 
 pub fn list() -> Vec<Value> {
     vec![
-        tool("players", "Every player in the house: name, MAC, power, whether it's playing, what's on and how long its queue is. Start here before playing anything.", json!({}), &[]),
+        tool("players", "Every player in the house: name, MAC, power, playback mode, bedtime timer (seconds remaining or null), what's on and how long its queue is. Start here before playing anything.", json!({}), &[]),
         tool("search_library", "Search the music library by words in titles, artists and albums. Returns matching songs (with ids, artist, album, year, genre, duration), albums and artists.",
             json!({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Songs to return, default 25, at most 200."}}), &["query"]),
         tool("browse", "Browse the library. what: artist_albums | artist_tracks | album_tracks (need id), genres (all genres with ids), genre_albums | genre_tracks (genre id), year_albums | year_tracks (id is the year), random_tracks (optionally id = genre id). Track lists include ids, artist, album, year, genre and duration; random_tracks gives a fresh random sample each time, good for digging out forgotten songs.",
@@ -145,13 +145,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
     let limit = |default: i64, max: i64| n("limit").unwrap_or(default).clamp(1, max).to_string();
     match name {
         "players" => {
-            let list = exec(ctx, None, &["players", "0", "100"]).await?;
+            let list = exec(ctx, None, &["serverstatus", "0", "100", "picker:1"]).await?;
             let mut out = Vec::new();
             for p in list["players_loop"].as_array().into_iter().flatten() {
                 let id = p["playerid"].as_str().unwrap_or_default();
                 let st = exec(ctx, Some(id), &["status", "-", "1", "tags:al"]).await.unwrap_or(Value::Null);
                 let now = &st["playlist_loop"][0];
                 out.push(json!({"name": p["name"], "id": id, "model": p["modelname"], "connected": p["connected"], "power": p["power"],
+                    "bedtime_in": list["picker_states"][id]["bedtime_in"],
                     "mode": st["mode"], "volume": st["mixer volume"], "now_playing": if now.is_null() { Value::Null } else { json!(format!("{} - {} ({})", now["artist"].as_str().unwrap_or("?"), now["title"].as_str().unwrap_or("?"), now["album"].as_str().unwrap_or(""))) },
                     "queue_length": st["playlist_tracks"], "queue_index": st["playlist_cur_index"]}));
             }

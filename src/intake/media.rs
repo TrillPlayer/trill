@@ -1023,7 +1023,7 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// `TRILL_INTAKE_DRY=/data/audiobooks cargo test dry_run -- --ignored --nocapture`
+    /// `TRILL_INTAKE_DRY=/path/to/audiobooks cargo test dry_run -- --ignored --nocapture`
     /// lists what intake would make of an inbox, without changing anything.
     #[test]
     #[ignore]

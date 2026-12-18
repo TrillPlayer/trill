@@ -55,13 +55,13 @@
 
 # Music albums removed by an administrator go here with a restoration map.
 # Defaults to removed-albums in Trill's data directory. Keep it outside the library.
-#deleted_albums_dir = "/data/removed-albums"
+#deleted_albums_dir = "/srv/media/removed-albums"
 
 # Folders new music and audiobooks are dropped into to be imported. Imported
 # originals are kept in .trill-imported inside them. Defaults to incoming
 # inside each library folder; they must be on the same disk as the library.
-#music_inbox = "/data/incoming/music"
-#audiobook_inbox = "/data/incoming/audiobooks"
+#music_inbox = "/srv/media/incoming/music"
+#audiobook_inbox = "/srv/media/incoming/audiobooks"
 
 
 [network]
@@ -216,7 +216,7 @@
 
 # A file holding a Claude API key (backend "api"). Default: ANTHROPIC_API_KEY.
 # Settings > Agent saves a pasted key as anthropic-key beside this file.
-#api_key_file = "/home/me/.config/trill/anthropic-key"
+#api_key_file = "/path/to/anthropic-key"
 
 # How hard the model thinks (backends "api" and "codex", and "copilot" with a
 # model set): low, medium, high, xhigh or max.

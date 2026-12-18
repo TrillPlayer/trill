@@ -8,7 +8,7 @@ For shared UI-only edits, follow [the web checks](../web/AGENTS.md).
 For native code, resources, packaging or build configuration changes, run
 `./gradlew --offline :app:assembleDebug` in `android/` as a build check.
 
-## Updating Oli's phone or TV
+## Updating the user's phone or TV
 
 **Never install `app-debug.apk` directly or run `installDebug`.** Gradle uses
 the developer’s debug key. Both devices use the universal ARM64/ARMv7
@@ -28,11 +28,13 @@ bundles the web UI, so a server deploy alone cannot update that copy.
   set +x
   set -euo pipefail
   : "${serial:?Set serial to the intended adb device first}"
-  export JAVA_HOME="$HOME/.local/share/palliative-tools/jdk-21"
-  export ANDROID_HOME="$HOME/.local/share/palliative-tools/android-sdk"
-  export ANDROID_NDK_HOME="$PWD/android/.tooling/android-ndk-r27c"
+  # Local SDK and signing paths can be set in the ignored .env.android.
+  if [[ -f .env.android ]]; then source ./.env.android; fi
+  : "${JAVA_HOME:?Set JAVA_HOME}" "${ANDROID_HOME:?Set ANDROID_HOME}"
+  export JAVA_HOME ANDROID_HOME
+  export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.2.12479018}"
   export PATH="$JAVA_HOME/bin:$PATH"
-  key="$HOME/.config/trill-android/ci-debug.jks"
+  key="${TRILL_DEBUG_KEYSTORE:-$HOME/.config/trill-android/ci-debug.jks}"
   test -r "$key"
   signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
   expected=$(sed -n 's/^expected=//p' android/scripts/sign-debug.sh)
@@ -57,7 +59,7 @@ bundles the web UI, so a server deploy alone cannot update that copy.
 ```
 
 3. Confirm ADB reports `Success` and the update time changed. Leave UI
-   testing to Oli. No screenshots unless requested.
+   testing to the user. No screenshots unless requested.
 
 **Stop on a missing key, missing package, fingerprint mismatch or
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.** Check the device, package and signing

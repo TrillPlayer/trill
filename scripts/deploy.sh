@@ -2,7 +2,7 @@
 # Build and deploy the live Trill server from the shared working copy.
 #
 #   scripts/deploy.sh                      build, back up the source state, restart
-#   scripts/deploy.sh --wait-idle          first wait until no bedtime player is playing
+#   scripts/deploy.sh --wait-idle          wait for active bedtime stories before build and restart
 #   scripts/deploy.sh --force "reason"     deploy even though the last deploy came from elsewhere
 #
 # Every deploy records the exact source it was built from under
@@ -10,10 +10,12 @@
 # silently drop work that was live before.
 set -euo pipefail
 
-REPO=/ned/projects/trill
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+# Optional, ignored host settings. The previous deployment also pins the checkout.
+if [[ -f "$root/.env.deploy" ]]; then source "$root/.env.deploy"; fi
+REPO=${TRILL_DEPLOY_ROOT:-$root}
 DEPLOYS="$HOME/.local/share/trill/deploys"
 RPC=http://127.0.0.1:9000/jsonrpc.js
-BEDTIME_PLAYERS="Willow Katie Bedroom"
 
 force_reason=""
 wait_idle=0
@@ -27,7 +29,7 @@ while [ $# -gt 0 ]; do
 done
 
 top=$(git rev-parse --show-toplevel 2>/dev/null || true)
-if [ "$top" != "$REPO" ]; then
+if [[ "$root" != "$REPO" || "$top" != "$REPO" ]]; then
   echo "Refusing to deploy: this checkout is '${top:-not a git repository}', not $REPO." >&2
   echo "Land your changes in $REPO first, then deploy from there." >&2
   exit 1
@@ -48,31 +50,7 @@ if [ -e "$DEPLOYS/last" ]; then
   fi
 fi
 
-playing() {
-  python3 - "$RPC" <<'PY' 2>/dev/null || true
-import json, sys, urllib.request
-url = sys.argv[1]
-def rpc(p, c):
-    req = urllib.request.Request(url, json.dumps({"id": 1, "method": "slim.request", "params": [p, c]}).encode())
-    return json.loads(urllib.request.urlopen(req, timeout=10).read())["result"]
-for pl in rpc("", ["players", "0", "100"]).get("players_loop", []):
-    s = rpc(pl["playerid"], ["status", "-", "1"])
-    if s.get("mode") == "play":
-        title = (s.get("playlist_loop") or [{}])[0].get("title", "")
-        print(f"{pl['name']}\t{title}")
-PY
-}
-
-if [ "$wait_idle" = 1 ]; then
-  while :; do
-    busy=$(playing | awk -F'\t' -v names="$BEDTIME_PLAYERS" 'BEGIN{split(names,n," "); for(i in n) b[n[i]]=1} b[$1]{print $1}')
-    [ -z "$busy" ] && break
-    echo "$(date +%H:%M) waiting for bedtime players: $(echo $busy)"
-    sleep 300
-  done
-fi
-
-now_playing=$(playing)
+now_playing=$(python3 scripts/deploy_playback.py "$RPC" "$wait_idle")
 if [ -n "$now_playing" ]; then
   echo "WARNING: these players are playing and will be interrupted by the restart:" >&2
   echo "$now_playing" | sed 's/^/  /' >&2
@@ -89,10 +67,9 @@ if [ -n "$now_playing" ]; then echo "$now_playing" > "$dir/playing"; fi
 if [ -n "$force_reason" ]; then echo "$force_reason" > "$dir/force-reason"; fi
 echo "Source state backed up to $dir"
 
-# Keep Cargo's intermediates and compiler scratch files on the household
-# SSD when available. Cargo still writes the executable to target/release.
+# Optionally relocate intermediate files without moving target/release/trill.
 (
-  cache=/steam/trill-caches
+  cache=${TRILL_BUILD_CACHE:-}
   if [[ -d "$cache" && -w "$cache" ]]; then
     if [[ -z "${CARGO_BUILD_BUILD_DIR:-}" ]]; then
       export CARGO_BUILD_BUILD_DIR="$cache/cargo/{workspace-path-hash}"
@@ -104,6 +81,10 @@ echo "Source state backed up to $dir"
   cargo build --release --locked --offline -j 8
 )
 
+# A story may have started during the build.
+if [[ "$wait_idle" == 1 ]]; then
+  python3 scripts/deploy_playback.py "$RPC" "$wait_idle" --check-only
+fi
 systemctl --user restart trill.service
 for _ in $(seq 1 30); do
   systemctl --user is-active --quiet trill.service && break

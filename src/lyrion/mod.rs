@@ -10,7 +10,7 @@
 //!   another machine. That can't see last-played dates or per-player presets.
 //!
 //! Lyrion names files by the paths *it* sees. In Docker those differ from
-//! the real ones (`/media/steve/music` inside, `/data/music` outside), so
+//! the real ones (`/library/music` inside, `/host/music` outside), so
 //! every path goes through the folder mapping the person confirms, which
 //! starts from the container's volume list when one is found.
 //!
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// Everything read from a Lyrion install, before anything is imported.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Found {
-    /// Where it came from, in words: "files in /home/squeezebox/prefs".
+    /// Where it came from, in words: "files in /host/config/prefs".
     pub source: String,
     /// Lyrion's server identity, which apps and controllers remember.
     pub uuid: Option<String>,
@@ -145,7 +145,7 @@ pub fn find_installs() -> Vec<String> {
         candidates.push(home.join("Library/Application Support/Squeezebox"));
         candidates.push(home.join(".squeezeboxserver/prefs"));
     }
-    // Docker installs are often kept in a folder of their own: /home/lms,
+    // Docker installs are often kept in a folder of their own: /srv/lms,
     // /srv/lyrion, /opt/squeezebox and so on.
     for parent in ["/home", "/srv", "/opt", "/docker", "/data"] {
         if let Ok(dir) = std::fs::read_dir(parent) {
@@ -223,7 +223,7 @@ pub fn scale_ratings(stats: &mut [Stat]) {
     }
 }
 
-/// `00042012abcd` or `00-04-20-12-AB-CD` to `00:04:20:12:ab:cd`.
+/// `02000000abcd` or `02-00-00-00-AB-CD` to `02:00:00:00:ab:cd`.
 pub fn mac(s: &str) -> Option<String> {
     let hex: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
     if hex.len() != 12 || s.chars().any(|c| !c.is_ascii_hexdigit() && !matches!(c, ':' | '-')) {
@@ -238,25 +238,29 @@ mod tests {
 
     #[test]
     fn maps_docker_paths() {
-        let m = Mapping(vec![("/media/steve/music".into(), "/data/music".into()), ("/media/steve".into(), "/srv/steve/".into())]);
-        assert_eq!(m.path("/media/steve/music/A/b.flac"), PathBuf::from("/data/music/A/b.flac"));
-        assert_eq!(m.path("/media/steve/audiobooks/x.m4b"), PathBuf::from("/srv/steve/audiobooks/x.m4b"));
-        assert_eq!(m.path("/media/steven/x"), PathBuf::from("/media/steven/x"));
-        assert_eq!(m.inside("file:///media/steve/music/A%20B/c.mp3"), Some(PathBuf::from("/data/music/A B/c.mp3")));
+        // Synthetic container and host paths. No files or mounts are needed.
+        let m = Mapping(vec![
+            ("/library".into(), "/host/media/".into()),
+            ("/library/music".into(), "/host/music".into()),
+        ]);
+        assert_eq!(m.path("/library/music/A/b.flac"), PathBuf::from("/host/music/A/b.flac"));
+        assert_eq!(m.path("/library/audiobooks/x.m4b"), PathBuf::from("/host/media/audiobooks/x.m4b"));
+        assert_eq!(m.path("/library-backup/x"), PathBuf::from("/library-backup/x"));
+        assert_eq!(m.inside("file:///library/music/A%20B/c.mp3"), Some(PathBuf::from("/host/music/A B/c.mp3")));
         assert_eq!(m.inside("http://x"), None);
-        assert_eq!(m.inside("file:///media/steve/music/a.mp3"), Some(PathBuf::from("/data/music/a.mp3")));
-        assert_eq!(m.inside("file:///elsewhere/a.mp3"), None);
+        assert_eq!(m.inside("file:///library/music/a.mp3"), Some(PathBuf::from("/host/music/a.mp3")));
+        assert_eq!(m.inside("file:///library-backup/a.mp3"), None);
     }
 
     #[test]
     fn reads_macs_and_kinds() {
-        assert_eq!(mac("0004201f6e57").as_deref(), Some("00:04:20:1f:6e:57"));
-        assert_eq!(mac("00:04:20:1F:6E:57").as_deref(), Some("00:04:20:1f:6e:57"));
+        assert_eq!(mac("02000000abcd").as_deref(), Some("02:00:00:00:ab:cd"));
+        assert_eq!(mac("02:00:00:00:AB:CD").as_deref(), Some("02:00:00:00:ab:cd"));
         assert_eq!(mac("not a mac"), None);
-        assert_eq!(kind_of("/media/steve/audiobooks"), "audiobooks");
-        assert_eq!(kind_of("/media/steve/music"), "music");
-        assert!(is_bridge("bb:bb:59:b9:36:70") && is_bridge("cc:cc:a6:52:50:86"));
-        assert!(!is_bridge("00:04:20:12:9b:c9"));
+        assert_eq!(kind_of("/library/audiobooks"), "audiobooks");
+        assert_eq!(kind_of("/library/music"), "music");
+        assert!(is_bridge("bb:bb:00:00:00:01") && is_bridge("cc:cc:00:00:00:02"));
+        assert!(!is_bridge("02:00:00:00:00:11"));
     }
 
     #[test]

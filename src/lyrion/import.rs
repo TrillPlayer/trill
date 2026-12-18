@@ -178,13 +178,13 @@ pub async fn run(server: Arc<Server>, found: &Found, mapping: &Mapping, choices:
 
 #[test]
 fn converts_lyrion_urls() {
-    let m = Mapping(vec![("/media/steve/music".into(), "/data/music".into())]);
-    assert_eq!(convert("file:///media/steve/music/A%20B/c.mp3", &m).as_deref(), Some("file:///data/music/A%20B/c.mp3"));
+    let m = Mapping(vec![("/library/music".into(), "/host/music".into())]);
+    assert_eq!(convert("file:///library/music/A%20B/c.mp3", &m).as_deref(), Some("file:///host/music/A%20B/c.mp3"));
     assert_eq!(convert("iplayer://live?hls=http://a/bbc_radio_one.m3u8&onair=bbc_radio_one", &m).as_deref(), Some("bbc:live:bbc_radio_one"));
     assert_eq!(convert("http://opml.radiotime.com/Tune.ashx?id=s1", &m).as_deref(), Some("http://opml.radiotime.com/Tune.ashx?id=s1"));
     assert_eq!(convert("spotify:track:1", &m), None);
-    assert_eq!(convert("file:///media/steve/audiobooks/x.mp3", &m), None);
+    assert_eq!(convert("file:///library/audiobooks/x.mp3", &m), None);
     let found = Found { favorites: vec![super::Fav { title: "Radio X".into(), url: "http://x".into() }], ..Default::default() };
-    assert_eq!(saved_item("file:///media/steve/music/x.mp3", &m, &found), Some(SavedItem::Path("/data/music/x.mp3".into())));
+    assert_eq!(saved_item("file:///library/music/x.mp3", &m, &found), Some(SavedItem::Path("/host/music/x.mp3".into())));
     assert_eq!(saved_item("http://x", &m, &found), Some(SavedItem::Url { url: "http://x".into(), title: "Radio X".into() }));
 }

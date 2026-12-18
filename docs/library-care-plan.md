@@ -16,9 +16,9 @@ the files on disk, never as a scanner workaround.
 
 ## Already in place
 
-- **Import:** drops in the configured inboxes (`/data/incoming/.music`,
-  `/data/incoming/.audiobooks`) are researched, renamed, tagged and
-  published, with the originals archived in `.trill-imported`. Import history
+- **Import:** files in the configured music and audiobook inboxes
+  are researched, renamed, tagged and published. Trill archives the
+  originals in `.trill-imported`. Import history
   goes into `album.nfo`, or `trill-imported.xml` when someone else's NFO is
   there.
 - **Removal:** removed albums go to `deleted_albums_dir` with a map for
@@ -41,8 +41,7 @@ small and independent.
 
 **File integrity**
 
-- **Tags can't be read or written.** Damaged ID3/APE tags: 66 files today in
-  5 albums, 12 of them in `.Trash-1000`.
+- **Tags can't be read or written.** Check for damaged ID3 and APE tags.
 - **Audio that doesn't decode to the end.** Truncated downloads, or a stated
   duration far from the real one. This runs as a slower, sampled pass.
 - **Zero-length or unreadable files,** and files the scanner skips.
@@ -64,13 +63,13 @@ small and independent.
   duration and title).
 - **Near-duplicate names:** artists or genres that differ only in spelling
   ("Hip Hop" / "Hip-Hop", "The Verve" / "Verve").
-- **Missing information:** covers, genres (600 albums today), years
-  (41 audiobooks today), lyrics, and book synopses or series.
-- **Leftovers:** `.Trash-*` folders inside the library (51 MB now), empty
-  folders, and stray sidecars whose audio is gone. `.to-be-deleted` is the
-  owner's to empty: Trill never cleans it, and removed albums leave the
-  database as soon as they're moved there.
-- **Disk:** `/data` is 97% full. Warn early, and say what's reclaimable.
+- **Missing information:** covers, genres, years, lyrics, and book
+  synopses or series.
+- **Leftovers:** `.Trash-*` folders inside the library, empty folders,
+  and stray sidecars whose audio is gone. Only the owner empties the
+  configured removal folder. Albums leave the database when moved there.
+- **Disk:** Warn early when a library volume is nearly full and show
+  how much space can be reclaimed.
 
 ## 2. Automatic fixes, always recorded
 
@@ -143,5 +142,4 @@ art and intake reviews.
   and orphaned sidecars are the obvious ones.
 - What retention period do you want for `.trill-imported` and removed
   albums?
-- Should the `.Trash-1000` folder inside `/data/music` be emptied? It holds
-  copies of earlier deletions.
+- How should Trill report desktop trash folders inside a library?

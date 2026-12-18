@@ -153,7 +153,7 @@ fn nested(lines: &[Line], i: &mut usize, indent: usize, in_list: bool) -> Yaml {
 }
 
 /// `key: value` or `key:`. Keys may themselves hold colons (Lyrion's
-/// `_client:00:04:20:12:9b:c9:`), so split at the first ": ", else the last ':'.
+/// `_client:02:00:00:00:00:11:`), so split at the first ": ", else the last ':'.
 fn split_key(text: &str) -> Option<(String, &str)> {
     // A quoted key ends at its closing quote; a quoted scalar has no key.
     let skip = match text.chars().next() {
@@ -233,7 +233,7 @@ mod tests {
     use super::*;
 
     const PREFS: &str = "---
-_client:00:04:20:12:9b:c9:
+_client:02:00:00:00:00:11:
   _version: 14
   activeFont:
   - light
@@ -250,22 +250,22 @@ _client:00:04:20:12:9b:c9:
   - URL: file:///music/b.mp3
     text: \"B \\u00e9\"
     type: audio
-  syncgroupid: 435193930
-_client:00:04:20:16:da:9e:
+  syncgroupid: 12345
+_client:02:00:00:00:00:12:
   apps: *1
   playername: Kitchen
   volume: 38
 mediadirs:
-- /media/steve/music
-- /media/steve/audiobooks
+- /library/music
+- /library/audiobooks
 customArtSpecs: {}
-server_uuid: 5200ace2-67b6-4d25-848d-94a4227b55ed
+server_uuid: 00000000-0000-4000-8000-000000000001
 ";
 
     #[test]
     fn reads_lyrion_prefs() {
         let y = parse(PREFS);
-        let back = y.get("_client:00:04:20:12:9b:c9");
+        let back = y.get("_client:02:00:00:00:00:11");
         assert_eq!(back.get("playername").str(), Some("Back room"));
         assert_eq!(back.get("activeFont").strings(), vec!["light", "standard"]);
         assert_eq!(back.get("apps").get("podcast").get("enabled").str(), Some("1"));
@@ -274,20 +274,20 @@ server_uuid: 5200ace2-67b6-4d25-848d-94a4227b55ed
         assert_eq!(presets[0].get("text").str(), Some("Radio 'A'"));
         assert_eq!(presets[0].get("server"), &Yaml::Null);
         assert_eq!(presets[1].get("text").str(), Some("B é"));
-        assert_eq!(back.get("syncgroupid").str(), Some("435193930"));
-        let kitchen = y.get("_client:00:04:20:16:da:9e");
+        assert_eq!(back.get("syncgroupid").str(), Some("12345"));
+        let kitchen = y.get("_client:02:00:00:00:00:12");
         assert_eq!(kitchen.get("playername").str(), Some("Kitchen"));
         assert_eq!(kitchen.get("volume").str(), Some("38"));
-        assert_eq!(y.get("mediadirs").strings(), vec!["/media/steve/music", "/media/steve/audiobooks"]);
+        assert_eq!(y.get("mediadirs").strings(), vec!["/library/music", "/library/audiobooks"]);
         assert_eq!(y.get("customArtSpecs"), &Yaml::Map(vec![]));
-        assert_eq!(y.get("server_uuid").str(), Some("5200ace2-67b6-4d25-848d-94a4227b55ed"));
+        assert_eq!(y.get("server_uuid").str(), Some("00000000-0000-4000-8000-000000000001"));
     }
 
     #[test]
     fn reads_compose_volumes() {
-        let y = parse("version: '3'\nservices:\n  lms:\n    image: lmscommunity/logitechmediaserver\n    volumes:\n      - /home/squeezebox:/config:rw\n      - /data/music:/media/steve/music:ro\n    ports:\n      - 9000:9000/tcp\n");
+        let y = parse("version: '3'\nservices:\n  lms:\n    image: lmscommunity/logitechmediaserver\n    volumes:\n      - /host/config:/config:rw\n      - /host/music:/library/music:ro\n    ports:\n      - 9000:9000/tcp\n");
         let lms = y.get("services").get("lms");
-        assert_eq!(lms.get("volumes").strings(), vec!["/home/squeezebox:/config:rw", "/data/music:/media/steve/music:ro"]);
+        assert_eq!(lms.get("volumes").strings(), vec!["/host/config:/config:rw", "/host/music:/library/music:ro"]);
         assert_eq!(lms.get("ports").strings(), vec!["9000:9000/tcp"]);
     }
 }
