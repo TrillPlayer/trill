@@ -148,6 +148,14 @@ listener's preferences apply on a player. Stored but not used yet ("Coming
 soon"): maximum volume and fade in. The sleep timer is set from the queue
 (server-side, fades out over the last 20 seconds).
 
+Scrobbling is opt-in for the household and for each listener. The admin
+policy lives in `scrobble_services` and personal connections in
+`scrobble_accounts`. Trill encrypts reusable credentials with a separate
+`trill.scrobble.key`. The group master tracks listening time for library
+music. OpenSubsonic reports use their device's listener. A persistent
+queue handles retries independently of playback. See
+[Scrobbling](src/content/docs/preferences.md#scrobbling).
+
 ## Known flaws
 
 Roughly in order of how much they matter.

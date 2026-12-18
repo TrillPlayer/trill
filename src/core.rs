@@ -171,6 +171,7 @@ pub struct Playing {
     pub from_ms: u32,
     recorded_listener: Option<String>,
     recorded_saved_position_ms: u32,
+    scrobble: Option<crate::scrobble::Progress>,
 }
 
 pub struct PlayerRt {
@@ -950,6 +951,9 @@ impl Core {
             && cur.seq == seq && !cur.started {
                 cur.started = true;
                 cur.started_at = Some(Instant::now());
+                if matches!(cur.item, Item::Track(_)) && cur.book.is_none() && cur.duration_ms > 30_000 {
+                    cur.scrobble.get_or_insert_with(|| crate::scrobble::Progress::new(self.server.listener_id(m), cur.offset_ms));
+                }
                 mp.index = cur.pos;
                 if cur.input.is_none() { mp.remote_title = None; }
                 mp.radio = None;
@@ -962,6 +966,18 @@ impl Core {
             for id in self.group(m) {
                 self.notify(&id, &["playlist", "newsong", &title, &pos.to_string()]);
             }
+        }
+    }
+
+    fn scrobble_tick(&mut self, master: &str) {
+        let position = self.elapsed_ms(master);
+        let listener = self.server.listener_id(master);
+        let Some(cur) = self.players.get_mut(master).and_then(|p| p.cur.as_mut()) else { return };
+        if let Item::Track(id) = cur.item
+            && let Some(progress) = &mut cur.scrobble
+            && let Some((user, start)) = progress.advance(listener, position, cur.duration_ms)
+            && let Some(track) = self.server.lib.track(id) {
+            crate::scrobble::enqueue(&self.server.lib.db, user, &track, start);
         }
     }
 
@@ -1066,7 +1082,7 @@ impl Core {
         let recorded_listener = recorded.map(|_| self.server.listener_key(master));
         let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
         Playing { input: None, seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
-            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms }
+            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms, scrobble: None }
     }
 
     fn replay_gain_param(&self, id: &str, t: TrackId) -> u32 {
@@ -1319,7 +1335,12 @@ impl Core {
             }
         };
         let item = self.players[&m].queue.get(pos).cloned().unwrap();
-        let playing = self.make_playing(&m, pos, item.clone(), seek_ms);
+        let mut playing = self.make_playing(&m, pos, item.clone(), seek_ms);
+        if seek_ms > 0 && let Some(cur) = &self.players[&m].cur
+            && cur.item == item && cur.pos == pos {
+            playing.scrobble = cur.scrobble.clone();
+            if let Some(progress) = &mut playing.scrobble { progress.seek(seek_ms); }
+        }
         let members = self.active_members(&m);
         for id in &members {
             self.send(id, Strm::simple(b'q', 0).encode());
@@ -1929,6 +1950,11 @@ impl Core {
             self.parental_tick();
             self.bedtime_tick();
             for id in &ids {
+                let player = &self.players[id];
+                if player.mode == Mode::Play && player.cur.as_ref().is_some_and(|cur| cur.started && cur.scrobble.is_some())
+                    && self.master_of(id) == *id {
+                    self.scrobble_tick(id);
+                }
                 let player = &self.players[id];
                 if player.prefs.queue_dj.unwrap_or(player.prefs.dstm) && self.master_of(id) == *id
                     && player.cur.as_ref().is_some_and(|c| c.started && c.duration_ms.saturating_sub(self.elapsed_ms(id)) <= 60_000)
@@ -2764,7 +2790,13 @@ impl Core {
         if mp.queue.is_empty() {
             return;
         }
-        let _ = self.start_item(&m, pos, ms);
+        // A seek back to zero is still the same listen.
+        let progress = mp.cur.as_ref().and_then(|cur| cur.scrobble.clone());
+        if self.start_item(&m, pos, ms).is_ok() && ms == 0 && let Some(mut progress) = progress
+            && let Some(cur) = self.players.get_mut(&m).and_then(|p| p.cur.as_mut()) && cur.pos == pos {
+            progress.seek(0);
+            cur.scrobble = Some(progress);
+        }
     }
 
     /// Send the volume `vol`, the same on both channels (balance is in the stream).

@@ -54,6 +54,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/sync", get(api_sync))
         .route("/api/rate", post(api_rate))
         .route("/api/security", put(api_put_security))
+        .route("/api/security/scrobbling", put(scrobble_policy))
+        .route("/api/me/scrobbling", post(scrobble_edit))
         .route("/api/remote", get(api_remote))
         .route("/api/remote/pair", post(api_remote_pair))
         .route("/api/remote/devices/{id}", axum::routing::delete(api_remote_forget))
@@ -2462,6 +2464,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
         "prefs": prefs,
         "profiles": st.profiles,
         "security": st.security,
+        "scrobbling": crate::scrobble::settings(&server.lib.db, None).ok(),
         "config": shown_config(&server.cfg),
         "config_file": server.cfg.source,
         "config_warnings": server.cfg.warnings,
@@ -2570,6 +2573,27 @@ async fn reapply_all(server: &Arc<Server>) {
         .await;
 }
 
+async fn scrobble_policy(
+    State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::Json(policy): axum::Json<crate::scrobble::Policy>,
+) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await { return r; }
+    match crate::scrobble::configure(&server.lib.db, policy) {
+        Ok(()) => axum::Json(json!({"ok":true,"scrobbling":crate::scrobble::settings(&server.lib.db, None).ok()})).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":error}))).into_response(),
+    }
+}
+
+async fn scrobble_edit(State(server): S, headers: HeaderMap, axum::Json(edit): axum::Json<crate::scrobble::Edit>) -> Response {
+    let Some(user) = session_token(&headers).and_then(|token| crate::users::session_user(&server.lib.db, &token)) else {
+        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error":"Sign in to Trill"}))).into_response();
+    };
+    let (status, body) = match crate::scrobble::edit(&server.lib.db, user.id, edit).await {
+        Ok(data) => (StatusCode::OK, data),
+        Err(error) => (StatusCode::BAD_REQUEST, json!({"error":error})),
+    };
+    (status, [(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response()
+}
+
 /// The signed-in person's own preferences (Settings → Preferences).
 async fn api_my_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let caller = identify_http(&server, addr, &headers, access::Via::Web).await;
@@ -2577,7 +2601,8 @@ async fn api_my_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
         return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "Choose who's listening to see your preferences"}))).into_response();
     };
     let prefs = crate::prefs::get(&server.lib.db, user.id);
-    ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({"user": user.name, "role": user.role, "prefs": prefs}))).into_response()
+    ([(header::CACHE_CONTROL, "no-store")], axum::Json(json!({"user": user.name, "role": user.role, "prefs": prefs,
+        "scrobbling": crate::scrobble::settings(&server.lib.db, Some(user.id)).ok()}))).into_response()
 }
 
 /// Change some of them: `{"field": value, ...}`, `null` to go back to the default.

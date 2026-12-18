@@ -46,6 +46,7 @@ mod radio;
 mod queue;
 mod remote;
 mod restart;
+mod scrobble;
 mod security;
 mod server;
 mod shared;
@@ -223,6 +224,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if let Err(error) = toplists::open(&server.cfg.data_dir.join("metadata.db"), &server.lib.db) {
         tracing::error!("couldn't open the metadata database: {error}");
     }
+    tokio::spawn(scrobble::run(server.lib.clone()));
     tokio::spawn(server.clone().run_lyrics_prep());
     // Songs found to be explicit leave age-restricted queues at once.
     {

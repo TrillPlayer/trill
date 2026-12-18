@@ -1457,7 +1457,7 @@ async function routeNow() {
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
       case "medic": content = await medicView(arg, b); break;
-      case "settings": content = await settingsView(arg === "players" ? "devices" : arg || "preferences", ["players", "devices", "preferences"].includes(arg) && b ? decodeURIComponent(b) : null); break;
+      case "settings": content = await settingsView(arg === "players" ? "devices" : arg || "preferences", ["players", "devices", "preferences", "security"].includes(arg) && b ? decodeURIComponent(b) : null); break;
       default: content = await musicView("featured");
     }
     const bedtime = top === "music" || (top === "books" && !arg);
@@ -5788,6 +5788,7 @@ async function settingsView(tab, player) {
   else if (tab === "security" || tab === "people") {
     // People and parental rule sets live under Security.
     body = h("div", {}, await peopleTab(house), parentalTab(house), securityTab(house));
+    if (player === "scrobbling") requestAnimationFrame(() => $("#security-scrobbling", body)?.scrollIntoView({ block: "start" }));
     tab = "security";
   }
   else if (tab === "agent") body = await agentSettingsCard();
@@ -5858,6 +5859,104 @@ function trackClick(anchor, id, title, fromHere, chapter = false) {
   return listingPlay(anchor, title, chapter ? "chapter" : "song", fromHere,
     mode => play([`track_id:${id}`], mode === "play" ? "load" : mode));
 }
+const SCROBBLERS = [["lastfm", "Last.fm"], ["librefm", "Libre.fm"], ["listenbrainz", "ListenBrainz"], ["custom", "Self-hosted"]];
+const scrobbleLink = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+const scrobbleInput = (label, type = "password") => h("input", { class: "inp", type, placeholder: label, "aria-label": label,
+  autocomplete: "off", spellcheck: "false", autocapitalize: "none", maxlength: 512 });
+
+function scrobbleSettings(services) {
+  const user = S.me.id;
+  const panel = h("section", { class: "card scrobbling", id: "prefs-scrobbling" }, h("h2", {}, "Scrobbling"),
+    h("p", {}, "Share your music history with the accounts you connect. For songs longer than 30 seconds, Trill sends the artist, title, album, duration and start time after half the song or four minutes, whichever comes first."));
+  if (!services) { panel.append(h("p", {}, "Couldn’t load scrobbling settings.")); return panel; }
+  function row(service, name, settings) {
+    const { allowed, account, base, revision } = settings;
+    const controls = h("div", { class: "windows" });
+    const line = h("div", { class: "field" }, h("span", {}, name, service === "custom" ? h("small", {}, base || "ListenBrainz API") : null), controls);
+    const button = (title, run) => h("button", { type: "button", class: "btn quiet", onclick: act(async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      try { await run(); } finally { button.disabled = false; }
+    }) }, title);
+    const update = async (action, token) => {
+      const result = await api("POST", "/api/me/scrobbling", { user, service, revision, action, token });
+      if (result.error) throw new Error(result.error);
+      if (action === "begin") return result;
+      const next = await api("GET", "/api/me/prefs");
+      if (!next.scrobbling) throw new Error(next.error || "Reload Preferences for the latest status.");
+      line.replaceWith(row(service, name, next.scrobbling[service]));
+    };
+    if (!allowed) controls.append(h("small", {}, S.admin ? h("a", { href: "#/settings/security/scrobbling" }, "Off in Security") : "Off for this household"));
+    if (account) {
+      const status = account.enabled ? "Connected" : "Paused";
+      controls.append(h("div", { class: "bar-row" }, h("b", {}, status),
+        allowed ? button(account.enabled ? "Pause" : "Resume", () => update(account.enabled ? "pause" : "resume")) : null,
+        button("Disconnect", () => update("disconnect"))));
+      if (account.last_sent) controls.append(h("small", {}, "Last sent " + ago(account.last_sent)));
+      if (account.queued) controls.append(h("small", {}, `${account.queued} waiting to send`));
+      if (account.error) controls.append(h("small", {}, account.error));
+    } else if (allowed && (service === "lastfm" || service === "librefm")) {
+      const start = button("Connect", async () => {
+        const auth = await update("begin");
+        controls.replaceChildren(scrobbleLink(auth.url, `Approve Trill on ${name} ↗`),
+          h("small", {}, "Come back here after approving access."),
+          h("div", { class: "bar-row" }, button("Finish connecting", () => update("connect", auth.token)),
+            button("Cancel", () => controls.replaceChildren(start))));
+      });
+      controls.append(start);
+    } else if (allowed) {
+      const token = scrobbleInput(service === "custom" ? "Server token or API key" : "ListenBrainz user token");
+      controls.append(token, h("div", { class: "bar-row" }, button("Connect", () => update("connect", token.value.trim())),
+        service === "listenbrainz" ? scrobbleLink("https://listenbrainz.org/settings/", "Find your token ↗") : h("small", {}, "Checked on the first play.")));
+    }
+    return line;
+  }
+  panel.append(...SCROBBLERS.map(([id, name]) => row(id, name, services[id])),
+    h("div", { class: "field" }, h("span", {}, "stats.fm"), h("small", {}, "stats.fm doesn't publish an API for sending plays from Trill.")));
+  return panel;
+}
+
+function scrobbleSecurity(services) {
+  const panel = h("section", { class: "card scrobbling", id: "security-scrobbling" }, h("h2", {}, "Scrobbling"),
+    h("p", {}, "Choose which services people can connect in Preferences. Switching one off stops sharing for everyone and clears unsent plays. Accounts stay connected."));
+  if (!services) { panel.append(h("p", {}, "Couldn’t load scrobbling settings.")); return panel; }
+  function row(service, name, settings) {
+    const { allowed, configured, base, revision } = settings;
+    const controls = h("div", { class: "windows" });
+    const save = async (on, extra = {}) => {
+      const result = await api("PUT", "/api/security/scrobbling", { service, revision, allowed: on, ...extra });
+      if (result.error) throw new Error(result.error);
+      toast(`${name} ${on ? "allowed" : "off"}`);
+      if (result.scrobbling) line.replaceWith(row(service, name, result.scrobbling[service]));
+      else route();
+    };
+    const toggle = h("input", { type: "checkbox", checked: allowed, disabled: !configured, onchange: act(async () => {
+      toggle.disabled = true;
+      try { await save(toggle.checked); } catch (e) { toggle.checked = allowed; throw e; } finally { toggle.disabled = false; }
+    }) });
+    controls.append(h("label", { class: "switch" }, toggle, "Allow people to connect"));
+    if (service === "lastfm" || service === "custom") {
+      const last = service === "lastfm";
+      const key = scrobbleInput("API key", "text"), secret = scrobbleInput("Shared secret"), url = scrobbleInput("ListenBrainz API base URL", "url");
+      url.value = base;
+      controls.append(h("details", { open: !configured }, h("summary", {}, configured ? "Change settings" : "Set up"),
+        h("div", { class: "windows" },
+          last ? [h("small", {}, scrobbleLink("https://www.last.fm/api/account/create", "Register an application ↗"), " for this Trill server."), key, secret]
+            : [url, h("small", {}, "For Maloja, use https://music.example.org/apis/listenbrainz. Trill adds /1/submit-listens. Private IPs and ports need an entry in network.private_media.")],
+          h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+            const extra = last ? { key: key.value.trim(), secret: secret.value.trim() } : { base: url.value.trim() };
+            if (last ? !extra.key || !extra.secret : !extra.base) throw new Error("Complete the service settings first.");
+            if (configured && !confirm("Changing these settings disconnects everyone from this service and clears unsent plays. Continue?")) return;
+            await save(configured ? allowed : true, extra);
+          }) }, configured ? "Save changes" : "Save and allow"))));
+    }
+    const line = h("div", { class: "field" }, h("span", {}, name, base ? h("small", {}, base) : null), controls);
+    return line;
+  }
+  panel.append(...SCROBBLERS.map(([id, name]) => row(id, name, services[id])));
+  return panel;
+}
+
 async function preferencesView(section) {
   if (!S.me) return h("section", { class: "card" }, h("h2", {}, "Preferences"),
     h("p", {}, S.people?.length ? "Choose who's listening (from the players list) to see your own preferences." : "Preferences belong to people. Add people in Settings, Security, then each can choose their own."));
@@ -5893,6 +5992,7 @@ async function preferencesView(section) {
       h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs")),
       soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
       soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes"))),
+    scrobbleSettings(r.scrobbling),
     h("section", { class: "card", id: "prefs-bedtime" }, h("h2", {}, "Bedtime"),
       h("p", {}, "A bedtime story replays a little of last night's book, plays on for a while, then fades out and switches the player off."),
       field("Show the bedtime reminder from", "The bedtime book banner appears from this time until morning.", reminder),
@@ -7297,6 +7397,7 @@ function securityTab(house) {
       h("div", { class: "field" }, h("span", {}, "Blocked players"),
         (sec.blocked_players || []).length ? h("ul", { class: "list" }, sec.blocked_players.map((id) => h("li", {}, h("span", { class: "n" }), h("span", { class: "main-col" }, h("b", {}, known(id)), h("small", {}, id)), h("span"),
           h("button", { class: "mini", onclick: () => playerAction(id, "approve", "Unblocked") }, "Unblock")))) : h("span", { class: "muted" }, "None. Block a player from the list above, or from its settings page."))),
+    scrobbleSecurity(house.scrobbling),
     configCard(house, "Network access", "Who can reach this server at all: the web app, Squeezebox apps, players and the command line.", [
       ["Allowed networks", (c) => c.network.allowed_networks.join(", ") || "Everyone"],
       ["Extra host names", (c) => c.network.allowed_hosts.join(", ") || "None. Addresses, localhost and this computer's name work."],

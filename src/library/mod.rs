@@ -332,6 +332,7 @@ impl Db {
         w.execute_batch(analysis::SCHEMA)?;
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
+        w.execute_batch(crate::scrobble::SCHEMA)?;
         w.execute_batch(crate::prefs::SCHEMA)?;
         crate::users::migrate_sessions(&mut w)?;
         w.execute_batch(crate::remote::SCHEMA)?;
@@ -405,6 +406,10 @@ impl Db {
             w.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema', ?1)", [SCHEMA_VERSION.to_string()])?;
         }
         Ok(Db { path: path.to_path_buf(), pool: Mutex::new(Vec::new()), writer: Mutex::new(w) })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Run a read on a pooled connection.

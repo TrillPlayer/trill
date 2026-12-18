@@ -276,11 +276,14 @@ impl Server {
     /// its current listener, else its assumed user, else (nobody known) the
     /// player itself, as before people existed.
     pub fn listener_key(&self, player: &str) -> String {
-        let st = self.state.lock();
-        match st.players.get(player).and_then(|p| p.listener.or(p.assumed_user)) {
+        match self.listener_id(player) {
             Some(u) => crate::users::user_key(u),
             None => player.to_string(),
         }
+    }
+
+    pub fn listener_id(&self, player: &str) -> Option<i64> {
+        self.state.lock().players.get(player).and_then(|p| p.listener.or(p.assumed_user))
     }
 
     /// The preferences of whoever is listening on `player` (its group's

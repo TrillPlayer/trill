@@ -55,6 +55,14 @@ When an app reports playback, signed-in adults can see it in the player
 picker. The app controls playback. It can't join a sync group, control a
 room or act as a jukebox. Fetching a stream alone never counts as a play.
 
+## Scrobbling
+
+Trill uses the listener assigned to the app when it receives a play.
+[Connect your accounts](/docs/preferences/#scrobbling) in Preferences.
+If the app also sends plays directly to the same service, turn off one of
+the two connections to avoid duplicates. Downloading a file or reporting
+only what is playing now won't add a song to your history.
+
 ## API details
 
 Trill supports the music subset of Subsonic 1.16.1 with XML and JSON

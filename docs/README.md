@@ -5,6 +5,7 @@
 ![Trill showing the music library](src/assets/library.webp)
 
 - [Add a room and group players](src/content/docs/rooms.md)
+- [Set up scrobbling for each listener](src/content/docs/preferences.md#scrobbling)
 - [Listen to books at bedtime](src/content/docs/books.md)
 - [Connect Home Assistant](src/content/docs/home-assistant.md)
 - [Use Docker](src/content/docs/containers.md)

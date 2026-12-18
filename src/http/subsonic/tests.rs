@@ -315,3 +315,51 @@ async fn admin_can_issue_and_revoke_but_clients_cannot_manage_access() {
     assert!(!db.read(|c| c.prepare("SELECT 1 FROM subsonic_activity")?.exists([])).unwrap());
     f.ok("ping?").await;
 }
+
+#[tokio::test]
+async fn scrobbling_requires_admin_permission_and_listener_consent() {
+    let f = Fixture::new();
+    let db = &f.server.lib.db;
+    db.write(|c| c.execute("UPDATE users SET role='admin' WHERE id=2", [])).unwrap();
+    let cookie = |id| {
+        let user = users::get(db, id).unwrap();
+        let token = users::new_session(db, &user, "test", None).unwrap();
+        format!("{}={token}", users::SESSION_COOKIE)
+    };
+    let personal = "/api/me/scrobbling";
+    let admin = "/api/security/scrobbling";
+    let request = |path: &str, cookie: String, body: Value| {
+        let req = HttpRequest::builder().uri(path)
+            .method(if path == admin { "PUT" } else { "POST" })
+            .header("host", "localhost").header("cookie", cookie).header("content-type","application/json")
+            .extension(ConnectInfo("127.0.0.1:8888".parse::<SocketAddr>().unwrap()))
+            .body(Body::from(body.to_string())).unwrap();
+        crate::http::router(f.server.clone()).oneshot(req)
+    };
+    let policy = json!({"service":"custom","base":"https://example.org","revision":0,"allowed":true});
+    let connect = json!({"user":1,"service":"custom","revision":1,"action":"connect","token":"secret"});
+    assert_eq!(request(admin, cookie(1), policy.clone()).await.unwrap().status(), 403);
+    assert_eq!(request(admin, cookie(2), policy).await.unwrap().status(), 200);
+    assert_eq!(request(personal, String::new(), connect.clone()).await.unwrap().status(), 401);
+    assert_eq!(request(personal, cookie(2), connect.clone()).await.unwrap().status(), 400);
+    assert_eq!(request(personal, cookie(1), connect).await.unwrap().status(), 200);
+    let queued = || crate::scrobble::settings(db, Some(1)).unwrap()["custom"]["account"]["queued"].clone();
+    f.ok("scrobble?id=t1&submission=false").await;
+    f.ok("reportPlayback?mediaId=t1&mediaType=song&state=playing&positionMs=110000&ignoreScrobble=true").await;
+    f.ok("scrobble?id=t1&time=1000").await;
+    crate::scrobble::enqueue(db, 1, &f.server.lib.track(2).unwrap(), now());
+    crate::scrobble::enqueue(db, 2, &f.server.lib.track(1).unwrap(), now());
+    assert_eq!(queued(), 0);
+    f.ok("reportPlayback?mediaId=t1&mediaType=song&state=playing&positionMs=110000").await;
+    f.ok("reportPlayback?mediaId=t1&mediaType=song&state=stopped&positionMs=119000").await;
+    assert_eq!(queued(), 1);
+    f.ok("scrobble?id=t1").await;
+    assert_eq!(queued(), 2);
+    let disable = json!({"service":"custom","revision":1,"allowed":false});
+    assert_eq!(request(admin, cookie(2), disable).await.unwrap().status(), 200);
+    f.ok("scrobble?id=t1").await;
+    assert_eq!(queued(), 0);
+    let disconnect = json!({"user":1,"service":"custom","action":"disconnect","revision":2});
+    assert_eq!(request(personal, cookie(1), disconnect).await.unwrap().status(), 200);
+    assert!(queued().is_null());
+}

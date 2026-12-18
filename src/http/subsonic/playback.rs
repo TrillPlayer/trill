@@ -12,6 +12,7 @@ pub(crate) struct Session {
     updated: i64,
     expires: i64,
     counted: bool,
+    started: i64,
 }
 
 pub(super) async fn stream(t: TrackInfo, headers: &HeaderMap, p: &Params, download: bool) -> Result<Response> {
@@ -106,6 +107,7 @@ impl Request<'_> {
         let previous = sessions
             .remove(&self.device)
             .filter(|e| e.track == t.id && e.expires > now() && state != "starting");
+        let started = previous.as_ref().map_or_else(|| now() - i64::from(position / 1000), |e| e.started);
         let mut counted = previous.as_ref().is_some_and(|e| e.counted);
         let threshold = (t.duration_ms / 2).min(240000);
         let count = !legacy && !ignore && !counted && state != "starting" && threshold > 0 && position >= threshold;
@@ -125,12 +127,14 @@ impl Request<'_> {
                     updated: chrono::Utc::now().timestamp_millis(),
                     expires: now() + duration.max(1) + if legacy { 30 } else { 1800 },
                     counted,
+                    started,
                 },
             );
         }
         drop(sessions);
         if count {
-            self.server.lib.record_play(&t.path)
+            self.server.lib.record_play(&t.path);
+            crate::scrobble::enqueue(&self.server.lib.db, self.user.id, t, started);
         }
         Ok(())
     }
@@ -197,6 +201,10 @@ impl Request<'_> {
                         }
                         tx.commit()
                     })?;
+                    for (i, t) in tracks.iter().enumerate() {
+                        let start = times.get(i).map_or_else(now, |ms| ms / 1000);
+                        crate::scrobble::enqueue(&self.server.lib.db, self.user.id, t, start);
+                    }
                 } else if let Some(t) = tracks.last() {
                     self.report(t, "playing", 0, 1.0, true, true)?;
                 }

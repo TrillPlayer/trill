@@ -3,6 +3,30 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.6
+
+### Scrobbling for each listener
+
+Play an album in the kitchen and group it with the living room. Each song
+counts once in your listening history. When someone else takes over, their
+plays go to the accounts they connected.
+
+- **Choose the services for your household.** In **Settings → Security →
+  Scrobbling**, an admin can allow Last.fm, Libre.fm, ListenBrainz or a
+  self-hosted server such as Maloja. All four start off.
+- **Connect your own accounts** in **Settings → Preferences → Scrobbling**.
+  You can pause one service while keeping the others running. OpenSubsonic
+  apps can also report plays for their assigned listener.
+- **Keep your history when a service goes offline.** Trill queues plays
+  and retries temporary failures. Turning a service off in Security clears
+  its unsent plays for everyone and keeps accounts connected.
+
+Trill encrypts service tokens and the Last.fm shared secret. To restore
+connections, keep a secure copy of `trill.scrobble.key` from the server's
+data directory separately from your database backups.
+
+[Set up scrobbling](https://github.com/TrillPlayer/trill/blob/main/docs/src/content/docs/preferences.md#scrobbling)
+
 ## v0.1.5
 
 ### Highlights

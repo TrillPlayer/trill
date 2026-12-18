@@ -28,6 +28,10 @@ Play through a browser, an Android phone or TV, or the Squeezeboxes you
 already own. Group rooms for album night and let everyone pick up their
 own bedtime story the next day.
 
+Each listener can [scrobble their music](docs/src/content/docs/preferences.md#scrobbling)
+to Last.fm, Libre.fm, ListenBrainz or a self-hosted server such as Maloja.
+A song playing in three synced rooms counts once.
+
 ## Quick start
 
 Download a [testing release](https://github.com/TrillPlayer/trill/releases).
@@ -38,7 +42,7 @@ Start the server once, then connect as many players as you like.
 On Ubuntu 24.04, download the server deb for your CPU. From that folder run
 
 ```sh
-sudo apt install ./trill_0.1.5_$(dpkg --print-architecture).deb
+sudo apt install ./trill_0.1.6_$(dpkg --print-architecture).deb
 trill --music "$HOME/Music"
 ```
 

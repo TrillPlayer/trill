@@ -20,7 +20,7 @@ On the machine with speakers, install the player package and run it in
 your normal graphical session. It uses PulseAudio or PipeWire's Pulse service.
 
 ```sh
-sudo apt install ./trill-player_0.1.5_$(dpkg --print-architecture).deb
+sudo apt install ./trill-player_0.1.6_$(dpkg --print-architecture).deb
 trill-player --name Study --pulse
 ```
 

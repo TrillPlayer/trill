@@ -30,6 +30,57 @@ or play button** to **Play from here**.
   Songs count as explicit when their advisory tag says so, or their lyrics
   use a word from `lyrics.explicit_words`.
 
+## Scrobbling
+
+Scrobbling adds songs you play in Trill to your listening history on another
+service. An admin first chooses which services to allow under **Settings →
+Security → Scrobbling**. They all start off. Then each person can connect
+one or more accounts in **Settings → Preferences → Scrobbling**.
+
+* **Last.fm** needs one [application key and shared secret](https://www.last.fm/api/account/create)
+  for the Trill server. An admin enters them under Security. Each listener
+  selects **Connect**, opens the approval link, then returns to Trill and
+  selects **Finish connecting**.
+* **Libre.fm** uses the same approval steps without an application key.
+* **ListenBrainz** uses your [user token](https://listenbrainz.org/settings/).
+* **Self-hosted** uses the [ListenBrainz submission API](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html).
+  The admin sets the base URL. For [Maloja](https://github.com/krateng/maloja/blob/master/API.md),
+  use `https://your-server.example/apis/listenbrainz`. Trill appends
+  `/1/submit-listens`. For a private address, list the numeric IP and port
+  in `network.private_media` in `trill.toml` and restart Trill. Each listener
+  enters their own server token or API key. Trill checks it on the first play.
+  Use HTTPS where possible. HTTP sends the token in plain text.
+* **stats.fm** doesn't publish a submission API for Trill plays.
+
+### Which plays count?
+
+Trill uses the person who started playback, or the player's usual or last
+listener when nobody signs in. If Trill can't identify a listener, it skips
+the play. Audiobooks, podcasts and radio stay out of your music history.
+
+Trill sends the artist, title, album, duration and start time for library
+songs longer than 30 seconds. Listen to half the song or four minutes,
+whichever comes first. A synced group counts once for its listener.
+OpenSubsonic apps can also report plays for their assigned listener.
+Avoid enabling the same service in both the app and Trill, or you may get
+duplicate plays.
+
+### Manage your connections
+
+Open Preferences to see when Trill last sent a play, how many plays are
+waiting and any error from the last attempt. If a token has expired,
+disconnect that service and connect again with a new token.
+
+Trill retries temporary failures. **Pause** keeps your connection.
+**Disconnect** removes it. Either clears your unsent plays for that service.
+Turning a service off in Security clears unsent plays for everyone but keeps
+their connections. Changing the self-hosted server or Last.fm application
+disconnects everyone from that service.
+
+Trill encrypts tokens and the Last.fm shared secret. Keep a secure copy of
+`trill.scrobble.key` from the data directory separately from database backups
+to restore connections.
+
 ## Bedtime
 
 * **Show the bedtime reminder from**: when the bedtime book banner appears
