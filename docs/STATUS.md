@@ -90,7 +90,10 @@ Beyond the LMS compatibility layer described in the README:
 * "More like this" from a queued song (same artist, similar artists from
   the library and Deezer, same genre, same era).
 * Players switch on when something is played on them, and switch themselves
-  off after 10 minutes on but not playing.
+  off after 10 minutes on but not playing. Pressing pause or seeking from
+  a control app on a switched-off player that isn't playing (an app that
+  still shows a finished bedtime story) switches it on and resumes, unless
+  parental rules keep it off.
 
 **Web app**
 * Now Playing with synced lyrics (also for BBC radio songs), queue with

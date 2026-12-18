@@ -93,7 +93,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         }
         None => None,
     };
-    let a = Args::parse(cmd);
+    let mut a = Args::parse(cmd);
     // An empty id ("album_id:") must not silently mean "no filter" (that
     // turned an album page into the whole library).
     for k in ["album_id", "artist_id", "track_id", "genre_id", "folder_id"] {
@@ -144,7 +144,30 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
     if a.p(0) == "playlist" && matches!(a.p(1), "play" | "load" | "add" | "append" | "insert" | "insertlist") {
         check_favorite_access(server, &remote_rules(), a.p(2))?;
     }
-    let starts_playback = match a.p(0) {
+    // A controller app tapping pause or seeking on a player that's switched
+    // off and not playing means "carry on": a phone asleep while a bedtime
+    // story ended still shows it playing, so its button sends "pause 1".
+    // Switch the player on and resume, unless parental rules keep it off.
+    // Only for apps (internal callers such as the web player's release send
+    // "pause 1" and must never start anything).
+    let wakes = caller.ip.is_some()
+        && match a.p(0) {
+            "pause" => true,
+            "time" | "gototime" => !a.p(1).is_empty() && a.p(1) != "?",
+            _ => false,
+        }
+        && match &pid {
+            Some(p) => {
+                let p2 = p.clone();
+                server.call(move |c| c.switched_off_idle(&p2)).await
+            }
+            None => false,
+        };
+    if wakes && a.p(0) == "pause" {
+        a.pos.truncate(1);
+        a.pos.push("0".into());
+    }
+    let starts_playback = wakes || match a.p(0) {
         "playlistcontrol" | "play" => true,
         "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
         "christmas" | "era" => a.p(1) == "play",
@@ -2376,4 +2399,62 @@ fn library_item(server: &Arc<Server>, a: &Args) -> String {
         return format!("music from {year}");
     }
     "music".into()
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    /// An app tapping pause or seeking on a player that a finished bedtime
+    /// story switched off resumes it; internal callers and parental locks
+    /// leave it off.
+    #[tokio::test]
+    async fn pause_or_seek_wakes_a_switched_off_player() {
+        use crate::core::Mode;
+        const ID: &str = "02:aa:00:00:00:21";
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-wake-{}", crate::security::random_hex(8)));
+        let (server, rx) = Server::new(cfg);
+        let task = tokio::spawn(crate::core::run(server.clone(), rx));
+        let (tx, _sink) = tokio::sync::mpsc::channel(1024);
+        server.call(move |c| {
+            let helo = crate::slimproto::Helo { device_id: 12, mac: ID.into(), caps: vec!["pcm".into(), "mp3".into()], ..Default::default() };
+            c.on_connect(helo, 1, tx, "127.0.0.1".parse().unwrap());
+            let p = c.players.get_mut(ID).unwrap();
+            p.queue.append(vec![Item::Url { title: "Story".into(), url: "https://example.org/story.mp3".into() }]);
+        }).await;
+        let off = |server: &Arc<Server>| server.call(|c| {
+            c.cmd_stop(ID);
+            let _ = c.cmd_power(ID, false);
+        });
+        let state = |server: &Arc<Server>| server.call(|c| (c.players[ID].power, c.players[ID].mode == Mode::Play));
+        let app = Caller { ip: Some("10.0.0.5".parse().unwrap()), ..Default::default() };
+        let pause = ["pause".to_string(), "1".to_string()];
+
+        // The web player letting go (no address) must not start anything.
+        off(&server).await;
+        execute(&server, &Caller::default(), Some(ID), &pause).await.unwrap();
+        assert_eq!(state(&server).await, (false, false));
+
+        // A stale app's "pause 1" and a seek both switch it on and play.
+        execute(&server, &app, Some(ID), &pause).await.unwrap();
+        assert_eq!(state(&server).await, (true, true));
+        off(&server).await;
+        execute(&server, &app, Some(ID), &["time".into(), "67".into()]).await.unwrap();
+        assert_eq!(state(&server).await, (true, true));
+
+        // Switched on and playing, "pause 1" still pauses.
+        execute(&server, &app, Some(ID), &pause).await.unwrap();
+        assert_eq!(state(&server).await, (true, false));
+
+        // Kept off by parental rules: stays off.
+        off(&server).await;
+        server.state.lock().players.entry(ID.into()).or_default().bedtime_off_until = Some(chrono::Utc::now().timestamp() + 3600);
+        let _ = execute(&server, &app, Some(ID), &pause).await;
+        let _ = execute(&server, &app, Some(ID), &["time".into(), "67".into()]).await;
+        assert_eq!(state(&server).await, (false, false));
+
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
+    }
 }

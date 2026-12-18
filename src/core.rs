@@ -468,6 +468,14 @@ impl Core {
         Ok(())
     }
 
+    /// Switched off with nothing playing in its group (paused counts as
+    /// not playing).
+    pub fn switched_off_idle(&self, id: &str) -> bool {
+        let m = self.master_of(id);
+        self.players.get(id).is_some_and(|p| !p.power)
+            && self.players.get(&m).is_none_or(|p| p.mode != Mode::Play)
+    }
+
     pub fn check_power_on(&self, id: &str) -> Result<(), &'static str> {
         match self.player_time_check(id) {
             Err(t) if t.power_off => Err(t.denied.message()),
