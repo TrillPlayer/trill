@@ -29,7 +29,10 @@ The app ID is `com.trillplayer.android`. Gradle signs
 `app/build/outputs/apk/debug/app-debug.apk` with your local debug key.
 Use that APK only for your own development installs signed with that key.
 Updating a Trill test release requires the matching Trill signature.
-Agents updating household devices must follow the [signed update procedure](AGENTS.md#updating-olis-phone-or-tv).
+For household devices, follow the [signed update procedure](AGENTS.md#updating-the-users-phone-or-tv).
+Run `android/scripts/push.sh phone` from the repository root to discover
+the paired phone and install an update. Use `--check phone` to verify the
+connection and installed certificate without building or installing.
 
 The debug app accepts a private HTTP address. Release connections use HTTPS.
 Gradle packages the shared Trill browser UI, artwork, and playback engine
