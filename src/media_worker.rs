@@ -143,11 +143,18 @@ fn worker(bin: &Path, files: &[Binding<'_>], isolate: bool) -> io::Result<Comman
             .arg(binding.file)
             .arg(binding.target);
         }
+        // The process limit is set inside the sandbox: outside it, it would
+        // count every process of the server's account. Workers are
+        // single-threaded, so a fork bomb stops at a handful.
+        c.arg("--ro-bind").arg(PRLIMIT).arg("/prlimit");
         c.arg("--ro-bind").arg(bin).arg("/worker").args([
             "--remount-ro",
             "/",
             "--chdir",
             "/",
+            "--",
+            "/prlimit",
+            "--nproc=32",
             "--",
             "/worker",
         ]);
@@ -221,6 +228,11 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         assert!(!run(format!("import socket; socket.create_connection(('127.0.0.1', {}), 1)", addr.port())));
+        assert!(!run("open('/proc/1/environ').read()".into()));
+        assert!(!run("open('/input', 'a').write('x')".into()));
+        // A fork bomb is capped, and the cap can't be raised.
+        assert!(run("import os\ntry:\n    [os.fork() or os._exit(0) for _ in range(64)]\nexcept OSError: pass\nelse: raise SystemExit(1)".into()));
+        assert!(!run("import resource; resource.setrlimit(resource.RLIMIT_NPROC, (4096, 4096))".into()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

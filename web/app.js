@@ -8,10 +8,15 @@ const mobile = window.TrillAndroid;
 const webFetch = (...args) => mobile ? mobile.request(...args) : fetch(...args);
 
 const $ = (s, el = document) => el.querySelector(s);
+// Links from guides, plugins and metadata are other people's text: a
+// `javascript:` address would run as the signed-in user when clicked.
+const URL_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href"]);
+const scriptUrl = (v) => /^(javascript|vbscript):/i.test(String(v).replace(/[\u0000-\u0020\u007f]/g, ""));
 const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
+    if (URL_ATTRS.has(k) && scriptUrl(v)) continue;
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = v;
     else el.setAttribute(k, v === true ? "" : v);

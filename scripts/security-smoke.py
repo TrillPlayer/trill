@@ -139,7 +139,7 @@ token = "{key}"
         check(fingerprint == pair["fingerprint"] and tunnel.version() == "TLSv1.3", "pinned TLS tunnel")
         tunnel.sendall(f"{pair['token']} {http_port}\n".encode())
         check(tunnel.recv(3) == b"OK\n", "device token")
-        tunnel.sendall(b"GET /api/remote HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n")
+        tunnel.sendall(f"GET /api/remote HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n".encode())
         reply = http.client.HTTPResponse(tunnel)
         reply.begin()
         check(json.loads(reply.read())["remote"], "remote address cannot be spoofed")

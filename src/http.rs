@@ -203,6 +203,10 @@ async fn guard(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, mut
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    // Only Trill's own script files run: a `javascript:` link or injected
+    // markup from a guide, plugin or tag can't run as the signed-in user.
+    headers.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("script-src 'self'; object-src 'none'; base-uri 'self'"));
     if headers.contains_key(header::SET_COOKIE) || uri_s == "/api/players/{id}/diagnostics" || uri_s.starts_with("/api/remote") || uri_s == "/api/webplayer/claim"
         || uri_s.starts_with("/rest/") || uri_s.contains("/subsonic") {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
