@@ -26,10 +26,11 @@ impl Core {
             return;
         }
         let snapshot = QueueSnapshot {
-            saved_ms: chrono::Utc::now().timestamp_millis(),
+            saved_ms: chrono::Utc::now().timestamp_millis().max(p.prefs.queue_history.last().map_or(0, |s| s.saved_ms + 1)),
             reason: reason.to_owned(),
             order: if items.len() == p.queue.len() { p.queue.order().to_vec() } else { Vec::new() },
             album_plays: p.queue.album_plays.clone(),
+            queue_context: p.queue.context.clone(),
             items,
             index: p.cur.as_ref().map_or(p.index, |cur| cur.pos),
             position_ms: if p.cur.is_some() { self.elapsed_ms(m) } else { 0 },
@@ -117,7 +118,7 @@ impl Core {
         let Some(p) = self.players.get_mut(m) else { return };
         let complete = items.len() == snapshot.items.len();
         let order = if complete { snapshot.order.clone() } else { Vec::new() };
-        p.queue = crate::queue::Queue::restore(items, order, snapshot.shuffle > 0 && complete, snapshot.album_plays.clone());
+        p.queue = crate::queue::Queue::restore(items, order, snapshot.shuffle > 0 && complete, snapshot.album_plays.clone(), snapshot.queue_context.clone());
         p.index = if complete { snapshot.index.min(p.queue.len() - 1) } else { 0 };
         p.repeat = snapshot.repeat;
         p.shuffle = if complete { snapshot.shuffle } else { 0 };

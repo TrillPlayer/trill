@@ -2,10 +2,11 @@
 use super::*;
 
 impl Core {
-    pub fn play_album(&mut self, id: &str, album: u32, mut items: Vec<Item>, resume: bool) -> Result<(), String> {
+    pub fn play_album(&mut self, id: &str, album: u32, mut items: Vec<Item>, resume: bool, shuffle: Option<bool>) -> Result<(), String> {
         let m = self.master_of(id);
         let p = self.players.get(&m).ok_or("Unknown player")?;
-        let first = if p.prefs.keep_queue { p.queue.len() } else { 0 };
+        let before = if p.prefs.keep_queue { p.queue.len() } else { 0 };
+        let first = if before > 0 { p.queue.insertion(self.queue_index(&m), Role::After) } else { 0 };
         let (mut start, seek) = if resume {
             if p.mode == Mode::Play && p.cur.as_ref().and_then(|c| p.queue.album_play(c.pos)).is_some_and(|entry| entry.album == album) {
                 self.album_save(&m, false);
@@ -19,13 +20,13 @@ impl Core {
         };
         // A protected queue will advance into the appended items on its own.
         // Omit the already-heard prefix and keep the seek until playback starts.
-        if first > 0 {
+        if before > 0 {
             items.drain(..start);
             start = 0;
         }
-        self.queue_load_at(id, items, start, true, seek)?;
+        self.load_ordered(id, items, start, true, seek, shuffle)?;
         let queue = &mut self.players.get_mut(&m).unwrap().queue;
-        queue.mark_album(first, album, if first > 0 { seek } else { 0 });
+        queue.mark_album(first, queue.len() - before, album, if before > 0 { seek } else { 0 });
         Ok(())
     }
 

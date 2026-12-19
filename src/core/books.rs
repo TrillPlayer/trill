@@ -134,6 +134,9 @@ impl Core {
             p.repeat = 0;
         }
         self.replace_queue(id, items, idx, false)?;
+        let context = &mut self.players.get_mut(&m).unwrap().queue.context;
+        context.key = format!("book:{album}");
+        context.source = lib.album(album).map(|album| album.title).unwrap_or_default();
         for (member, end) in timers {
             let p = self.players.get_mut(member).unwrap();
             p.bedtime_end = Some(*end);

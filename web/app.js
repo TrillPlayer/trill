@@ -124,7 +124,9 @@ function toast(msg, err, ms = 3200) {
   toastBox.addEventListener("pointercancel", end);
 }
 const restoreQueue = (player, saved) => act(async () => {
-  await rpc(player, ["queuehistory", "restore", `id:${saved.id}`, ...(saved.playing ? ["play:1"] : [])]);
+  const guard = await playbackGuard(player, [], { canKeep: false, restore: true });
+  if (!guard) return;
+  await rpc(player, ["queuehistory", "restore", ...guard, `id:${saved.id}`, ...(saved.playing ? ["play:1"] : [])]);
   toast("Earlier queue restored");
   await refreshStatus();
   if (queueState?.list?.isConnected) await loadQueue();
@@ -144,20 +146,72 @@ const cmd = (c) => act(async () => {
   await rpc(player, c);
   if (!S.live) await refreshStatus();
 })();
-function confirmQueueReplacement() {
-  if (!S.prefs?.confirm_replace || !S.status?.playlist_tracks || S.status.keep_queue) return true;
-  return confirm("Replace what's in the queue?");
+function replaceQueueDialog(count, player, restore) {
+  hideToast();
+  return new Promise(resolve => {
+    const dialog = h("dialog", { class: "dlg", "aria-labelledby": "replace-title" },
+      h("form", { method: "dialog" },
+        h("div", { class: "dlg-head" }, h("h2", { id: "replace-title" }, "Replace queue?")),
+        h("div", { class: "dlg-body" }, `${restore ? "Restoring" : "Playing"} this will clear ${count} queued ${count === 1 ? "track" : "tracks"} on ${player}.`),
+        h("div", { class: "dlg-foot" },
+          h("button", { class: "btn quiet", value: "cancel", autofocus: true }, "Cancel"),
+          h("button", { class: "btn", value: "replace" }, restore ? "Restore and Replace" : "Play and Replace"))));
+    dialog.addEventListener("close", () => { dialog.remove(); resolve(dialog.returnValue === "replace"); });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
+
+// Check the selected destination just before a load. The actor checks this
+// revision again when committing the command, even after a long-open dialog.
+async function playbackGuard(player, params = [], { canKeep = true, restore = false } = {}) {
+  if (!player || player !== S.pid) throw new Error("Choose a player first");
+  if (mobile?.isPhone(player) && !S.players.some(p => p.playerid === player && p.connected !== 0)) await mobile.streamTo(player);
+  const st = await rpc(player, ["status", "-", 1]);
+  if (player !== S.pid) return null;
+  if (!st.queue_revision) throw new Error("This player is unavailable");
+  const source = params.find(p => /^(album|playlist)_id:/.test(p))?.replace("_id:", ":");
+  const seek = params.some(p => /^(play_index|from_ms|restart):/.test(p));
+  const sameBook = seek && st.audiobook && source === `album:${st.audiobook.album_id}`;
+  const reuse = source && source === st.queue_key && params.some(p => p.startsWith("play_index:"))
+    && !st["playlist shuffle"] && !st.queue_pending && !st.queue_finished && !st.keep_queue;
+  if (st.queue_manual && !sameBook && !reuse && !(canKeep && st.keep_queue)
+      && !await replaceQueueDialog(st.queue_manual, st.player_name || player, restore)) return null;
+  if (player !== S.pid) return null;
+  await mobile?.streamTo(player);
+  return player === S.pid ? [`queue_revision:${st.queue_revision}`, ...(reuse ? ["reuse:1"] : [])] : null;
+}
+
+function queueFeedback(player, mode, result) {
+  const { count, at, queue_revision } = result;
+  const after = S.status?.queue_source ? `Playing after ${S.status.queue_source}` : "Playing after current selection";
+  toast(mode === "insert" ? "Playing next" : mode === "after" ? after
+    : count > 1 ? `${count} tracks added to queue` : "Added to queue", false, 4500);
+  if (queue_revision && count) {
+    toastBox.classList.add("act");
+    toastBox.append(h("button", { type: "button", onclick: act(async () => {
+      hideToast();
+      if (player !== S.pid) throw new Error("The selected player changed");
+      await rpc(player, ["playlist", "undoadd", at, count, `queue_revision:${queue_revision}`]);
+      await refreshStatus();
+      toast("Removed from queue");
+    }) }, "Undo"));
+  }
+}
+
 function play(params, mode = "load", msg) {
   return act(async () => {
     const player = S.pid;
     if (!player) throw new Error("Choose a player first");
-    if (mode === "load" && !confirmQueueReplacement()) return;
-    if (mode === "load") await mobile?.streamTo(player);
-    const r = await rpc(player, ["playlistcontrol", `cmd:${mode}`, ...params]);
-    const kept = mode === "load" && S.status?.keep_queue && S.status?.playlist_tracks > 0;
-    toast(r.message || (kept ? "Queue protected: added to the end" : msg || (mode === "load" ? (r.resumed_at ? `Resuming from ${r.resumed_at}` : "Playing") : mode === "add" ? "Added to the queue" : "Playing next")));
-    refreshStatus();
+    const guard = mode === "load" ? await playbackGuard(player, params, { canKeep: !params.includes("book:1") }) : [];
+    if (!guard || player !== S.pid) return;
+    const playlist = params.find(p => p.startsWith("playlist_id:"));
+    const command = playlist ? ["savedplaylists", "play", playlist.slice("playlist_".length)] : ["playlistcontrol"];
+    const order = params.includes("order:shuffle") ? [] : ["order:natural"];
+    const r = await rpc(player, [...command, `cmd:${mode}`, ...params.filter(p => p !== playlist), ...order, ...guard]);
+    if (mode !== "load") queueFeedback(player, mode, r);
+    else toast(r.message || (r.kept ? "Queue protected: added to the end" : msg || (r.resumed_at ? `Resuming from ${r.resumed_at}` : "Playing")));
+    await refreshStatus();
   })();
 }
 // replaceChildren, but skipping empty values (which it would print as "null").
@@ -658,7 +712,7 @@ function applyStatus(st) {
     const was = S.status?.playlist_loop?.[0], now_ = st.playlist_loop?.[0];
     const oldPodcast = podcastOf(S.status), newPodcast = podcastOf(st);
     const modeChanged = S.status?.mode !== st.mode;
-    const changed = S.status?.playlist_timestamp !== st.playlist_timestamp || S.status?.playlist_cur_index !== st.playlist_cur_index
+    const changed = S.status?.queue_revision !== st.queue_revision || S.status?.playlist_timestamp !== st.playlist_timestamp || S.status?.playlist_cur_index !== st.playlist_cur_index
       || S.status?.audiobook?.album_id !== st.audiobook?.album_id
       || was?.album_id !== now_?.album_id || was?.url !== now_?.url || S.status?.player_connected !== st.player_connected
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
@@ -728,7 +782,7 @@ function connectEvents() {
   });
 }
 // Pages that show the library, redrawn when it changes (an import, a scan).
-const LIBRARY_PAGES = new Set(["music", "album", "artist", "search", "books", "book", "series", "favourites", "christmas"]);
+const LIBRARY_PAGES = new Set(["music", "mix", "playlist", "album", "artist", "search", "books", "book", "series", "favourites", "christmas"]);
 // Run a refresh once the person isn't in the middle of something: typing,
 // a dialog, a drag, a page still loading, or the tab out of sight.
 const idleJobs = new Map();
@@ -783,6 +837,7 @@ function renderBar() {
   if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
   paintSkips();
   if (barSkipped && S.status?.playlist_cur_index !== barSkipped.from) resetBar();
+  $("#bar").classList.toggle("idle", !mobile?.local && (!S.status?.playlist_tracks || S.status.queue_finished));
   if (mobile?.paintBar()) return;
   const st = S.status, cur = st?.playlist_loop?.[0];
   $("#bar-title").textContent = cur ? cur.title : S.pid ? "Nothing playing" : "No player selected";
@@ -794,11 +849,11 @@ function renderBar() {
     ? [[cur.title === prog.title ? [prog.station, prog.synopsis].filter(Boolean).join(": ") : [cur.artist, prog.title].filter(Boolean).join(", ")]]
     : [[cur.artist, showHref(cur) || (local && cur.artist_id ? (book ? `#/books/${cur.artist_id}` : `#/artist/${cur.artist_id}`) : null)],
        [cur.album, local && cur.album_id ? (book ? `#/book/${cur.album_id}` : `#/album/${cur.album_id}`) : null]].filter((x) => x[0]);
-  const subKey = JSON.stringify(subParts);
+  const subKey = JSON.stringify([phone(), subParts]);
   const sub = $("#bar-sub");
   if (sub.dataset.key !== subKey) {
     sub.dataset.key = subKey;
-    sub.replaceChildren(...subParts.flatMap(([t, href], i) => [i ? ", " : "", href ? h("span", { class: "sub-link", role: "link", tabindex: "0", "data-href": href }, t) : t]));
+    sub.replaceChildren(...subParts.flatMap(([t, href], i) => [i ? ", " : "", href && !phone() ? h("span", { class: "sub-link", role: "link", tabindex: "0", "data-href": href }, t) : t]));
   }
   const art = artOf(cur, 120);
   if ($("#bar-art").getAttribute("src") !== art) $("#bar-art").src = art;
@@ -1387,6 +1442,7 @@ async function showRandomGrid() {
       "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`, ...(entry.filters || []),
     ], { signal }),
     close: closeRandomGrid,
+    options: (album, anchor) => openMoreMenu(anchor, collectionMenu(album.album, [`album_id:${album.id}`], albumExtras(album))),
     fullscreen: mobile?.setGridFullscreen,
     open: (album) => { location.hash = `#/album/${enc(album.id)}`; },
   });
@@ -1450,13 +1506,15 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music", guide: "music", guides: "music" }[top] ?? top;
+  const sec = { mix: "music", playlist: "music", album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music", guide: "music", guides: "music" }[top] ?? top;
   setSection(sec);
   try {
     let content;
     switch (top) {
       case "home": location.replace("#/music"); return;
       case "music": content = await musicView(arg || "featured"); break;
+      case "mix": content = await mixView(arg, b); break;
+      case "playlist": content = await playlistView(arg); break;
       case "album": content = await albumView(arg, b); break;
       case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || "")) : await artistView(arg, b); break;
       case "search": content = await searchView(arg || ""); break;
@@ -1505,8 +1563,9 @@ async function routeNow() {
 }
 
 async function playBedtime(player, ...args) {
-  await mobile?.streamTo(player);
-  const result = await rpc(player, ["bedtime", ...args]);
+  const guard = await playbackGuard(player, [], { canKeep: false });
+  if (!guard) return;
+  const result = await rpc(player, ["bedtime", ...args, ...guard]);
   toast(result.message || "Bedtime story started");
   await refreshStatus();
 }
@@ -1528,7 +1587,6 @@ async function refreshBedtimeBanner() {
     button.disabled = true;
     try {
       await playBedtime(player, `album_id:${book.id}`);
-      location.hash = "#/now";
     } finally { button.disabled = false; }
   }) }, svgIcon("play"), book.extend ? "Extend bedtime" : "Start bedtime book") : !onBooks
     ? h("a", { class: "btn", href: "#/books" }, "Choose a bedtime book") : null;
@@ -1601,6 +1659,7 @@ const ICONS = {
   moon: '<path d="M20.4 15.5A8 8 0 0 1 8.5 3.6a8.5 8.5 0 1 0 11.9 11.9Z"/>',
   hourglass: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
   playList: '<path d="M3 4h18v2H3zm0 6h10v2H3zm0 6h8v2H3zm12-6v11l8-5.5z"/>',
+  shuffle: '<path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-2 4-3m4-6c1-1 2-3 4-3h3m-3-3 3 3-3 3"/>',
   next: '<path d="M4 6h10M4 11h10M4 16h6M16 13v8M12 17h8"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
@@ -1635,18 +1694,17 @@ for (const button of document.querySelectorAll("#random-btn, #side-random")) {
   button.addEventListener("click", () => openRandomGrid({ player: S.pid }));
 }
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
-function tileActions(params, title, resumeLabel) {
-  const b = (icon, label, mode, cls) => h("button", { class: `ta ${cls || ""}`, title: label, "aria-label": `${label}: ${title}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); play(params, mode); } }, svgIcon(icon));
-  return h("div", { class: "tile-acts" }, b("play", resumeLabel || "Play", "load", "main"), b("next", "Play next", "insert"), b("add", "Add to queue", "add"));
+function bookAction(id, title, label) {
+  return h("div", { class: "tile-acts" }, h("button", { class: "ta main", title: label, "aria-label": `${label}: ${title}`,
+    onclick: () => play([`album_id:${id}`, "book:1"]) }, svgIcon("play")));
 }
 function albumTile(a, href) {
-  return h("div", { class: "tile" },
+  return albumCollection(a, h("div", { class: "tile" },
     h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}`, title: [a.album, a.artist].filter(Boolean).join(" · ") },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
       h("b", {}, a.album)),
     h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
-      a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
-    tileActions([`album_id:${a.id}`], a.album));
+      a.artist)));
 }
 // Follow the same next-volume suggestion on the shelf and the series page.
 function seriesChoice(se, prog) {
@@ -1664,7 +1722,7 @@ function seriesTile(se, prog) {
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(artwork), srcset: coverSrcset(artwork), sizes: TILE_SIZES }),
         p?.position_ms ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
       h("b", {}, se.name), h("small", {}, note)),
-    tileActions([`album_id:${cur.album_id}`], cur.title, p?.position_ms ? "Continue" : "Play"));
+    bookAction(cur.album_id, cur.title, p?.position_ms ? "Continue" : "Play"));
 }
 // Christmas: the albums, the stray songs, and two ways to just put it on.
 async function christmasView() {
@@ -1672,8 +1730,9 @@ async function christmasView() {
   const x = await rpc(P, ["christmas"]);
   if (!x.count) return empty("No Christmas music found", "Songs show up here when their genre is Christmas or Holiday, their album is called Christmas, or the title is a carol.");
   const go = (mode, msg) => act(async () => {
-    await mobile?.streamTo(P);
-    await rpc(P, ["christmas", "play", `mode:${mode}`]);
+    const guard = await playbackGuard(P);
+    if (!guard) return;
+    await rpc(P, ["christmas", "play", ...guard, `mode:${mode}`]);
     toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : msg);
     await refreshStatus();
   });
@@ -1687,7 +1746,7 @@ async function christmasView() {
         h("button", { class: "btn quiet", onclick: go("mix", "Playing a Christmas mix") }, "Christmas mix"))),
     h("div", { class: "grid" }, x.albums_loop.map((a) => albumTile(a))),
     songs.length ? [h("h2", {}, "Christmas songs on other albums"),
-      trackList(songs, (t, i) => play([`track_id:${songs.slice(i).map((s) => s.id).join(",")}`]), { meta: true, numbers: false })] : null);
+      trackList(songs, (t, i) => play([`track_id:${songs.map(s => s.id).join(",")}`, `play_index:${i}`, "source:Christmas"]), { meta: true, numbers: false })] : null);
 }
 // ---------------------------------------------------------------- tours
 // Listening Guides use the original Tours routes. Play entries
@@ -2086,12 +2145,12 @@ async function startTour(t, from = 0, single = false) {
     dialog.addEventListener("close", () => { dialog.remove(); resolve(false); });
     document.body.append(dialog); dialog.showModal();
   })) return;
-  await mobile?.streamTo(S.pid);
-  const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player: S.pid, from, single });
+  const player = S.pid, guard = await playbackGuard(player);
+  if (!guard) return;
+  const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player, from, single, revision: guard[0].slice("queue_revision:".length) });
   if (!r.ok) throw new Error(r.error || "Couldn't start the guide");
   toast(`Playing ${single ? t.stops[from].song.title : t.title}`);
   await refreshStatus();
-  location.hash = "#/now";
 }
 // The current guide entry, in the lyrics' place.
 async function tourNow(cur) {
@@ -2147,7 +2206,7 @@ async function seriesView(name) {
       h("h1", {}, se.name),
       h("p", {}, authors.map(([a, id], i) => [i ? ", " : "", id ? h("a", { href: `#/books/${id}` }, a) : a]), `, ${se.count} ${se.count === 1 ? "book" : "books"}`),
       about,
-      h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([`album_id:${cur.album_id}`]) },
+      h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([`album_id:${cur.album_id}`, "book:1"]) },
         prog[cur.album_id]?.position_ms ? `Continue ${cur.part ? `book ${cur.part}` : cur.title}` : `Start ${cur.part ? `book ${cur.part}` : cur.title}`))),
     grid(books, (b) => bookTile(b), ["", ""]));
 }
@@ -2160,7 +2219,7 @@ function bookTile(b) {
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id), srcset: coverSrcset(b.artwork_track_id), sizes: TILE_SIZES }),
         started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
       h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
-    tileActions([`album_id:${id}`], b.title || b.album, started ? "Continue" : "Play"));
+    bookAction(id, b.title || b.album, started ? "Continue" : "Play"));
 }
 async function forgetBook(id, title) {
   if (!confirm(`Forget your place in ${title}?`)) return;
@@ -2419,27 +2478,166 @@ function pluginActions(place, ctx, mini) {
   return slot;
 }
 
-// A song's artists, each linking to their page.
-function artistLinks(t) {
-  const credits = t.artist_credits || [];
-  if (credits.length) return h("span", {}, credits.flatMap(([cid, name], k) => [k ? " & " : "", h("a", { href: `#/artist/${cid}` }, name)]));
-  return t.artist_id ? h("a", { href: `#/artist/${t.artist_id}` }, t.artist) : t.artist;
-}
 const miniBtn = (icon, label, onclick, title) => h("button", { class: "mini", title: title || label, "aria-label": title || label, onclick }, svgIcon(icon), h("span", {}, label));
 const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(id, 80), alt: "", loading: "lazy" });
+function menuChoice(label, close, run) {
+  return h("button", { type: "button", onclick: () => { close(); run(); } }, label);
+}
+function queueActions(params, close) {
+  const key = S.status?.queue_key || "";
+  const after = key.startsWith("album:") ? "Play After Album" : key.startsWith("playlist:") ? "Play After Playlist" : "Play After Source";
+  return [
+    menuChoice("Play Next", close, () => play(params, "insert")),
+    menuChoice("Add to Queue", close, () => play(params, "add")),
+    S.status?.queue_can_after && menuChoice(after, close, () => play(params, "after")),
+  ];
+}
+
+// The row and its overflow button share a menu. Keep native scrolling and
+// link activation unless a deliberate hold or horizontal movement wins.
+let revealedRow;
+function revealRow(row) {
+  if (revealedRow) {
+    revealedRow.classList.remove("revealed");
+    $(".track-actions", revealedRow).inert = true;
+  }
+  revealedRow = row;
+  if (row) {
+    row.classList.add("revealed");
+    $(".track-actions", row).inert = false;
+  }
+}
+document.addEventListener("pointerdown", e => {
+  if (revealedRow && !revealedRow.contains(e.target)) revealRow(null);
+}, true);
+document.addEventListener("keydown", e => {
+  if (revealedRow && (e.key === "Escape" || !revealedRow.contains(e.target))) revealRow(null);
+});
+function itemGestures(el, anchor, menu, swipe = false) {
+  let press, timer, suppress = false;
+  const show = () => {
+    revealRow(null);
+    openMoreMenu(anchor, menu);
+  };
+  const cancel = () => { clearTimeout(timer); press = null; };
+  el.addEventListener("contextmenu", e => {
+    if (e.target.closest(".track-actions")) return;
+    e.preventDefault();
+    if (!suppress) show();
+    suppress = true;
+    cancel();
+  });
+  el.addEventListener("keydown", e => {
+    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      show();
+    }
+  });
+  el.addEventListener("pointerdown", e => {
+    cancel();
+    suppress = false;
+    if (!e.isPrimary || e.pointerType === "mouse" || e.button || e.target.closest(".track-actions,.row-options,.queue-drag,.x")) return;
+    press = { x: e.clientX, y: e.clientY, id: e.pointerId, axis: null };
+    timer = setTimeout(() => {
+      if (el.isConnected) { suppress = true; show(); }
+      cancel();
+    }, 480);
+  });
+  el.addEventListener("pointermove", e => {
+    if (!press || e.pointerId !== press.id) return;
+    const dx = e.clientX - press.x, dy = Math.abs(e.clientY - press.y);
+    if (Math.hypot(dx, dy) <= 9) return;
+    clearTimeout(timer);
+    suppress = true;
+    if (!swipe || press.x < 24) return;
+    if (!press.axis) press.axis = Math.abs(dx) > 1.7 * dy ? "x" : "y";
+    if (press.axis === "x" && Math.abs(dx) > 48 && Math.abs(dx) > 1.7 * dy) revealRow(dx > 0 ? el : null);
+  }, { passive: true });
+  el.addEventListener("pointercancel", cancel);
+  el.addEventListener("pointerup", cancel);
+  // Cancel the compatibility mouse click (and its popover light-dismiss)
+  // on release after a hold. Scrolling itself remains native.
+  el.addEventListener("touchend", e => {
+    if (suppress && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  el.addEventListener("click", e => {
+    if (e.target.closest(".track-actions")) return;
+    const dismiss = el === revealedRow && !e.target.closest(".row-options");
+    if (dismiss || (suppress && e.detail !== 0)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (dismiss && !suppress) revealRow(null);
+      suppress = false;
+    }
+  }, true);
+  return el;
+}
+
+function collectionMenu(title, params, extras) {
+  return close => [
+    h("p", {}, h("b", {}, title)),
+    menuChoice("Play", close, () => play(params)),
+    menuChoice("Shuffle", close, () => play([...params, "order:shuffle"])),
+    queueActions(params, close), extras?.(close),
+  ];
+}
+function collection(el, title, params, extras) {
+  el.classList.add("collection");
+  const link = el.matches("a") ? el : $("a", el);
+  const menu = collectionMenu(title, params, extras);
+  if (link !== el) {
+    el.addEventListener("click", e => { if (!e.target.closest("button,a") && !e.defaultPrevented) link.click(); });
+    const more = rowOptions(title, "More", menu);
+    more.classList.add("collection-more");
+    el.append(more);
+  }
+  return itemGestures(el, link, menu);
+}
+function albumCollection(a, el) {
+  return collection(el, a.album, [`album_id:${a.id}`], albumExtras(a));
+}
+function albumExtras(a) {
+  return close => [
+    a.artist_id && menuChoice(`Go to ${a.artist || "Artist"}`, close, () => { location.hash = `#/artist/${a.artist_id}`; }),
+    favouriteOption("album", [`album_id:${a.id}`], a.album)(close),
+    mobile?.downloadButton("album", a.id, a.album),
+    !a.singletons && menuChoice("Edit album details", close, () => editAlbum(a.id)),
+  ];
+}
+function trackRow(t, start, lead, opts = {}) {
+  const params = opts.selection || [`track_id:${t.id}`];
+  const choose = close => [
+    h("p", {}, h("b", {}, t.title)),
+    menuChoice(opts.chapters ? "Play Chapter" : "Play", close, start),
+    !opts.chapters && queueActions(params, close),
+    !opts.chapters && t.album_id && menuChoice("Go to Album", close, () => { location.hash = `#/album/${t.album_id}`; }),
+    !opts.chapters && (t.artist_credits?.length ? t.artist_credits : t.artist_id ? [[t.artist_id, t.artist]] : [])
+      .map(([id, name]) => menuChoice(`Go to ${name || "Artist"}`, close, () => { location.hash = `#/artist/${id}`; })),
+    !opts.chapters && !t.remote && favouriteOption("song", [`track_id:${t.id}`], t.title)(close),
+    !opts.chapters && !t.remote && mobile?.downloadButton("track", t.id, t.title),
+  ];
+  const shortcut = (action, label, icon) => h("button", { type: "button", "aria-label": label, title: label,
+    onclick: () => { revealRow(null); play(params, action); } }, svgIcon(icon));
+  const actions = !opts.chapters && h("div", { class: "track-actions", inert: true },
+    shortcut("insert", "Play Next", "next"), shortcut("add", "Add to Queue", "add"));
+  const main = h("button", { type: "button", class: "track-play", onclick: start },
+    lead, h("span", { class: "main-col" }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title),
+      opts.meta && h("small", {}, [t.artist, t.album].filter(Boolean).join(" · "))),
+    h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""));
+  const more = rowOptions(t.title, "Track options", choose);
+  const row = h("li", { class: `music-track${opts.mark?.has(t.id) ? " mark" : ""}`, style: opts.style, "data-track": t.id },
+    actions, h("div", { class: "track-face" }, main, more));
+  return itemGestures(row, more, choose, !!actions);
+}
 function trackList(tracks, playFrom, opts = {}) {
   if (!tracks.length) return empty("No songs here", "Nothing here is playable on this player.");
-  const onplay = (t, i, e) => trackClick(e.currentTarget, t.id, t.title, () => playFrom(t, i), opts.chapters);
   const numbered = opts.numbers !== false;
   const hideExplicit = !opts.chapters && S.prefs?.hide_explicit;
-  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => (opts.only && !opts.only.has(t.id)) || (hideExplicit && t.explicit == 1) ? null : h("li", { class: opts.mark?.has(t.id) ? "mark" : null, "data-track": t.id },
-    numbered ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id),
-    opts.meta ? h("div", { class: "main-col" }, h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
-      h("small", {}, ...[artistLinks(t), t.album_id ? h("a", { href: `#/album/${t.album_id}` }, t.album) : t.album].filter(Boolean).flatMap((x, k) => (k ? [", ", x] : [x]))))
-      : h("button", { class: "main-col", onclick: (e) => onplay(t, i, e) }, h("b", {}, t.explicit == 1 ? [explicitMark(), " "] : null, t.title)),
-    h("span", { class: "d" }, t.duration ? fmt(t.duration) : ""),
-    h("span", { class: "bar-row" }, miniBtn("play", "Play", e => onplay(t, i, e), `Play ${t.title}`),
-      mobile?.downloadButton("track", t.id, t.title, true)))));
+  return h("ol", { class: numbered ? "list" : "list with-track-art" }, tracks.map((t, i) => {
+    if ((opts.only && !opts.only.has(t.id)) || (hideExplicit && t.explicit == 1)) return null;
+    const lead = numbered || t.remote ? h("span", { class: "n" }, t.tracknum && t.tracknum !== "0" ? t.tracknum : i + 1) : trackThumbnail(t.id);
+    return trackRow(t, () => playFrom(t, i), lead, { ...opts, chapters: opts.chapters || !!t.book_id, selection: opts.select?.(i) });
+  }));
 }
 
 // ---------------------------------------------------------------- home
@@ -2634,7 +2832,7 @@ function paintListening(tile, { position_ms, duration_ms, next_in_series }) {
 function listeningTile(item) {
   const { kind, album_id, title, artist, artwork_track_id, next_in_series } = item;
   const book = kind === "book";
-  const resume = () => play([`album_id:${album_id}`, ...(book ? [] : ["resume:1"])]);
+  const resume = () => play([`album_id:${album_id}`, ...(book ? ["book:1"] : ["resume:1"])]);
   const tile = h("div", { class: "listening-tile", "data-album-id": album_id },
     h("button", { class: "listening-play", type: "button", "aria-label": next_in_series ? `Start ${title}, next in ${next_in_series}` : `Continue ${title}`, onclick: resume },
       h("img", { loading: "lazy", alt: "", src: cover(artwork_track_id, 150) }), svgIcon("play")),
@@ -2642,6 +2840,10 @@ function listeningTile(item) {
       h("b", {}, title), h("span", {}, artist),
       h("small"), h("span", { class: "listening-meter", role: "progressbar", "aria-label": title }, h("span"))));
   paintListening(tile, item);
+  if (!book) {
+    const album = { id: album_id, album: title };
+    itemGestures(tile, $("a", tile), collectionMenu(title, [`album_id:${album_id}`], albumExtras(album)));
+  }
   return tile;
 }
 setInterval(() => {
@@ -2748,11 +2950,9 @@ function randomPicks(player, data, seed) {
     const label = [a.album, a.artist].filter(Boolean).join(" · ");
     const show = () => { caption.textContent = label; };
     const clear = () => { caption.textContent = ""; };
-    return h("div", { class: "album-pick", onmouseenter: show, onmouseleave: clear, onfocusin: show, onfocusout: clear },
+    return albumCollection(a, h("div", { class: "album-pick", onmouseenter: show, onmouseleave: clear, onfocusin: show, onfocusout: clear },
       h("a", { href: `#/album/${a.id}`, title: label },
-        h("img", { src: cover(a.artwork_track_id, 150), alt: label, loading: "lazy" })),
-      h("button", { type: "button", "aria-label": `Play ${label}`, title: `Play ${a.album}`,
-        onclick: () => play([`album_id:${a.id}`]) }, svgIcon("play")));
+        h("img", { src: cover(a.artwork_track_id, 150), alt: label, loading: "lazy" }))));
   }
   let columns = 0;
   function display() {
@@ -2811,10 +3011,21 @@ function randomPicks(player, data, seed) {
     panel, strip, noMatch);
 }
 
+// Keep the exact ordered selection in the link: a new recommendation
+// made tomorrow must not change the list under a listener's finger.
+async function mixView(title, ids) {
+  if (!ids || !/^\d+(,\d+){0,99}$/.test(ids)) return empty("This mix is unavailable");
+  const { titles_loop: tracks = [] } = await rpc(S.pid, ["titles", 0, 100, `track_id:${ids}`, "tags:adltSE"]);
+  if (!tracks.length) return empty("This mix is unavailable");
+  const params = [`track_id:${tracks.map(t => t.id).join(",")}`, `source:${title}`];
+  return h("div", {}, h("div", { class: "head" }, h("h1", {}, title),
+    h("div", { class: "bar-row" }, playGroup(params), moreButton(title, close => queueActions(params, close)))),
+    trackList(tracks, (t, i) => play([...params, `play_index:${i}`]), { meta: true, numbers: false }));
+}
 function addMixes(player, initial, progress) {
   let blend;
   const auto = h("button", { type: "button", class: "play-for-me", title: "Blend these mixes into one queue", "aria-label": "Play for me",
-    onclick: () => play([`track_id:${blend.join(",")}`], "load", "Playing a blend of these mixes") },
+    onclick: () => play([`track_id:${blend.join(",")}`, "source:Play for me"], "load", "Playing a blend of these mixes") },
     svgIcon("play"), h("span", {}, "Play for me"));
   function render({ mixes, play_for_me }) {
     blend = play_for_me;
@@ -2823,11 +3034,12 @@ function addMixes(player, initial, progress) {
       const count = catalogueCount(track_ids.length, "track");
       const detail = `Mix · ${count}`;
       const label = [title, detail, subtitle].filter(Boolean).join(" · ");
-      return h("button", { type: "button", class: "listening-tile mix", title: label, "aria-label": `Play ${label}`,
-        onclick: () => play([`track_id:${track_ids.join(",")}`], "load", `Playing ${title}`) },
+      const ids = track_ids.join(",");
+      return collection(h("a", { href: `#/mix/${enc(title)}/${ids}`, class: "listening-tile mix", title: label },
         h("span", { class: "listening-play mix-art" }, (covers.length === 4 ? covers : [covers[0]]).map((id) =>
-          h("img", { src: cover(id, 80), alt: "", loading: "lazy" })), svgIcon("play")),
-        h("span", { class: "listening-info" }, h("b", {}, title), h("span", {}, subtitle), h("small", {}, detail)));
+          h("img", { src: cover(id, 80), alt: "", loading: "lazy" }))),
+        h("span", { class: "listening-info" }, h("b", {}, title), h("span", {}, subtitle), h("small", {}, detail))),
+        title, [`track_id:${ids}`, `source:${title}`]);
     }));
   }
   render(initial);
@@ -2847,14 +3059,13 @@ function addMixes(player, initial, progress) {
 
 function featuredAlbum(a, fresh) {
   const label = [a.album, a.artist].filter(Boolean).join(" · ");
-  return h("div", { class: "tile featured-album" },
+  return albumCollection(a, h("div", { class: "tile featured-album" },
     h("a", { class: "tile-link", href: `#/album/${a.id}`, title: label },
       h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id, 150) }),
       h("b", {}, a.album)),
     h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
-      a.artist_id && a.artist ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist),
-    h("span", { class: "album-date" }, fresh ? addedDate(a.addedTime) : a.year || ""),
-    tileActions([`album_id:${a.id}`], a.album));
+      a.artist),
+    h("span", { class: "album-date" }, fresh ? addedDate(a.addedTime) : a.year || "")));
 }
 
 async function featuredBody() {
@@ -2961,38 +3172,32 @@ function catalogueChoices(label, selected, options, change) {
     }, icon ? svgIcon(icon) : value.toUpperCase())));
 }
 
-function cataloguePlay(label, params) {
-  return h("button", { class: "catalogue-play", type: "button", title: label, "aria-label": label, onclick: () => play(params) }, svgIcon("play"));
-}
-
 function albumListRow(a) {
   const title = [a.album, a.artist].filter(Boolean).join(" · ");
-  return h("div", { class: "catalogue-row" },
+  return albumCollection(a, h("div", { class: "catalogue-row" },
     h("a", { href: `#/album/${a.id}`, title },
       h("img", { loading: "lazy", src: cover(a.artwork_track_id, 150), alt: "" }),
       h("b", {}, a.explicit ? [albumExplicitMark(a), " "] : null, a.album)),
-    h("span", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}`, title: a.artist }, a.artist) : a.artist,
+    h("span", {}, a.artist,
       a.year ? h("span", { class: "catalogue-mobile-year" }, `${a.artist ? " · " : ""}${a.year}`) : null),
     h("span", { title: "Year" }, a.year || "—"), h("span", { title: "Tracks" }, a.tracks),
     h("span", { title: "Length" }, a.duration ? fmt(a.duration) : "—"),
-    h("span", { title: "Added" }, addedDate(a.addedTime)),
-    cataloguePlay(`Play ${title}`, [`album_id:${a.id}`]));
+    h("span", { title: "Added" }, addedDate(a.addedTime))));
 }
 
 function shelfAlbum(a) {
-  return h("div", {},
+  return albumCollection(a, h("div", {},
     h("a", { href: `#/album/${a.id}`, title: a.album },
       h("img", { loading: "lazy", src: cover(a.artwork_track_id, 150), alt: "" }),
       h("b", {}, a.album),
-      h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null, a.year || "")),
-    cataloguePlay(`Play ${a.album}`, [`album_id:${a.id}`]));
+      h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null, a.year || ""))));
 }
 
 function albumArtistShelf(albums) {
   const { artist_id, artist } = albums[0];
   return h("div", { class: "catalogue-shelf" },
     h("div", { class: "catalogue-credit" },
-      artist_id ? h("a", { href: `#/artist/${artist_id}` }, artist) : artist || "Unknown artist",
+      artist_id ? collection(h("a", { href: `#/artist/${artist_id}` }, artist), artist, [`artist_id:${artist_id}`, `source:${artist}`]) : artist || "Unknown artist",
       h("small", {}, catalogueCount(albums.length, "album"))),
     h("div", { class: "catalogue-covers" }, albums.map(shelfAlbum)));
 }
@@ -3063,12 +3268,11 @@ async function artistCatalogue(player) {
   const card = (a) => {
     const own = byArtist.get(String(a.id)) || [];
     const art = own.filter((album) => album.artwork_track_id != null).slice(0, 3);
-    return h("div", { class: "catalogue-artist" },
+    return collection(h("div", { class: "catalogue-artist" },
       h("a", { href: `#/artist/${a.id}`, title: a.artist },
         h("span", { class: "catalogue-stack", "aria-hidden": "true" }, art.length ?
           art.map((album) => h("img", { loading: "lazy", src: cover(album.artwork_track_id, 150), alt: "" })) : a.textkey || "♪"),
-        h("b", {}, a.artist), h("small", {}, own.length ? catalogueCount(own.length, "album") : "Guest artist")),
-      cataloguePlay(`Shuffle ${a.artist}`, [`artist_id:${a.id}`, "sort:random"]));
+        h("b", {}, a.artist), h("small", {}, own.length ? catalogueCount(own.length, "album") : "Guest artist"))), a.artist, [`artist_id:${a.id}`, `source:${a.artist}`]);
   };
   return { tools, body: visible.length ? catalogueIndex(visible, (a) => a.textkey, "artists", card) : empty("No artists yet") };
 }
@@ -3133,9 +3337,8 @@ async function genreCatalogue(player) {
   } }, h("option", { value: "albums" }, "Most albums"),
     h("option", { value: "name", selected: store.get("genreSort") === "name" }, "A–Z"));
   const rows = genres.map(({ id, genre, preview }) => {
-    const row = h("div", { class: "genre-pick" },
-      musicCategory(`#/artist/genre:${id}/${enc(genre)}`, genre, preview),
-      cataloguePlay(`Shuffle ${genre}`, [`genre_id:${id}`, "sort:random"]));
+    const row = collection(h("div", { class: "genre-pick" },
+      musicCategory(`#/artist/genre:${id}/${enc(genre)}`, genre, preview)), genre, [`genre_id:${id}`, `source:${genre}`]);
     return { row, name: genre.toLowerCase(), albums: preview?.album_count || 0 };
   });
   function order() {
@@ -3165,7 +3368,7 @@ async function yearCatalogue(player) {
   const sections = [...decades].map(([decade, entries]) => h("section", { "data-decade": decade },
     h("div", { class: "head" }, h("h2", {}, label(decade)), decade ? eraMixButton("decade", decade) : null),
     h("div", { class: "year-cards" }, entries.map(({ year, preview }) =>
-      musicCategory(`#/artist/year:${year}/${year || "Unknown year"}`, String(year || "Unknown"), preview)))));
+      collection(musicCategory(`#/artist/year:${year}/${year || "Unknown year"}`, String(year || "Unknown"), preview), String(year), [`year:${year}`, `source:${year}`])))));
   const select = h("select", { class: "inp", "aria-label": "Filter by decade", onchange: () => {
     history.replaceState({ ...history.state, decade: select.value }, "");
     filter();
@@ -3184,12 +3387,11 @@ function eraMixButton(period, year) {
   return h("button", { type: "button", class: "btn quiet", title: label, "aria-label": `Play ${label}`, onclick: act(async (event) => {
     const player = S.pid, button = event.currentTarget;
     if (!player) throw new Error("Choose a player first");
-    if (!confirmQueueReplacement()) return;
+    const guard = await playbackGuard(player);
+    if (!guard) return;
     button.disabled = true;
     try {
-      await mobile?.streamTo(player);
-      if (S.pid !== player) return;
-      await rpc(player, ["era", "play", `${period}:${year}`]);
+      await rpc(player, ["era", "play", ...guard, `${period}:${year}`]);
       toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : `Playing ${label}`);
       await refreshStatus();
     } finally { button.disabled = false; }
@@ -3200,30 +3402,42 @@ async function savedPlaylistsView() {
   if (!S.me) return empty("Sign in to save playlists");
   const { playlists } = await rpc("", ["savedplaylists", "list"]);
   if (!playlists.length) return empty("No saved playlists", "Use Save playlist in the Now Playing queue to keep it here.");
-  return h("ul", { class: "saved-playlists" }, playlists.map(({ id, name, count }) => {
-    const restore = h("button", { type: "button", class: "btn", onclick: act(async () => {
+  return h("ul", { class: "saved-playlists" }, playlists.map(({ id, name, count }) =>
+    collection(h("li", {}, h("a", { href: `#/playlist/${id}` }, h("b", {}, name),
+      h("small", { class: "muted" }, `${count} ${count === 1 ? "item" : "items"}`))),
+    name, [`playlist_id:${id}`], close => playlistActions(id, name, close))));
+}
+function playlistActions(id, name, close) {
+  return [
+    menuChoice("Restore Without Playing", close, act(async () => {
       const player = S.pid;
-      if (!player) throw new Error("Choose a player first");
-      restore.disabled = true;
-      try {
-        await mobile?.streamTo(player);
-        if (S.pid !== player) return;
-        const st = await rpc(player, ["status", "-", 1]);
-        if (st.playlist_tracks && !confirm(`Replace the current queue with “${name}”?`)) return;
-        const result = await rpc(player, ["savedplaylists", "restore", `id:${id}`, `queue_stamp:${st.playlist_timestamp}`]);
-        toast(result.missing ? `Restored ${result.count} tracks. ${result.missing} unavailable.` : `Restored ${name} to the queue`);
-        await refreshStatus();
-      } finally { restore.disabled = false; }
-    }) }, "Restore");
-    return h("li", {},
-      h("div", {}, h("b", {}, name), h("small", { class: "muted" }, `${count} ${count === 1 ? "item" : "items"}`)),
-      restore,
-      h("button", { type: "button", class: "btn quiet", "aria-label": `Delete ${name}`, onclick: act(async () => {
-        if (!confirm(`Delete the saved playlist “${name}”?`)) return;
-        await rpc("", ["savedplaylists", "delete", `id:${id}`]);
-        await route();
-      }) }, "Delete"));
-  }));
+      const guard = await playbackGuard(player, [], { canKeep: false, restore: true });
+      if (!guard) return;
+      const result = await rpc(player, ["savedplaylists", "restore", `id:${id}`, ...guard]);
+      toast(result.missing ? `Restored ${result.count} tracks. ${result.missing} unavailable.` : `Restored ${name} to the queue`);
+      await refreshStatus();
+    })),
+    menuChoice("Delete Playlist", close, act(async () => {
+      if (!confirm(`Delete the saved playlist “${name}”?`)) return;
+      await rpc("", ["savedplaylists", "delete", `id:${id}`]);
+      if (location.hash.startsWith("#/playlist/")) location.replace("#/music/playlists");
+      else await route();
+    })),
+  ];
+}
+async function playlistView(id) {
+  const { name, items, missing } = await rpc(S.pid, ["savedplaylists", "items", `id:${id}`]);
+  const params = [`playlist_id:${id}`];
+  return h("div", {}, h("div", { class: "head" },
+    h("div", {}, h("h1", {}, name), h("small", { class: "muted" },
+      `${items.length} ${items.length === 1 ? "track" : "tracks"}${missing ? ` · ${missing} unavailable` : ""}`)),
+    h("div", { class: "bar-row" }, playGroup(params), moreButton(name, close => [
+      queueActions(params, close), playlistActions(id, name, close)]))),
+    trackList(items, (t, i) => t.book_id
+      ? play([`album_id:${t.book_id}`, "book:1", `from_ms:${t.book_ms}`])
+      : play([...params, `play_index:${i}`]), {
+      numbers: false, meta: true, select: i => [...params, `only:${i}`],
+    }));
 }
 
 function savePlaylistDialog(player, stamp) {
@@ -3254,14 +3468,10 @@ function splitPage(cls, main, side, late = []) {
     h("div", { class: "split-main" }, ...main, ...late.flat().filter(Boolean).map((el) => { el.classList?.add("split-late"); return el; })),
     side);
 }
-// Play, Play next and Add to queue as one control, wherever something can
-// be played: Play stands out (with its label when there's room), the other
-// two are always icons.
-function playGroup(cmd, label = "Play") {
-  return h("span", { class: "play-group", role: "group", "aria-label": label },
-    h("button", { class: "btn pg-play", type: "button", title: label, "aria-label": label, onclick: () => play(cmd) }, svgIcon("play"), h("span", {}, label)),
-    h("button", { class: "btn pg-more", type: "button", title: "Play next", "aria-label": "Play next", onclick: () => play(cmd, "insert") }, svgIcon("next")),
-    h("button", { class: "btn pg-more", type: "button", title: "Add to queue", "aria-label": "Add to queue", onclick: () => play(cmd, "add") }, svgIcon("add")));
+function playGroup(params) {
+  return h("span", { class: "play-group", role: "group", "aria-label": "Playback" },
+    h("button", { class: "btn pg-play", type: "button", onclick: () => play(params) }, svgIcon("play"), "Play"),
+    h("button", { class: "btn pg-more", type: "button", onclick: () => play([...params, "order:shuffle"]) }, svgIcon("shuffle"), "Shuffle"));
 }
 // "⋯": the less-used actions, in a menu. `items(close)` may be async.
 function moreButton(title, items) {
@@ -3919,10 +4129,11 @@ async function albumView(id, onlyArtist, showAll) {
         h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
         h("div", { class: "bar-row hero-acts" },
-          playGroup([`album_id:${id}`], "Play album"),
-          favouriteToggle("album", [`album_id:${id}`], a.album, { class: "btn quiet icon-only favourite-toggle" }),
-          mobile?.downloadButton("album", id, a.album),
+          playGroup([`album_id:${id}`]),
           moreButton(a.album, async (close) => [
+            queueActions([`album_id:${id}`], close),
+            favouriteOption("album", [`album_id:${id}`], a.album)(close),
+            mobile?.downloadButton("album", id, a.album),
             !a.singletons && h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
             S.admin && !a.singletons && !filtered && h("button", { onclick: act(async () => {
               close();
@@ -4017,8 +4228,9 @@ async function artistView(id, label) {
   const own = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) === id) : r.albums_loop;
   const guest = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) !== id) : [];
   const tile = (a) => albumTile(a, isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
+  const selection = [filter, `source:${title}`];
   const head = h("div", { class: "head" }, h("h1", {}, title),
-      h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([filter]) }, "Play all"), h("button", { class: "btn quiet", onclick: () => play([filter, "sort:random"]) }, "Shuffle"),
+      h("div", { class: "bar-row" }, playGroup(selection), moreButton(title, close => queueActions(selection, close)),
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
         isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
   const albums = [
@@ -4079,8 +4291,7 @@ function fillTopTracks(topBox, t, title) {
   const lo = Math.min(...scores), hi = Math.max(...scores);
   const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
   const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
-  const choose = (e, i) => trackClick(e.currentTarget, i.track_id, i.title,
-    () => play([`track_id:${have.slice(have.indexOf(i)).map(x => x.track_id).join(",")}`]));
+  const params = [`track_id:${have.map(x => x.track_id).join(",")}`, `source:${title} · Top tracks`];
   function missing(i) {
     const ctx = { artist: title, title: i.title, album: i.album || "" };
     const label = h("button", { type: "button", class: "main-col", disabled: true, title: "Not in your library" },
@@ -4096,17 +4307,13 @@ function fillTopTracks(topBox, t, title) {
     return h("li", { class: "missing", style: pop(i) }, lead(i), label, h("span", { class: "d" }), actions);
   }
   const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
-    ? h("li", { style: pop(i), title: i.plays ? "Bar: how popular it is, against the others here" : null }, lead(i),
-        h("div", { class: "main-col" },
-          h("button", { class: "main-col", onclick: e => choose(e, i) }, h("b", {}, i.explicit ? [explicitMark(), " "] : null, i.title)),
-          h("small", {}, i.album_id ? h("a", { href: `#/album/${i.album_id}` }, i.local_album) : i.local_album || "")),
-        h("span", { class: "d" }, i.duration ? fmt(i.duration) : ""),
-        h("span", { class: "bar-row" }, miniBtn("play", "Play", e => choose(e, i), `Play ${i.title}`)))
+    ? trackRow({ ...i, id: i.track_id, album: i.local_album },
+        () => play([...params, `play_index:${have.indexOf(i)}`]), lead(i), { meta: true, style: pop(i) })
     : missing(i)));
   draw();
   topBox.replaceChildren(
     h("div", { class: "head" }, h("h2", {}, "Top tracks"),
-      have.length ? h("button", { class: "btn quiet", onclick: () => play([`track_id:${have.map((x) => x.track_id).join(",")}`], "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
+      have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
     list,
     ...(items.length > 5 && !wide ? [h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`)] : []));
 }
@@ -4171,9 +4378,9 @@ async function searchView(term) {
   const words = term.toLowerCase().split(/\s+/).filter(Boolean);
   const series = (sr.series_loop || []).filter((se) => words.every((w) => se.name.toLowerCase().includes(w)));
   const sections = [
-    ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => h("a", { href: `#/artist/${a.id}` }, a.artist)))],
+    ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => collection(h("a", { href: `#/artist/${a.id}` }, a.artist), a.artist, [`artist_id:${a.id}`, `source:${a.artist}`])))],
     ["albums", al.count, "Album", "Albums", () => grid(al.albums_loop, albumTile, ["", ""])],
-    ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, (t, i) => play([`track_id:${tr.titles_loop.slice(i).map(x => x.id).join(",")}`]), { meta: true, numbers: false })],
+    ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, t => play([`track_id:${t.id}`]), { meta: true, numbers: false })],
     ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, {}), ["", ""])],
     ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
@@ -4416,7 +4623,7 @@ async function bookView(id) {
         h("div", { class: "meter-big" }, h("span", { class: "track" }, fillBar), place),
         // One way in (Continue / Play); the other ways to start live under ▾.
         h("div", { class: "bar-row hero-acts" },
-          splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`]), [
+          splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`, "book:1"]), [
             b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
               : { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
             b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
@@ -4424,7 +4631,7 @@ async function bookView(id) {
               toast(`Set ${b.title} as your bedtime book`);
               route();
             }) },
-            pos ? { label: "Start over", run: () => play([`album_id:${id}`, "restart:1"], "load", "Playing from the beginning") } : null,
+            pos ? { label: "Start over", run: () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning") } : null,
             pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
             S.me ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
           ]),
@@ -4437,18 +4644,19 @@ async function bookView(id) {
         h("span", { class: "main-col" }, h("b", {}, listenedWhen(n.started)),
           h("small", {}, `${fmtMs(n.start_ms)} to ${fmtMs(n.end_ms)}, ${partAt(n.start_ms)}${partAt(n.end_ms) !== partAt(n.start_ms) ? ` to ${partAt(n.end_ms)}` : ""}`)),
         h("span", { class: "bar-row" },
-          h("button", { class: "mini", onclick: () => play([`album_id:${id}`, `from_ms:${n.end_ms}`], "load", `Playing from ${fmtMs(n.end_ms)}`) }, "Play from here"),
+          h("button", { class: "mini", onclick: () => play([`album_id:${id}`, "book:1", `from_ms:${n.end_ms}`], "load", `Playing from ${fmtMs(n.end_ms)}`) }, "Play from here"),
           h("button", { class: "mini", title: `Bedtime story from ${fmtMs(n.end_ms)}`, onclick: () => bedtime(n.end_ms) }, "Bedtime")))))) : null,
     h("h2", {}, "Chapters"),
-    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { chapters: true }));
+    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, "book:1", `play_index:${i}`, "restart:1"]), { chapters: true }));
 }
 
 // ---------------------------------------------------------------- media providers
 const playUrl = (url, title) => act(async () => {
   const player = S.pid;
   if (!player) throw new Error("Choose a player first");
-  await mobile?.streamTo(player);
-  await rpc(player, ["playlist", "play", url, title]);
+  const guard = await playbackGuard(player);
+  if (!guard) return;
+  await rpc(player, ["playlist", "play", url, title, ...guard]);
   toast(`Playing ${title}`);
   refreshStatus();
 })();
@@ -5010,7 +5218,9 @@ async function stationChooser(provider, personal = false) {
 // signed-in browser's person), like audiobook places; the player only plays.
 const epPlay = (e, mode = "play", restart) => act(async () => {
   if (!S.pid) throw new Error("Choose a player first");
-  const r = await rpc(S.pid, [PODCASTS.id, "play", `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
+  const player = S.pid, guard = mode === "play" ? await playbackGuard(player) : [];
+  if (!guard) return;
+  const r = await rpc(player, [PODCASTS.id, "play", ...guard, `id:${e.id}`, `mode:${mode}`, ...(restart ? ["restart:1"] : [])]);
   toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
   refreshStatus();
 })();
@@ -5056,9 +5266,9 @@ function episodeRow(e, opts = {}) {
     return act(async () => {
       const player = S.pid;
       if (!player) throw new Error("Choose a player first");
-      if (!confirmQueueReplacement()) return;
-      await mobile?.streamTo(player);
-      const r = await rpc(player, ["playlist", "play", `episodes:${JSON.stringify(episodes)}`]);
+      const guard = await playbackGuard(player);
+      if (!guard) return;
+      const r = await rpc(player, ["playlist", "play", `episodes:${JSON.stringify(episodes)}`, ...guard]);
       toast(r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
       refreshStatus();
     })();
@@ -5209,12 +5419,16 @@ async function savedFavourites(player) {
 }
 
 function favouriteItem(f, player, style, ...label) {
+  const album = f.url?.match(/^trill:album:(\d+)$/);
+  if (album) return albumCollection({ id: album[1], album: f.name }, h("a", { class: style, href: `#/album/${album[1]}` }, label));
   if (f.url?.startsWith("podcast:show:")) {
     return h("a", { class: style, href: podcastPath(f.url.slice("podcast:show:".length)) }, label);
   }
   return h("button", { class: style, onclick: act(async () => {
     if (!player) throw new Error("Choose a player first");
-    await rpc(player, ["favorites", "playlist", "play", `item_id:${f.id}`]);
+    const guard = await playbackGuard(player);
+    if (!guard) return;
+    await rpc(player, ["favorites", "playlist", "play", ...guard, `item_id:${f.id}`]);
     toast(`Playing ${f.name}`);
     refreshStatus();
   }) }, label);
@@ -5254,7 +5468,7 @@ function showNowPane(which) {
   }
   if (which === "queue") {
     const items = $("#queue .queue-items"), cur = queueState?.cur ?? -1;
-    if (items && cur >= 0) items.scrollTop = Math.max(0, cur * QROW - items.clientHeight / 3);
+    if (items && cur >= 0) items.scrollTop = Math.max(0, queueState.rowTop(cur) - items.clientHeight / 3);
     queueState?.onScroll?.();
   } else tickLyrics(lyricTime(), true);
 }
@@ -5409,7 +5623,7 @@ function renderListeningNow(book, podcast) {
   if (current?.dataset.book === key) {
     tickListening();
     const queue = $("#queue");
-    if (!queue.hidden && queue.dataset.timestamp !== String(S.status.playlist_timestamp)) loadQueue();
+    if (!queue.hidden && queue.dataset.timestamp !== S.status.queue_revision) loadQueue();
     return;
   }
   const scrub = scrubber(book ? "Chapter position" : "Episode position");
@@ -5528,20 +5742,55 @@ function tickListening() {
 // The queue can grow to thousands of songs, so it's a virtual list: the
 // full scroll height is kept, but only rows near the screen exist, and their
 // data is fetched a page at a time.
-const QROW = 52, QPAGE = 100;
+const QROW = 52, QHEAD = 34, QPAGE = 100;
 let queueState = null;
 async function loadQueue() {
   const q = $("#queue"), player = S.pid; if (!q || !player) return;
+  const request = q.request = Symbol();
   const st = await rpc(player, ["status", "-", 1]).catch(() => null);
-  if (!st || !q.isConnected || S.pid !== player) return;
-  q.dataset.timestamp = String(st.playlist_timestamp);
+  if (!st || !q.isConnected || S.pid !== player || request !== q.request) return;
+  q.dataset.timestamp = st.queue_revision;
   const n = Number(st.playlist_tracks || 0), cur = Number(st.playlist_cur_index ?? -1);
+  const sections = [...(st.queue_sections || [])];
+  if (n && sections[0]?.start !== 0) sections.unshift({ start: 0, kind: "history" });
+  const labels = { history: "History", current: "Now Playing", manual: "Queue",
+    source: ["Continue Playing", st.queue_source].filter(Boolean).join(" · "),
+    after: "Queued After Source", auto: "Autoplay" };
+  const first = st.queue_finished ? n : st.queue_pending ? cur : cur + 1;
+  const bookSource = st.queue_key?.startsWith("book:") || st.audiobook;
+  const movable = i => i >= first && i < n && (!bookSource || i >= sections.find(section => section.kind === "after")?.start);
+  const rowTop = i => i * QROW + sections.filter(section => section.start <= i).length * QHEAD;
+  const rowAt = y => {
+    let lo = 0, hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowTop(mid) + QROW / 2 < y) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.min(lo, n - 1);
+  };
   const pages = new Map(), loading = new Set();
-  const list = h("ol", { class: "vlist", style: `height:${n * QROW}px` });
+  const list = h("ol", { class: "vlist", style: `height:${n * QROW + sections.length * QHEAD}px` });
   const items = h("div", { class: "queue-items" }, n ? list : h("p", { class: "queue-empty" }, "The queue is empty."));
   const nodes = new Map();
-  queueState = { n, cur, list, player, root: q };
-  const stamp = st.playlist_timestamp == null ? [] : [`queue_stamp:${st.playlist_timestamp}`];
+  const oldScroll = queueState?.player === player && queueState.cur === cur ? queueState.scroll : null;
+  queueState = { n, cur, list, player, root: q, rowTop };
+  const stamp = st.queue_revision ? [`queue_revision:${st.queue_revision}`] : [`queue_stamp:${st.playlist_timestamp}`];
+  const edit = async (...command) => {
+    if (S.pid !== player || !list.isConnected) return;
+    try { return await rpc(player, ["playlist", ...command, ...stamp]); }
+    finally { if (player === S.pid) await refreshStatus(); }
+  };
+  const clearRequests = h("button", { type: "button", "aria-label": "Clear manually queued tracks",
+    onclick: act(async () => {
+      const result = await edit("clearmanual");
+      if (result) toast(`Cleared ${result.removed} queued ${result.removed === 1 ? "track" : "tracks"}`);
+    }) }, "Clear queued");
+  const requested = sections.find(section => ["manual", "after"].includes(section.kind));
+  sections.forEach(section => {
+    list.append(h("li", { class: "queue-section", style: `top:${rowTop(section.start) - QHEAD}px;height:${QHEAD}px` },
+      h("h3", { title: labels[section.kind] }, labels[section.kind]), section === requested && clearRequests));
+  });
   const jump = (i, title) => act(async () => {
     const status = S.pid === player && S.status ? S.status : st;
     const current = Number(status.playlist_cur_index ?? cur);
@@ -5551,6 +5800,7 @@ async function loadQueue() {
       if (!confirm(`Skip ahead ${skip} ${skip === 1 ? "track" : "tracks"} and play “${title}”?`)) return;
       guard.push(`from_index:${current}`);
     }
+    if (S.pid !== player || !list.isConnected) return;
     try { await rpc(player, ["playlist", "index", i, ...stamp, ...guard]); }
     catch (error) {
       if (S.pid === player) await refreshStatus();
@@ -5562,7 +5812,7 @@ async function loadQueue() {
   const scroller = () => getComputedStyle(items).overflowY === "auto" ? items : view;
   // Drag a row by its artwork to move it; the rows it passes make room.
   const startDrag = (e, i, li) => {
-    if (e.button || !e.isPrimary) return;
+    if (e.button || !e.isPrimary || !movable(i)) return;
     e.preventDefault();
     const grip = e.currentTarget, sc = scroller();
     const grabOff = e.clientY - li.getBoundingClientRect().top;
@@ -5570,12 +5820,12 @@ async function loadQueue() {
     try { grip.setPointerCapture(e.pointerId); } catch {}
     li.classList.add("dragging");
     const place = () => {
-      const top = Math.max(0, Math.min((n - 1) * QROW, y - list.getBoundingClientRect().top - grabOff));
+      const top = Math.max(rowTop(first), Math.min(rowTop(n - 1), y - list.getBoundingClientRect().top - grabOff));
       li.style.top = `${top}px`;
-      to = Math.max(0, Math.min(n - 1, Math.round(top / QROW)));
+      to = movable(rowAt(top)) ? rowAt(top) : i;
       for (const [j, el] of nodes) if (el !== li) {
         const s = i < to && j > i && j <= to ? -1 : to < i && j >= to && j < i ? 1 : 0;
-        el.style.transform = s ? `translateY(${s * QROW}px)` : "";
+        el.style.transform = s ? `translateY(${rowTop(j + s) - rowTop(j)}px)` : "";
       }
     };
     // Near the top or bottom edge, the list scrolls along.
@@ -5592,42 +5842,39 @@ async function loadQueue() {
       for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.removeEventListener(event, end);
       grip.removeEventListener("pointermove", move);
       li.classList.remove("dragging");
-      li.style.top = `${i * QROW}px`;
+      li.style.top = `${rowTop(i)}px`;
       for (const el of nodes.values()) el.style.transform = "";
       if (ev.type !== "pointerup" || to === i || !list.isConnected || S.pid !== player) return;
-      try {
-        await rpc(player, ["playlist", "move", i, to, ...stamp]);
-      } finally {
-        if (S.pid === player) await loadQueue();
-      }
+      await edit("move", i, to);
     });
     grip.addEventListener("pointermove", move);
     for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(event, end);
   };
-  // Long-press a row (phones), or use its ⋯ button, for queue actions.
-  const pressFor = (it) => {
-    let t = 0, x0 = 0, y0 = 0;
-    return {
-      onpointerdown: (e) => { if (e.pointerType === "mouse" || e.target.closest(".queue-drag, .x")) return; x0 = e.clientX; y0 = e.clientY; t = setTimeout(() => { t = 0; navigator.vibrate?.(10); moreMenu(e.target.closest("li"), it, player); }, 500); },
-      onpointermove: (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) { clearTimeout(t); t = 0; } },
-      onpointerup: () => { clearTimeout(t); t = 0; }, onpointercancel: () => { clearTimeout(t); t = 0; },
-      oncontextmenu: (e) => { if (e.pointerType !== "mouse" && Number(it.id) >= 0) e.preventDefault(); },
-    };
+  const row = (i, it) => {
+    const chapter = bookSource && it.queue_role === "source";
+    const move = to => act(() => edit("move", i, to));
+    const menu = close => [
+      h("p", {}, h("b", {}, it.title)),
+      movable(i) && movable(i - 1) && menuChoice("Move Up", close, move(i - 1)),
+      movable(i) && movable(i + 1) && menuChoice("Move Down", close, move(i + 1)),
+      !chapter && Number(it.id) >= 0 && moreLikeActions(close, it, player, stamp),
+    ];
+    const more = !chapter && rowOptions(it.title, "Queue item options", menu);
+    const li = h("li", { class: i === cur && !st.queue_pending && !st.queue_finished ? "cur" : "", style: `top:${rowTop(i)}px` },
+      h("img", { class: movable(i) ? "queue-drag" : "", src: artOf(it, 80), alt: "", loading: "lazy", draggable: "false",
+        title: movable(i) ? "Drag to move" : null, onpointerdown: e => startDrag(e, i, li) }),
+      h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.explicit == 1 ? [explicitMark(), " "] : null, it.title)),
+        h("small", {}, it.artist_id && Number(it.id) >= 0 && !chapter ? h("a", { href: `#/artist/${it.artist_id}` }, it.artist) : it.artist || "")),
+      more, !chapter && h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(() => edit("delete", i)) }, "×"));
+    return more ? itemGestures(li, more, menu) : li;
   };
-  const row = (i, it) => h("li", { class: i === cur ? "cur" : "", style: `top:${i * QROW}px`, ...(Number(it.id) >= 0 ? pressFor(it) : {}) },
-    h("img", { class: "queue-drag", src: artOf(it, 80), alt: "", loading: "lazy", draggable: "false",
-      title: "Drag to move", onpointerdown: (e) => startDrag(e, i, e.currentTarget.parentNode) }),
-    h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.explicit == 1 ? [explicitMark(), " "] : null, it.title)),
-      h("small", {}, it.artist_id && Number(it.id) >= 0 ? h("a", { href: `#/artist/${it.artist_id}` }, it.artist) : it.artist || "")),
-    Number(it.id) >= 0 ? h("button", { class: "x", title: "Queue item options", "aria-label": `Options for ${it.title}`, onclick: (e) => moreMenu(e.currentTarget, it, player) }, "⋯") : h("span"),
-    h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(async () => { await rpc(S.pid, ["playlist", "delete", i]); loadQueue(); }) }, "×"));
   const fetchPage = async (pg) => {
     if (pages.has(pg) || loading.has(pg)) return;
     loading.add(pg);
     const r = await rpc(player, ["status", pg * QPAGE, QPAGE, "tags:adlcKseSE"]).catch(() => null);
     loading.delete(pg);
     if (!r || queueState?.list !== list || S.pid !== player || !list.isConnected) return;
-    if (r.playlist_timestamp !== st.playlist_timestamp) { loadQueue(); return; }
+    if (r.queue_revision !== st.queue_revision) { loadQueue(); return; }
     pages.set(pg, r.playlist_loop || []);
     render();
   };
@@ -5635,7 +5882,7 @@ async function loadQueue() {
     if (!list.isConnected) return;
     const sc = scroller();
     const top = sc.scrollTop - (list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop);
-    const first = Math.max(0, Math.floor(top / QROW) - 15), last = Math.min(n, Math.ceil((top + sc.clientHeight) / QROW) + 15);
+    const first = Math.max(0, rowAt(top) - 15), last = Math.min(n, rowAt(top + sc.clientHeight) + 16);
     for (const [i, el] of nodes) if ((i < first || i >= last) && !el.classList.contains("dragging")) { el.remove(); nodes.delete(i); }
     for (let i = first; i < last; i++) {
       if (nodes.has(i)) continue;
@@ -5657,11 +5904,12 @@ async function loadQueue() {
         await refreshStatus();
       } finally { keepButton.disabled = false; }
     }) }, svgIcon("shield"), h("span", {}, "Protect"));
-  const clear = nowButton("clear", "Clear queue", act(async () => {
+  const clear = nowButton("clear", "Clear entire queue", act(async () => {
     if (!confirm("Clear the queue and stop playback?")) return;
     clear.disabled = true;
     try {
-      await rpc(player, ["playlist", "clear"]);
+      if (S.pid !== player) return;
+      await rpc(player, ["playlist", "clear", ...stamp]);
       await refreshStatus();
       if (q.isConnected) await loadQueue();
     } finally { clear.disabled = false; }
@@ -5721,17 +5969,21 @@ async function loadQueue() {
     if (status?.["playlist mode"]) dj.setAttribute("aria-pressed", String(status["playlist mode"] === "on"));
     if (status?.baby_mode != null) baby.setAttribute("aria-pressed", String(status.baby_mode));
   };
+  const modes = nowButton("filter", "Playback settings", () => {
+    modes.setAttribute("aria-expanded", String(q.classList.toggle("show-modes")));
+  }, { class: "ico queue-settings", "aria-controls": "queue-modes", "aria-expanded": String(q.classList.contains("show-modes")) });
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
-    h("div", { class: "queue-tools" }, keepButton, earlier, clear, S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null)),
-    items, h("footer", { class: "queue-footer" }, sleepButton(player, st), repeatButtons, dj, baby));
+    h("div", { class: "queue-tools" }, keepButton, earlier, clear,
+      S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null, modes)),
+    items, h("footer", { class: "queue-footer", id: "queue-modes" }, sleepButton(player, st), repeatButtons, dj, baby));
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
-  items.onscroll = onScroll;
+  items.onscroll = () => { if (queueState?.list === list) queueState.scroll = items.scrollTop; onScroll(); };
   if (!view._queueScroll) { view._queueScroll = true; view.addEventListener("scroll", () => queueState?.onScroll?.(), { passive: true }); }
   queueState.onScroll = onScroll;
   // Open the panel around the current song (not on phones, where the queue
   // sits below the lyrics and the page shouldn't jump).
-  if (cur >= 0 && scroller() === items) items.scrollTop = Math.max(0, cur * QROW - items.clientHeight / 3);
+  if (cur >= 0 && scroller() === items) items.scrollTop = oldScroll ?? Math.max(0, rowTop(cur) - items.clientHeight / 3);
   await fetchPage(Math.floor(Math.max(cur, 0) / QPAGE));
   render();
 }
@@ -5792,15 +6044,18 @@ function openMoreMenu(anchor, content) {
     menu = h("div", { id: "moremenu", class: "moremenu", popover: "", onbeforetoggle: (event) => {
       if (event.newState === "closed") menu.anchor?.setAttribute("aria-expanded", "false");
     } });
-    document.body.append(menu);
   }
   if (menu.matches(":popover-open")) {
     menu.hidePopover();
     if (menu.anchor === anchor) return;
   }
+  if (!anchor.isConnected) return;
+  const parent = anchor.closest("dialog") || document.body;
+  if (menu.parentElement !== parent) parent.append(menu);
   menu.anchor = anchor;
   fill(menu, content(() => menu.hidePopover()));
   menu.showPopover({ source: anchor });
+  $("button:not(:disabled)", menu)?.focus({ preventScroll: true });
   anchor.setAttribute("aria-expanded", "true");
   const r = anchor.getBoundingClientRect(), mh = menu.offsetHeight, mw = menu.offsetWidth;
   menu.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - mh - 8))}px`;
@@ -5843,33 +6098,33 @@ function sleepButton(player, st) {
   if (deadline) tick();
   return button;
 }
-function moreMenu(anchor, it, player) {
-  openMoreMenu(anchor, (close) => {
-    const go = (how, label) => h("button", { onclick: act(async () => {
-      close();
-      const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
-      toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the end of the queue`);
-      loadQueue();
-    }) }, label);
-    const remove = (key, id, name) => h("button", { onclick: act(async () => {
-      close();
-      const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`]);
-      toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
-      if (S.pid === player) {
-        await refreshStatus();
-        if ($("#queue")) await loadQueue();
-      }
-    }) }, `Remove all from ${name}`);
-    const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
-    const removals = artists.map(([id, name]) => remove("artist_id", id, name));
-    if (it.album_id && it.album) removals.push(remove("album_id", it.album_id, it.album));
-    return [h("p", {}, "More like ", h("b", {}, it.title)),
-      it.artist ? go("artist", `By ${it.artist}`) : null,
-      go("similar", "From similar artists"),
-      go("genre", "In the same genre"),
-      go("era", "From around the same time"),
-      removals.length ? [h("hr"), removals] : null];
-  });
+function moreLikeActions(close, it, player, stamp) {
+  const go = (how, label) => h("button", { onclick: act(async () => {
+    close();
+    if (S.pid !== player) return;
+    const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
+    toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the queue`);
+    loadQueue();
+  }) }, label);
+  const remove = (key, id, name) => h("button", { onclick: act(async () => {
+    close();
+    if (S.pid !== player) return;
+    const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`, ...stamp]);
+    toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
+    if (S.pid === player) {
+      await refreshStatus();
+      if ($("#queue")) await loadQueue();
+    }
+  }) }, `Remove all from ${name}`);
+  const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
+  const removals = artists.map(([id, name]) => remove("artist_id", id, name));
+  if (it.album_id && it.album) removals.push(remove("album_id", it.album_id, it.album));
+  return [h("p", {}, "More like ", h("b", {}, it.title)),
+    it.artist ? go("artist", `By ${it.artist}`) : null,
+    go("similar", "From similar artists"),
+    go("genre", "In the same genre"),
+    go("era", "From around the same time"),
+    removals.length ? [h("hr"), removals] : null];
 }
 // The programme or podcast a recorded episode belongs to, to go back to it.
 function showHref(item) {
@@ -6716,10 +6971,6 @@ function playChoices(anchor, title, choices) {
   openMoreMenu(anchor, close => [h("p", {}, h("b", {}, title)),
     choices.map(([label, run]) => h("button", { type: "button", onclick: () => { close(); run(); } }, label))]);
 }
-function trackClick(anchor, id, title, fromHere, chapter = false) {
-  return listingPlay(anchor, title, chapter ? "chapter" : "song", fromHere,
-    mode => play([`track_id:${id}`], mode === "play" ? "load" : mode));
-}
 const SCROBBLERS = [["lastfm", "Last.fm"], ["librefm", "Libre.fm"], ["listenbrainz", "ListenBrainz"], ["custom", "Self-hosted"]];
 const scrobbleLink = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
 const scrobbleInput = (label, type = "password") => h("input", { class: "inp", type, placeholder: label, "aria-label": label,
@@ -6846,10 +7097,9 @@ async function preferencesView(section) {
   const page = h("div", { class: "prefs" },
     h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
     h("section", { class: "card", id: "prefs-playing" }, h("h2", {}, "Playing music"),
-      field("Clicking a title or play button", "Songs, audiobook chapters, radio programmes and podcast episodes.", pick("track_click", TRACK_CLICK)),
+      field("Clicking a title or play button", "Radio programmes and podcast episodes.", pick("track_click", TRACK_CLICK)),
       field("DJ mode for new queues", "Keeps adding similar music when a queue you start runs out.", tri("new_queue_dj", "On", "Off")),
       field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
-      h("div", { class: "field" }, h("span", {}, "Replacing a queue"), check("confirm_replace", "Ask before replacing a queue that has music in it")),
       h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs")),
       soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
       soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes"))),

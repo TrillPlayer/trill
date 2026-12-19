@@ -6,7 +6,7 @@
 
 use crate::library::{Library, TrackId};
 use crate::parental::Denied;
-use crate::queue::{Item, Queue};
+use crate::queue::{Item, Queue, Role};
 use crate::server::Server;
 use crate::slimproto::{self, ClientMsg, Helo, Stat, Strm, StrmFormat};
 use crate::state::{PlayerPrefs, SavedItem};
@@ -76,6 +76,8 @@ impl StartupRefresh {
 }
 
 mod albums;
+mod requests;
+pub use requests::Placement;
 pub(crate) mod books;
 mod display;
 mod forget;
@@ -554,7 +556,7 @@ impl Core {
                 prefs.resume = None;
             }
             let queue = if complete {
-                Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0, prefs.album_plays.clone())
+                Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0, prefs.album_plays.clone(), prefs.queue_context.clone())
             } else {
                 Queue::from_items(items)
             };
@@ -941,7 +943,8 @@ impl Core {
             }
             None => p.tr.sent.front().copied().unwrap_or(0),
         };
-        if p.tr.playing_seq != Some(seq) {
+        let previous = p.tr.playing_seq;
+        if previous != Some(seq) {
             tracing::info!("{mac}: track change to stream {seq} (sent {:?}, output buffer {}/{} bytes)", p.tr.sent, p.tr.output_buf.1, p.tr.output_buf.0);
         }
         // Squeezebox firmware ignores a pause that arrives while it is still
@@ -951,6 +954,15 @@ impl Core {
         p.tr.playing_seq = Some(seq);
         while p.tr.sent.len() > 2 && p.tr.sent.front() != Some(&seq) {
             p.tr.sent.pop_front();
+        }
+        // A gapless stream already sent to a decoder cannot be unsent
+        // without stopping the current track. If it was invalidated by an
+        // edit, switch the whole group at the boundary, before promoting it.
+        if previous.is_some_and(|old| old != seq)
+            && self.players.get(m).is_some_and(|mp| mp.cur.as_ref().map(|c| c.seq) == previous
+                && mp.next.as_ref().is_none_or(|n| n.seq != seq)) {
+            self.advance_queue(m);
+            return;
         }
         if paused_early && self.players.get(m).is_some_and(|mp| mp.mode == Mode::Pause) {
             tracing::info!("{mac}: started while paused; pausing it again");
@@ -1024,6 +1036,11 @@ impl Core {
         if reference != mac {
             return;
         }
+        self.advance_queue(m);
+    }
+
+    fn advance_queue(&mut self, m: &str) {
+        let Some(cur) = self.players[m].cur.as_ref() else { return };
         if cur.input.is_some() { self.stop_group(m); return; }
         let finite = matches!(&cur.item, Item::Track(_)) || cur.recorded_listener.is_some();
         self.album_save(m, true);
@@ -1045,6 +1062,7 @@ impl Core {
         mp.cur = None;
         mp.next = None;
         mp.index = 0;
+        mp.queue.context.finished = true;
         for id in &members {
             if let Some(p) = self.players.get_mut(id) {
                 p.tr.reset_stream();
@@ -1379,6 +1397,8 @@ impl Core {
         {
             let mp = self.players.get_mut(&m).unwrap();
             mp.interrupted = None;
+            mp.queue.context.pending = false;
+            mp.queue.context.finished = false;
             mp.index = pos;
             mp.mode = if paused { Mode::Pause } else { Mode::Play };
             mp.next = None;
@@ -1669,7 +1689,10 @@ impl Core {
             .collect();
         if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){return;}
         let exclude: Vec<TrackId> = mp.queue.iter().filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None }).collect();
-        let manual=exclude.iter().rev().filter(|t|!mp.queue.suggested.contains(t)).take(8).copied().collect::<Vec<_>>();
+        let manual = mp.queue.iter().enumerate().rev().filter_map(|(i, item)| match item {
+            Item::Track(t) if mp.queue.role(i) != Role::Auto => Some(*t),
+            _ => None,
+        }).take(8).collect::<Vec<_>>();
         let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), crate::library::dj::Seeds {
             manual:&manual, recent:&recent, rejected:&mp.queue.rejected, exclude:&exclude, clean:self.baby_mode(m)
         });
@@ -1677,9 +1700,7 @@ impl Core {
         if picks.is_empty() {
             return;
         }
-        if self.queue_add(m, picks.iter().copied().map(Item::Track).collect()).is_ok() {
-            self.players.get_mut(m).unwrap().queue.suggested.extend(picks);
-        }
+        let _ = self.enqueue(m, picks.into_iter().map(Item::Track).collect(), Placement::Auto);
         for id in members {
             if prefetch && self.players[&id].tr.decoded_seq == Some(seq) {
                 self.queue_next(m, &id);
@@ -2205,6 +2226,7 @@ impl Core {
                 .collect();
             p.prefs.queue_order = p.queue.order().to_vec();
             p.prefs.album_plays = p.queue.album_plays.clone();
+            p.prefs.queue_context = p.queue.context.clone();
             // Keep fields that are edited elsewhere (profile, name pref, ...) from the shared state.
             let shared = st.players.entry(id.clone()).or_default();
             p.prefs.profile = shared.profile.clone();
@@ -2446,6 +2468,7 @@ impl Core {
         r.insert("local_volume".into(), json!(p.local_volume()));
         r.insert("playlist_timestamp".into(), json!(mp.playlist_ts));
         r.insert("playlist_tracks".into(), json!(mp.queue.len()));
+        self.queue_status(&m, &mut r);
         if let Some(t) = p.sleep_at {
             r.insert("will_sleep_in".into(), json!(t.saturating_duration_since(Instant::now()).as_secs()));
             r.insert("sleep".into(), json!(t.saturating_duration_since(Instant::now()).as_secs()));
@@ -2627,6 +2650,7 @@ impl Core {
                             }
                         };
                         f.insert("playlist index".into(), json!(i));
+                        f.insert("queue_role".into(), json!(mp.queue.role(i)));
                         Value::Object(f)
                     })
                     .collect();
@@ -2796,6 +2820,10 @@ impl Core {
                 pos = 0;
             } else {
                 self.stop_group(&m);
+                let p = self.players.get_mut(&m).unwrap();
+                p.queue.context.finished = true;
+                p.index = 0;
+                self.mark(&m);
                 return;
             }
         }
@@ -2803,7 +2831,12 @@ impl Core {
     }
 
     fn start_selected_item(&mut self, master: &str, pos: usize) -> Result<(), String> {
+        let backwards = pos < self.queue_index(master);
         self.start_item(master, pos, self.recorded_queue_resume(master, pos))?;
+        if backwards {
+            self.players.get_mut(master).unwrap().queue.regroup(pos + 1);
+            self.touch_playlist(master);
+        }
         self.fill_dj_queue(master, false);
         Ok(())
     }
@@ -3174,6 +3207,10 @@ impl Core {
     }
 
     pub fn queue_load_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
+        self.load_ordered(id, items, start, play, seek_ms, None)
+    }
+
+    pub fn load_ordered(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32, shuffle: Option<bool>) -> Result<(), String> {
         let m = self.master_of(id);
         if play && self.server.bedtime_now(&m) && let Some(Item::Track(track)) = items.get(start)
             && let Some((album, _)) = self.lib().book_of_track(*track)
@@ -3187,21 +3224,21 @@ impl Core {
             && p.prefs.keep_queue
             && !p.queue.is_empty()
         {
-            let (first, playing) = (p.queue.len(), p.mode == Mode::Play);
-            let n = self.queue_add(id, items)?;
+            let playing = p.mode == Mode::Play;
+            let (first, n) = self.enqueue(id, items, Placement::After)?;
             if play && !playing && n > 0 && self.players[&m].shuffle == 0 {
                 return self.start_item(&m, first + start.min(n - 1), seek_ms);
             }
             return Ok(());
         }
-        self.replace_queue_at(id, items, start, play, seek_ms)
+        self.replace_queue_at(id, items, start, play, seek_ms, shuffle)
     }
 
     pub(super) fn replace_queue(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool) -> Result<(), String> {
-        self.replace_queue_at(id, items, start, play, 0)
+        self.replace_queue_at(id, items, start, play, 0, None)
     }
 
-    fn replace_queue_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32) -> Result<(), String> {
+    fn replace_queue_at(&mut self, id: &str, items: Vec<Item>, start: usize, play: bool, seek_ms: u32, shuffle: Option<bool>) -> Result<(), String> {
         let m = self.master_of(id);
         // Every replacement goes through here, so every one can be undone
         // (unless it brings in the very same queue).
@@ -3212,8 +3249,7 @@ impl Core {
             p.prefs.borrowed_queue = false;
         }
         if self.players.get(&m).is_some_and(|p| p.mode == Mode::Play) {
-            self.album_save(&m, false);
-            self.recorded_save(&m, false);
+            self.book_save(&m);
         }
         let members = self.group(&m);
         if members.iter().any(|member| self.players[member].bedtime_volume_active) {
@@ -3234,12 +3270,10 @@ impl Core {
         if let Some(keep) = protect {
             p.prefs.keep_queue = keep;
         }
-        p.queue = Queue::default();
-        p.queue.append(items);
+        p.queue = Queue::from_items(items);
+        if let Some(on) = shuffle { p.shuffle = u8::from(on); }
         if p.shuffle > 0 {
-            let s = p.shuffle;
-            p.queue.set_shuffle(true, Some(start));
-            let _ = s;
+            p.queue.set_shuffle(true, if shuffle == Some(true) { None } else { Some(start) });
         }
         let start = if p.shuffle > 0 { 0 } else { start };
         p.index = start;
@@ -3277,41 +3311,11 @@ impl Core {
     }
 
     pub fn queue_add(&mut self, id: &str, items: Vec<Item>) -> Result<usize, String> {
-        let m = self.master_of(id);
-        let (items, _) = self.without_explicit(&m, items, None)?;
-        self.server.prepare_lyrics(&items);
-        let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
-        for item in &items {
-            if let Item::Track(t)=item {
-                p.queue.suggested.remove(t);
-                p.queue.rejected.retain(|x|x!=t);
-            }
-        }
-        let n = p.queue.append(items);
-        self.touch_playlist(&m);
-        self.notify(id, &["playlist", "addtracks", &n.to_string()]);
-        Ok(n)
+        self.enqueue(id, items, Placement::Add).map(|(_, n)| n)
     }
 
-    /// Insert after the current item ("play next").
     pub fn queue_insert(&mut self, id: &str, items: Vec<Item>) -> Result<usize, String> {
-        let m = self.master_of(id);
-        let (items, _) = self.without_explicit(&m, items, None)?;
-        self.server.prepare_lyrics(&items);
-        let Some(p) = self.players.get_mut(&m) else { return Ok(0) };
-        let at = if p.queue.is_empty() { 0 } else { p.cur.as_ref().map(|c| c.pos).unwrap_or(p.index) + 1 };
-        for item in &items {
-            if let Item::Track(t)=item {
-                p.queue.suggested.remove(t);
-                p.queue.rejected.retain(|x|x!=t);
-            }
-        }
-        let n = p.queue.insert(at, items);
-        self.shift_positions(&m, |pos| Some(if pos >= at { pos + n } else { pos }));
-        self.drop_stale_next(&m);
-        self.touch_playlist(&m);
-        self.notify(id, &["playlist", "inserttracks", &n.to_string()]);
-        Ok(n)
+        self.enqueue(id, items, Placement::Next).map(|(_, n)| n)
     }
 
     fn shift_positions(&mut self, m: &str, f: impl Fn(usize) -> Option<usize>) {
@@ -3330,30 +3334,26 @@ impl Core {
         }
     }
 
-    /// If the prepared next item isn't what now follows the current, forget it
-    /// (only possible if not yet sent to any player).
+    /// A stale stream already on the wire is handled at track-start.
     fn drop_stale_next(&mut self, m: &str) {
-        let group = self.group(m);
         let p = &self.players[m];
         let (Some(c), Some(n)) = (&p.cur, &p.next) else { return };
         if n.pos == c.pos + 1 || p.repeat == 1 {
             return;
         }
-        let sent = group.iter().any(|id| self.players[id].tr.sent.contains(&n.seq));
-        if !sent {
-            self.players.get_mut(m).unwrap().next = None;
-        }
+        self.players.get_mut(m).unwrap().next = None;
     }
 
     pub fn queue_delete(&mut self, id: &str, pos: usize) {
         let m = self.master_of(id);
         let Some(p) = self.players.get_mut(&m) else { return };
         if p.mode == Mode::Play && p.cur.as_ref().is_some_and(|c| c.pos == pos) {
-            self.album_save(&m, false);
+            self.book_save(&m);
         }
         let p = self.players.get_mut(&m).unwrap();
+        let suggested = p.queue.role(pos) == Role::Auto;
         let Some(removed) = p.queue.remove(pos) else { return };
-        if let Item::Track(t)=removed && p.queue.suggested.remove(&t) {
+        if let Item::Track(t) = removed && suggested {
             p.queue.rejected.push(t);
             if p.queue.rejected.len()>64 {p.queue.rejected.remove(0);}
             p.dj_last_attempt=None;
@@ -3362,13 +3362,16 @@ impl Core {
         if was_current {
             p.cur = None;
         }
+        let paused = p.mode == Mode::Pause;
+        if pos == p.index { self.finish_pending(&m, pos); }
         self.shift_positions(&m, |q| if q == pos { None } else if q > pos { Some(q - 1) } else { Some(q) });
+        self.drop_stale_next(&m);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "delete"]);
         if was_current {
             let len = self.players[&m].queue.len();
             if pos < len {
-                let _ = self.start_item(&m, pos, 0);
+                let _ = self.start_item_in_mode(&m, pos, 0, paused);
             } else {
                 self.stop_group(&m);
             }
@@ -3380,6 +3383,16 @@ impl Core {
         let Some(p) = self.players.get_mut(&m) else { return };
         if from >= p.queue.len() || to >= p.queue.len() {
             return;
+        }
+        let pending = p.queue.context.pending;
+        let index = p.index;
+        let first = p.queue.upcoming(index);
+        if from == to { return; }
+        if p.queue.role(from) == Role::Source || p.queue.role(to) == Role::Source {
+            p.queue.context.key.clear();
+        }
+        if to >= first && (pending || from != index) && p.queue.role(from) != p.queue.role(to) {
+            p.queue.set_role(from, p.queue.role(to));
         }
         p.queue.move_item(from, to);
         self.shift_positions(&m, |q| {
@@ -3393,6 +3406,7 @@ impl Core {
                 q
             })
         });
+        if pending { self.players.get_mut(&m).unwrap().index = index; }
         self.drop_stale_next(&m);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "move", &from.to_string(), &to.to_string()]);
@@ -3494,6 +3508,7 @@ impl Core {
         });
         let len = self.players[&m].queue.len();
         self.players.get_mut(&m).unwrap().index = index.min(len.saturating_sub(1));
+        self.finish_pending(&m, index);
         self.drop_stale_next(&m);
         self.touch_playlist(&m);
         self.notify(id, &["playlist", "delete"]);

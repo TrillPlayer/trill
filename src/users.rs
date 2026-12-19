@@ -320,8 +320,8 @@ pub fn delete(db: &Db, id: i64) -> Result<(), String> {
 
 #[derive(Serialize)]
 pub struct PlaylistSummary {
-    id: i64,
-    name: String,
+    pub(crate) id: i64,
+    pub(crate) name: String,
     count: i64,
 }
 

@@ -35,6 +35,7 @@ impl SavedItem {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct QueueSnapshot {
+    pub queue_context: crate::queue::Context,
     /// When it was saved (unix milliseconds); also its id.
     pub saved_ms: i64,
     /// What took its place: "replaced", "cleared", "restored" (an earlier one brought back) or "moved" (a queue
@@ -82,6 +83,7 @@ pub struct PlayerPrefs {
     pub power: bool,
     pub queue: Vec<SavedItem>,
     pub queue_order: Vec<u32>,
+    pub queue_context: crate::queue::Context,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub album_plays: Vec<Option<crate::queue::AlbumPlay>>,
     pub index: usize,
@@ -203,6 +205,7 @@ impl Default for PlayerPrefs {
             power: true,
             queue: vec![],
             queue_order: vec![],
+            queue_context: Default::default(),
             album_plays: vec![],
             index: 0,
             repeat: 0,

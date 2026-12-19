@@ -379,6 +379,7 @@ pub(crate) async fn dispatch(
                 pc::resume_ms(lib, &player, ep)
             };
             let mode = a.tag("mode").unwrap_or("play").to_string();
+            let revision = a.tag("queue_revision").map(str::to_owned);
             let p2 = pid.ok_or("choose a player first")?.to_string();
             server
                 .call(move |c| -> Result<Value, String> {
@@ -390,9 +391,8 @@ pub(crate) async fn dispatch(
                             c.queue_insert(&p2, vec![item])?;
                         }
                         _ => {
-                            c.queue_load(&p2, vec![item], 0, false)?;
-                            let m = c.master_of(&p2);
-                            c.start_item(&m, 0, resume)?;
+                            c.check_revision(&p2, revision.as_deref())?;
+                            c.queue_load_at(&p2, vec![item], 0, true, resume)?;
                         }
                     }
                     Ok(json!({"resumed_ms": resume}))

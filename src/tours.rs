@@ -628,6 +628,7 @@ struct PlayRequest {
     /// Play this entry alone, preserving normal album resume tracking.
     #[serde(default)]
     single: bool,
+    revision: Option<String>,
 }
 
 type PlayPlan = (Vec<(usize, TrackId)>, usize, Option<AlbumId>, usize);
@@ -665,7 +666,8 @@ async fn api_play(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, 
     let Some((stops, start, album, missing)) = plan else {
         return fail(StatusCode::NOT_FOUND, "No playable music at this position");
     };
-    let mut command = vec!["playlistcontrol".into(), "cmd:load".into()];
+    let mut command = vec!["playlistcontrol".into(), "cmd:load".into(), "order:natural".into(), format!("source:{}", tour.doc.title)];
+    if let Some(revision) = r.revision { command.push(format!("queue_revision:{revision}")); }
     if let Some(album) = album {
         command.push(format!("album_id:{album}"));
     } else {
@@ -673,10 +675,6 @@ async fn api_play(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, 
         command.extend([format!("track_id:{ids}"), format!("play_index:{start}")]);
     }
     let run = |cmd: Vec<String>| { let (server, me, player) = (server.clone(), me.clone(), r.player.clone()); async move { crate::commands::execute(&server, &me, Some(&player), &cmd).await } };
-    // Preserve editorial order when playing a guide.
-    if let Err(e) = run(vec!["playlist".into(), "shuffle".into(), "0".into()]).await {
-        return fail(StatusCode::BAD_REQUEST, &e);
-    }
     if let Err(e) = run(command).await { return fail(StatusCode::BAD_REQUEST, &e); }
     tours().sessions.lock().insert(r.player.clone(), Session { tour: id.clone(), stops: stops.clone(), started: Instant::now() });
     save_sessions(&server);

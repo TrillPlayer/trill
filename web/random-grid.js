@@ -55,7 +55,7 @@ function releaseCover(image) {
   else image.removeAttribute("src");
 }
 
-export function mountRandomGrid(session, { make, closeIcon, cover, load, close, fullscreen, open }) {
+export function mountRandomGrid(session, { make, closeIcon, cover, load, close, fullscreen, open, options }) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -298,12 +298,37 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
     return [(x * COS + y * SIN) / size, (y * COS - x * SIN) / size];
   }
 
+  function cellAt(event) {
+    const rect = canvas.getBoundingClientRect();
+    const [dx, dy] = localDelta(event.clientX - rect.left - width / 2, event.clientY - rect.top - height / 2);
+    return [Math.round(session.x + dx), Math.round(session.y + dy)];
+  }
+
+  let hold, held = false;
+  function showOptions(event) {
+    const album = event ? session.cells.get(cellKey(...cellAt(event))) : headingAlbum;
+    if (album) options?.(album, canvas);
+  }
+  canvas.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    if (!held && !gesture?.dragging) showOptions(event);
+    held = true;
+    clearTimeout(hold);
+  }, { signal });
+  canvas.addEventListener("touchend", event => {
+    if (held && event.cancelable) event.preventDefault();
+  }, { signal, passive: false });
   canvas.addEventListener("pointerdown", (event) => {
+    held = false;
     if (event.button !== 0 || gesture || !size) return;
     motion = null;
     clearTimeout(wheelTimer);
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
+    if (event.pointerType !== "mouse") hold = setTimeout(() => {
+      held = true;
+      showOptions(event);
+    }, 480);
     gesture = {
       id: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY,
       time: event.timeStamp, vx: 0, vy: 0, dragging: false,
@@ -312,8 +337,10 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
 
   canvas.addEventListener("pointermove", (event) => {
     if (gesture?.id !== event.pointerId) return;
+    if (held) return;
     if (!gesture.dragging) {
       if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 6) return;
+      clearTimeout(hold);
       gesture.dragging = true;
     }
     const [dx, dy] = localDelta(event.clientX - gesture.x, event.clientY - gesture.y);
@@ -332,6 +359,8 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
     if (gesture?.id !== event.pointerId) return;
     const drag = gesture;
     gesture = null;
+    clearTimeout(hold);
+    if (held) return;
     if (event.type !== "pointerup") { snap(); return; }
     if (drag.dragging) {
       const speed = Math.hypot(drag.vx, drag.vy);
@@ -343,10 +372,13 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
       } else snap();
       return;
     }
-    const rect = canvas.getBoundingClientRect();
-    const [dx, dy] = localDelta(event.clientX - rect.left - width / 2, event.clientY - rect.top - height / 2);
-    const x = Math.round(session.x + dx), y = Math.round(session.y + dy);
-    if (x === session.x && y === session.y) activate();
+    const [x, y] = cellAt(event);
+    const album = session.cells.get(cellKey(x, y));
+    if (album) {
+      session.x = x;
+      session.y = y;
+      open(album);
+    } else if (failedAlbums) activate();
     else snap(x, y);
   }
 
@@ -405,6 +437,12 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
   }, { passive: false, signal });
 
   dialog.addEventListener("keydown", (event) => {
+    if (event.target !== canvas && event.target !== action) return;
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      event.preventDefault();
+      showOptions();
+      return;
+    }
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const step = arrows[event.key];
     if (step && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -450,6 +488,7 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
   function unmount() {
     if (signal.aborted) return;
     lifetime.abort();
+    clearTimeout(hold);
     fullscreen?.(false);
     resize.disconnect();
     cancelAnimationFrame(frame);

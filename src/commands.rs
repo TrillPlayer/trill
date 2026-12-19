@@ -11,6 +11,7 @@ use crate::library::query::{AlbumHistory, AlbumQuery, AlbumSort, ArtistQuery, Tr
 use crate::library::{Kind, Library, TrackId};
 use crate::parental::Profile;
 use crate::queue::Item;
+use crate::core::Placement;
 use crate::server::Server;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -177,12 +178,15 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         a.pos.push("0".into());
     }
     let starts_playback = wakes || match a.p(0) {
-        "playlistcontrol" | "play" => true,
+        "playlistcontrol" => a.tag("cmd").unwrap_or("load") == "load",
+        "savedplaylists" => a.p(1) == "play" && a.tag("cmd").unwrap_or("load") == "load",
+        "play" => true,
         "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
         "christmas" | "era" => a.p(1) == "play",
         "queuehistory" => a.p(1) == "restore" && a.tag("play") == Some("1"),
         "playlist" => matches!(a.p(1), "play" | "load" | "resume" | "index" | "jump" | "loadtracks" | "playtracks"),
-        "podcasts" | crate::plugins::APPLE_PODCASTS | "favorites" => matches!(a.p(1), "play" | "playlist"),
+        "podcasts" | crate::plugins::APPLE_PODCASTS => a.p(1) == "play" && a.tag("mode").unwrap_or("play") == "play",
+        "favorites" => a.p(1) == "play" || (a.p(1) == "playlist" && !matches!(a.p(2), "add" | "insert")),
         "pause" => a.p(1) == "0",
         _ => false,
     };
@@ -209,10 +213,13 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         }
     }
     if starts_playback && let Some(p) = &pid {
-        // Playing on a player that's off switches it on first.
+        // Reject stale confirmations before changing power or listener. Check
+        // again in the actor turn that actually replaces the queue.
+        let revision = a.tag("queue_revision").map(str::to_owned);
         let p2 = p.clone();
         server
             .call(move |c| {
+                c.check_revision(&p2, revision.as_deref())?;
                 if c.players.get(&p2).is_some_and(|x| !x.power) {
                     c.cmd_power(&p2, true)
                 } else {
@@ -1009,7 +1016,9 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 check_favorite_access(server, &rules, &url)?;
                 items.push(Item::Url { url, title });
             }
+            let revision = a.tag("queue_revision").map(str::to_owned);
             server.call(move |c| {
+                c.check_revision(&player, revision.as_deref())?;
                 c.queue_load_at(&player, items, 0, true, resume)?;
                 Ok(json!({"resumed_ms":resume}))
             }).await
@@ -1405,8 +1414,10 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             }
             let resume = who.map_or(0, |owner| server.plugins.recorded_resume(&lib, owner, &fav.url));
             let mode = a.p(2).to_string();
+            let revision = a.tag("queue_revision").map(str::to_owned);
             server
                 .call(move |c| {
+                    c.check_revision(&pid, revision.as_deref())?;
                     match mode.as_str() {
                         "add" => {
                             c.queue_add(&pid, items)?;
@@ -1563,6 +1574,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
     let c0 = a.p(0).to_string();
     let c1 = a.p(1).to_string();
     let c2 = a.p(2).to_string();
+    let revision = a.tag("queue_revision").map(str::to_owned);
     match c0.as_str() {
         "status" => {
             let current_only = c1 == "-";
@@ -1580,6 +1592,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             let mode = a.tag("mode").unwrap_or("mix").to_owned();
             let lib = lib.clone();
             server.call(move |c| {
+                c.check_revision(&pid, revision.as_deref())?;
                 let ids = christmas_mix(&lib, view.as_deref(), &mode, c.baby_mode(&pid));
                 if ids.is_empty() { return err("No playable Christmas music found"); }
                 c.queue_load(&pid, ids.into_iter().map(Item::Track).collect(), 0, true)?;
@@ -1603,6 +1616,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 .map(|f| f.url.clone()).collect();
             let lib = lib.clone();
             server.call(move |c| {
+                c.check_revision(&pid, revision.as_deref())?;
                 let ids = lib.era_mix(view.as_deref(), first, last, &favourites, c.baby_mode(&pid))
                     .map_err(|e| e.to_string())?;
                 if ids.is_empty() { return err("No playable songs found for this period"); }
@@ -1758,7 +1772,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             if c1 == "restore" {
                 let saved: i64 = a.tag("id").and_then(|id| id.parse().ok()).ok_or("missing id")?;
                 let play = a.tag("play") == Some("1");
-                server.call(move |c| c.restore_queue(&pid, saved, play)).await?;
+                server.call(move |c| { c.check_revision(&pid, revision.as_deref())?; c.restore_queue(&pid, saved, play) }).await?;
                 return Ok(json!({}));
             }
             let items = server.call(move |c| c.queue_history(&pid)).await;
@@ -1835,57 +1849,36 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         }
         "playlist" => playlist_command(server, lib, v, pid, who.as_deref(), a).await,
         "playlistcontrol" => {
-            let cmd = a.tag("cmd").unwrap_or("load").to_string();
-            // `from_ms:` starts a book at that point in the whole book.
-            let from_ms = a.tag("from_ms").and_then(|n| n.parse::<u64>().ok());
-            let explicit_start = a.tag("play_index").is_some() || a.tag("restart").is_some();
-            let album = a.tag_u32("album_id").filter(|_| cmd == "load").and_then(|id| lib.album(id));
-            if let Some(al) = album.as_ref().filter(|al| al.kind == Kind::Audiobook)
-                && (!explicit_start || from_ms.is_some() || server.bedtime_now(&pid))
-            {
-                if !book_allowed(&lib, v, al.id) { return err("Blocked by parental controls"); }
-                let position = if from_ms.is_some() {
-                    from_ms
-                } else if explicit_start {
-                    let index = a.tag("play_index").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
-                    Some(lib.book_parts(al.id).get(index).ok_or("Unknown chapter")?.start_ms)
-                } else {
-                    None
-                };
+            let album = a.tag_u32("album_id").and_then(|id| lib.album(id));
+            if let Some(al) = album.as_ref().filter(|al| al.kind == Kind::Audiobook && a.tag("cmd").unwrap_or("load") == "load") {
+                if !book_allowed(lib, v, al.id) { return err("Blocked by parental controls"); }
                 let id = al.id;
-                return server.call(move |c| c.cmd_book_play(&pid, id, position)).await;
+                let position = if let Some(ms) = a.tag("from_ms") {
+                    Some(ms.parse().map_err(|_| "Unknown position")?)
+                } else if a.tag("play_index").is_some() || a.tag("restart").is_some() {
+                    let index = a.tag_u32("play_index").unwrap_or(0) as usize;
+                    Some(lib.book_parts(id).get(index).ok_or("Unknown chapter")?.start_ms)
+                } else { None };
+                return server.call(move |c| {
+                    c.check_revision(&pid, revision.as_deref())?;
+                    let m = c.master_of(&pid);
+                    let p = c.players.get(&m).ok_or("Unknown player")?;
+                    if let Some(ms) = position && (p.cur.as_ref().and_then(|cur| cur.book).is_some_and(|(album, _)| album == id)
+                        || (p.cur.is_none() && p.queue.context.key == format!("book:{id}") && p.queue.role(p.index) == crate::queue::Role::Source)) {
+                        c.cmd_book_seek(&pid, ms as i64, false)?;
+                        return Ok(json!({}));
+                    }
+                    c.cmd_book_play(&pid, id, position)
+                }).await;
             }
             let items = resolve_tagged(lib, v, &a);
-            // A song click also loads its album, but specifies play_index.
-            // Only a whole album load should create a resumable album.
-            let album = album.filter(|al| al.kind == Kind::Music && al.dir_id.is_some()
+            let key = album.as_ref().map(|al| format!("album:{}", al.id)).unwrap_or_default();
+            let source = album.as_ref().map(|al| al.title.clone()).unwrap_or_else(|| a.tag("source").unwrap_or_default().chars().take(160).collect());
+            let bookmark = album.filter(|al| al.kind == Kind::Music && al.dir_id.is_some()
+                && a.tag("order") != Some("shuffle")
                 && ["play_index", "track_id", "folder_id", "artist_id", "genre_id", "year", "search", "from_ms", "sort"]
                     .iter().all(|key| a.tag(key).is_none())).map(|al| al.id);
-            let resume = a.tag("resume") == Some("1") && !explicit_start;
-            let play_index = a.tag("play_index").and_then(|s| s.parse().ok()).unwrap_or(0usize);
-            let n = items.len();
-            server
-                .call(move |c| {
-                    match cmd.as_str() {
-                        "load" => match album {
-                            Some(album) => c.play_album(&pid, album, items, resume)?,
-                            None => c.queue_load(&pid, items, play_index, true)?,
-                        },
-                        "add" => {
-                            c.queue_add(&pid, items)?;
-                        }
-                        "insert" => {
-                            c.queue_insert(&pid, items)?;
-                        }
-                        "delete" => {
-                            let set: std::collections::HashSet<Item> = items.into_iter().collect();
-                            c.queue_delete_where(&pid, |i| set.contains(i));
-                        }
-                        _ => return err("bad cmd"),
-                    }
-                    Ok(json!({"count": n}))
-                })
-                .await
+            server.call(move |c| play_selection(c, &pid, &a, items, key, source, bookmark)).await
         }
         "client" if c1 == "forget" => {
             need_admin(server, caller, &pid)?;
@@ -1911,7 +1904,10 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 .ok_or("Choose an audiobook for bedtime first")?;
             let from = a.tag("from_ms").and_then(|f| f.parse().ok());
             if !book_allowed(&lib, v, album) { return err("Blocked by parental controls"); }
-            server.call(move |c| c.cmd_bedtime(&pid, album, from).map(|msg| json!({"message": msg}))).await
+            server.call(move |c| {
+                c.check_revision(&pid, revision.as_deref())?;
+                c.cmd_bedtime(&pid, album, from).map(|msg| json!({"message": msg}))
+            }).await
         }
         "books" if c1 == "forget" => {
             let album = a.tag_u32("album_id").ok_or("missing album_id")?;
@@ -2069,15 +2065,66 @@ fn bedtime_reminder(lib: &Library, listener: &str) -> (chrono::NaiveTime, bool) 
     (start, show)
 }
 
+/// Common path for library selections and saved playlists. The optional
+/// revision is checked here, in the same actor turn as the destructive edit.
+fn play_selection(c: &mut Core, pid: &str, a: &Args, items: Vec<Item>, key: String, source: String, bookmark: Option<u32>) -> Result<Value, String> {
+    c.check_revision(pid, a.tag("queue_revision"))?;
+    let count = items.len();
+    if count == 0 { return err("No playable tracks"); }
+    let cmd = a.tag("cmd").unwrap_or("load");
+    match cmd {
+        "load" => {
+            let m = c.master_of(pid);
+            let index = a.tag("play_index").map(|s| s.parse::<usize>()).transpose().map_err(|_| "Invalid track position")?.unwrap_or(0);
+            if index >= count { return err("This collection changed. Open it again."); }
+            let p = c.players.get(&m).ok_or("Unknown player")?;
+            let kept = p.prefs.keep_queue && !p.queue.is_empty();
+            let shuffle = a.tag("order").map(|v| v == "shuffle");
+            if a.tag("reuse") == Some("1") {
+                c.jump_source(pid, items, index, &key)?;
+                return Ok(json!({"count": count, "jumped": true}));
+            }
+            if let Some(album) = bookmark {
+                c.play_album(pid, album, items, a.tag("resume") == Some("1") && a.tag("restart").is_none(), shuffle)?;
+            } else {
+                c.load_ordered(pid, items, index, true, 0, shuffle)?;
+            }
+            if !kept {
+                let context = &mut c.players.get_mut(&m).unwrap().queue.context;
+                context.source = source;
+                context.key = key;
+            }
+            Ok(json!({"count": count, "kept": kept}))
+        }
+        "add" | "insert" | "after" => {
+            let action = match cmd {
+                "add" => Placement::Add,
+                "insert" => Placement::Next,
+                _ => Placement::After,
+            };
+            let (at, added) = c.enqueue(pid, items, action)?;
+            Ok(json!({"count": added, "at": at, "queue_revision": c.queue_revision(pid)}))
+        }
+        "delete" => {
+            let set: std::collections::HashSet<Item> = items.into_iter().collect();
+            c.queue_delete_where(pid, |i| set.contains(i));
+            Ok(json!({"count": count}))
+        }
+        _ => err("bad cmd"),
+    }
+}
+
 async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>, view: Option<&View>, rules: &[Profile], a: &Args) -> Result<Value, String> {
     let lib = &server.lib;
     let playlist_id = || a.tag("id").and_then(|id| id.parse::<i64>().ok()).filter(|id| *id > 0).ok_or("Missing playlist ID");
     let stamp = a.tag("queue_stamp").map(str::parse::<f64>).transpose().map_err(|_| "Invalid queue timestamp")?;
-    let check_queue = move |c: &Core, id: &str| {
+    let revision = a.tag("queue_revision").map(str::to_owned);
+    let check_queue = move |c: &Core, id: &str| -> Result<String, String> {
+        c.check_revision(id, revision.as_deref())?;
         let master = c.master_of(id);
         let player = c.players.get(&master).ok_or("Unknown player")?;
         if stamp.is_some_and(|stamp| stamp != player.playlist_ts) {
-            return Err("The queue changed. Try again from the updated queue.");
+            return Err("The queue changed. Try again from the updated queue.".into());
         }
         Ok(master)
     };
@@ -2088,7 +2135,7 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
             let name = a.tag("name").ok_or("Enter a playlist name")?;
             let queue: Vec<_> = server.call(move |c| {
                 let master = check_queue(c, &player)?;
-                Ok::<_, &str>(c.players[&master].queue.iter().cloned().collect())
+                Ok::<_, String>(c.players[&master].queue.iter().cloned().collect())
             }).await?;
             let items: Vec<_> = queue.iter().filter_map(|item| crate::state::SavedItem::from_item(lib, item)).collect();
             if items.is_empty() { return err("The queue has no items to save"); }
@@ -2096,9 +2143,9 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
             crate::users::save_playlist(&lib.db, user, name, &items)?;
             Ok(json!({"count": items.len()}))
         }
-        "restore" => {
-            let player = player.ok_or("Choose a player first")?;
-            let saved = crate::users::playlist_items(&lib.db, user, playlist_id()?)?;
+        "items" | "play" | "restore" => {
+            let id = playlist_id()?;
+            let saved = crate::users::playlist_items(&lib.db, user, id)?;
             let items: Vec<_> = saved.iter().filter_map(|item| item.to_item(lib)).collect();
             if items.is_empty() { return err("No items in this playlist are available"); }
             for item in &items {
@@ -2109,9 +2156,43 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
                 }
             }
             let count = items.len();
+            let name = crate::users::playlists(&lib.db, user).map_err(|e| e.to_string())?.into_iter()
+                .find(|p| p.id == id).ok_or("Playlist not found")?.name;
+            if a.p(1) == "items" {
+                let ids: Vec<_> = items.iter().filter_map(|item| match item { Item::Track(t) => Some(*t), _ => None }).collect();
+                let tracks: HashMap<_,_> = lib.tracks_info(&ids).into_iter().map(|t| (t.id,t)).collect();
+                let rows = items.iter().enumerate().map(|(i, item)| match item {
+                    Item::Track(t) => {
+                        let Some(track) = tracks.get(t) else { return Value::Object(fields::missing(*t)) };
+                        let mut row = fields::track(track, "adleSKE", None);
+                        if track.kind == Kind::Audiobook && let Some((album, ms)) = lib.book_of_track(*t) {
+                            row.insert("book_id".into(), json!(album));
+                            row.insert("book_ms".into(), json!(ms));
+                        }
+                        Value::Object(row)
+                    }
+                    Item::Url { url, title } => json!({"id": -(i as i64 + 1), "url":url, "title":title, "remote":1}),
+                }).collect::<Vec<_>>();
+                return Ok(json!({"name": name, "items":rows, "missing":saved.len()-count}));
+            }
+            let player = player.ok_or("Choose a player first")?;
+            if a.p(1) == "play" {
+                let a = a.clone();
+                let (items, key) = if let Some(index) = a.tag_u32("only") {
+                    (vec![items.get(index as usize).ok_or("Unknown playlist item")?.clone()], String::new())
+                } else {
+                    (items, format!("playlist:{id}"))
+                };
+                return server.call(move |c| play_selection(c, &player, &a, items, key, name, None)).await;
+            }
             server.call(move |c| {
-                check_queue(c, &player)?;
-                c.restore_saved_queue(&player, items)
+                let m = check_queue(c, &player)?;
+                c.restore_saved_queue(&player, items)?;
+                let context = &mut c.players.get_mut(&m).unwrap().queue.context;
+                context.key = format!("playlist:{id}");
+                context.source = name;
+                context.pending = true;
+                Ok::<_, String>(())
             }).await?;
             Ok(json!({"count": count, "missing": saved.len() - count}))
         }
@@ -2132,7 +2213,9 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
     let arg3 = a.p(3).to_string();
     let queue_stamp = a.tag("queue_stamp").and_then(|s| s.parse::<f64>().ok());
     let from_index = a.tag("from_index").and_then(|s| s.parse::<usize>().ok());
+    let revision = a.tag("queue_revision").map(str::to_owned);
     let check_queue = move |c: &Core, id: &str| -> Result<(), String> {
+        c.check_revision(id, revision.as_deref())?;
         if let Some(p) = c.players.get(&c.master_of(id))
             && (queue_stamp.is_some_and(|stamp| stamp != p.playlist_ts)
                 || from_index.is_some_and(|index| index != c.queue_index(id)))
@@ -2152,10 +2235,11 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
             } else { 0 };
             server
                 .call(move |c| {
+                    check_queue(c, &pid)?;
                     match sub.as_str() {
                         "play" | "load" => c.queue_load_at(&pid, items, 0, true, resume)?,
                         "add" | "append" => {
-                            c.queue_add(&pid, items)?;
+                            c.enqueue(&pid, items, if sub == "append" { Placement::After } else { Placement::Add })?;
                         }
                         _ => {
                             c.queue_insert(&pid, items)?;
@@ -2232,14 +2316,27 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                 })
                 .await
         }
-        "clear" => {
-            server.call(move |c| c.queue_clear(&pid)).await;
-            Ok(json!({}))
+        "clear" | "clearmanual" | "undoadd" => {
+            let range = if sub == "undoadd" {
+                if a.tag("queue_revision").is_none() { return err("Missing queue revision"); }
+                let at = arg.parse::<usize>().map_err(|_| "Bad queue position")?;
+                let n = arg3.parse::<usize>().map_err(|_| "Bad track count")?;
+                Some(at..at.saturating_add(n))
+            } else { None };
+            server.call(move |c| {
+                check_queue(c, &pid)?;
+                if sub == "clear" {
+                    c.queue_clear(&pid);
+                    Ok(json!({}))
+                } else {
+                    Ok(json!({"removed": c.clear_requests(&pid, range)?}))
+                }
+            }).await
         }
         "delete" => {
             // playlist delete <url> ; or by index via "playlist delete" in some apps
             if let Ok(i) = arg.parse::<usize>() {
-                server.call(move |c| c.queue_delete(&pid, i)).await;
+                server.call(move |c| { check_queue(c, &pid)?; c.queue_delete(&pid, i); Ok::<_, String>(()) }).await?;
             } else {
                 let items = resolve_url(lib, None, &arg, "");
                 let set: std::collections::HashSet<Item> = items.into_iter().collect();
@@ -2259,7 +2356,8 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                 return err("Choose one artist or album");
             }
             let lib = lib.clone();
-            Ok(server.call(move |c| {
+            server.call(move |c| {
+                check_queue(c, &pid)?;
                 let tracks = lib.tracks_info(&c.queue_track_ids(&pid));
                 let matches: std::collections::HashSet<_> = tracks.into_iter().filter(|t| {
                     if let Some(artist) = artist {
@@ -2269,8 +2367,8 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
                     }
                 }).map(|t| t.id).collect();
                 let removed = c.queue_delete_where(&pid, |item| matches!(item, Item::Track(id) if matches.contains(id)));
-                json!({"removed": removed})
-            }).await)
+                Ok(json!({"removed": removed}))
+            }).await
         }
         "move" => {
             let (from, to) = (arg.parse().map_err(|_| "bad index")?, arg3.parse().map_err(|_| "bad index")?);
@@ -2423,6 +2521,7 @@ async fn describe(server: &Arc<Server>, a: &Args) -> Option<String> {
             let thing = library_item(server, a);
             match a.tag("cmd").unwrap_or("load") {
                 "add" => format!("Added {thing} to the queue"),
+                "after" => format!("Queued {thing} after the current source"),
                 "insert" => format!("Queued {thing} to play next"),
                 "delete" => format!("Removed {thing} from the queue"),
                 _ => format!("Played {thing}"),
