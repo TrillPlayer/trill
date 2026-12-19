@@ -15,9 +15,10 @@ away.
   a folder `<id>/tour.json` with its photos beside it. A folder is easier to
   write by hand. An added tour with the same id replaces a bundled one.
 
-Admins add a tour with **Add a tour** on the Tours page. Anyone can download a
-tour as one file with **Share**. Removing an added tour moves its file to the
-data folder's `.to-be-deleted/tours`.
+Admins add a tour with **Add a tour** on the Tours page. Tour pages have no
+share or remove buttons. `GET /api/tours/<id>/download` returns a tour as one
+file. An admin can remove an added tour with `DELETE /api/tours/<id>`, which
+moves its file to the data folder's `.to-be-deleted/tours`.
 
 ## The format
 

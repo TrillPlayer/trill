@@ -1660,22 +1660,6 @@ const tourTile = (t) => h("div", { class: "tile tour-tile" },
     h("span", { class: "art" }, h("img", { src: tourCover(t, 400), alt: "", loading: "lazy" })),
     h("b", {}, t.title), h("small", {}, t.subtitle)));
 const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
-// A tour is one file: the phone hands it to Android's share sheet, a browser
-// that can share files offers its own, and anything else saves it.
-async function shareTour(t) {
-  const path = `/api/tours/${enc(t.id)}/download`, name = `${t.id}.tour.json`;
-  if (mobile?.shareFile) return mobile.shareFile(path, name, t.title);
-  const res = await fetch(path);
-  if (!res.ok) throw new Error("Couldn't fetch the tour");
-  const file = new File([await res.blob()], name, { type: "application/json" });
-  if (navigator.canShare?.({ files: [file] })) {
-    try { return await navigator.share({ files: [file], title: t.title }); } catch (e) { if (e.name === "AbortError") return; }
-  }
-  const a = h("a", { href: URL.createObjectURL(file), download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  toast("Saved the tour file");
-}
 async function refreshTourNavigation() {
   const r = await api("GET", "/api/tours").catch(() => null);
   S.toursOn = !!r?.enabled;
@@ -1710,13 +1694,6 @@ async function tourView(id) {
   if (t.error) return empty("No such tour", t.error);
   const missing = t.stops.filter((st) => !st.track);
   const start = (from) => act(() => startTour(t, from));
-  const download = h("button", { class: "btn quiet", type: "button", title: "Send this tour as one file, photos and all", onclick: act(() => shareTour(t)) }, svgIcon("download"), h("span", {}, "Share"));
-  const remove = S.admin && !t.bundled ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
-    if (!confirm(`Remove the ${t.title} tour? Its file goes to the data folder's .to-be-deleted.`)) return;
-    const r = await api("DELETE", `/api/tours/${enc(t.id)}`);
-    if (!r.ok) throw new Error(r.error || "Couldn't remove it");
-    toast("Tour removed"); location.hash = "#/tours";
-  }) }, "Remove") : null;
   return h("article", { class: "tour-page" },
     h("header", { class: "tour-hero" },
       t.cover ? tourFigure(t.cover, "tour-hero-art") : h("figure", { class: "tour-hero-art" }, h("img", { src: tourCover(t), alt: "" })),
@@ -1727,8 +1704,7 @@ async function tourView(id) {
         h("p", { class: "muted" }, `${t.total} songs`, t.minutes ? `, about ${t.minutes} minutes` : "", t.author ? `. Written by ${t.author}.` : "."),
         missing.length ? h("p", { class: "tour-missing" }, `You don't have ${missing.length} of the ${t.total} songs; the tour skips them.`) : null,
         h("div", { class: "bar-row" },
-          h("button", { class: "btn", type: "button", onclick: start(0), disabled: t.have ? null : true }, svgIcon("play"), h("span", {}, "Start the tour")),
-          download, remove))),
+          h("button", { class: "btn", type: "button", onclick: start(0), disabled: t.have ? null : true }, svgIcon("play"), h("span", {}, "Start the tour"))))),
     t.intro ? h("section", { class: "tour-intro" }, paras(t.intro)) : null,
     h("h2", {}, "The stops"),
     h("ol", { class: "tour-stops" }, t.stops.map((st, i) => h("li", { class: st.track ? null : "gone" },
