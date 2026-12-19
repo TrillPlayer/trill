@@ -142,7 +142,10 @@ window.TrillAndroid = (() => {
     load = onContext;
     root.classList.add("android-app");
     const icon = () => svgIcon("download");
-    $(".tabs").append(h("a", { class: "native-downloads", href: "#/downloads", "data-sec": "downloads", "aria-label": "Downloads" }, icon(), "Downloads"));
+    const downloads = h("a", { class: "native-downloads", href: "#/downloads", "data-sec": "downloads",
+      title: "Downloads", "aria-label": "Downloads" }, icon(), h("span", {}, "Downloads"));
+    $(".side > .grow").before(downloads);
+    $(".tabs").append(downloads.cloneNode(true));
     // The web players list has no foot of its own any more: the app adds one
     // for Downloads and Change server.
     const foot = h("div", { class: "foot android-foot" });

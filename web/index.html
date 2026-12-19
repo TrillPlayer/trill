@@ -24,13 +24,13 @@
   <symbol id="nav-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-1.7.9-2.4-.7-2 3.4 1.8 1.8v2.4l-1.8 1.8 2 3.4 2.4-.7 1.7.9.6 2.4h4l.6-2.4 1.7-.9 2.4.7 2-3.4-1.8-1.8v-2.4l1.8-1.8-2-3.4-2.4.7-1.7-.9L14 3z"/></symbol>
 </svg>
 <div class="app">
-  <nav class="side" aria-label="Sections">
+  <nav class="side" id="sections" aria-label="Sections">
     <div class="side-head">
       <a class="brand" href="#/music" aria-label="Trill home" title="Trill home">
         <span class="brand-bird" aria-hidden="true"></span>
         <span id="server-name">Trill</span>
       </a>
-      <button class="side-toggle" id="side-toggle" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">
+      <button class="side-toggle" id="side-toggle" type="button" aria-controls="sections" aria-label="Collapse sidebar" title="Collapse sidebar">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg>
       </button>
     </div>
@@ -48,9 +48,11 @@
     <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-medic"/></svg><b class="medic-count" hidden></b></i><span>Medic</span></a>
     <a href="#/settings" data-sec="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg><span>Settings</span></a>
   </nav>
+  <dialog class="side-drawer" id="side-drawer" aria-label="Navigation"></dialog>
 
   <header class="top">
     <div class="device-bar">
+      <button class="mobile-logo" type="button" aria-label="Open navigation" aria-controls="side-drawer" aria-haspopup="dialog"></button>
       <label class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input type="search" id="search" placeholder="Search music, books and radio" aria-label="Search">
@@ -89,7 +91,6 @@
     </a>
     <div class="transport">
       <div class="buttons">
-        <button class="ico bar-players" id="b-players" aria-label="Players" aria-controls="picker" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-players"/></svg><span class="bar-player-name" id="bar-player"></span></button>
         <button class="ico" id="b-prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
         <button class="ico main" id="b-play" aria-label="Play"><svg viewBox="0 0 24 24" id="i-play"><path d="M7 4v16l13-8z"/></svg></button>
         <button class="ico" id="b-next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>

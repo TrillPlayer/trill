@@ -22,20 +22,8 @@ const h = (tag, attrs = {}, ...kids) => {
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const hh = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return hh ? `${hh}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
 const fmtMs = (ms) => fmt((ms || 0) / 1000);
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-const sidebarToggle = $("#side-toggle");
-function setSidebar(collapsed) {
-  $(".app").classList.toggle("sidebar-collapsed", collapsed);
-  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
-  sidebarToggle.setAttribute("aria-label", label);
-  sidebarToggle.title = label;
-}
-setSidebar(store.get("sidebar_collapsed") === "1");
-sidebarToggle.addEventListener("click", () => {
-  const collapsed = !$(".app").classList.contains("sidebar-collapsed");
-  store.set("sidebar_collapsed", collapsed ? "1" : "0");
-  setSidebar(collapsed);
-  setSection(currentSection);
-});
+const phoneLayout = matchMedia("(max-width: 860px)");
+const phone = () => phoneLayout.matches;
 const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
 // Tile artwork at 1x and 2x, so HiDPI screens get a sharp cover. Only two sizes
 // per tile keep the server's resized-cover cache small.
@@ -269,14 +257,7 @@ function groupLabel(st) {
 }
 const pickerOpen = () => $("#picker").open;
 function closePicker() {
-  const p = $("#picker");
-  if (!pickerOpen() || p.classList.contains("closing")) return;
-  if (!p.classList.contains("from-bar") || matchMedia("(prefers-reduced-motion: reduce)").matches) { p.close(); return; }
-  // Shrink back into the player first.
-  p.classList.add("closing");
-  const done = () => { p.classList.remove("closing"); p.close(); };
-  p.addEventListener("animationend", done, { once: true });
-  setTimeout(() => p.open && p.classList.contains("closing") && done(), 400);
+  $("#picker").close();
 }
 // How the audio reaches a player: straight from the file, or worked on by
 // the server first (and why).
@@ -291,11 +272,7 @@ const streamPip = (sr, mode) => sr?.how && mode !== "stop"
 function renderChip() {
   const name = mobile?.local ? "This phone" : S.pid ? (waitingForPlayer ? playerName(S.pid) : groupLabel(S.status)) : "No players yet";
   $("#chip-name").textContent = waitingForPlayer && !mobile?.local ? `${name} · Reconnecting` : name;
-  // Phones: the mini player's players button carries the name, room allowing.
-  $("#bar-player").textContent = $("#chip-name").textContent;
-  $("#b-players").setAttribute("aria-label", `Players (playing on ${$("#chip-name").textContent})`);
-  $("#player-chip").setAttribute("aria-label", S.pid ? `Choose a player. Playing on ${name}` : "Choose a player");
-  if (mobile) $("#player-chip").classList.toggle("android-phone-chip", name === "This phone");
+  $("#player-chip").setAttribute("aria-label", S.pid || mobile?.local ? `Choose a player. Playing on ${name}` : "Choose a player");
   $("#player-chip .dot .pip")?.remove();
   const pip = streamPip(S.status?.stream, S.status?.mode);
   if (pip) $("#player-chip .dot").append(pip);
@@ -617,24 +594,17 @@ function renderPicker() {
   if (focusKey) Array.from(list.querySelectorAll("button")).find((b) => b.dataset.pickKey === focusKey)?.focus({ preventScroll: true });
 }
 $("#picker .who button").addEventListener("click", () => { closePicker(); switchPerson(); });
-// On a phone with the mini player showing, the players list grows up out of
-// it: the sheet opens from the player's own place, with the playing card
-// still at its foot, and shrinks back into it when it closes.
 function openPicker() {
   pickerShowAsleep = false;
   subsonicPlaying = [];
   renderPicker();
-  const r = $("#player-chip").getBoundingClientRect(), p = $("#picker"), bar = $("#bar");
-  const fromBar = phone() && bar.offsetParent !== null;
-  p.classList.toggle("from-bar", fromBar);
-  p.classList.remove("closing");
+  const p = $("#picker");
   p.style.top = p.style.right = "";
-  if (fromBar) {
-    const b = bar.getBoundingClientRect();
-    p.style.setProperty("--bar-h", `${b.height}px`);
-    p.style.setProperty("--bar-bottom", `${window.innerHeight - b.bottom}px`);
-    paintPickerCard();
-  } else if (window.innerWidth > 860) { p.style.top = `${r.bottom + 8}px`; p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`; }
+  if (!phone()) {
+    const r = $("#player-chip").getBoundingClientRect();
+    p.style.top = `${r.bottom + 8}px`;
+    p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  }
   p.showModal();
   refreshSubsonicPlaying();
   const refresh = setInterval(refreshSubsonicPlaying, 5000);
@@ -642,22 +612,12 @@ function openPicker() {
   $(".picker-players").scrollTop = 0;
 }
 $("#player-chip").addEventListener("click", openPicker);
-const pickerCard = h("div", { class: "picker-card", "aria-hidden": "true" });
-$("#picker").append(pickerCard);
-pickerCard.addEventListener("click", () => closePicker());
-function paintPickerCard() {
-  const p = $("#picker"); if (!p.classList.contains("from-bar")) return;
-  pickerCard.replaceChildren(
-    h("span", { class: "np" }, h("img", { src: $("#bar-art").getAttribute("src"), alt: "" }),
-      h("span", { class: "np-text" }, h("b", {}, $("#bar-title").textContent), h("small", {}, $("#chip-name").textContent))),
-    h("span", { class: "ico bar-players on" }, $("#b-players").firstElementChild.cloneNode(true)));
-}
 // Swipe the sheet down to put it away.
 {
   let y0 = null;
   $("#picker").addEventListener("touchstart", (e) => {
     const list = $(".picker-players");
-    y0 = $("#picker").classList.contains("from-bar") && e.touches.length === 1 && (list.scrollTop <= 0 || !e.target.closest(".picker-players")) ? e.touches[0].clientY : null;
+    y0 = phone() && e.touches.length === 1 && (list.scrollTop <= 0 || !e.target.closest(".picker-players")) ? e.touches[0].clientY : null;
   }, { passive: true });
   $("#picker").addEventListener("touchend", (e) => {
     if (y0 != null && e.changedTouches[0].clientY - y0 > 70) closePicker();
@@ -823,7 +783,6 @@ function renderBar() {
   if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
   paintSkips();
   if (barSkipped && S.status?.playlist_cur_index !== barSkipped.from) resetBar();
-  if (pickerOpen()) queueMicrotask(paintPickerCard);
   if (mobile?.paintBar()) return;
   const st = S.status, cur = st?.playlist_loop?.[0];
   $("#bar-title").textContent = cur ? cur.title : S.pid ? "Nothing playing" : "No player selected";
@@ -1001,7 +960,6 @@ function seekKeys(e) {
 // anywhere, or click the strip along its top. With a finger, grab the handle
 // (anywhere on the strip along the top edge) and slide; a plain tap there
 // still opens Now Playing, so it can't seek by accident.
-const phone = () => matchMedia("(max-width: 860px)").matches;
 function attachScrub(el, { slider = false } = {}) {
   let start = null, dragging = false, frac = 0;
   let startY = 0;
@@ -1066,7 +1024,7 @@ const peekTitle = h("b"), peekSub = h("small");
 const peekPlay = h("span", { class: "ico main" });
 const barPeek = h("div", { class: "bar-peek", "aria-hidden": "true" },
   h("span", { class: "np" }, peekArt, h("span", { class: "np-text" }, peekTitle, peekSub)),
-  h("span", { class: "buttons" }, h("span", { class: "ico bar-players" }, $("#b-players").firstElementChild.cloneNode(true)), peekPlay));
+  peekPlay);
 $("#bar").append(barPeek);
 // Where a swipe could go: the queue index before and after (-1: somewhere,
 // but not known which song), or null.
@@ -1171,8 +1129,7 @@ $("#bar").addEventListener("touchend", (e) => {
     location.hash = "#/now";
   }
 }, { passive: false });
-$("#b-players").onclick = () => openPicker();
-// The floating mini player takes a deep shade of the cover's colour.
+// The mini player takes a deep shade of the cover's colour.
 $("#bar-art").addEventListener("load", (e) => {
   let tint = "";
   try {
@@ -1298,6 +1255,41 @@ function setSection(sec) {
     a.setAttribute("aria-current", current ? "page" : "false");
   }
 }
+
+// The mobile logo opens the desktop navigation as a modal. Keep the
+// desktop collapse preference independent of the drawer.
+const sidebar = $("#sections"), sidebarToggle = $("#side-toggle"), sideDrawer = $(".side-drawer");
+const mobileLogo = $(".mobile-logo"), searchPlaceholder = $("#search").placeholder;
+function syncSidebar() {
+  const collapsed = !phone() && store.get("sidebar_collapsed") === "1";
+  $(".app").classList.toggle("sidebar-collapsed", collapsed);
+  sidebarToggle.title = phone() ? "Close navigation" : collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  $("#search").placeholder = phone() ? "Search" : searchPlaceholder;
+  setSection(currentSection);
+}
+mobileLogo.addEventListener("click", () => {
+  sideDrawer.append(sidebar);
+  sideDrawer.showModal();
+  sidebarToggle.focus({ preventScroll: true });
+});
+sidebarToggle.addEventListener("click", () => {
+  if (sideDrawer.open) return sideDrawer.close();
+  store.set("sidebar_collapsed", $(".app").classList.contains("sidebar-collapsed") ? "0" : "1");
+  syncSidebar();
+});
+sideDrawer.addEventListener("click", (e) => {
+  if (e.target === sideDrawer || e.target.closest("a, #side-random")) sideDrawer.close();
+}, true);
+sideDrawer.addEventListener("close", () => {
+  sideDrawer.before(sidebar);
+});
+phoneLayout.addEventListener("change", () => {
+  if (sideDrawer.open) sideDrawer.close();
+  syncSidebar();
+});
+syncSidebar();
 // ---------------------------------------------------------------- scroll memory
 // Pages scroll inside #view, so the browser can't restore the position on
 // Back. Each history entry gets an id; its scroll positions (the page, and
@@ -2473,7 +2465,7 @@ function musicRail(title, initial, tile, fetchPage, listening = false) {
   let start = 0, columns = 1, rows = 1, step = 0, more = false, pending = false, revision = 0;
   let gesture = null, suppressClick = false;
   let wheelDistance = 0, lastWheelAt = -Infinity;
-  let visible = [];
+  let tiles = [], mixes = [], visible = [];
   const limit = () => Math.max(0, Math.ceil(visible.length / rows) - columns);
   const position = (drag = 0) => {
     const offset = Math.min(limit() * step, Math.max(0, start * step - drag));
@@ -2496,23 +2488,26 @@ function musicRail(title, initial, tile, fetchPage, listening = false) {
     rows = Number(style.getPropertyValue("--shelf-rows")) || 1;
     const minWidth = listening ? (width < 500 ? 154 : 216) : (width < 500 ? 78 : 102);
     columns = rows > 1 ? 1 : Math.min(RAIL_BATCH, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
-    if (listening && visible.length > columns) rows = 2;
+    if (listening && visible.length > columns && (!mixes.length || columns === 1)) rows = 2;
     start = Math.floor(first / rows);
     step = (width + gap) / columns;
     track.style.setProperty("--rail-columns", columns);
     track.style.setProperty("--rail-rows", Math.min(visible.length, rows));
     render();
   };
-  // Keep hidden entries in the track so page offsets and progress updates
-  // still match the server. Only visible tiles take up space or receive focus.
+  // Keep the server's page order separate from the cards on screen. Neither
+  // hiding the playing album nor inserting mixes changes the next offset.
   const syncItems = () => {
-    visible = Array.from(track.children);
+    let next = tiles;
     if (listening) {
       const album = playingItem()?.album_id;
-      for (const item of visible) item.hidden = album != null && item.dataset.albumId === String(album);
-      visible = visible.filter((item) => !item.hidden);
-      rail.hidden = !visible.length;
+      next = tiles.filter(item => album == null || item.dataset.albumId !== String(album));
+      mixes.forEach((card, i) => next.splice(2 * i + 1, 0, card));
+      rail.hidden = !next.length;
     }
+    if (visible.some((item, i) => item !== next[i])) track.replaceChildren(...next);
+    else if (next.length > visible.length) track.append(...next.slice(visible.length));
+    visible = next;
     if (rail.isConnected) layout();
   };
   const reset = (page) => {
@@ -2522,7 +2517,12 @@ function musicRail(title, initial, tile, fetchPage, listening = false) {
     more = page.more;
     pending = false;
     forward.removeAttribute("aria-busy");
-    track.replaceChildren(...page.items.map(tile));
+    tiles = page.items.map(tile);
+    syncItems();
+  };
+  const setMixes = (cards) => {
+    mixes = cards;
+    start = 0;
     syncItems();
   };
   async function move(amount) {
@@ -2533,9 +2533,9 @@ function musicRail(title, initial, tile, fetchPage, listening = false) {
       pending = true;
       forward.setAttribute("aria-busy", "true");
       try {
-        const page = await fetchPage(track.childElementCount);
+        const page = await fetchPage(tiles.length);
         if (revision !== current || !rail.isConnected) return;
-        track.append(...page.items.map(tile));
+        tiles = tiles.concat(page.items.map(tile));
         more = page.more && page.items.length > 0;
         syncItems();
       } catch (e) {
@@ -2618,7 +2618,7 @@ function musicRail(title, initial, tile, fetchPage, listening = false) {
     }
   }, true);
   reset(initial);
-  return { rail, reset, syncItems };
+  return { rail, controls, reset, syncItems, setMixes, get tiles() { return tiles; } };
 }
 
 function paintListening(tile, { position_ms, duration_ms, next_in_series }) {
@@ -2655,12 +2655,13 @@ function asPage(data, key, start = 0) {
 function listeningPage(player, library, start = 0) {
   return rpc(player, ["listening", start, RAIL_BATCH, `library_id:${library}`]);
 }
-function listeningSection(P, library, listening) {
+function listeningSection(P, library, listening, suggestions) {
   const inProgress = (start) => listeningPage(P, library, start);
-  const title = "Continue listening";
+  const title = suggestions?.mixes?.length ? "Listen now" : "Continue listening";
   const progress = musicRail(title, asPage(listening, "items"), listeningTile,
     async (start) => asPage(await inProgress(start), "items", start), true);
   const section = progress.rail;
+  if (suggestions?.mixes?.length) addMixes(P, suggestions, progress);
   let revision = 0, previous = listening;
   S.refreshListening = async () => {
     if (!section.isConnected || S.pid !== P) { S.refreshListening = null; return; }
@@ -2670,9 +2671,8 @@ function listeningSection(P, library, listening) {
     if (!data?.items || !section.isConnected || request !== revision) return;
     // Keep the scroll position and keyboard focus as the meters advance.
     if (data.count === previous.count && data.items.every((item, i) => item.album_id === previous.items[i]?.album_id && item.next_in_series === previous.items[i].next_in_series)) {
-      const tiles = section.querySelectorAll(".listening-tile");
       data.items.forEach((item, i) => {
-        if (item.position_ms !== previous.items[i].position_ms) paintListening(tiles[i], item);
+        if (item.position_ms !== previous.items[i].position_ms) paintListening(progress.tiles[i], item);
       });
     } else {
       progress.reset(asPage(data, "items"));
@@ -2811,24 +2811,23 @@ function randomPicks(player, data, seed) {
     panel, strip, noMatch);
 }
 
-function mixShelf(player, initial) {
-  if (!initial.mixes?.length) return null;
-  const cards = h("div", { class: "mixes" });
+function addMixes(player, initial, progress) {
   let blend;
-  const auto = h("button", { type: "button", class: "play-for-me", title: "Blend these mixes into one queue",
+  const auto = h("button", { type: "button", class: "play-for-me", title: "Blend these mixes into one queue", "aria-label": "Play for me",
     onclick: () => play([`track_id:${blend.join(",")}`], "load", "Playing a blend of these mixes") },
-    svgIcon("play"), "Play for me");
+    svgIcon("play"), h("span", {}, "Play for me"));
   function render({ mixes, play_for_me }) {
     blend = play_for_me;
     auto.hidden = mixes.length < 2 || !blend?.length;
-    fill(cards, mixes.map(({ title, subtitle, covers, track_ids }) => {
+    progress.setMixes(mixes.map(({ title, subtitle, covers, track_ids }) => {
       const count = catalogueCount(track_ids.length, "track");
-      const label = [title, count, subtitle].filter(Boolean).join(" · ");
-      return h("button", { type: "button", class: "mix", title: label, "aria-label": `Play ${label}`,
+      const detail = `Mix · ${count}`;
+      const label = [title, detail, subtitle].filter(Boolean).join(" · ");
+      return h("button", { type: "button", class: "listening-tile mix", title: label, "aria-label": `Play ${label}`,
         onclick: () => play([`track_id:${track_ids.join(",")}`], "load", `Playing ${title}`) },
-        h("span", { class: "mix-art" }, (covers.length === 4 ? covers : [covers[0]]).map((id) =>
-          h("img", { src: cover(id, 80), alt: "", loading: "lazy" }))),
-        h("span", { class: "mix-info" }, h("b", {}, title), h("small", {}, subtitle || count)), svgIcon("play"));
+        h("span", { class: "listening-play mix-art" }, (covers.length === 4 ? covers : [covers[0]]).map((id) =>
+          h("img", { src: cover(id, 80), alt: "", loading: "lazy" })), svgIcon("play")),
+        h("span", { class: "listening-info" }, h("b", {}, title), h("span", {}, subtitle), h("small", {}, detail)));
     }));
   }
   render(initial);
@@ -2838,13 +2837,12 @@ function mixShelf(player, initial) {
       try {
         const seed = pickSeed();
         const data = await rpc(player, ["mixes", `shuffle_seed:${seed}`]);
-        if (!cards.isConnected || S.pid !== player || !data.mixes?.length) return;
+        if (!progress.rail.isConnected || S.pid !== player || !data.mixes?.length) return;
         history.replaceState({ ...history.state, mixSeed: seed }, "");
         render(data);
       } finally { shuffle.disabled = false; }
     }) }, svgIcon("dice"));
-  return h("section", { class: "mix-shelf" },
-    h("div", { class: "shelf-head" }, h("h2", {}, "Mixes"), shuffle, auto), cards);
+  progress.controls.before(shuffle, auto);
 }
 
 function featuredAlbum(a, fresh) {
@@ -2880,9 +2878,8 @@ async function featuredBody() {
   if (similar.recent_albums?.length) similarTags.push(`recent_albums:${similar.recent_albums.join(",")}`);
   const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
   return h("div", { class: "music-featured" },
-    listeningSection(P, "music", listening),
+    listeningSection(P, "music", listening, suggestions),
     random.albums_loop && fresh.albums_loop?.length ? randomPicks(P, random, seed) : null,
-    mixShelf(P, suggestions),
     fresh.albums_loop?.length ? h("div", { class: "featured-shelves" },
       shelf("Recently added", fresh, "new"),
       shelf("Recently played", recent, "recentlyplayed"),
