@@ -3,6 +3,7 @@
 #
 #   scripts/deploy.sh                      build, back up the source state, restart
 #   scripts/deploy.sh --wait-idle          wait for active bedtime stories before build and restart
+#   scripts/deploy.sh --skip-playback-check  deploy without querying players
 #   scripts/deploy.sh --force "reason"     deploy even though the last deploy came from elsewhere
 #
 # Every deploy records the exact source it was built from under
@@ -19,14 +20,20 @@ RPC=http://127.0.0.1:9000/jsonrpc.js
 
 force_reason=""
 wait_idle=0
+skip_playback_check=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) force_reason="${2:-}"; [ -n "$force_reason" ] || { echo "--force needs a reason" >&2; exit 2; }; shift 2 ;;
     --wait-idle) wait_idle=1; shift ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --skip-playback-check) skip_playback_check=1; shift ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+if ((wait_idle && skip_playback_check)); then
+  echo "Choose either --wait-idle or --skip-playback-check." >&2
+  exit 2
+fi
 
 top=$(git rev-parse --show-toplevel 2>/dev/null || true)
 if [[ "$root" != "$REPO" || "$top" != "$REPO" ]]; then
@@ -50,7 +57,10 @@ if [ -e "$DEPLOYS/last" ]; then
   fi
 fi
 
-now_playing=$(python3 scripts/deploy_playback.py "$RPC" "$wait_idle")
+now_playing=""
+if (( ! skip_playback_check )); then
+  now_playing=$(python3 scripts/deploy_playback.py "$RPC" "$wait_idle")
+fi
 if [ -n "$now_playing" ]; then
   echo "WARNING: these players are playing and will be interrupted by the restart:" >&2
   echo "$now_playing" | sed 's/^/  /' >&2

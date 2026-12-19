@@ -29,8 +29,8 @@ The primary checkout is shared by several agents. Never stash, reset, check out 
 Deploy completed server and embedded web changes. Skip server deployment for documentation, agent instructions and Android-only changes.
 
 1. If `scripts/deploy.sh` is waiting or running in this checkout, let it finish. Check the recorded source under `~/.local/share/trill/deploys/last/` before deciding whether another deploy is needed.
-2. Follow `DEPLOYMENT.local.md` when present. Check the time and bedtime cycles. Wait for active bedtime playback to finish unless the user explicitly overrides this for the deployment.
-3. Deploy only with `scripts/deploy.sh` from the primary checkout. The ignored `.env.deploy` can pin its path with `TRILL_DEPLOY_ROOT` and set an optional `TRILL_BUILD_CACHE`. Use `--wait-idle` by default. The script backs up the source, builds, restarts `trill.service` and records the deploy. Never copy a binary into place.
+2. Follow `DEPLOYMENT.local.md` when present. When the user directly asks for a deployment, run `scripts/deploy.sh --skip-playback-check` immediately without checking listening sessions or waiting for bedtime playback. For automatic deployments after code changes, check the time and use `scripts/deploy.sh --wait-idle` to wait for bedtime playback to finish.
+3. Deploy only with `scripts/deploy.sh` from the primary checkout. The ignored `.env.deploy` can pin its path with `TRILL_DEPLOY_ROOT` and set an optional `TRILL_BUILD_CACHE`. The script backs up the source, builds, restarts `trill.service` and records the deploy. Never copy a binary into place.
 4. Verify the live server and the changed behaviour. Report a waiting deployment as pending.
 
 ## Admin API access for agents
