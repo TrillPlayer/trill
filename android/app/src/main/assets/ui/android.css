@@ -13,6 +13,8 @@
 .android-offline .app:not(:has(.bar:not([hidden]))) { background: var(--alloy); }
 .android-offline-player { padding: 9px 12px; }
 .android-download-icon { padding: 3px 6px; }
+.moremenu .android-download-button { border: 0; font-weight: inherit; }
+.moremenu .android-download-button > svg { display: none; }
 .android-download-head .switch { margin-left: auto; }
 .android-download-actions { gap: 6px; margin-top: 7px; }
 .android-download-actions .btn { min-height: 36px; height: auto; padding: 5px 10px; }
