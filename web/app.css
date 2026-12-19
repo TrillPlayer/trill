@@ -141,7 +141,7 @@ svg { flex: none; }
 .intake-review .rules-error:empty { display: none; }
 
 /* main view */
-.view { overflow-y: auto; padding: 16px 28px 40px; min-width: 0; outline: none; }
+.view { --view-padding: 16px 28px 40px; overflow-y: auto; padding: var(--view-padding); min-width: 0; outline: none; }
 .view h1 { margin: 4px 0 16px; font-size: 32px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.1; }
 .view h2 { margin: 28px 0 12px; font-size: 19px; font-weight: 750; }
 .bedtime-banner { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; margin-bottom: 18px; padding: 12px 14px; border-radius: var(--r-l); background: var(--glass); color: var(--glass-ink); }
@@ -595,28 +595,32 @@ a.chip { text-decoration: none; }
 .artist-page .top-tracks h2 { margin: 0; }
 .desc-extra { display: inline-block; margin-left: 12px; font-size: 14px; }
 .desc-wrap .linkish { margin: -8px 0 4px; }
-/* Side by side (wide windows): each column fills the window and scrolls on
-   its own; the page itself doesn't scroll. */
-@media (min-width: 1101px) {
-  /* The list is a section of the window like the sidebar: full height
-     between the header and the player bar, edge to edge on the right. */
-  .view:has(> .split-page) { overflow: hidden; padding: 0; }
+/* Album and artist detail pages share the space left between both sidebars.
+   Where there's room, each column fills the view and scrolls on its own. */
+.view:has(> .split-page) { container: detail / inline-size; padding: 0; }
+@container detail (width >= 880px) {
   .split-page { display: grid; grid-template-columns: minmax(0, 1fr) 500px; height: 100%; }
   .split-page > .split-main, .split-page > .split-side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; }
-  .split-page > .split-main { padding: 16px 28px 40px; }
+  .split-page > .split-main { padding: var(--view-padding); }
   .split-page > .split-side { padding: 16px 12px 24px; background: var(--panel); border-left: 1px solid var(--line); }
   .split-page > .split-side .list { margin: 0 -12px; border: 0; border-radius: 0; background: none; }
   .split-page:has(> .split-side:empty) { grid-template-columns: minmax(0, 1fr); }
   .split-page:has(> .split-side:empty) > .split-side { display: none; }
+  .top-tracks > .linkish { display: none; }
+}
+@container detail (880px <= width < 1080px) {
+  .album-page .hero { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .album-page .hero h1 { overflow-wrap: anywhere; }
 }
 /* Stacked: one column; anything marked late goes after the list. */
-@media (max-width: 1100px) {
-  .split-page { display: flex; flex-direction: column; }
+@container detail (width < 880px) {
+  .split-page { display: flex; flex-direction: column; padding: var(--view-padding); }
   .split-page > .split-main { display: contents; }
   .split-page .split-side { order: 1; }
   .artist-page .split-side { margin-top: 16px; }
   .split-page .split-late { order: 2; }
   .split-page .split-side { margin-bottom: 24px; }
+  .top-tracks:has(> [aria-expanded="false"]) .tops > li:nth-child(n+6) { display: none; }
 }
 
 .read-by { color: var(--ink-2); margin: -8px 0 10px !important; font-size: 14px; }
@@ -1181,7 +1185,7 @@ a.chip { text-decoration: none; }
 .book-chapter { margin-top: 24px; }
 .book-chapter p { margin: 0; color: var(--phosphor); font-size: 13px; font-weight: 650; }
 .book-chapter h2 { margin: 4px 0 10px; font-size: 18px; overflow-wrap: anywhere; }
-/* As with music, the bar at the bottom carries the controls; a phone has its own. */
+/* The player bar carries the controls on desktop. A phone has its own. */
 .book-player { display: none; }
 .book-player .scrubber { margin: 4px 0 0; }
 .book-chapter + .book-player, .book-identity + .book-player { margin-top: 14px; }
@@ -1400,7 +1404,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .book-navigation .seg button:hover { background: color-mix(in srgb, var(--glass-ink) 7%, transparent); }
 .book-navigation .seg button[aria-pressed="true"] { background: transparent; color: var(--phosphor); box-shadow: inset 0 -2px var(--phosphor); }
 .now-text { min-width: 0; }
-.view.now :focus-visible, .bar :focus-visible, .volpop :focus-visible { outline-color: var(--phosphor); }
+.view.now :focus-visible, .queue :focus-visible, .bar :focus-visible, .volpop :focus-visible { outline-color: var(--phosphor); }
 
 .toast { position: fixed; inset: auto auto 104px 50%; margin: 0; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border: 0; border-radius: var(--r-s); background: var(--ink); color: var(--panel); box-shadow: 0 8px 22px rgba(15, 21, 32, .28); font-size: 14px; overflow-wrap: anywhere; touch-action: none; user-select: none; cursor: grab; }
 .toast.err { background: var(--danger); color: var(--signal-ink); }
@@ -1463,7 +1467,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .picker { inset: auto 8px 8px 8px; width: auto; max-height: 75dvh; border-radius: 16px; padding: 10px 8px 14px; }
   .picker::before { content: ""; flex: none; align-self: center; width: 36px; height: 4px; margin: 2px 0 8px; border-radius: 2px; background: var(--line-2); }
   .picker button { padding: 14px 12px; }
-  .view { padding: 16px 16px 24px; }
+  .view { --view-padding: 16px 16px 24px; }
   .view h1 { font-size: 26px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 16px 12px; }
   .stations { grid-template-columns: minmax(0, 1fr); }
@@ -2194,6 +2198,50 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .queue-section button { flex: none; padding: 6px 0 6px 8px; font-size: 13px; background: transparent; border: 0; color: var(--phosphor); }
 .queue .row-options { width: 30px; color: var(--glass-ink-2); }
 .queue .row-options:hover { background: var(--glass-2); }
+
+/* On wide screens the room selector heads a persistent player and queue.
+   The library and Now Playing both use the full height below the top bar. */
+.app.queue-docked {
+  --player-width: clamp(328px, 24vw, 384px);
+  grid-template-columns: var(--sidebar-width, 220px) minmax(0, 1fr) var(--player-width);
+  grid-template-rows: 64px auto minmax(0, 1fr);
+}
+.queue-docked > .side { grid-area: 1 / 1 / -1 / 2; }
+.queue-docked > .top { grid-area: 1 / 2 / 2 / -1; }
+.queue-docked .player-chip { flex: 0 0 var(--player-width); max-width: none; padding-inline: 16px; }
+.queue-docked .player-chip .label { flex: 1; }
+.queue-docked > .view { grid-area: 2 / 2 / -1 / 3; }
+.queue-docked > .ask { top: 64px; right: var(--player-width); bottom: 0; }
+.queue-docked > .bar {
+  grid-area: 2 / 3;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 16px;
+  padding: 16px 14px 12px;
+  background: color-mix(in srgb, var(--bar-tint, var(--glass)) 18%, var(--glass));
+  border-bottom: 1px solid var(--glass-line);
+}
+.queue-docked .bar .np { grid-column: 1 / -1; margin-bottom: 10px; gap: 12px; }
+.queue-docked .bar .np-text b { font-size: 17px; }
+.queue-docked .bar .np-text small { font-size: 14px; }
+.queue-docked .bar .transport, .queue-docked .bar .extras { display: contents; }
+.queue-docked .bar .buttons { grid-area: 2 / 1 / 4 / 2; }
+.queue-docked .bar .progress { grid-area: 2 / 2; gap: 5px; }
+.queue-docked .bar .vol { grid-area: 3 / 2; width: 100%; }
+.queue-docked .bar .vol input { min-width: 0; }
+.queue-docked .bar .notice { grid-column: 1 / -1; margin-top: 8px; }
+.queue-docked .bar-track::after { top: 0; height: 16px; }
+.queue-docked .bar-knob { top: 0; }
+.queue-docked .bar::before, .queue-docked .bar::after { content: none; }
+.queue-docked > .queue { grid-area: 3 / 3; color: var(--glass-ink); overflow-y: auto; }
+.queue-docked .queue-items { min-height: 52px; overscroll-behavior: contain; }
+.queue-docked > .view.now { grid-template-columns: minmax(0, 1fr); }
+.queue-docked > .view.now:has(.book-navigation) { grid-template-columns: minmax(0, 1fr) min(42%, 320px); }
+.queue-docked .book-navigation { grid-template-rows: auto minmax(0, 1fr); }
+@media (max-width: 1500px) {
+  .queue-docked .view:has(.book-navigation) .book-now { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .queue-docked .view:has(.book-navigation) .book-cover { width: min(100%, 220px); }
+}
+.app.queue-docked ~ .toast { bottom: 20px; }
 
 .queue-tools .queue-settings { display: none; }
 @media (max-width: 860px) {

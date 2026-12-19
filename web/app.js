@@ -129,7 +129,6 @@ const restoreQueue = (player, saved) => act(async () => {
   await rpc(player, ["queuehistory", "restore", ...guard, `id:${saved.id}`, ...(saved.playing ? ["play:1"] : [])]);
   toast("Earlier queue restored");
   await refreshStatus();
-  if (queueState?.list?.isConnected) await loadQueue();
 })();
 document.addEventListener("toggle", (e) => {
   if (toastTimer && e.target instanceof HTMLDialogElement && e.newState === "open") raiseToast();
@@ -712,15 +711,18 @@ function applyStatus(st) {
     const was = S.status?.playlist_loop?.[0], now_ = st.playlist_loop?.[0];
     const oldPodcast = podcastOf(S.status), newPodcast = podcastOf(st);
     const modeChanged = S.status?.mode !== st.mode;
-    const changed = S.status?.queue_revision !== st.queue_revision || S.status?.playlist_timestamp !== st.playlist_timestamp || S.status?.playlist_cur_index !== st.playlist_cur_index
+    const queueChanged = S.status?.queue_revision !== st.queue_revision || S.status?.playlist_timestamp !== st.playlist_timestamp;
+    const changed = !S.status || S.status.playlist_cur_index !== st.playlist_cur_index || was?.id !== now_?.id
+      || S.status.queue_key !== st.queue_key
       || S.status?.audiobook?.album_id !== st.audiobook?.album_id
       || was?.album_id !== now_?.album_id || was?.url !== now_?.url || S.status?.player_connected !== st.player_connected
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
     S.status = st; statusAt = performance.now();
-    renderBar(); renderChip(); S.bookPage?.();
-    if (changed || modeChanged) S.refreshListening?.();
+    // Queue edits refresh the panel without rebuilding the lyrics or chapters.
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
+    renderBar(); renderChip(); S.bookPage?.();
+    if (changed || queueChanged || modeChanged) S.refreshListening?.();
   }
 }
 
@@ -832,6 +834,7 @@ function volumeAvailable() {
 }
 function renderBar() {
   mobile?.selectMediaPlayer(S.pid);
+  syncQueue();
   const volume = volumeAvailable();
   $(".app").classList.toggle("remote-volume-unavailable", !volume);
   if (!volume && !volumeTrigger?.volumeControl && $("#volpop").matches(":popover-open")) $("#volpop").hidePopover();
@@ -1540,7 +1543,7 @@ async function routeNow() {
         if (hash !== location.hash) return;
         break;
       }
-      case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
+      case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); renderBar(); return;
       case "players": location.replace("#/settings/devices"); return;
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
@@ -3459,10 +3462,8 @@ function savePlaylistDialog(player, stamp) {
   document.body.append(dialog);
   dialog.showModal();
 }
-// Wide windows: a page's main content on the left and its track list on the
-// right, each filling the window and scrolling on its own. Narrow ones stack
-// them, the list after the main content except anything marked late.
-const WIDE = "(min-width: 1101px)";
+// The available space between the sidebars determines whether the tracks
+// sit beside the details or between the main and late content.
 function splitPage(cls, main, side, late = []) {
   return h("div", { class: `split-page ${cls}` },
     h("div", { class: "split-main" }, ...main, ...late.flat().filter(Boolean).map((el) => { el.classList?.add("split-late"); return el; })),
@@ -4281,9 +4282,6 @@ function fillTopTracks(topBox, t, title) {
   const items = t.items || [];
   if (!items.length) return;
   const have = items.filter((i) => i.track_id);
-  // Side by side, the whole list has room; stacked, five to start with.
-  const wide = matchMedia(WIDE).matches;
-  let showAll = wide;
   const list = h("ol", { class: "list tops with-track-art" });
   // Popularity as a faint bar behind each row, from the least popular
   // song in the list to the most (Deezer's scores sit close together).
@@ -4306,16 +4304,19 @@ function fillTopTracks(topBox, t, title) {
     });
     return h("li", { class: "missing", style: pop(i) }, lead(i), label, h("span", { class: "d" }), actions);
   }
-  const draw = () => list.replaceChildren(...(showAll ? items : items.slice(0, 5)).map((i) => i.track_id
+  list.append(...items.map((i) => i.track_id
     ? trackRow({ ...i, id: i.track_id, album: i.local_album },
         () => play([...params, `play_index:${have.indexOf(i)}`]), lead(i), { meta: true, style: pop(i) })
     : missing(i)));
-  draw();
   topBox.replaceChildren(
     h("div", { class: "head" }, h("h2", {}, "Top tracks"),
       have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
     list,
-    ...(items.length > 5 && !wide ? [h("button", { class: "linkish", onclick: (e) => { showAll = !showAll; draw(); e.target.textContent = showAll ? "Show fewer" : `Show all ${items.length}`; } }, `Show all ${items.length}`)] : []));
+    ...(items.length > 5 ? [h("button", { class: "linkish", "aria-expanded": "false", onclick: (e) => {
+      const button = e.currentTarget, expand = button.getAttribute("aria-expanded") === "false";
+      button.setAttribute("aria-expanded", String(expand));
+      button.textContent = expand ? "Show fewer" : `Show all ${items.length}`;
+    } }, `Show all ${items.length}`)] : []));
 }
 
 // An artist's records from a data provider. `missingOnly`: just those the
@@ -5540,17 +5541,13 @@ function renderNow() {
           pg.title !== cur.title ? h("b", {}, pg.title) : null,
           pg.synopsis ? h("p", {}, pg.synopsis) : null); })() : null)),
       h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
-      controls),
-    h("aside", { class: "queue", id: "queue", "aria-label": "Queue" }));
-  paintProgress(); paintSkips();
+      controls));
   loadLyrics(cur);
-  loadQueue();
   loadDjNote();
 }
 function updateNow() {
   tickLyrics(lyricTime());
   tickListening();
-  if (queueState?.player === S.pid && queueState.root.isConnected) queueState.updateModes?.(S.status);
 }
 const nowButton = (icon, label, onclick, options = {}) => h("button", {
   type: "button", class: "ico", "aria-label": label, title: label, onclick, ...options,
@@ -5622,19 +5619,15 @@ function renderListeningNow(book, podcast) {
   const current = $("#book-now");
   if (current?.dataset.book === key) {
     tickListening();
-    const queue = $("#queue");
-    if (!queue.hidden && queue.dataset.timestamp !== S.status.queue_revision) loadQueue();
     return;
   }
   const scrub = scrubber(book ? "Chapter position" : "Episode position");
   const chapters = book ? h("div", { class: "book-chapters", id: "book-chapters" }, h("p", {}, "Loading chapters…")) : null;
-  const queue = h(book ? "div" : "aside", { class: "queue", id: "queue", "aria-label": "Queue", hidden: !!book });
   const tabs = book ? h("div", { class: "seg", role: "group", "aria-label": "Audiobook navigation" },
-    ["Chapters", "Queue"].map((label) => h("button", { type: "button", "aria-pressed": String(label === "Chapters"), onclick: (e) => {
-      queue.hidden = label !== "Queue";
-      chapters.hidden = !queue.hidden;
+    ["Chapters", "Queue"].map((label) => h("button", { type: "button", "aria-pressed": String(label === "Chapters"),
+      "aria-controls": label === "Chapters" ? "book-chapters" : "queue", onclick: (e) => {
       for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab === e.currentTarget));
-      if (!queue.hidden) loadQueue();
+      syncQueue();
     } }, label))) : null;
   const previous = nowButton("previous", book ? "Previous chapter" : "Previous in queue", () => jump(-1), { disabled: true });
   const next = nowButton("nextTrack", book ? "Next chapter" : "Next in queue", () => jump(1), { disabled: true });
@@ -5691,10 +5684,9 @@ function renderListeningNow(book, podcast) {
       }
     }
   };
-  view.replaceChildren(panel, book ? h("aside", { class: "book-navigation" }, overall, tabs, chapters, queue) : queue);
-  renderBar();
+  fill(view, panel, book && h("aside", { class: "book-navigation" }, overall, tabs, chapters));
   tickListening();
-  if (!book) { loadQueue(); return; }
+  if (!book) return;
   rpc(player, ["bookinfo", `album_id:${book.album_id}`]).then((info) => {
     if (!panel.isConnected) return;
     if (info.author_id && info.author) fill(authorLine, h("a", { href: `#/books/${info.author_id}` }, info.author));
@@ -5744,12 +5736,58 @@ function tickListening() {
 // data is fetched a page at a time.
 const QROW = 52, QHEAD = 34, QPAGE = 100;
 let queueState = null;
-async function loadQueue() {
-  const q = $("#queue"), player = S.pid; if (!q || !player) return;
+const widePlayer = matchMedia("(width > 1200px)");
+const queuePanel = h("aside", { class: "queue", id: "queue", "aria-label": "Queue" });
+// A single queue follows the player. Moving it at the breakpoint keeps the
+// loaded pages and doesn't require re-routing the main view or reloading lyrics.
+function syncQueue() {
+  const docked = widePlayer.matches && (!mobile || mobile.online && !mobile.local);
+  const app = $(".app");
+  app.classList.toggle("queue-docked", docked);
+  const now = view.classList.contains("now") && !mobile?.local && !!S.status;
+  const nav = now && $(".book-navigation", view);
+  const host = docked ? app : now ? nav || view : null;
+  if (!host) {
+    queuePanel.remove();
+    if (queueState) {
+      queueState = null;
+      queuePanel.replaceChildren();
+    }
+    return;
+  }
+  let showChapters = false;
+  if (nav) {
+    const tabs = $(".seg", nav);
+    tabs.hidden = docked;
+    showChapters = docked || $('[aria-controls="book-chapters"]', tabs).getAttribute("aria-pressed") === "true";
+    $("#book-chapters", nav).hidden = !showChapters;
+  }
+  queuePanel.hidden = !docked && showChapters;
+  const detached = !queuePanel.isConnected;
+  if (queuePanel.parentNode !== host) host.append(queuePanel);
+  if (!S.status || !S.pid) {
+    queueState = null;
+    queuePanel.request = null;
+    fill(queuePanel, h("p", { class: "queue-empty" }, S.pid ? "Waiting for the player…" : "Choose a player to see its queue."));
+    return;
+  }
+  if (queuePanel.hidden) return;
+  if (detached || queueState?.player !== S.pid || queueState.revision !== S.status.queue_revision) {
+    loadQueue(S.status);
+  } else {
+    queueState.updateModes(S.status);
+  }
+}
+widePlayer.addEventListener("change", syncQueue);
+new ResizeObserver(() => queueState?.onScroll?.()).observe(queuePanel);
+syncQueue();
+
+async function loadQueue(status) {
+  const q = queuePanel, player = S.pid; if (!q.isConnected || q.hidden || !player) return;
   const request = q.request = Symbol();
-  const st = await rpc(player, ["status", "-", 1]).catch(() => null);
+  // Live status already carries the section boundaries and edit revision.
+  const st = status || await rpc(player, ["status", "-", 1]).catch(() => null);
   if (!st || !q.isConnected || S.pid !== player || request !== q.request) return;
-  q.dataset.timestamp = st.queue_revision;
   const n = Number(st.playlist_tracks || 0), cur = Number(st.playlist_cur_index ?? -1);
   const sections = [...(st.queue_sections || [])];
   if (n && sections[0]?.start !== 0) sections.unshift({ start: 0, kind: "history" });
@@ -5774,7 +5812,7 @@ async function loadQueue() {
   const items = h("div", { class: "queue-items" }, n ? list : h("p", { class: "queue-empty" }, "The queue is empty."));
   const nodes = new Map();
   const oldScroll = queueState?.player === player && queueState.cur === cur ? queueState.scroll : null;
-  queueState = { n, cur, list, player, root: q, rowTop };
+  queueState = { n, cur, list, player, revision: st.queue_revision, rowTop };
   const stamp = st.queue_revision ? [`queue_revision:${st.queue_revision}`] : [`queue_stamp:${st.playlist_timestamp}`];
   const edit = async (...command) => {
     if (S.pid !== player || !list.isConnected) return;
@@ -5911,7 +5949,6 @@ async function loadQueue() {
       if (S.pid !== player) return;
       await rpc(player, ["playlist", "clear", ...stamp]);
       await refreshStatus();
-      if (q.isConnected) await loadQueue();
     } finally { clear.disabled = false; }
   }), { disabled: !n });
   // Queues saved when something replaced them, to put one back.
@@ -5979,12 +6016,17 @@ async function loadQueue() {
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = () => { if (queueState?.list === list) queueState.scroll = items.scrollTop; onScroll(); };
-  if (!view._queueScroll) { view._queueScroll = true; view.addEventListener("scroll", () => queueState?.onScroll?.(), { passive: true }); }
+  if (!view._queueScroll) {
+    view._queueScroll = true;
+    view.addEventListener("scroll", () => {
+      if (view.contains(queuePanel)) queueState?.onScroll();
+    }, { passive: true });
+  }
   queueState.onScroll = onScroll;
   // Open the panel around the current song (not on phones, where the queue
   // sits below the lyrics and the page shouldn't jump).
   if (cur >= 0 && scroller() === items) items.scrollTop = oldScroll ?? Math.max(0, rowTop(cur) - items.clientHeight / 3);
-  await fetchPage(Math.floor(Math.max(cur, 0) / QPAGE));
+  if (n) await fetchPage(Math.floor(Math.max(cur, 0) / QPAGE));
   render();
 }
 async function loadLyrics(cur) {
@@ -6104,17 +6146,14 @@ function moreLikeActions(close, it, player, stamp) {
     if (S.pid !== player) return;
     const r = await rpc(player, ["morelike", `track_id:${it.id}`, `how:${how}`]);
     toast(`Added ${r.added} ${r.added === 1 ? "song" : "songs"} to the queue`);
-    loadQueue();
+    if (S.pid === player) await refreshStatus();
   }) }, label);
   const remove = (key, id, name) => h("button", { onclick: act(async () => {
     close();
     if (S.pid !== player) return;
     const { removed } = await rpc(player, ["playlist", "deletegroup", `${key}:${id}`, ...stamp]);
     toast(`Removed ${removed} ${removed === 1 ? "item" : "items"} from the queue`);
-    if (S.pid === player) {
-      await refreshStatus();
-      if ($("#queue")) await loadQueue();
-    }
+    if (S.pid === player) await refreshStatus();
   }) }, `Remove all from ${name}`);
   const artists = it.artist_credits || (it.artist_id && it.artist ? [[it.artist_id, it.artist]] : []);
   const removals = artists.map(([id, name]) => remove("artist_id", id, name));

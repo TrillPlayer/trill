@@ -29,10 +29,10 @@
 .android-offline-controls .book-transport { justify-content: center; margin-bottom: 8px; }
 .android-offline-controls .buttons { justify-content: center; }
 @media (min-width: 861px) {
-  .android-app .app:has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
-  .android-app .app:has(.view.now) .bar { display: none; }
-  .android-app .now-controls { display: flex; grid-column: 1 / -1; }
-  .android-app .app:not(.remote-volume-unavailable) .now-controls .vol-btn { display: grid; }
+  .android-app .app:not(.queue-docked):has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
+  .android-app .app:not(.queue-docked):has(.view.now) .bar { display: none; }
+  .android-app .app:not(.queue-docked) .now-controls { display: flex; grid-column: 1 / -1; }
+  .android-app .app:not(.queue-docked, .remote-volume-unavailable) .now-controls .vol-btn { display: grid; }
 }
 .android-setup .app { display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 .android-setup .app > :not(.view) { display: none; }
