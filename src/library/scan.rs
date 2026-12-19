@@ -722,8 +722,7 @@ impl Ids<'_> {
     }
 
     fn artist(&mut self, name: &str) -> rusqlite::Result<i64> {
-        let f = fold(name);
-        let key = if f.is_empty() { name.to_lowercase() } else { f };
+        let key = super::aliases::artist_key(name);
         if let Some(id) = self.artists.get(&key) {
             return Ok(*id);
         }
@@ -741,8 +740,7 @@ impl Ids<'_> {
     }
 
     fn genre(&mut self, name: &str) -> rusqlite::Result<i64> {
-        let f = fold(name);
-        let key = if f.is_empty() { name.to_lowercase() } else { f };
+        let key = super::aliases::artist_key(name);
         if let Some(id) = self.genres.get(&key) {
             return Ok(*id);
         }
@@ -1005,8 +1003,7 @@ fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<
     let tagged_comp = rows.iter().any(|r| r.flags as u8 & flags::COMPILATION != 0);
     let aa = rows.iter().map(|r| r.aa.trim()).find(|a| !a.is_empty()).map(|s| s.to_string());
     let (artist, from_tag, compilation) = if let Some(aa) = aa {
-        let f = fold(&aa);
-        let key = if f.is_empty() { aa.to_lowercase() } else { f };
+        let key = super::aliases::artist_key(&aa);
         let aid: i64 = match tx.query_row("SELECT id FROM artists WHERE fold = ?1", [&key], |r| r.get(0)).optional()? {
             Some(x) => x,
             None => {

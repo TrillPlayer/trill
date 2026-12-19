@@ -29,6 +29,13 @@ pub struct Alias {
     pub source: String,
 }
 
+/// The key an artist is stored under (`artists.fold`): the folded name, or the
+/// lowercased name when folding leaves nothing ("@", "!!!").
+pub fn artist_key(name: &str) -> String {
+    let f = fold(name);
+    if f.is_empty() { name.trim().to_lowercase() } else { f }
+}
+
 /// The loose form of a name: folded, without "and" or a leading "The",
 /// without spaces. "" when nothing is left to match on ("!!!").
 pub fn match_key(name: &str) -> String {
@@ -82,7 +89,7 @@ fn index(lib: &Library) -> Option<Arc<Index>> {
 /// The library artist (a performer) a name from elsewhere means. `source`
 /// names the service it came from: a loose match is then saved as an alias.
 pub fn artist_named(lib: &Library, name: &str, source: Option<&str>) -> Option<u32> {
-    let f = fold(name);
+    let f = artist_key(name);
     if f.is_empty() {
         return None;
     }
@@ -221,7 +228,7 @@ pub fn load_from_nfos(lib: &Library) {
 
 #[cfg(test)]
 mod tests {
-    use super::match_key;
+    use super::{artist_key, artist_named, match_key};
 
     #[test]
     fn loose_names() {
@@ -232,5 +239,19 @@ mod tests {
         assert_eq!(match_key("CeeLo Green"), match_key("Cee Lo Green"));
         assert_ne!(match_key("The The"), match_key("The"));
         assert_eq!(match_key("!!!"), "");
+    }
+
+    #[test]
+    fn symbol_only_names() {
+        assert_eq!(artist_key(" @ "), "@");
+        assert_eq!(artist_key("The Band"), "the band");
+        let root = std::env::temp_dir().join(format!("trill-aliases-{:016x}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let lib = super::Library::open(&root.join("test.db")).unwrap();
+        lib.db.write(|c| c.execute("INSERT INTO artists(id,name,sort,fold,roles) VALUES(4,'@','@','@',1)", [])).unwrap();
+        assert_eq!(artist_named(&lib, "@", None), Some(4));
+        assert_eq!(artist_named(&lib, "   ", None), None);
+        drop(lib);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
