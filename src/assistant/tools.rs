@@ -25,6 +25,9 @@ const PLAYER: &str = "A player's name (e.g. \"Kitchen\") or MAC address, from `p
 pub fn list() -> Vec<Value> {
     vec![
         tool("players", "Every player in the house: name, MAC, power, playback mode, bedtime timer (seconds remaining or null), what's on and how long its queue is. Start here before playing anything.", json!({}), &[]),
+        tool("import_guide", "Save a Listening Guide on this server from a public ranked music article. Pass url to fetch the list, artwork and notes. For unsupported pages pass guide with trill_guide:1, id (lowercase slug), title, sources [{title,url}], and stops [{album:{artist,title} OR song:{artist,title}, rank, section, text, images:[{src:HTTPS URL,credit}]}]. Preserve order, never guess entries. Only on user request. While running, call again with only job until result or error. Report counts and link. Does not play or download music.",
+            json!({"url":{"type":"string"}, "kind":{"type":"string","enum":["album","song"],"description":"Optional hint for a single-kind list. Omit for mixed lists."},
+                   "images":{"type":"boolean","description":"Save source images locally (default true)."}, "guide":{"type":"object"}, "job":{"type":"string"}}), &[]),
         tool("search_library", "Search the music library by words in titles, artists and albums. Returns matching songs (with ids, artist, album, year, genre, duration), albums and artists.",
             json!({"query": {"type": "string"}, "limit": {"type": "integer", "description": "Songs to return, default 25, at most 200."}}), &["query"]),
         tool("browse", "Browse the library. what: artist_albums | artist_tracks | album_tracks (need id), genres (all genres with ids), genre_albums | genre_tracks (genre id), year_albums | year_tracks (id is the year), random_tracks (optionally id = genre id). Track lists include ids, artist, album, year, genre and duration; random_tracks gives a fresh random sample each time, good for digging out forgotten songs.",
@@ -144,6 +147,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
     let n = |k: &str| args[k].as_i64();
     let limit = |default: i64, max: i64| n("limit").unwrap_or(default).clamp(1, max).to_string();
     match name {
+        "import_guide" => crate::tours::import_guide(ctx.server.clone(), ctx.caller.clone(), args).await,
         "players" => {
             let list = exec(ctx, None, &["serverstatus", "0", "100", "picker:1"]).await?;
             let mut out = Vec::new();

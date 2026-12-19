@@ -1,11 +1,11 @@
 {
   "id": "tours",
-  "name": "Tours",
-  "version": "1.0.0",
+  "name": "Listening Guides",
+  "version": "1.1.0",
   "api": 1,
   "publisher": "Trill",
-  "description": "Guided tours of albums and artists: the songs from your library in order, with the story of each one and photos in place of the lyrics. Tours are single files you can share.",
-  "sends": "Nothing: tours are read from Trill and its data folder.",
+  "description": "Explore ranked lists and illustrated stories. Play individual albums and songs or listen to the whole guide in order.",
+  "sends": "When an admin imports a web list, Trill fetches the public article and its artwork. Guides are stored locally.",
   "permissions": [],
   "http_hosts": []
 }

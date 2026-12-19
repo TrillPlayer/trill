@@ -1,67 +1,98 @@
-# Tours
+# Listening Guides
 
-Guided tours of an album or an artist. Starting a tour plays its songs from
-the library in order. While it plays, Now Playing shows the story of each
-song, with photos, where the lyrics would be.
+Open **Music → Guides** to browse album rankings, song lists and illustrated
+stories. A guide keeps the publisher's order, including separate countdowns.
+Long guides scroll continuously. Jump by 25-entry ranges or search the
+whole guide by artist, title or rank. As you read, the URL follows the
+current range and review, including any search and filter. Copy the link
+to reopen that review. **Auto-scroll** moves the article for you. Pause
+it with the same button or scroll by hand.
 
-The plugin is only the switch: Trill itself does the work, so `tours.wasm` is
-an empty module. Turn the plugin off and the Tours menu, pages and API go
-away.
+Use **Play guide** for the available entries in sequence. The controls below
+a review play just that record or start the guide there. Now Playing shows the
+entry's notes throughout an album. **End guide** restores lyrics and leaves
+the queue playing.
 
-## Where tours come from
+Missing entries stay visible. Trill offers enabled plugin actions at
+`album.missing` with `artist`, `album` and `year`, and at `top_track.missing`
+with `artist`, `title` and `album`. The action runs only when you choose it.
+A library scan refreshes matches the next time you open the guide.
 
-- **Bundled:** in `tours/`, built into Trill.
-- **Added:** in the data folder's `tours/`, either as `<id>.tour.json` or as
-  a folder `<id>/tour.json` with its photos beside it. A folder is easier to
-  write by hand. An added tour with the same id replaces a bundled one.
+## Importing
 
-Admins add a tour with **Add a tour** on the Tours page. Tour pages have no
-share or remove buttons. `GET /api/tours/<id>/download` returns a tour as one
-file. An admin can remove an added tour with `DELETE /api/tours/<id>`, which
-moves its file to the data folder's `.to-be-deleted/tours`.
+As an admin, open **Import a guide** and paste the first page of a public
+HTTPS article. You can also ask Trill to import the URL as a Listening Guide.
+The server follows supported gallery pagination and reads static articles
+with artist and title headings. It does not run page scripts or use browser
+cookies. Select Albums or Songs if the article title is ambiguous. Disable
+**Save artwork** to use only library covers.
 
-## The format
+Some sites require a sign-in or publish their lists in a different layout.
+Use **Open guide file** for a JSON file in those cases. Check the counts and
+matches after import. Guide pages have no remove button. An admin can remove
+an imported guide with `DELETE /api/tours/<id>`, which moves it to
+`.to-be-deleted/guides` in Trill's data directory. Remove an existing import
+before replacing it.
+
+The built-in assistant and MCP expose `import_guide`. Pass `url` and,
+optionally, `kind` (album or song) and `images` (default true). Alternatively,
+pass a structured `guide` using the format below, with public HTTPS image
+URLs. While `running` is true, call the tool again with just the returned
+`job`. The final response includes entry, match and artwork counts or an
+error. One import runs at a time.
+
+## On disk
+
+Trill writes each import to `guides/<id>/guide.json` in its data directory,
+with images beside the manifest. It also reads those folders at startup.
+`GET /api/tours/<id>/download` packages the manifest and images in one
+portable `.guide.json` file. Only share material you have permission to
+redistribute. Keep imported publisher content outside source control.
 
 ```json
 {
-  "trill_tour": 1,
-  "id": "ok-computer",
-  "title": "OK Computer",
-  "subtitle": "Radiohead, 1997",
-  "author": "Trill",
-  "summary": "A sentence or two for the list of tours.",
-  "intro": "Paragraphs, separated by blank lines. Shown on the tour's page and with the first song.",
-  "outro": "Shown with the last song.",
-  "cover": { "src": "cover.jpg", "caption": "…", "credit": "…", "licence": "CC BY-SA 2.0", "link": "https://…" },
+  "trill_guide": 1,
+  "id": "after-hours",
+  "title": "After Hours",
+  "author": "Example editor",
+  "summary": "Two records to wind down with.",
   "stops": [
     {
-      "song": { "artist": "Radiohead", "title": "Airbag", "album": "OK Computer" },
-      "title": "The stop's heading",
-      "text": "Paragraphs, separated by blank lines.",
-      "quote": { "text": "…", "by": "Thom Yorke" },
-      "images": [ { "src": "didcot.jpg", "caption": "…", "credit": "…", "licence": "…", "link": "…" } ],
-      "detour": false
+      "section": "Albums",
+      "rank": 1,
+      "album": { "artist": "Harbour Lights", "title": "Low Tide" },
+      "text": "Listen for the piano coming back on side two.",
+      "images": [{ "src": "low-tide.jpg", "credit": "Example photographer" }]
+    },
+    {
+      "section": "Songs",
+      "rank": 1,
+      "song": { "artist": "The Kites", "title": "North", "album": "Compass" }
     }
   ],
-  "sources": [ { "title": "OK Computer, on Wikipedia", "url": "https://…" } ],
-  "licence": "How the writing may be shared."
+  "sources": [{ "title": "Original list", "url": "https://example.org/list" }]
 }
 ```
 
-- `id` is lower-case letters, numbers and dashes.
-- An image `src` is a file name beside `tour.json`. In a single-file tour it
-  is a `data:image/jpeg;base64,…` URL. Images must be JPEG, PNG or WebP.
-- A stop's song is matched in the library by artist and title. `album`
-  chooses between copies; without it, a studio album is preferred, then the
-  earliest. `detour` marks a song from outside the tour's subject.
-- Songs the library doesn't have are listed before the tour starts and then
-  skipped.
-- A tour ends when something else replaces or clears the queue, or with
-  **End the tour**.
+- Use a unique id of up to 60 lowercase ASCII letters, digits and dashes.
+  Supply a title and 1–1,000 stops. Give each stop an album or a song with
+  artist and title. Rank and section are optional. Array order controls playback.
+- For songs, the optional album identifies the preferred copy. Albums match
+  the album artist and title. Artist aliases apply in both cases. A full
+  album plays in disc and track order.
+- Guides can also have `subtitle`, `intro`, `outro`, `cover` and `licence`.
+  Use `section_intros` to map section names to opening paragraphs.
+  Entries accept a heading in `title`, release details in `subtitle`,
+  `text` with blank lines between paragraphs, `quote` with `text` and `by`, `url`, and a `detour` flag.
+- Images and covers accept `src`, `caption`, `credit`, `licence` and `link`.
+  Use a neighbouring JPEG, PNG or WebP file in a directory and a base64
+  data URL in a portable file. Limits are 6 MiB per image, 25 MiB of images
+  per guide and 40 MiB per upload.
 
-Give every photo its credit and licence, and use only photos you're allowed
-to share.
+## Compatibility
 
-## Where tours come from
-
-The tours bundled here are built in the [trill-tours](https://github.com/TrillPlayer/trill-tours) repository, with the scripts that make them and the licence of every photo. Change them there and copy `dist/*.tour.json` here.
+The Listening Guides plugin retains the `tours` id, switch, API routes and
+empty WASM module. Trill still reads `trill_tour` version 1 documents in
+`tours/<id>.tour.json` or `tours/<id>/tour.json`. Local guides take precedence
+over bundled guides. The original bundled stories and their image licences
+are maintained in [trill-tours](https://github.com/TrillPlayer/trill-tours).

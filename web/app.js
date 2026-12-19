@@ -1290,7 +1290,7 @@ const christmasLink = $('.side-music a[href="#/christmas"]');
 let currentSection = "";
 function setSection(sec) {
   currentSection = sec;
-  const subpage = location.hash.startsWith("#/tour/") ? "#/tours" : location.hash;
+  const subpage = (/^#\/(?:tour|guide)\//.test(location.hash) || location.hash === "#/tours") ? "#/guides" : location.hash;
   const active = sec === "music" && !$(".app").classList.contains("sidebar-collapsed")
     && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === subpage);
   for (const a of document.querySelectorAll("[data-sec], .side-music a")) {
@@ -1303,7 +1303,7 @@ function setSection(sec) {
 // Back. Each history entry gets an id; its scroll positions (the page, and
 // marked inner lists) are kept and put back once the page has rendered.
 const scrollMem = (() => { try { return JSON.parse(sessionStorage.getItem("scroll") || "{}"); } catch { return {}; } })();
-let routing = false, saveTimer = 0;
+let routing = false, saveTimer = 0, guideReading = null;
 function entryKey() {
   if (!history.state?.k) history.replaceState({ ...(history.state || {}), k: randomId() }, "");
   return history.state.k;
@@ -1311,7 +1311,11 @@ function entryKey() {
 function saveScroll() {
   if (routing || location.hash !== lastHash) return;
   const pos = { view: view.scrollTop };
-  for (const el of view.querySelectorAll("[data-keep-scroll]")) pos[el.dataset.keepScroll] = el.scrollTop;
+  if (guideReading) {
+    pos.guide = { hash: location.hash, ...guideReading.anchor };
+  } else {
+    for (const el of view.querySelectorAll("[data-keep-scroll]")) pos[el.dataset.keepScroll] = el.scrollTop;
+  }
   scrollMem[entryKey()] = pos;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -1320,7 +1324,7 @@ function saveScroll() {
     try { sessionStorage.setItem("scroll", JSON.stringify(scrollMem)); } catch {}
   }, 300);
 }
-view.addEventListener("scroll", saveScroll, { passive: true });
+view.addEventListener("scroll", () => guideReading ? guideReading.schedule() : saveScroll(), { passive: true });
 view.addEventListener("scroll", (e) => { if (e.target !== view && e.target.dataset?.keepScroll) saveScroll(); }, { capture: true, passive: true });
 // Put a page's positions back; parts that load later make it taller, so
 // keep trying for a moment, unless the person starts scrolling themselves.
@@ -1330,6 +1334,7 @@ function restoreScroll(pos) {
   const apply = () => {
     let done = true;
     for (const [name, top] of Object.entries(pos || {})) {
+      if (name === "guide") continue;
       const el = name === "view" ? view : view.querySelector(`[data-keep-scroll="${name}"]`);
       if (!el) { done = false; continue; }
       if (Math.abs(el.scrollTop - top) > 1) el.scrollTop = top;
@@ -1408,12 +1413,18 @@ async function route() {
   }
   randomGrid?.unmount();
   randomGrid = null;
+  guideReading?.destroy();
+  guideReading = null;
   routing = true;
   try { await routeNow(); } finally {
     routing = false;
     // A new page starts at the top; a page returned to is where it was left.
     const saved = scrollMem[entryKey()];
-    restoreScroll(saved || { view: 0 });
+    guideReading = $(".guide-reader", view)?.reading;
+    if (guideReading) {
+      restoreStop?.();
+      guideReading.mount(saved);
+    } else restoreScroll(saved || { view: 0 });
     const [, page, , section] = location.hash.split("/");
     if (!saved && page === "search" && section) jumpToSearchSection(section);
     if (focusGridLauncher) {
@@ -1447,7 +1458,7 @@ async function routeNow() {
   }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
-  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music" }[top] ?? top;
+  const sec = { album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music", guide: "music", guides: "music" }[top] ?? top;
   setSection(sec);
   try {
     let content;
@@ -1472,8 +1483,13 @@ async function routeNow() {
       case "podcasts": location.replace(`${providerPath(APPLE_PODCASTS)}${a ? `/${a}` : ""}${b ? `/${b}` : ""}`); return;
       case "favourites": content = await favouritesView(); break;
       case "christmas": content = await christmasView(); break;
-      case "tours": content = await toursView(); break;
-      case "tour": content = await tourView(decodeURIComponent(arg || "")); break;
+      case "guides": case "tours": content = await toursView(); break;
+      case "guide": case "tour": {
+        const hash = location.hash;
+        content = await tourView(arg || "");
+        if (hash !== location.hash) return;
+        break;
+      }
       case "now": view.className = "view now"; S.lyrics.id = null; renderNow(); return;
       case "players": location.replace("#/settings/devices"); return;
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
@@ -1592,6 +1608,7 @@ const ICONS = {
   idle: '<circle cx="12" cy="12" r="3"/>',
   moon: '<path d="M20.4 15.5A8 8 0 0 1 8.5 3.6a8.5 8.5 0 1 0 11.9 11.9Z"/>',
   hourglass: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
+  playList: '<path d="M3 4h18v2H3zm0 6h10v2H3zm0 6h8v2H3zm12-6v11l8-5.5z"/>',
   next: '<path d="M4 6h10M4 11h10M4 16h6M16 13v8M12 17h8"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
@@ -1681,7 +1698,7 @@ async function christmasView() {
       trackList(songs, (t, i) => play([`track_id:${songs.slice(i).map((s) => s.id).join(",")}`]), { meta: true, numbers: false })] : null);
 }
 // ---------------------------------------------------------------- tours
-// Prewritten tours of an album or an artist (the Tours plugin): the songs
+// Listening Guides use the original Tours routes. Play entries
 // from the library in order, with the story of each one on Now Playing.
 const paras = (text) => String(text || "").split(/\n{2,}/).map((t) => t.trim()).filter(Boolean).map((t) => h("p", {}, t));
 const tourCover = (t, size = 600) => t.cover ? t.cover.url : t.cover_track != null ? cover(t.cover_track, size) : "/imageproxy/none";
@@ -1696,58 +1713,364 @@ const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
 async function refreshTourNavigation() {
   const r = await api("GET", "/api/tours").catch(() => null);
   S.toursOn = !!r?.enabled;
-  document.querySelectorAll('.side-music a[href="#/tours"], .music-shortcuts a[href="#/tours"]').forEach((a) => (a.hidden = !S.toursOn));
+  document.querySelectorAll('.side-music a[href="#/guides"], .music-shortcuts a[href="#/guides"]').forEach((a) => (a.hidden = !S.toursOn));
   setSection(currentSection);
   return r;
 }
-async function toursView() {
-  const r = await refreshTourNavigation();
-  if (!r?.enabled) return empty("Tours are switched off", "Turn on the Tours plugin in Settings → Plugins.");
-  const add = S.admin ? h("label", { class: "btn quiet tour-add" }, svgIcon("add"), h("span", {}, "Add a tour"),
+function guideCount(t) {
+  const albums = t.albums || 0, songs = t.total - albums;
+  return [albums && `${albums} album${albums === 1 ? "" : "s"}`, songs && `${songs} song${songs === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
+}
+function guideImport() {
+  const path = "/api/guides/import";
+  const url = h("input", { type: "url", placeholder: "Paste an article URL", "aria-label": "Article URL", required: true });
+  const kind = h("select", { "aria-label": "List type" }, ...[["", "Auto-detect"], ["album", "Albums"], ["song", "Songs"]]
+    .map(([value, label]) => h("option", { value }, label)));
+  const artwork = h("input", { type: "checkbox", checked: true });
+  const submit = h("button", { class: "btn", type: "submit" }, "Import");
+  const status = h("div", { role: "status", class: "muted" });
+  const watch = async (job) => {
+    submit.disabled = true;
+    try {
+      while (panel.isConnected) {
+        const p = await api("GET", `${path}?job=${enc(job)}`);
+        if (p.error) throw new Error(p.error);
+        if (!p.running) {
+          const r = p.result;
+          toast(`Saved ${r.total} entries and ${r.images} images`);
+          if (panel.isConnected) location.hash = r.link;
+          return;
+        }
+        status.textContent = p.pictures_total ? `Saving artwork · ${p.pictures_checked} of ${p.pictures_total}` : `Reading article · ${p.entries} entries`;
+        await new Promise(resolve => setTimeout(resolve, 1400));
+      }
+    } catch (e) { status.textContent = e.message; }
+    finally { submit.disabled = false; }
+  };
+  const form = h("form", { class: "bar-row", onsubmit: act(async e => {
+    e.preventDefault();
+    submit.disabled = true;
+    status.textContent = "Reading article…";
+    try {
+      const r = await api("POST", path, { url: url.value.trim(), kind: kind.value || undefined, images: artwork.checked });
+      if (r.error) throw new Error(r.error);
+      await watch(r.job);
+    } catch (e) { status.textContent = e.message; submit.disabled = false; }
+  }) }, url, kind, h("label", {}, artwork, " Save artwork"), submit);
+  const file = h("label", { class: "btn quiet tour-add" }, svgIcon("add"), "Open guide file",
     h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: act(async (e) => {
       const file = e.target.files[0]; if (!file) return;
       const res = await webFetch("/api/tours", { method: "POST", headers: { "content-type": "application/json" }, body: file });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j.error || "That isn't a tour");
-      toast("Tour added"); location.hash = `#/tour/${j.id}`;
-    }) })) : null;
+      if (!res.ok) throw new Error(j.error || "Invalid guide");
+      toast("Guide added"); location.hash = `#/guide/${j.id}`;
+    }) }));
+  const panel = h("details", { class: "guide-import" }, h("summary", {}, "Import a guide"),
+    form, status, h("div", { class: "bar-row" }, file, h("small", { class: "muted" }, "Accepts guide and legacy tour JSON files.")));
+  api("GET", path).then(p => {
+    if (p?.running && !submit.disabled) { panel.open = true; watch(p.job); }
+  }).catch(() => {});
+  return panel;
+}
+async function toursView() {
+  const r = await refreshTourNavigation();
+  if (!r?.enabled) return empty("Listening Guides are switched off", "Enable Listening Guides in Settings → Plugins.");
   return h("div", { class: "tours" },
-    h("header", { class: "head" }, h("h1", {}, "Tours"), add),
-    h("p", { class: "muted tours-lede" }, "An album or an artist from your library, played in order with the story of each song and photos in place of the lyrics."),
-    r.tours.length ? h("div", { class: "tour-grid" }, r.tours.map((t) => h("a", { class: "tour-card", href: `#/tour/${enc(t.id)}` },
+    h("header", { class: "head" }, h("h1", {}, "Listening Guides")),
+    h("p", { class: "muted tours-lede" }, "Play a whole list, explore one album or read the story behind a song."),
+    S.admin ? guideImport() : null,
+    r.tours.length ? h("div", { class: "tour-grid" }, r.tours.map((t) => h("a", { class: "tour-card", href: `#/guide/${enc(t.id)}` },
       h("img", { src: tourCover(t), alt: "", loading: "lazy" }),
       h("div", { class: "tour-card-text" },
-        h("b", {}, t.title), h("span", { class: "tour-sub" }, t.subtitle),
-        h("p", {}, t.summary),
-        h("small", {}, `${t.total} songs`, t.minutes ? `, about ${t.minutes} minutes` : "",
-          t.have < t.total ? h("span", { class: "tour-missing" }, ` · you have ${t.have} of them`) : null)))))
-      : empty("No tours yet", "Tours you add show up here."));
+        h("b", {}, t.title), h("span", { class: "tour-sub" }, t.subtitle || t.author),
+        t.summary ? h("p", {}, t.summary) : null,
+        h("small", {}, guideCount(t), " · ", h("span", { class: t.have < t.total ? "tour-missing" : "" }, `${t.have} in library`))))))
+      : empty("No guides yet", "Imported lists appear here."));
 }
+function guideArticle(t, st) {
+  const { artist, title, album } = st.song, isAlbum = st.kind === "album";
+  const play = single => act(() => startTour(t, st.n, single));
+  const actions = st.track ? [
+    h("button", { class: "mini", type: "button", "aria-label": `Play ${title}`, onclick: play(true) },
+      svgIcon("play"), isAlbum ? "Play album" : "Play song"),
+    h("button", { class: "mini", type: "button", "aria-label": `Play guide from ${title}`, onclick: play(false) },
+      svgIcon("playList"), "Play from here")]
+    : isAlbum ? pluginActions("album.missing", { artist, album: title, year: st.subtitle?.match(/\b\d{4}\b/)?.[0] || "" }, true)
+      : pluginActions("top_track.missing", { artist, title, album: album || "" }, true);
+  const label = st.title || title;
+  const art = st.images[0] || (st.track ? { url: cover(st.track.id, 600), caption: "" } : null);
+  const credit = [st.detour && "Detour", st.title ? songLine(st) : artist, st.subtitle].filter(Boolean).join(" · ");
+  return h("article", { class: "guide-entry" },
+    art ? tourFigure(art, "guide-art") : null,
+    h("header", { class: "guide-title" },
+      h("h3", {}, h("span", { class: "guide-rank" }, `${st.rank ?? st.n + 1}.`),
+        st.track?.album_id ? h("a", { href: `#/album/${st.track.album_id}` }, label) : h("span", {}, label)),
+      h("p", {}, credit)),
+    h("div", { class: "guide-prose" },
+      paras(st.text),
+      st.quote ? h("blockquote", {}, h("p", {}, st.quote.text), st.quote.by ? h("cite", {}, st.quote.by) : null) : null,
+      st.images.slice(1).map(im => tourFigure(im, "guide-photo")),
+      h("footer", { class: "guide-actions" },
+        st.track ? null : h("span", { class: "muted" }, "Not in library"), actions,
+        st.url ? h("a", { href: st.url, target: "_blank", rel: "noopener" }, "Original article ↗") : null)));
+}
+
+// Filtering and play-from-here use the complete guide, including offscreen entries.
+const GUIDE_PAGE_SIZE = 25;
+function guideResults(stops, query, filter) {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = stops.filter(st => {
+    if (filter !== "all" && filter !== (st.track ? "have" : "missing") && filter !== st.kind) return false;
+    if (!words.length) return true;
+    const key = `${songLine(st)} ${st.title} ${st.rank ?? ""} ${st.subtitle || ""}`.toLowerCase();
+    return words.every(w => key.includes(w));
+  });
+  const ranges = [];
+  const number = st => st.rank ?? st.n + 1;
+  for (let i = 0; i < matches.length; i += GUIDE_PAGE_SIZE) {
+    const last = Math.min(i + GUIDE_PAGE_SIZE, matches.length) - 1;
+    const label = i === last ? number(matches[i]) : `${number(matches[i])}–${number(matches[last])}`;
+    ranges.push(label);
+  }
+  return { ranges, entries: matches };
+}
+
+// Page numbers are landmarks in a continuous article. Entry numbers use
+// the original order, since two sections can both have a number one.
+function guidePosition(hash) {
+  const [path, query] = hash.split("?");
+  const params = new URLSearchParams(query);
+  const page = Number(path.match(/\/page\/(\d+)$/)?.[1]) || 0;
+  return { page, entry: Number(params.get("entry")), filter: params.get("filter") || "all", query: params.get("q") || "" };
+}
+function guidePath(id, filter, query, index, entry) {
+  const base = `#/guide/${enc(id)}`;
+  if (index < 0 && filter === "all" && !query) return base;
+  const params = new URLSearchParams();
+  if (index >= 0) params.set("entry", entry + 1);
+  if (filter !== "all") params.set("filter", filter);
+  if (query) params.set("q", query);
+  return `${base}/page/${1 + Math.floor(Math.max(0, index) / GUIDE_PAGE_SIZE)}?${params}`;
+}
+function guideStart(entries, page, entry) {
+  const start = Math.max(0, Math.min(Math.ceil(entries.length / GUIDE_PAGE_SIZE), page) - 1) * GUIDE_PAGE_SIZE;
+  const exact = entries.findIndex(st => st.n + 1 === entry);
+  return exact >= start && exact < start + GUIDE_PAGE_SIZE ? exact : start;
+}
+
+// Find the last entry starting above a point without measuring the entire guide.
+function guideIndex(slots, y) {
+  let lo = 0, hi = slots.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (slots[mid].getBoundingClientRect().top <= y) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+function guideEntries(t) {
+  const state = guidePosition(location.hash);
+  const long = t.total > GUIDE_PAGE_SIZE;
+  const search = h("input", { type: "search", placeholder: "Artist, title or rank", "aria-label": "Search this guide", value: state.query });
+  const choices = [["all", "All"], ["have", "In library"], ["missing", "Missing"]];
+  if (t.albums && t.albums < t.total) choices.push(["album", "Albums"], ["song", "Songs"]);
+  const filter = h("select", { "aria-label": "Show entries" }, choices.map(([value, label]) => h("option", { value, selected: state.filter === value }, label)));
+  const count = h("small", { class: "muted", role: "status" });
+  const picker = h("select", { "aria-label": "Jump to a range" });
+  const auto = h("button", { type: "button", class: "btn quiet", hidden: !long, "aria-pressed": "false" }, "Auto-scroll");
+  const tools = h("div", { class: "guide-filter" }, search, filter, picker, auto, count);
+  const articles = h("div", { class: "guide-articles" });
+  const reader = h("section", { class: "guide-reader", "aria-label": "Guide entries", tabindex: "-1" }, tools, articles);
+  const mounted = new Set();
+  let entries = [], slots = [], anchor = null, frame = 0, urlTimer = 0;
+  const line = () => view.getBoundingClientRect().top + tools.offsetHeight;
+
+  function rebuild() {
+    anchor = null;
+    mounted.clear();
+    const result = guideResults(t.stops, search.value, filter.value);
+    entries = result.entries;
+    count.textContent = entries.length === t.total ? guideCount(t) : `${entries.length} of ${t.total}`;
+    picker.hidden = result.ranges.length <= 1;
+    fill(picker, result.ranges.map((r, i) => h("option", { value: i }, r)));
+    slots = entries.map(() => h("div", { class: "guide-slot" }));
+    fill(articles, slots.length ? slots : empty("No matching entries", "Try a different artist, title or filter."));
+  }
+
+  // Keep a few reviews on either side of the viewport. Empty slots remember
+  // their measured height, so scrolling backwards and dragging the thumb work.
+  function render(first, last) {
+    const small = slots.length <= GUIDE_PAGE_SIZE;
+    const lo = small ? 0 : Math.max(0, first - 4);
+    const hi = small ? slots.length : Math.min(slots.length, last + 5);
+    const leaving = [];
+    for (const i of mounted) {
+      if ((i < lo || i >= hi) && !slots[i].contains(document.activeElement)) {
+        leaving.push([i, slots[i].getBoundingClientRect().height]);
+      }
+    }
+    for (const [i, height] of leaving) {
+      slots[i].style.height = `${height}px`;
+      slots[i].replaceChildren();
+      mounted.delete(i);
+    }
+    for (let i = lo; i < hi; i++) {
+      if (mounted.has(i)) continue;
+      const st = entries[i];
+      const heading = st.section && st.section !== entries[i - 1]?.section;
+      const intro = heading && t.stops.find(s => s.section === st.section) === st && t.section_intros?.[st.section];
+      slots[i].style.height = "";
+      fill(slots[i], heading ? h("header", { class: "guide-section" }, h("h2", {}, st.section), intro ? paras(intro) : null) : null,
+        guideArticle(t, st));
+      mounted.add(i);
+    }
+  }
+
+  // replaceState keeps Back useful and avoids a hashchange and guide refetch.
+  function publish() {
+    urlTimer = 0;
+    if (!reader.isConnected || location.hash !== lastHash || routing) return;
+    const index = long && anchor ? anchor.index : -1;
+    const hash = guidePath(t.id, filter.value, search.value, index, entries[index]?.n);
+    if (hash === location.hash) return;
+    history.replaceState(history.state, "", hash);
+    lastHash = location.hash;
+    saveScroll();
+  }
+  function sync() {
+    frame = 0;
+    if (!reader.isConnected || location.hash !== lastHash || routing) return;
+    const y = line();
+    const bottom = view.getBoundingClientRect().bottom;
+    const first = guideIndex(slots, y + 1);
+    const last = guideIndex(slots, bottom);
+    const slot = slots[first];
+    const before = slot?.getBoundingClientRect();
+    const atEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 2;
+    render(Math.max(0, first), Math.max(0, last));
+    // Mounting an unseen review above us replaces an estimate. Compensate
+    // before paint, including a thumb jump into a previously empty slot.
+    if (before) {
+      const after = slot.getBoundingClientRect();
+      const fraction = Math.max(0, Math.min(1, (y - before.top) / before.height));
+      const delta = after.top - before.top + fraction * (after.height - before.height);
+      if (atEnd) view.scrollTop = view.scrollHeight;
+      else if (Math.abs(delta) > .5) view.scrollTop += delta;
+    }
+    const index = atEnd && first >= 0 ? slots.length - 1 : first;
+    const previous = anchor?.index;
+    anchor = index < 0 ? null : { index, entry: entries[index].n + 1, offset: y - slots[index].getBoundingClientRect().top, top: view.scrollTop };
+    const page = Math.max(0, Math.floor(index / GUIDE_PAGE_SIZE));
+    if (picker.selectedIndex !== page) picker.selectedIndex = page;
+    if (long && previous !== anchor?.index && !urlTimer) urlTimer = setTimeout(publish, 150);
+    saveScroll();
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(sync);
+  }
+  function go(index, offset = 0) {
+    anchor = null;
+    render(index, index + 1);
+    const slot = slots[index];
+    view.scrollTop += slot ? slot.getBoundingClientRect().top - line() + offset
+      : reader.getBoundingClientRect().top - view.getBoundingClientRect().top;
+    cancelAnimationFrame(frame);
+    sync();
+    clearTimeout(urlTimer);
+    publish();
+  }
+
+  const resize = new ResizeObserver(() => {
+    if (!reader.isConnected) return;
+    // A font, plugin button or lead image can settle after the initial jump.
+    if (anchor && view.scrollTop === anchor.top) {
+      const rect = slots[anchor.index].getBoundingClientRect();
+      const offset = anchor.index === slots.length - 1 ? anchor.offset : Math.min(anchor.offset, rect.height - 1);
+      const delta = rect.top - line() + offset;
+      if (Math.abs(delta) > .5) view.scrollTop += delta;
+    }
+    schedule();
+  });
+  let motion = 0;
+  function stop() {
+    cancelAnimationFrame(motion);
+    motion = 0;
+    auto.textContent = "Auto-scroll";
+    auto.setAttribute("aria-pressed", "false");
+  }
+  auto.onclick = () => {
+    if (motion) return stop();
+    auto.textContent = "Pause";
+    auto.setAttribute("aria-pressed", "true");
+    let then = performance.now(), pixels = 0;
+    const step = now => {
+      if (document.hidden || !reader.isConnected || view.scrollTop + view.clientHeight >= view.scrollHeight - 1) return stop();
+      pixels += Math.min(80, now - then) * .025;
+      then = now;
+      if (pixels >= 1) { view.scrollTop += Math.floor(pixels); pixels %= 1; }
+      motion = requestAnimationFrame(step);
+    };
+    motion = requestAnimationFrame(step);
+  };
+  search.oninput = filter.onchange = () => { stop(); rebuild(); go(0); };
+  picker.onchange = () => { stop(); go(picker.selectedIndex * GUIDE_PAGE_SIZE); };
+  const lifetime = new AbortController();
+  reader.reading = {
+    schedule,
+    get anchor() { return anchor; },
+    mount(saved) {
+      rebuild();
+      // A reload during continuous scrolling can have a newer URL than
+      // the debounced scroll memory. Only restore offsets for this link.
+      const pos = saved?.guide?.hash === location.hash ? saved.guide : null;
+      const index = pos?.entry ? entries.findIndex(st => st.n + 1 === pos.entry) : -1;
+      if (index >= 0) go(index, pos.offset);
+      else if (state.page && !pos) go(guideStart(entries, state.page, state.entry));
+      else { view.scrollTop = pos ? saved.view : 0; sync(); }
+      resize.observe(reader.parentElement);
+      resize.observe(tools);
+      resize.observe(view);
+      const options = { signal: lifetime.signal, passive: true };
+      for (const type of ["wheel", "pointerdown", "keydown", "visibilitychange"]) {
+        document.addEventListener(type, e => {
+          const toggle = e.target === auto && (type === "pointerdown" || e.key === "Enter" || e.key === " ");
+          if (motion && !toggle) stop();
+        }, options);
+      }
+    },
+    destroy() {
+      lifetime.abort();
+      stop();
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(urlTimer);
+    },
+  };
+  return reader;
+}
+
 async function tourView(id) {
   const t = await api("GET", `/api/tours/${enc(id)}`);
-  if (t.error) return empty("No such tour", t.error);
-  const missing = t.stops.filter((st) => !st.track);
-  const start = (from) => act(() => startTour(t, from));
+  if (t.error) return empty("No such guide", t.error);
+  const reader = guideEntries(t);
+  const jump = () => { reader.focus({ preventScroll: true }); reader.scrollIntoView({ block: "start" }); };
+  const art = t.cover && t.has_cover !== false ? tourFigure(t.cover, "tour-hero-art") : null;
   return h("article", { class: "tour-page" },
     h("header", { class: "tour-hero" },
-      t.cover ? tourFigure(t.cover, "tour-hero-art") : h("figure", { class: "tour-hero-art" }, h("img", { src: tourCover(t), alt: "" })),
       h("div", { class: "tour-hero-text" },
-        h("a", { class: "eyebrow", href: "#/tours" }, "Tours"),
-        h("h1", {}, t.title), h("p", { class: "tour-sub" }, t.subtitle),
-        h("p", { class: "tour-summary" }, t.summary),
-        h("p", { class: "muted" }, `${t.total} songs`, t.minutes ? `, about ${t.minutes} minutes` : "", t.author ? `. Written by ${t.author}.` : "."),
-        missing.length ? h("p", { class: "tour-missing" }, `You don't have ${missing.length} of the ${t.total} songs; the tour skips them.`) : null,
-        h("div", { class: "bar-row" },
-          h("button", { class: "btn", type: "button", onclick: start(0), disabled: t.have ? null : true }, svgIcon("play"), h("span", {}, "Start the tour"))))),
+        h("a", { class: "eyebrow", href: "#/guides" }, "Listening Guides"),
+        h("h1", {}, t.title),
+        t.summary ? h("p", { class: "tour-summary" }, t.summary) : null,
+        h("p", { class: "tour-sub" }, [t.author, t.subtitle].filter(Boolean).join(" · "))),
+      art),
+    h("div", { class: "guide-tools bar-row" },
+      t.have ? h("button", { class: "btn", type: "button", onclick: act(() => startTour(t)) }, svgIcon("play"), "Play guide") : null,
+      h("button", { class: "btn quiet", type: "button", onclick: jump }, guideCount(t), " ↓"),
+      h("span", { class: "muted" }, `${t.have} in library`, t.minutes ? ` · ${t.minutes >= 120 ? Math.round(t.minutes / 60) + " hr" : t.minutes + " min"}` : "")),
     t.intro ? h("section", { class: "tour-intro" }, paras(t.intro)) : null,
-    h("h2", {}, "The stops"),
-    h("ol", { class: "tour-stops" }, t.stops.map((st, i) => h("li", { class: st.track ? null : "gone" },
-      h("span", { class: "n" }, i + 1),
-      h("img", { src: st.track ? cover(st.track.id, 100) : "/imageproxy/none", alt: "", loading: "lazy" }),
-      h("div", { class: "tour-stop-text" }, h("b", {}, st.title || st.song.title),
-        h("small", {}, songLine(st), st.detour ? h("span", { class: "tag" }, "Detour") : null, st.track ? null : h("span", { class: "tag warn" }, "Not in your library"))),
-      st.track ? h("button", { class: "ico", type: "button", title: "Start the tour here", "aria-label": `Start the tour at ${st.song.title}`, onclick: start(i) }, svgIcon("play")) : null))),
-    t.outro ? h("section", { class: "tour-intro" }, paras(t.outro)) : null,
+    reader,
+    t.outro ? h("section", { class: "guide-outro" }, paras(t.outro)) : null,
     tourSources(t));
 }
 function tourSources(t) {
@@ -1757,13 +2080,13 @@ function tourSources(t) {
     t.licence ? h("p", { class: "muted" }, t.licence) : null);
 }
 // Missing songs are skipped, after saying which.
-async function startTour(t, from = 0) {
+async function startTour(t, from = 0, single = false) {
   if (!S.pid) { toast("Choose a player first"); return; }
-  const missing = t.stops.filter((st) => !st.track);
+  const missing = single ? [] : t.stops.slice(from).filter((st) => !st.track);
   if (missing.length && !await new Promise((resolve) => {
-    const dialog = h("dialog", { class: "dlg", "aria-label": "Songs you don't have" },
-      h("div", { class: "dlg-head" }, h("h2", {}, `You don't have ${missing.length} of the ${t.total} songs`),
-        h("small", { class: "muted" }, "The tour carries on without them.")),
+    const dialog = h("dialog", { class: "dlg", "aria-label": "Missing entries" },
+      h("div", { class: "dlg-head" }, h("h2", {}, `Skip ${missing.length} missing ${missing.length === 1 ? 'entry' : 'entries'}?`),
+        h("small", { class: "muted" }, "Only music in your library will play.")),
       h("div", { class: "dlg-body" }, h("ul", { class: "tour-missing-list" }, missing.map((st) => h("li", {}, songLine(st))))),
       h("div", { class: "dlg-foot" },
         h("button", { class: "btn quiet", type: "button", onclick: () => { dialog.close(); resolve(false); } }, "Cancel"),
@@ -1772,17 +2095,18 @@ async function startTour(t, from = 0) {
     document.body.append(dialog); dialog.showModal();
   })) return;
   await mobile?.streamTo(S.pid);
-  const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player: S.pid, from });
-  if (!r.ok) throw new Error(r.error || "Couldn't start the tour");
-  toast(`Starting the ${t.title} tour`);
+  const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player: S.pid, from, single });
+  if (!r.ok) throw new Error(r.error || "Couldn't start the guide");
+  toast(`Playing ${single ? t.stops[from].song.title : t.title}`);
   await refreshStatus();
   location.hash = "#/now";
 }
-// The tour's page for the song that's playing, in the lyrics' place.
+// The current guide entry, in the lyrics' place.
 async function tourNow(cur) {
   if (!S.toursOn || !S.pid || !cur || Number(cur.id) < 0) return null;
-  const key = `${S.pid}|${cur.id}|${S.tourGen || 0}`;
-  if (S.tourNow?.key !== key) S.tourNow = { key, data: api("GET", `/api/tours/now?player=${enc(S.pid)}&track=${enc(cur.id)}`).catch(() => null) };
+  const index = S.status?.playlist_cur_index;
+  const key = `${S.pid}|${cur.id}|${index}|${S.tourGen || 0}`;
+  if (S.tourNow?.key !== key) S.tourNow = { key, data: api("GET", `/api/tours/now?player=${enc(S.pid)}&track=${enc(cur.id)}${index >= 0 ? `&index=${index}` : ""}`).catch(() => null) };
   return S.tourNow.data;
 }
 function renderTourStop(box, r) {
@@ -1791,19 +2115,19 @@ function renderTourStop(box, r) {
   box.scrollTop = 0;
   box.replaceChildren(...[
     h("div", { class: "tour-bar" },
-      h("a", { href: `#/tour/${enc(t.id)}` }, `${t.title} tour`), h("span", { class: "muted" }, `${r.position} of ${t.queued}`),
+      h("a", { href: `#/guide/${enc(t.id)}` }, t.title), h("span", { class: "muted" }, `${r.position} of ${t.queued}`),
       h("button", { class: "btn quiet tour-end", type: "button", onclick: act(async () => {
         await api("POST", "/api/tours/stop", { player: S.pid });
-      }) }, "End the tour")),
+      }) }, "End guide")),
     st.intro ? h("div", { class: "tour-intro" }, paras(st.intro)) : null,
-    h("h2", {}, st.title || st.song.title),
+    h("h2", {}, st.rank ? `${st.rank}. ` : "", st.title || st.song.title),
     st.detour ? h("p", { class: "tour-detour" }, `A detour: ${st.song.title}, by ${st.song.artist}`) : null,
     st.images[0] ? tourFigure(st.images[0]) : null,
     paras(st.text),
     st.quote ? h("blockquote", {}, h("p", {}, st.quote.text), st.quote.by ? h("cite", {}, st.quote.by) : null) : null,
     st.images.slice(1).map((im) => tourFigure(im)),
     st.outro ? [h("h3", {}, "After the tour"), paras(st.outro)] : null,
-    r.next ? h("p", { class: "tour-next" }, h("small", {}, "Next"), h("span", {}, r.next.title || r.next.song.title, h("i", {}, ` (${r.next.song.title})`))) : null,
+    r.next ? h("p", { class: "tour-next" }, h("small", {}, "Next"), h("span", {}, r.next.title || r.next.song.title, h("i", {}, ` · ${r.next.song.artist}`))) : null,
     st.outro ? tourSources({ sources: st.sources, licence: st.licence }) : null].flat(Infinity).filter((k) => k != null && k !== false));
 }
 function bookAgeLabel(book) {
@@ -1905,6 +2229,7 @@ function mdLite(text) {
 const ASK_STARTERS = [
   ["DJ a mood", () => `Be my DJ on ${$("#chip-name").textContent || "this player"}. The mood: `],
   ["Take me on a tour", () => `Take me on a guided tour of discovery through my library on ${$("#chip-name").textContent || "this player"}. Start from `],
+  ["Import a guide", () => "Import this list as a Listening Guide with its artwork and notes. "],
   ["Check the library", () => "Go through the library issues and tell me what needs attention."],
 ];
 async function askRender(keepScroll, listOnly) {
@@ -2778,7 +3103,7 @@ async function musicView(tab) {
   return h("div", { class: "music-page" },
     h("div", { class: "head music-head" }, h("h1", {}, "Music"),
       tab === "featured" ? h("div", { class: "music-shortcuts" },
-        h("a", { class: "btn quiet small", href: "#/tours", hidden: !S.toursOn }, svgIcon("tours"), "Tours"),
+        h("a", { class: "btn quiet small", href: "#/guides", hidden: !S.toursOn }, svgIcon("tours"), "Guides"),
         !christmasLink.hidden ? h("a", { class: "btn quiet small", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null) : null,
       h("nav", { class: "seg", "aria-label": "Music" }, MUSIC_TABS.map(([k, l]) => h("a", { href: `#/music/${k}`, "aria-current": k === tab ? "page" : null }, l))),
       tools),

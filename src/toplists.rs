@@ -247,7 +247,7 @@ pub fn norm_title(t: &str) -> String {
 }
 
 /// A normalised title without a leading article.
-fn bare_title(t: &str) -> &str {
+pub(crate) fn bare_title(t: &str) -> &str {
     ["the ", "a ", "an "].iter().find_map(|a| t.strip_prefix(a).filter(|r| !r.is_empty())).unwrap_or(t)
 }
 
