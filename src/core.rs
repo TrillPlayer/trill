@@ -75,6 +75,7 @@ impl StartupRefresh {
     }
 }
 
+mod albums;
 pub(crate) mod books;
 mod display;
 mod forget;
@@ -169,6 +170,7 @@ pub struct Playing {
     /// Remote files (podcast episodes): where the fetch starts, so resuming
     /// or seeking an hour in doesn't download the first hour.
     pub from_ms: u32,
+    album_listener: Option<String>,
     recorded_listener: Option<String>,
     recorded_saved_position_ms: u32,
     scrobble: Option<crate::scrobble::Progress>,
@@ -552,7 +554,7 @@ impl Core {
                 prefs.resume = None;
             }
             let queue = if complete {
-                Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0)
+                Queue::restore(items, prefs.queue_order.clone(), prefs.shuffle > 0, prefs.album_plays.clone())
             } else {
                 Queue::from_items(items)
             };
@@ -787,6 +789,10 @@ impl Core {
         if p.conn.as_ref().map(|c| c.id) != Some(conn_id) {
             return;
         }
+        if !keep && p.mode == Mode::Play {
+            self.album_save(mac, false);
+        }
+        let p = self.players.get_mut(mac).unwrap();
         tracing::info!("player {mac} disconnected");
         self.server.audit("player.disconnected", None, Some(mac), format!("{}: {reason}", p.name));
         p.conn = None;
@@ -950,14 +956,21 @@ impl Core {
             tracing::info!("{mac}: started while paused; pausing it again");
             self.send(mac, Strm::simple(b'p', 0).encode());
         }
-        let Some(mp) = self.players.get_mut(m) else { return };
-        if mp.next.as_ref().map(|n| n.seq) == Some(seq) {
+        if self.players.get(m).and_then(|p| p.next.as_ref()).is_some_and(|n| n.seq == seq) {
+            self.album_save(m, true);
+            self.save_book_position(m, true);
+            let mp = self.players.get_mut(m).unwrap();
             mp.cur = mp.next.take();
         }
+        let Some(mp) = self.players.get_mut(m) else { return };
         let mut newsong = None;
         if let Some(cur) = mp.cur.as_mut()
             && cur.seq == seq && !cur.started {
                 cur.started = true;
+                if mp.queue.album_play(cur.pos).is_some() {
+                    cur.album_listener = Some(self.server.listener_key(m));
+                    mp.queue.clear_album_seek(cur.pos);
+                }
                 cur.started_at = Some(Instant::now());
                 if matches!(cur.item, Item::Track(_)) && cur.book.is_none() && cur.duration_ms > 30_000 {
                     cur.scrobble.get_or_insert_with(|| crate::scrobble::Progress::new(self.server.listener_id(m), cur.offset_ms));
@@ -1013,6 +1026,7 @@ impl Core {
         }
         if cur.input.is_some() { self.stop_group(m); return; }
         let finite = matches!(&cur.item, Item::Track(_)) || cur.recorded_listener.is_some();
+        self.album_save(m, true);
         self.recorded_save(m, true);
         if finite {
             self.fill_dj_queue(m, false);
@@ -1022,6 +1036,7 @@ impl Core {
                 return;
             }
         }
+        self.save_book_position(m, true);
         tracing::info!("{m}: end of playlist");
         self.set_adult_in_charge(m, None);
         let members = self.group(m);
@@ -1088,9 +1103,11 @@ impl Core {
         };
         let from_ms = if recorded.is_some() { seek_ms } else { 0 };
         let recorded_listener = recorded.map(|_| self.server.listener_key(master));
-        let offset_ms = if recorded.is_some() { from_ms } else { seek_ms };
+        let offset_ms = if seek_ms == 0 {
+            self.players.get(master).and_then(|p| p.queue.album_play(pos)).map_or(0, |entry| entry.seek_ms)
+        } else { seek_ms };
         Playing { input: None, seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
-            started_at: None, remote: None, book, from_ms, recorded_listener, recorded_saved_position_ms: offset_ms, scrobble: None }
+            started_at: None, remote: None, book, from_ms, album_listener: None, recorded_listener, recorded_saved_position_ms: offset_ms, scrobble: None }
     }
 
     fn replay_gain_param(&self, id: &str, t: TrackId) -> u32 {
@@ -2187,6 +2204,7 @@ impl Core {
                 .filter_map(|i| SavedItem::from_item(&lib, i))
                 .collect();
             p.prefs.queue_order = p.queue.order().to_vec();
+            p.prefs.album_plays = p.queue.album_plays.clone();
             // Keep fields that are edited elsewhere (profile, name pref, ...) from the shared state.
             let shared = st.players.entry(id.clone()).or_default();
             p.prefs.profile = shared.profile.clone();
@@ -3194,6 +3212,7 @@ impl Core {
             p.prefs.borrowed_queue = false;
         }
         if self.players.get(&m).is_some_and(|p| p.mode == Mode::Play) {
+            self.album_save(&m, false);
             self.recorded_save(&m, false);
         }
         let members = self.group(&m);
@@ -3329,6 +3348,10 @@ impl Core {
     pub fn queue_delete(&mut self, id: &str, pos: usize) {
         let m = self.master_of(id);
         let Some(p) = self.players.get_mut(&m) else { return };
+        if p.mode == Mode::Play && p.cur.as_ref().is_some_and(|c| c.pos == pos) {
+            self.album_save(&m, false);
+        }
+        let p = self.players.get_mut(&m).unwrap();
         let Some(removed) = p.queue.remove(pos) else { return };
         if let Item::Track(t)=removed && p.queue.suggested.remove(&t) {
             p.queue.rejected.push(t);

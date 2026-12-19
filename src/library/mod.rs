@@ -12,6 +12,8 @@ pub mod artwork;
 pub mod books;
 pub mod explicit;
 pub mod lyrics;
+mod listening;
+mod mixes;
 pub mod nfo;
 pub mod query;
 pub mod removal;
@@ -290,6 +292,8 @@ CREATE TABLE IF NOT EXISTS favorites(pos INTEGER PRIMARY KEY, title TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS stats(path TEXT PRIMARY KEY, plays INTEGER NOT NULL DEFAULT 0, last_played INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS stats_last_played ON stats(last_played);
 CREATE INDEX IF NOT EXISTS stats_plays ON stats(plays);
+CREATE TABLE IF NOT EXISTS album_progress(listener TEXT NOT NULL, album_key TEXT NOT NULL, track_id INTEGER NOT NULL,
+  offset_ms INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(listener, album_key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS book_progress(player TEXT NOT NULL, album_id INTEGER NOT NULL, track_id INTEGER NOT NULL, offset_ms INTEGER NOT NULL,
   book_ms INTEGER NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(player, album_id));
 CREATE TABLE IF NOT EXISTS book_sessions(id INTEGER PRIMARY KEY, player TEXT NOT NULL, album_id INTEGER NOT NULL, start_ms INTEGER NOT NULL,

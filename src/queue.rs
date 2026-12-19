@@ -1,7 +1,7 @@
 //! Play queue with LMS semantics: positions are in *play order*; when shuffle
 //! is on, `order` is a permutation of the canonical `items`.
 
-use crate::library::TrackId;
+use crate::library::{AlbumId, TrackId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -10,10 +10,21 @@ pub enum Item {
     Url { url: String, title: String },
 }
 
+/// Only tracks loaded by Play album carry this marker. A queued resume
+/// may have to wait behind an existing protected queue.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct AlbumPlay {
+    pub album: AlbumId,
+    pub seek_ms: u32,
+}
+
 #[derive(Default, Clone, Debug)]
 pub struct Queue {
     items: Vec<Item>,
     order: Vec<u32>,
+    // Parallel to canonical items when present, so even duplicate tracks
+    // added separately never move the album bookmark.
+    pub(crate) album_plays: Vec<Option<AlbumPlay>>,
     shuffled: bool,
     pub(crate) suggested: std::collections::HashSet<TrackId>,
     pub(crate) rejected: Vec<TrackId>,
@@ -36,7 +47,27 @@ impl Queue {
     pub fn shuffled(&self) -> bool {
         self.shuffled
     }
+    pub fn mark_album(&mut self, first: usize, album: AlbumId, seek_ms: u32) {
+        self.album_plays.resize(self.items.len(), None);
+        self.album_plays[first..].fill(Some(AlbumPlay { album, seek_ms: 0 }));
+        if let Some(Some(entry)) = self.album_plays.get_mut(first) {
+            entry.seek_ms = seek_ms;
+        }
+    }
+
+    pub fn album_play(&self, pos: usize) -> Option<AlbumPlay> {
+        *self.album_plays.get(*self.order.get(pos)? as usize)?
+    }
+
+    pub fn clear_album_seek(&mut self, pos: usize) {
+        if let Some(&index) = self.order.get(pos)
+            && let Some(Some(entry)) = self.album_plays.get_mut(index as usize) {
+            entry.seek_ms = 0;
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.album_plays.clear();
         self.suggested.clear();
         self.rejected.clear();
         self.items.clear();
@@ -47,6 +78,9 @@ impl Queue {
         let pos = pos.min(self.order.len());
         let canon = if self.shuffled { self.items.len() } else { pos };
         self.items.insert(canon, item);
+        if !self.album_plays.is_empty() {
+            self.album_plays.insert(canon, None);
+        }
         for o in self.order.iter_mut() {
             if *o as usize >= canon {
                 *o += 1;
@@ -76,6 +110,9 @@ impl Queue {
         }
         let canon = self.order.remove(pos) as usize;
         let it = self.items.remove(canon);
+        if !self.album_plays.is_empty() {
+            self.album_plays.remove(canon);
+        }
         for o in self.order.iter_mut() {
             if *o as usize > canon {
                 *o -= 1;
@@ -94,6 +131,10 @@ impl Queue {
         } else {
             let it = self.items.remove(from);
             self.items.insert(to, it);
+            if !self.album_plays.is_empty() {
+                let entry = self.album_plays.remove(from);
+                self.album_plays.insert(to, entry);
+            }
         }
     }
 
@@ -136,6 +177,8 @@ impl Queue {
             kept += u32::from(keep);
             keep
         });
+        let mut indices = remap.iter();
+        self.album_plays.retain(|_| indices.next().unwrap().is_some());
         let mut removed = Vec::new();
         let mut p = 0;
         self.order.retain_mut(|index| {
@@ -163,14 +206,17 @@ impl Queue {
     pub fn order(&self) -> &[u32] {
         &self.order
     }
-    pub fn restore(items: Vec<Item>, order: Vec<u32>, shuffled: bool) -> Self {
+    pub fn restore(items: Vec<Item>, order: Vec<u32>, shuffled: bool, mut album_plays: Vec<Option<AlbumPlay>>) -> Self {
         let valid = order.len() == items.len() && {
             let mut s = order.clone();
             s.sort_unstable();
             s.iter().enumerate().all(|(i, v)| i as u32 == *v)
         };
         if valid {
-            Queue { items, order, shuffled, ..Default::default() }
+            if album_plays.len() != items.len() {
+                album_plays.clear();
+            }
+            Queue { items, order, shuffled, album_plays, ..Default::default() }
         } else {
             Self::from_items(items)
         }
@@ -191,6 +237,28 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn album_marks_follow_queue_edits() {
+        let mut q = Queue::from_items(vec![t(1), t(2), t(3)]);
+        q.mark_album(1, 42, 12_000);
+        q.insert(1, [t(2)]);
+        q.move_item(2, 0);
+        q.remove(1);
+        q.retain(|item| item != &t(3));
+        assert_eq!(ids(&q), vec![2, 2]);
+        q.set_shuffle(true, Some(1));
+        let mut q = Queue::restore(q.items, q.order, true, q.album_plays);
+        assert!(q.album_play(0).is_none());
+        assert_eq!(q.album_play(1).unwrap().seek_ms, 12_000);
+        q.clear_album_seek(1);
+        q.set_shuffle(false, None);
+        assert_eq!(q.album_play(0).unwrap().seek_ms, 0);
+        assert_eq!(q.album_play(0).unwrap().album, 42);
+        q.clear();
+        q.append([t(2)]);
+        assert!(q.album_play(0).is_none());
+    }
+
     #[test]
     fn ops() {
         let mut q = Queue::default();

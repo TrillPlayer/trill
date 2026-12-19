@@ -64,9 +64,14 @@ pub struct ShelfBook {
     pub added: u32,
 }
 
+// Finished within the last minute, or the last 5% of a short book.
+pub(super) fn unfinished(position: u64, duration: u64) -> bool {
+    duration == 0 || position.saturating_add(60_000.min(duration / 20)) < duration
+}
+
 impl ShelfBook {
     pub fn in_progress(&self) -> bool {
-        self.position_ms.is_some_and(|ms| ms > 0 && (self.duration_ms == 0 || ms.saturating_add(60_000.min(self.duration_ms / 20)) < self.duration_ms))
+        self.position_ms.is_some_and(|ms| ms > 0 && unfinished(ms, self.duration_ms))
     }
 }
 
@@ -484,8 +489,7 @@ impl Library {
                 let total_ms = self.album(album_id).map(|a| a.duration_ms as u64).unwrap_or(0);
                 Progress { album_id, book_ms, total_ms, updated }
             })
-            // finished = within the last minute (or 5% for short books)
-            .filter(|p| p.total_ms == 0 || p.book_ms + 60_000.min(p.total_ms / 20) < p.total_ms)
+            .filter(|p| unfinished(p.book_ms, p.total_ms))
             .collect()
     }
 

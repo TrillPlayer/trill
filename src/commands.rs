@@ -7,7 +7,7 @@ use crate::core::Core;
 use crate::access::Caller;
 use crate::fields;
 use crate::library::books::{BOOK_AGE_BANDS, ShelfBook, book_age_band};
-use crate::library::query::{AlbumQuery, AlbumSort, ArtistQuery, TrackQuery, TrackSort, View};
+use crate::library::query::{AlbumHistory, AlbumQuery, AlbumSort, ArtistQuery, TrackQuery, TrackSort, View};
 use crate::library::{Kind, Library, TrackId};
 use crate::parental::Profile;
 use crate::queue::Item;
@@ -85,15 +85,24 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
     if cmd.is_empty() {
         return err("empty command");
     }
+    let mut a = Args::parse(cmd);
+    let book_query = matches!((a.p(0), a.p(1)),
+        ("bookinfo" | "bookextra", _) | ("books", "series" | "seriesinfo" | "inprogress" | "browse"));
+    // A saved player can supply listening history and parental rules even
+    // before it has reconnected since a restart. Never use it for playback.
+    let browse = book_query || matches!(a.p(0), "listening" | "mixes" | "albums" | "artists" | "genres" | "years");
     // Resolve player reference (mac, index or name).
     let pid = match player.filter(|p| !p.is_empty() && *p != "-") {
         Some(p) => {
             let p = p.to_string();
-            server.call(move |c| c.resolve_player(&p)).await
+            server.call(move |c| c.resolve_player(&p).or_else(|| {
+                if !browse { return None; }
+                let id = p.to_ascii_lowercase();
+                c.server.state.lock().players.contains_key(&id).then_some(id)
+            })).await
         }
         None => None,
     };
-    let mut a = Args::parse(cmd);
     // An empty id ("album_id:") must not silently mean "no filter" (that
     // turned an album page into the whole library).
     for k in ["album_id", "artist_id", "track_id", "genre_id", "folder_id"] {
@@ -368,6 +377,13 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 genre: a.tag_u32("genre_id"),
                 year: a.tag("year").and_then(|y| y.parse().ok()),
                 compilation: a.tag("compilation").map(|c| c == "1"),
+                decade: a.tag("decade").and_then(|s| s.parse::<u16>().ok()).map(|year| year / 10 * 10),
+                history: match a.tag("album_history") {
+                    Some("played") => Some(AlbumHistory::Played),
+                    Some("rediscover") => Some(AlbumHistory::Rediscover),
+                    Some("unplayed") => Some(AlbumHistory::Unplayed),
+                    _ => None,
+                },
                 sort,
             };
             let (total, rows) = lib.albums(v, &q, a.num(1, 0), a.num(2, 100));
@@ -384,6 +400,32 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             }).collect();
             Ok(json!({"count": total, "albums_loop": items}))
         }
+        "mixes" => {
+            // The controller and the player can have different parental rules.
+            let mut views: Vec<_> = view.into_iter().collect();
+            let clean = if let Some(player) = pid {
+                if caller.restriction.is_some() {
+                    views.extend(server.view_for_player(&player));
+                }
+                server.call(move |c| {
+                    c.baby_mode(&player) || (!c.players.contains_key(&player)
+                        && c.server.state.lock().players.get(&player).is_some_and(|p| p.baby_mode))
+                }).await
+            } else { false };
+            // Plays are library-wide. Only personalise them with the signed-in
+            // listener's favourites, never those of a player’s previous listener.
+            let owner = caller.user.as_ref().map(|u| u.key());
+            let favourites: Vec<_> = server.state.lock().favorites.iter()
+                .filter(|f| f.player.is_none() || f.player == owner)
+                .filter(|f| f.url.starts_with("file://") || f.url.starts_with("trill:album:"))
+                .map(|f| f.url.clone()).collect();
+            let seed = a.tag_u32("shuffle_seed").unwrap_or_else(|| fastrand::u32(..));
+            let mixes = tokio::task::spawn_blocking(move || {
+                let clean = clean || owner.and_then(|key| crate::prefs::for_key(&lib.db, &key)).is_some_and(|p| p.hide_explicit);
+                lib.mixes(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), clean, &favourites, seed)
+            }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            Ok(json!(mixes))
+        }
         "christmas" if a.p(1) != "play" => {
             // Christmas albums (mostly Christmas songs) and the Christmas
             // songs on other albums; `mode:mix|best` gives a list to play.
@@ -397,6 +439,30 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             let albums: Vec<Value> = albums.iter().map(|al| Value::Object(fields::album(al, "lajyS"))).collect();
             let tracks: Vec<Value> = lib.tracks_info(&loose).iter().map(|t| Value::Object(fields::track(t, "galdse", None))).collect();
             Ok(json!({"albums_loop": albums, "titles_loop": tracks, "count": count}))
+        }
+        "genres" | "years" if a.tag("previews") == Some("1") => {
+            // Grouping the library by track tags can take a while on a large
+            // collection. Keep it off the async runtime's worker threads.
+            tokio::task::spawn_blocking(move || {
+                let v = view.as_deref();
+                let (start, count) = (a.num(1, 0), a.num(2, 100));
+                let seed = a.tag_u32("shuffle_seed").unwrap_or_default();
+                if a.p(0) == "genres" {
+                    let previews = lib.genre_previews(v, seed).map_err(|e| e.to_string())?;
+                    // A profile may know a genre only through its audiobooks.
+                    let (_, mut rows) = lib.genres(v, a.tag("search"), 0, usize::MAX);
+                    rows.retain(|(id, _)| previews.contains_key(id));
+                    let items: Vec<_> = rows.iter().skip(start).take(count)
+                        .map(|(id, name)| json!({"id": id, "genre": name, "preview": previews[id]})).collect();
+                    Ok(json!({"count": rows.len(), "genres_loop": items}))
+                } else {
+                    let mut years: Vec<_> = lib.year_previews(v, seed).map_err(|e| e.to_string())?.into_iter().collect();
+                    years.sort_unstable_by_key(|(year, _)| std::cmp::Reverse(*year));
+                    let items: Vec<_> = years.iter().skip(start).take(count)
+                        .map(|(year, preview)| json!({"year": year, "preview": preview})).collect();
+                    Ok(json!({"count": years.len(), "years_loop": items}))
+                }
+            }).await.map_err(|e| e.to_string())?
         }
         "genres" => {
             let (total, rows) = lib.genres(v, a.tag("search"), a.num(1, 0), a.num(2, 100));
@@ -545,6 +611,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         // A synopsis from Apple for books whose files have none: `bookextra album_id:`.
         "bookextra" => {
             let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+            if !book_allowed(&lib, v, id) { return err("not allowed"); }
             Ok(json!({"synopsis": crate::toplists::book_synopsis(lib.clone(), id).await}))
         }
         // An album's introduction (album.nfo, else a data provider): `albuminfo album_id:`.
@@ -674,6 +741,99 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 plugin.change(&server.lib.db, crate::plugins::Change::Settings { hidden: None, timing_ms: Some(new), values: None })?;
             }
             Ok(json!({"offset_ms": new}))
+        }
+        "listening" => {
+            let Some(listener) = who.as_deref() else { return Ok(json!({"count": 0, "items": []})) };
+            let places = lib.listening(listener, v, kind).map_err(|e| e.to_string())?;
+            let items: Vec<_> = places.iter().skip(a.num(1, 0)).take(a.num(2, 20)).collect();
+            Ok(json!({"count": places.len(), "items": items}))
+        }
+        "bookinfo" => {
+            let album = a.tag_u32("album_id").ok_or("missing album_id")?;
+            let al = lib.album(album).ok_or("unknown book")?;
+            if !book_allowed(&lib, v, album) { return err("not allowed"); }
+            let parts: Vec<Value> = lib
+                .book_parts(album)
+                .iter()
+                .map(|p| json!({"track_id": p.track_id, "title": p.title, "start_ms": p.start_ms, "duration_ms": p.duration_ms}))
+                .collect();
+            let listener = who.as_deref();
+            let progress = listener.and_then(|key| lib.book_progress(key, album));
+            let details = lib.book_details(album);
+            let age_rating = lib.book_age_rating(album);
+            let age_band = book_age_band(age_rating.as_ref().and_then(|rating| rating.minimum_age));
+            let nights: Vec<Value> = listener.into_iter()
+                .flat_map(|key| lib.book_sessions(key, album, 14))
+                .map(|s| json!({"start_ms": s.start_ms, "end_ms": s.end_ms, "started": s.started, "ended": s.ended}))
+                .collect();
+            let (recap, new) = pid.as_deref().map(|id| server.bedtime_minutes(id))
+                .unwrap_or((crate::prefs::BEDTIME_RECAP_MIN, crate::prefs::BEDTIME_NEW_MIN));
+            Ok(json!({
+                "album_id": al.id, "title": al.title, "author": al.artist, "duration_ms": al.duration_ms,
+                "artwork_track_id": al.art_track, "parts": parts,
+                "position_ms": progress.as_ref().map(|p| p.book_ms), "updated": progress.as_ref().map(|p| p.updated),
+                "nights": nights, "bedtime_recap_min": recap, "bedtime_new_min": new,
+                "current_bedtime_book": listener.and_then(|key| lib.bedtime_book(key)) == Some(album),
+                "bedtime_extend": pid.as_deref().is_some_and(|id| server.bedtime_now(id)) && listener.is_some_and(|key| lib.bedtime_tonight(key, album)),
+                "child_safe": lib.book_child_safe(album),
+                "age_rating": age_rating, "age_band": age_band,
+                "series": lib.book_series(album).map(|(s, p)| json!({"name": s, "part": p})),
+                "author_id": al.artist_id,
+                // One tag often lists everyone: "A, B, C".
+                "narrators": details.0.iter().flat_map(|n| n.split(',').map(|x| x.trim().to_string())).filter(|n| !n.is_empty()).collect::<Vec<_>>(),
+                "synopsis": details.1.as_ref().map(|d| d.0.clone()),
+            }))
+        }
+        // Book series (from the files' tags), each with its books in reading
+        // order; books this player may not play are left out.
+        "books" if a.p(1) == "series" => {
+            let rows: Vec<Value> = lib
+                .series_list()
+                .into_iter()
+                .filter_map(|crate::library::books::Series { name, books, with_author }| {
+                    let books: Vec<Value> = books
+                        .into_iter()
+                        .filter(|(album, _)| book_allowed(&lib, v, *album))
+                        .filter_map(|(album, part)| {
+                            let al = lib.album(album)?;
+                            Some(json!({"album_id": al.id, "part": part, "title": al.title, "author": al.artist, "author_id": al.artist_id,
+                                "artwork_track_id": al.art_track, "year": al.year, "duration_ms": al.duration_ms}))
+                        })
+                        .collect();
+                    (!books.is_empty()).then(|| json!({"name": name, "count": books.len(), "books": books, "with_author": with_author}))
+                })
+                .collect();
+            Ok(json!({"count": rows.len(), "series_loop": rows}))
+        }
+        "books" if a.p(1) == "seriesinfo" => {
+            let name = a.tag("name").ok_or("missing name")?;
+            Ok(match crate::toplists::series_info(name).await {
+                Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
+                None => json!({}),
+            })
+        }
+        "books" if a.p(1) == "inprogress" => {
+            let Some(listener) = who.as_deref() else { return Ok(json!({"count": 0, "books_loop": []})) };
+            let rows: Vec<Value> = lib
+                .books_in_progress(listener)
+                .iter()
+                .filter_map(|p| {
+                    if !book_allowed(&lib, v, p.album_id) { return None; }
+                    let al = lib.album(p.album_id)?;
+                    Some(json!({"album_id": al.id, "title": al.title, "author": al.artist, "artwork_track_id": al.art_track,
+                        "position_ms": p.book_ms, "duration_ms": p.total_ms, "updated": p.updated}))
+                })
+                .collect();
+            let count = rows.len();
+            let mut items: Vec<_> = rows.into_iter().skip(a.num(2, 0)).take(a.num(3, usize::MAX)).collect();
+            let ids: Vec<_> = items.iter().filter_map(|book| book["album_id"].as_u64().map(|id| id as u32)).collect();
+            let ages = lib.book_age_minimums(&ids);
+            for (book, id) in items.iter_mut().zip(ids) {
+                let minimum_age = ages.get(&id).copied();
+                book["minimum_age"] = json!(minimum_age);
+                book["age_band"] = json!(book_age_band(minimum_age));
+            }
+            Ok(json!({"count": count, "books_loop": items}))
         }
         "books" if a.p(1) == "browse" => {
             let person_age = caller.user.as_ref().and_then(|u| u.book_age);
@@ -1679,8 +1839,9 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             // `from_ms:` starts a book at that point in the whole book.
             let from_ms = a.tag("from_ms").and_then(|n| n.parse::<u64>().ok());
             let explicit_start = a.tag("play_index").is_some() || a.tag("restart").is_some();
-            if cmd == "load" && (!explicit_start || from_ms.is_some() || server.bedtime_now(&pid))
-                && let Some(al) = a.tag_u32("album_id").and_then(|id| lib.album(id)).filter(|al| al.kind == Kind::Audiobook)
+            let album = a.tag_u32("album_id").filter(|_| cmd == "load").and_then(|id| lib.album(id));
+            if let Some(al) = album.as_ref().filter(|al| al.kind == Kind::Audiobook)
+                && (!explicit_start || from_ms.is_some() || server.bedtime_now(&pid))
             {
                 if !book_allowed(&lib, v, al.id) { return err("Blocked by parental controls"); }
                 let position = if from_ms.is_some() {
@@ -1691,15 +1852,25 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 } else {
                     None
                 };
-                return server.call(move |c| c.cmd_book_play(&pid, al.id, position)).await;
+                let id = al.id;
+                return server.call(move |c| c.cmd_book_play(&pid, id, position)).await;
             }
             let items = resolve_tagged(lib, v, &a);
+            // A song click also loads its album, but specifies play_index.
+            // Only a whole album load should create a resumable album.
+            let album = album.filter(|al| al.kind == Kind::Music && al.dir_id.is_some()
+                && ["play_index", "track_id", "folder_id", "artist_id", "genre_id", "year", "search", "from_ms", "sort"]
+                    .iter().all(|key| a.tag(key).is_none())).map(|al| al.id);
+            let resume = a.tag("resume") == Some("1") && !explicit_start;
             let play_index = a.tag("play_index").and_then(|s| s.parse().ok()).unwrap_or(0usize);
             let n = items.len();
             server
                 .call(move |c| {
                     match cmd.as_str() {
-                        "load" => c.queue_load(&pid, items, play_index, true)?,
+                        "load" => match album {
+                            Some(album) => c.play_album(&pid, album, items, resume)?,
+                            None => c.queue_load(&pid, items, play_index, true)?,
+                        },
                         "add" => {
                             c.queue_add(&pid, items)?;
                         }
@@ -1742,104 +1913,10 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             if !book_allowed(&lib, v, album) { return err("Blocked by parental controls"); }
             server.call(move |c| c.cmd_bedtime(&pid, album, from).map(|msg| json!({"message": msg}))).await
         }
-        "bookinfo" => {
-            let album = a.tag_u32("album_id").ok_or("missing album_id")?;
-            let al = lib.album(album).ok_or("unknown book")?;
-            if let Some(v) = v
-                && !lib.album_track_ids(album).iter().any(|t| v.tracks.get(*t))
-            {
-                return err("not allowed");
-            }
-            let parts: Vec<Value> = lib
-                .book_parts(album)
-                .iter()
-                .map(|p| json!({"track_id": p.track_id, "title": p.title, "start_ms": p.start_ms, "duration_ms": p.duration_ms}))
-                .collect();
-            let key = who.clone().unwrap_or_else(|| pid.clone());
-            let progress = lib.book_progress(&key, album);
-            let details = lib.book_details(album);
-            let age_rating = lib.book_age_rating(album);
-            let age_band = book_age_band(age_rating.as_ref().and_then(|rating| rating.minimum_age));
-            let nights: Vec<Value> = lib
-                .book_sessions(&key, album, 14)
-                .iter()
-                .map(|s| json!({"start_ms": s.start_ms, "end_ms": s.end_ms, "started": s.started, "ended": s.ended}))
-                .collect();
-            let (recap, new) = server.bedtime_minutes(&pid);
-            Ok(json!({
-                "album_id": al.id, "title": al.title, "author": al.artist, "duration_ms": al.duration_ms,
-                "artwork_track_id": al.art_track, "parts": parts,
-                "position_ms": progress.as_ref().map(|p| p.book_ms), "updated": progress.as_ref().map(|p| p.updated),
-                "nights": nights, "bedtime_recap_min": recap, "bedtime_new_min": new,
-                "current_bedtime_book": lib.bedtime_book(&key) == Some(album),
-                "bedtime_extend": server.bedtime_now(&pid) && lib.bedtime_tonight(&key, album),
-                "child_safe": lib.book_child_safe(album),
-                "age_rating": age_rating, "age_band": age_band,
-                "series": lib.book_series(album).map(|(s, p)| json!({"name": s, "part": p})),
-                "author_id": al.artist_id,
-                // One tag often lists everyone: "A, B, C".
-                "narrators": details.0.iter().flat_map(|n| n.split(',').map(|x| x.trim().to_string())).filter(|n| !n.is_empty()).collect::<Vec<_>>(),
-                "synopsis": details.1.as_ref().map(|d| d.0.clone()),
-            }))
-        }
-        // Book series (from the files' tags), each with its books in reading
-        // order; books this player may not play are left out.
-        "books" if c1 == "series" => {
-            let rows: Vec<Value> = lib
-                .series_list()
-                .into_iter()
-                .filter_map(|crate::library::books::Series { name, books, with_author }| {
-                    let books: Vec<Value> = books
-                        .into_iter()
-                        .filter(|(album, _)| v.as_ref().map(|v| lib.album_track_ids(*album).iter().any(|t| v.tracks.get(*t))).unwrap_or(true))
-                        .filter_map(|(album, part)| {
-                            let al = lib.album(album)?;
-                            Some(json!({"album_id": al.id, "part": part, "title": al.title, "author": al.artist, "author_id": al.artist_id,
-                                "artwork_track_id": al.art_track, "year": al.year, "duration_ms": al.duration_ms}))
-                        })
-                        .collect();
-                    (!books.is_empty()).then(|| json!({"name": name, "count": books.len(), "books": books, "with_author": with_author}))
-                })
-                .collect();
-            Ok(json!({"count": rows.len(), "series_loop": rows}))
-        }
-        "books" if c1 == "seriesinfo" => {
-            let name = a.tag("name").ok_or("missing name")?;
-            Ok(match crate::toplists::series_info(name).await {
-                Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
-                None => json!({}),
-            })
-        }
         "books" if c1 == "forget" => {
             let album = a.tag_u32("album_id").ok_or("missing album_id")?;
             lib.forget_book(&who.clone().unwrap_or_else(|| pid.clone()), album);
             Ok(json!({}))
-        }
-        "books" if c1 == "inprogress" => {
-            let rows: Vec<Value> = lib
-                .books_in_progress(&who.clone().unwrap_or_else(|| pid.clone()))
-                .iter()
-                .filter_map(|p| {
-                    if let Some(v) = v
-                        && !lib.album_track_ids(p.album_id).iter().any(|t| v.tracks.get(*t))
-                    {
-                        return None;
-                    }
-                    let al = lib.album(p.album_id)?;
-                    Some(json!({"album_id": al.id, "title": al.title, "author": al.artist, "artwork_track_id": al.art_track,
-                        "position_ms": p.book_ms, "duration_ms": p.total_ms, "updated": p.updated}))
-                })
-                .collect();
-            let count = rows.len();
-            let mut items: Vec<_> = rows.into_iter().skip(a.num(2, 0)).take(a.num(3, usize::MAX)).collect();
-            let ids: Vec<_> = items.iter().filter_map(|book| book["album_id"].as_u64().map(|id| id as u32)).collect();
-            let ages = lib.book_age_minimums(&ids);
-            for (book, id) in items.iter_mut().zip(ids) {
-                let minimum_age = ages.get(&id).copied();
-                book["minimum_age"] = json!(minimum_age);
-                book["age_band"] = json!(book_age_band(minimum_age));
-            }
-            Ok(json!({"count": count, "books_loop": items}))
         }
         "alarms" => Ok(json!({"count": 0, "alarms_loop": []})),
         _ => err(format!("unknown command: {c0}")),
@@ -2399,6 +2476,74 @@ fn library_item(server: &Arc<Server>, a: &Args) -> String {
         return format!("music from {year}");
     }
     "music".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::scan::{self, RawTrack};
+
+    #[tokio::test]
+    async fn browse_books_without_connected_player() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-book-browse-{}", crate::security::random_hex(8)));
+        let (server, rx) = Server::new(cfg);
+        let task = tokio::spawn(crate::core::run(server.clone(), rx));
+        let lib = &server.lib;
+        let raw = RawTrack {
+            kind: Some(Kind::Audiobook), path: "/books/Novel/01.mp3".into(),
+            title: "Chapter one".into(), album: "Novel".into(), series: "Trilogy".into(),
+            artists: vec!["Author".into()], duration_ms: 120_000, ..Default::default()
+        };
+        lib.db.write(|c| scan::apply(c, &[("/books".into(), Kind::Audiobook)], vec![raw], &[])).unwrap();
+        let track = lib.find_track_by_path(std::path::Path::new("/books/Novel/01.mp3")).unwrap();
+        let album = lib.track(track).unwrap().album_id.unwrap();
+        let info = ["bookinfo".into(), format!("album_id:{album}")];
+        let caller = Caller::default();
+        let player = "02:aa:00:00:00:11";
+        let offline = Some(player);
+        // A previously selected player may be entirely unknown to this server.
+        for selected in [None, offline] {
+            let book = execute(&server, &caller, selected, &info).await.unwrap();
+            assert_eq!(book["parts"][0]["title"], "Chapter one");
+            assert!(book["position_ms"].is_null());
+            assert_eq!(book["nights"], json!([]));
+            let series = execute(&server, &caller, selected, &["books".into(), "series".into()]).await.unwrap();
+            assert_eq!(series["series_loop"][0]["name"], "Trilogy");
+        }
+        // A remembered player has a listener and rules even before reconnecting.
+        server.state.lock().players.entry(player.into()).or_default().assumed_user = Some(7);
+        lib.save_book_progress("u:7", album, track, 23_000, 23_000);
+        let book = execute(&server, &caller, offline, &info).await.unwrap();
+        assert_eq!(book["position_ms"], 23_000);
+        let progress = ["books".into(), "inprogress".into()];
+        assert_eq!(execute(&server, &caller, offline, &progress).await.unwrap()["count"], 1);
+        let places = ["listening".into(), "0".into(), "5000".into(), "library_id:audiobooks".into()];
+        assert_eq!(execute(&server, &caller, offline, &places).await.unwrap()["items"][0]["position_ms"], 23_000);
+        assert_eq!(execute(&server, &caller, None, &progress).await.unwrap()["count"], 0);
+        let signed_in = Caller { user: Some(crate::users::User {
+            id: 8, name: "Reader".into(), role: crate::users::Role::Adult,
+            profile: None, book_age: None, pin_hash: None, google: None,
+        }), ..Default::default() };
+        lib.save_book_progress("u:8", album, track, 42_000, 42_000);
+        for selected in [None, offline] {
+            assert_eq!(execute(&server, &signed_in, selected, &info).await.unwrap()["position_ms"], 42_000);
+        }
+        assert!(execute(&server, &caller, offline, &["play".into()]).await.is_err());
+        {
+            let mut state = server.state.lock();
+            state.profiles.insert("restricted".into(), Profile { block_audiobooks: true, ..Default::default() });
+            state.players.get_mut(player).unwrap().profile = Some("restricted".into());
+        }
+        assert!(execute(&server, &caller, offline, &info).await.is_err());
+        assert_eq!(execute(&server, &caller, offline, &progress).await.unwrap()["count"], 0);
+        let shelf = ["albums".into(), "0".into(), "20".into(), "library_id:audiobooks".into()];
+        assert_eq!(execute(&server, &caller, offline, &shelf).await.unwrap()["count"], 0);
+        assert_eq!(execute(&server, &caller, offline, &places).await.unwrap()["count"], 0);
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
+    }
+
 }
 
 #[cfg(test)]

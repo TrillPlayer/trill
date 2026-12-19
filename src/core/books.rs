@@ -58,11 +58,20 @@ impl Core {
     }
 
     pub(super) fn book_save(&mut self, m: &str) {
+        self.album_save(m, false);
         self.recorded_save(m, false);
-        let Some((album, book_ms)) = self.book_position(m) else { return };
-        let Some(cur) = self.players.get(m).and_then(|p| p.cur.clone()) else { return };
+        self.save_book_position(m, false);
+    }
+
+    // A short story can finish between periodic saves. At a natural end the
+    // last player report can still be several seconds shy of the chapter end.
+    pub(super) fn save_book_position(&mut self, m: &str, ended: bool) {
+        let Some(cur) = self.players.get(m).and_then(|p| p.cur.as_ref()) else { return };
+        let Some((album, before)) = cur.book else { return };
         let Item::Track(track) = cur.item else { return };
-        let offset = self.elapsed_ms(m);
+        if ended && !cur.started { return; }
+        let offset = if ended && cur.duration_ms > 0 { cur.duration_ms } else { self.elapsed_ms(m) };
+        let book_ms = before + u64::from(offset);
         let lib = self.lib();
         for id in self.group(m) {
             lib.save_book_progress(&self.server.listener_key(&id), album, track, offset, book_ms);
@@ -86,7 +95,7 @@ impl Core {
         p.book_session = fresh;
     }
 
-    /// Called every second: save book positions while playing.
+    /// Called every second: save positions while playing.
     pub(super) fn book_tick(&mut self, n: u64) {
         if !n.is_multiple_of(40) {
             return; // every ~10 s
@@ -97,7 +106,7 @@ impl Core {
             .filter(|(id, p)| {
                 self.master_of(id) == **id
                     && p.mode == Mode::Play
-                    && p.cur.as_ref().is_some_and(|c| c.started && (c.book.is_some() || c.recorded_listener.is_some()))
+                    && p.cur.as_ref().is_some_and(|c| c.started && (c.book.is_some() || c.recorded_listener.is_some() || c.album_listener.is_some()))
             })
             .map(|(id, _)| id.clone())
             .collect();

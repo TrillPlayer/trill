@@ -75,6 +75,17 @@ const until = (ts) => {
 };
 const mins = (s) => (s < 60 ? "under a minute" : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
 const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }); };
+const addedThisYear = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
+const addedEarlier = new Intl.DateTimeFormat([], { month: "short", year: "numeric" });
+function addedDate(seconds) {
+  if (!seconds) return "";
+  const date = new Date(seconds * 1000), today = new Date();
+  const days = Math.round((today.setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days > 1 && days < 7) return `${days} days ago`;
+  return (today.getFullYear() === date.getFullYear() ? addedThisYear : addedEarlier).format(date);
+}
 const toastBox = $("#toast");
 let toastTimer;
 function raiseToast() {
@@ -145,12 +156,15 @@ const cmd = (c) => act(async () => {
   await rpc(player, c);
   if (!S.live) await refreshStatus();
 })();
+function confirmQueueReplacement() {
+  if (!S.prefs?.confirm_replace || !S.status?.playlist_tracks || S.status.keep_queue) return true;
+  return confirm("Replace what's in the queue?");
+}
 function play(params, mode = "load", msg) {
   return act(async () => {
     const player = S.pid;
     if (!player) throw new Error("Choose a player first");
-    if (mode === "load" && S.prefs?.confirm_replace && S.status?.playlist_tracks > 0 && !S.status?.keep_queue
-      && !confirm("Replace what's in the queue?")) return;
+    if (mode === "load" && !confirmQueueReplacement()) return;
     if (mode === "load") await mobile?.streamTo(player);
     const r = await rpc(player, ["playlistcontrol", `cmd:${mode}`, ...params]);
     const kept = mode === "load" && S.status?.keep_queue && S.status?.playlist_tracks > 0;
@@ -227,6 +241,8 @@ function receivePlayers(players, states, local) {
   }
   renderChip();
   if (wasWaiting && !waitingForPlayer) refreshStatus();
+  if (!wasWaiting && waitingForPlayer) S.bookPage?.();
+  if (wasWaiting !== waitingForPlayer) S.refreshListening?.();
   return before !== S.pid;
 }
 let playersInFlight = null;
@@ -239,7 +255,10 @@ async function refreshPlayersNow() {
     const r = await rpc("", ["serverstatus", 0, 100, "local_player:1", "picker:1"]);
     if (receivePlayers(r.players_loop, r.picker_states, r.local_player) && events) connectEvents();
   } catch {
-    if (S.pid && !mobile?.isPhone(S.pid) && S.pid !== WP.player) waitingForPlayer = true;
+    if (S.pid && !mobile?.isPhone(S.pid) && S.pid !== WP.player && !waitingForPlayer) {
+      waitingForPlayer = true;
+      S.refreshListening?.();
+    }
     renderChip();
   }
 }
@@ -678,12 +697,15 @@ function applyStatus(st) {
   {
     const was = S.status?.playlist_loop?.[0], now_ = st.playlist_loop?.[0];
     const oldPodcast = podcastOf(S.status), newPodcast = podcastOf(st);
+    const modeChanged = S.status?.mode !== st.mode;
     const changed = S.status?.playlist_timestamp !== st.playlist_timestamp || S.status?.playlist_cur_index !== st.playlist_cur_index
       || S.status?.audiobook?.album_id !== st.audiobook?.album_id
+      || was?.album_id !== now_?.album_id || was?.url !== now_?.url || S.status?.player_connected !== st.player_connected
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
     S.status = st; statusAt = performance.now();
     renderBar(); renderChip(); S.bookPage?.();
+    if (changed || modeChanged) S.refreshListening?.();
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
   }
 }
@@ -711,7 +733,6 @@ function connectEvents() {
     if (!waitingForPlayer || status.player_connected !== 0) applyStatus(status);
   });
   es.addEventListener("plugins", () => {
-    if (events === es) refreshTourNavigation();
     if (events === es) refreshPluginNavigation().then(() => {
       if (location.hash.startsWith("#/radio")) route();
     });
@@ -1269,8 +1290,9 @@ const christmasLink = $('.side-music a[href="#/christmas"]');
 let currentSection = "";
 function setSection(sec) {
   currentSection = sec;
+  const subpage = location.hash.startsWith("#/tour/") ? "#/tours" : location.hash;
   const active = sec === "music" && !$(".app").classList.contains("sidebar-collapsed")
-    && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === location.hash);
+    && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === subpage);
   for (const a of document.querySelectorAll("[data-sec], .side-music a")) {
     const current = active && a.closest(".side") ? a === active : a.dataset.sec === sec;
     a.setAttribute("aria-current", current ? "page" : "false");
@@ -1365,7 +1387,7 @@ async function showRandomGrid() {
     closeIcon: svgIcon("close"),
     cover: (album, size) => album.artwork_track_id == null ? "" : cover(album.artwork_track_id, size),
     load: (offset, batch, seed, signal) => rpc(entry.player, [
-      "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`,
+      "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`, ...(entry.filters || []),
     ], { signal }),
     close: closeRandomGrid,
     fullscreen: mobile?.setGridFullscreen,
@@ -1409,8 +1431,7 @@ const APPLE_PODCASTS = "apple-podcasts";
 const INTERNET_RADIO = { id: "internet-radio", navigation: { live: true, label: "Internet Radio" } };
 const PODCASTS = { id: "podcasts", navigation: { recorded: true, rss: true, label: "Podcasts" } };
 async function refreshPluginNavigation() {
-  refreshTourNavigation();
-  const response = await api("GET", "/api/plugins/navigation").catch(() => null);
+  const [response] = await Promise.all([api("GET", "/api/plugins/navigation").catch(() => null), refreshTourNavigation()]);
   if (!response) return;
   S.providers = response.plugins || [];
 }
@@ -1419,6 +1440,7 @@ async function routeNow() {
   const [, top = "music", a, b, c, d] = (location.hash || "#/music").split("/");
   const arg = a && decodeURIComponent(a);
   view.className = "view";
+  S.refreshListening = null;
   if (mobile && (!mobile.online || top === "downloads" || (top === "now" && mobile.local))) {
     setSection("downloads");
     return mobile.render(top);
@@ -1462,6 +1484,12 @@ async function routeNow() {
     }
     const bedtime = top === "music" || (top === "books" && !arg);
     view.replaceChildren(...(bedtime ? [h("div", { class: "bedtime-slot", hidden: true })] : []), content);
+    // The last music and radio tabs can sit off the edge of a phone.
+    const currentTab = view.querySelector(".head > nav.seg [aria-current=page]");
+    if (currentTab && currentTab.parentNode.scrollWidth > currentTab.parentNode.clientWidth) {
+      currentTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    if (top === "book") S.bookPage?.();
     if (bedtime) refreshBedtimeBanner();
   } catch (e) {
     view.replaceChildren(empty("Something went wrong loading this page", e.message));
@@ -1573,6 +1601,9 @@ const ICONS = {
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
   grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
+  albumList: '<path d="M3 5h2M9 5h12M3 12h2M9 12h12M3 19h2M9 19h12"/>',
+  albumShelves: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 14a6 6 0 0 1 4 5v1"/>',
+  filter: '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
   // Random picks (the random album grid).
   dice: '<g style="fill:currentColor;stroke:none"><path fill-rule="evenodd" transform="rotate(-12 8 15)" d="M4.5 9.5h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 19v-7a2.5 2.5 0 0 1 2.5-2.5zM5.3 12a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.7 17.1a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM8 14.5a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z"/><path fill-rule="evenodd" transform="rotate(14 16 8)" d="M13 2.5h6a2.3 2.3 0 0 1 2.3 2.3v6a2.3 2.3 0 0 1-2.3 2.3h-6a2.3 2.3 0 0 1-2.3-2.3v-6A2.3 2.3 0 0 1 13 2.5zM14 4.6a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zM18 8.7a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/></g>',
   link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
@@ -1585,6 +1616,7 @@ const ICONS = {
   save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
   radio: '<use href="#nav-radio"/>',
   christmas: '<use href="#nav-christmas"/>',
+  tours: '<use href="#nav-tours"/>',
   speaker: '<use href="#nav-players"/>',
   settings: '<use href="#nav-settings"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
@@ -1600,25 +1632,30 @@ function tileActions(params, title, resumeLabel) {
 }
 function albumTile(a, href) {
   return h("div", { class: "tile" },
-    h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}` },
+    h("a", { class: "tile-link", href: typeof href === "string" ? href : `#/album/${a.id}`, title: [a.album, a.artist].filter(Boolean).join(" · ") },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
       h("b", {}, a.album)),
     h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
       a.artist_id && a.artist ? h("a", { class: "quiet-link", href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, a.artist && a.year ? ", " : "", a.year || ""),
     tileActions([`album_id:${a.id}`], a.album));
 }
-// A series on the shelf: the book you're on (or the first), how far along.
+// Follow the same next-volume suggestion on the shelf and the series page.
+function seriesChoice(se, prog) {
+  return se.books.find((b) => prog[b.album_id]?.next_in_series === se.name)
+    || se.books.find((b) => prog[b.album_id]?.position_ms) || se.books[0];
+}
 function seriesTile(se, prog) {
-  const cur = se.books.find((b) => prog[b.album_id]) || se.books[0];
+  const cur = seriesChoice(se, prog);
   const artwork = cur.artwork_track_id ?? se.books.find((b) => b.artwork_track_id != null)?.artwork_track_id;
   const p = prog[cur.album_id];
-  const note = p ? `${cur.part ? `Book ${cur.part}` : cur.title} under way` : `${se.count} ${se.count === 1 ? "book" : "books"}`;
+  const part = cur.part ? `Book ${cur.part}` : cur.title;
+  const note = p?.next_in_series ? `Up next · ${part}` : p ? `${part} under way` : catalogueCount(se.count, "book");
   return h("div", { class: "tile series-tile" },
     h("a", { class: "tile-link", href: `#/series/${enc(se.name)}` },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(artwork), srcset: coverSrcset(artwork), sizes: TILE_SIZES }),
-        p ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
+        p?.position_ms ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
       h("b", {}, se.name), h("small", {}, note)),
-    tileActions([`album_id:${cur.album_id}`], cur.title, p ? "Continue" : "Play"));
+    tileActions([`album_id:${cur.album_id}`], cur.title, p?.position_ms ? "Continue" : "Play"));
 }
 // Christmas: the albums, the stray songs, and two ways to just put it on.
 async function christmasView() {
@@ -1655,15 +1692,12 @@ function tourFigure(im, cls = "tour-fig") {
       im.credit || im.licence ? h("small", {}, im.link ? h("a", { href: im.link, target: "_blank", rel: "noopener" }, ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""])
         : ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""]) : null));
 }
-const tourTile = (t) => h("div", { class: "tile tour-tile" },
-  h("a", { class: "tile-link", href: `#/tour/${enc(t.id)}` },
-    h("span", { class: "art" }, h("img", { src: tourCover(t, 400), alt: "", loading: "lazy" })),
-    h("b", {}, t.title), h("small", {}, t.subtitle)));
 const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
 async function refreshTourNavigation() {
   const r = await api("GET", "/api/tours").catch(() => null);
   S.toursOn = !!r?.enabled;
-  document.querySelectorAll('[data-sec="tours"]').forEach((a) => (a.hidden = !S.toursOn));
+  document.querySelectorAll('.side-music a[href="#/tours"], .music-shortcuts a[href="#/tours"]').forEach((a) => (a.hidden = !S.toursOn));
+  setSection(currentSection);
   return r;
 }
 async function toursView() {
@@ -1779,24 +1813,26 @@ function bookAgeLabel(book) {
 }
 async function seriesView(name) {
   const P = S.pid;
-  const [all, inprog] = await Promise.all([rpc(P, ["books", "series"]), P ? rpc(P, ["books", "inprogress"]).catch(() => ({ books_loop: [] })) : { books_loop: [] }]);
+  const [all, { prog }] = await Promise.all([rpc(P, ["books", "series"]), bookPlaces(P)]);
   const se = (all.series_loop || []).find((x) => x.name === name);
   if (!se) return empty("No such series", "It may have been renamed, or none of its books can play on this player.");
-  const prog = Object.fromEntries((inprog.books_loop || []).map((b) => [b.album_id, b]));
-  const cur = se.books.find((b) => prog[b.album_id]) || se.books[0];
+  const cur = seriesChoice(se, prog);
   const authors = [...new Map(se.books.filter((b) => b.author).map((b) => [b.author, b.author_id])).entries()];
   const about = h("div", { class: "synopsis" });
   rpc(P, ["books", "seriesinfo", `name:${name}`]).then((x) => {
     if (x.text) about.replaceChildren(clampText(x.text, h("a", { href: x.url, target: "_blank", rel: "noopener" }, `Read more on ${x.source}`)));
   }).catch(() => {});
-  const books = se.books.map((b) => ({ ...b, position_ms: prog[b.album_id]?.position_ms, label: b.part ? `Book ${b.part}` : null }));
-  return h("div", {},
+  const books = se.books.map((b) => ({
+    ...b, position_ms: prog[b.album_id]?.position_ms,
+    label: [prog[b.album_id]?.next_in_series ? "Up next" : null, b.part ? `Book ${b.part}` : null].filter(Boolean).join(" · "),
+  }));
+  return h("div", { class: "book-shelf" },
     h("div", { class: "series-head" },
       h("h1", {}, se.name),
       h("p", {}, authors.map(([a, id], i) => [i ? ", " : "", id ? h("a", { href: `#/books/${id}` }, a) : a]), `, ${se.count} ${se.count === 1 ? "book" : "books"}`),
       about,
       h("div", { class: "bar-row" }, h("button", { class: "btn", onclick: () => play([`album_id:${cur.album_id}`]) },
-        prog[cur.album_id] ? `Continue ${cur.part ? `book ${cur.part}` : cur.title}` : `Start ${cur.part ? `book ${cur.part}` : cur.title}`))),
+        prog[cur.album_id]?.position_ms ? `Continue ${cur.part ? `book ${cur.part}` : cur.title}` : `Start ${cur.part ? `book ${cur.part}` : cur.title}`))),
     grid(books, (b) => bookTile(b), ["", ""]));
 }
 function bookTile(b) {
@@ -1817,15 +1853,6 @@ async function forgetBook(id, title) {
 }
 function grid(items, tile, emptyMsg) {
   return items.length ? h("div", { class: "grid" }, items.map(tile)) : empty(...emptyMsg);
-}
-function names(items, label, href) {
-  let last = "";
-  return h("div", { class: "names" }, items.flatMap((it) => {
-    const k = (it.textkey || label(it)[0] || "#").toUpperCase(); const out = [];
-    if (k !== last) { out.push(h("div", { class: "key" }, k)); last = k; }
-    out.push(h("a", { href: href(it) }, label(it)));
-    return out;
-  }));
 }
 // Small row button: icon and label; phones show just the icon.
 // ------------------------------------------------------------------ Ask
@@ -2099,18 +2126,30 @@ function trackList(tracks, playFrom, opts = {}) {
 }
 
 // ---------------------------------------------------------------- home
-const RAIL_BATCH = 8;
+const RAIL_BATCH = 16;
 
-function musicRail(title, initial, tile, fetchPage) {
+function playingItem() {
+  const st = S.status;
+  if (waitingForPlayer || st?.mode !== "play" || st.player_connected === 0) return null;
+  return st.audiobook || st.playlist_loop?.[0];
+}
+
+// Shelves move in columns. The same albums fit eight to a column in a
+// desktop list, or one to a column in a row of covers on smaller screens.
+function musicRail(title, initial, tile, fetchPage, listening = false) {
   const track = h("div", { class: "music-rail-track" });
   const viewport = h("div", { class: "music-rail-window" }, track);
-  const back = h("button", { type: "button", class: "rail-arrow prev", "aria-label": `Previous in ${title}`, hidden: true, onclick: () => move(-columns) }, svgIcon("chevron"));
-  const forward = h("button", { type: "button", class: "rail-arrow next", "aria-label": `Next in ${title}`, hidden: true, onclick: () => move(columns) }, svgIcon("chevron"));
-  const rail = h("div", { class: "music-rail" }, viewport, back, forward);
-  let start = 0, columns = 1, step = 0, more = false, pending = false, revision = 0;
+  const arrow = (label, dir) => h("button", { type: "button", class: `rail-arrow ${dir < 0 ? "prev" : "next"}`,
+    "aria-label": `${label} in ${title}`, onclick: () => move(dir * columns) }, svgIcon("chevron"));
+  const back = arrow("Previous", -1), forward = arrow("Next", 1);
+  const controls = h("div", { class: "rail-controls" }, back, forward);
+  const rail = h("section", { class: listening ? "listening-section" : "featured-shelf" },
+    h("div", { class: "shelf-head" }, h("h2", { title }, title), controls), viewport);
+  let start = 0, columns = 1, rows = 1, step = 0, more = false, pending = false, revision = 0;
   let gesture = null, suppressClick = false;
   let wheelDistance = 0, lastWheelAt = -Infinity;
-  const limit = () => Math.max(0, track.childElementCount - columns);
+  let visible = [];
+  const limit = () => Math.max(0, Math.ceil(visible.length / rows) - columns);
   const position = (drag = 0) => {
     const offset = Math.min(limit() * step, Math.max(0, start * step - drag));
     track.style.transform = `translateX(${-offset}px)`;
@@ -2118,12 +2157,38 @@ function musicRail(title, initial, tile, fetchPage) {
   const render = () => {
     start = Math.min(start, limit());
     position();
-    const focused = document.activeElement;
-    back.hidden = start === 0;
-    forward.hidden = start >= limit() && !more;
-    if (focused === back && back.hidden && !forward.hidden) forward.focus({ preventScroll: true });
-    if (focused === forward && forward.hidden && !back.hidden) back.focus({ preventScroll: true });
-    Array.from(track.children).forEach((item, i) => { item.inert = i < start || i >= start + columns; });
+    controls.hidden = !limit() && !more;
+    back.disabled = start === 0;
+    forward.disabled = start >= limit() && !more;
+    visible.forEach((item, i) => { item.inert = i < start * rows || i >= (start + columns) * rows; });
+  };
+  const layout = () => {
+    const width = viewport.clientWidth;
+    if (!width) return;
+    const style = getComputedStyle(track);
+    const gap = parseFloat(style.columnGap);
+    const first = start * rows;
+    rows = Number(style.getPropertyValue("--shelf-rows")) || 1;
+    const minWidth = listening ? (width < 500 ? 154 : 216) : (width < 500 ? 78 : 102);
+    columns = rows > 1 ? 1 : Math.min(RAIL_BATCH, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
+    if (listening && visible.length > columns) rows = 2;
+    start = Math.floor(first / rows);
+    step = (width + gap) / columns;
+    track.style.setProperty("--rail-columns", columns);
+    track.style.setProperty("--rail-rows", Math.min(visible.length, rows));
+    render();
+  };
+  // Keep hidden entries in the track so page offsets and progress updates
+  // still match the server. Only visible tiles take up space or receive focus.
+  const syncItems = () => {
+    visible = Array.from(track.children);
+    if (listening) {
+      const album = playingItem()?.album_id;
+      for (const item of visible) item.hidden = album != null && item.dataset.albumId === String(album);
+      visible = visible.filter((item) => !item.hidden);
+      rail.hidden = !visible.length;
+    }
+    if (rail.isConnected) layout();
   };
   const reset = (page) => {
     revision++;
@@ -2133,7 +2198,7 @@ function musicRail(title, initial, tile, fetchPage) {
     pending = false;
     forward.removeAttribute("aria-busy");
     track.replaceChildren(...page.items.map(tile));
-    render();
+    syncItems();
   };
   async function move(amount) {
     if (!amount || pending) return;
@@ -2147,6 +2212,7 @@ function musicRail(title, initial, tile, fetchPage) {
         if (revision !== current || !rail.isConnected) return;
         track.append(...page.items.map(tile));
         more = page.more && page.items.length > 0;
+        syncItems();
       } catch (e) {
         if (revision === current && rail.isConnected) toast(e.message, true);
         return;
@@ -2162,15 +2228,7 @@ function musicRail(title, initial, tile, fetchPage) {
   }
   const ro = new ResizeObserver(() => {
     if (!viewport.isConnected) { ro.disconnect(); return; }
-    const width = viewport.clientWidth;
-    if (!width) return;
-    const gap = parseFloat(getComputedStyle(track).columnGap);
-    const minWidth = width < 600 ? 128 : 160;
-    columns = Math.min(RAIL_BATCH, Math.max(1, Math.floor((width + gap) / (minWidth + gap))));
-    step = (width + gap) / columns;
-    rail.style.setProperty("--rail-columns", columns);
-    rail.style.setProperty("--rail-arrow-top", `${(step - gap) / 2}px`);
-    render();
+    layout();
   });
   ro.observe(viewport);
   rail.addEventListener("wheel", (e) => {
@@ -2235,56 +2293,464 @@ function musicRail(title, initial, tile, fetchPage) {
     }
   }, true);
   reset(initial);
-  return { rail, reset };
+  return { rail, reset, syncItems };
 }
 
-// Featured: what to play next (books under way, suggestions, new arrivals).
+function paintListening(tile, { position_ms, duration_ms, next_in_series }) {
+  const pct = duration_ms ? Math.min(100, 100 * position_ms / duration_ms) : 0;
+  const remaining = duration_ms ? `${fmtMs(duration_ms - position_ms)} left` : fmtMs(position_ms);
+  $("small", tile).textContent = next_in_series ? `Next in ${next_in_series}` : remaining;
+  const meter = $(".listening-meter", tile);
+  if (duration_ms) meter.setAttribute("aria-valuenow", Math.floor(pct));
+  meter.setAttribute("aria-valuetext", remaining);
+  meter.firstChild.hidden = !position_ms;
+  meter.firstChild.style.width = `${pct}%`;
+}
+function listeningTile(item) {
+  const { kind, album_id, title, artist, artwork_track_id, next_in_series } = item;
+  const book = kind === "book";
+  const resume = () => play([`album_id:${album_id}`, ...(book ? [] : ["resume:1"])]);
+  const tile = h("div", { class: "listening-tile", "data-album-id": album_id },
+    h("button", { class: "listening-play", type: "button", "aria-label": next_in_series ? `Start ${title}, next in ${next_in_series}` : `Continue ${title}`, onclick: resume },
+      h("img", { loading: "lazy", alt: "", src: cover(artwork_track_id, 150) }), svgIcon("play")),
+    h("a", { class: "listening-info", href: `#/${kind}/${album_id}`, title: [title, artist, next_in_series].filter(Boolean).join(" · ") },
+      h("b", {}, title), h("span", {}, artist),
+      h("small"), h("span", { class: "listening-meter", role: "progressbar", "aria-label": title }, h("span"))));
+  paintListening(tile, item);
+  return tile;
+}
+setInterval(() => {
+  if (!document.hidden && S.status?.mode === "play" && !mobile?.local) S.refreshListening?.();
+}, 15_000);
+
+function asPage(data, key, start = 0) {
+  const items = data[key] || [];
+  return { items, more: data.has_more ?? (start + items.length < data.count) };
+}
+function listeningPage(player, library, start = 0) {
+  return rpc(player, ["listening", start, RAIL_BATCH, `library_id:${library}`]);
+}
+function listeningSection(P, library, listening) {
+  const inProgress = (start) => listeningPage(P, library, start);
+  const title = "Continue listening";
+  const progress = musicRail(title, asPage(listening, "items"), listeningTile,
+    async (start) => asPage(await inProgress(start), "items", start), true);
+  const section = progress.rail;
+  let revision = 0, previous = listening;
+  S.refreshListening = async () => {
+    if (!section.isConnected || S.pid !== P) { S.refreshListening = null; return; }
+    progress.syncItems();
+    const request = ++revision;
+    const data = await inProgress().catch(() => null);
+    if (!data?.items || !section.isConnected || request !== revision) return;
+    // Keep the scroll position and keyboard focus as the meters advance.
+    if (data.count === previous.count && data.items.every((item, i) => item.album_id === previous.items[i]?.album_id && item.next_in_series === previous.items[i].next_in_series)) {
+      const tiles = section.querySelectorAll(".listening-tile");
+      data.items.forEach((item, i) => {
+        if (item.position_ms !== previous.items[i].position_ms) paintListening(tiles[i], item);
+      });
+    } else {
+      progress.reset(asPage(data, "items"));
+    }
+    previous = data;
+  };
+  return section;
+}
+
+// Keep this strip and the full-screen grid on the same shuffle. Back from
+// an album also restores the neighbouring covers without saving any artwork.
+const pickSeed = () => Math.floor(Math.random() * 2 ** 32);
+function randomAlbums(player, seed, filters = history.state?.albumFilters || []) {
+  return rpc(player, ["albums", 0, 72, "tags:lja", "sort:random", `shuffle_seed:${seed}`, ...filters]);
+}
+
+// Keep filters with this visit, including Back from a record. Ordinary
+// browsing needs no category requests until someone opens the controls.
+function albumFilters(player, update) {
+  let active = history.state?.albumFilters || [];
+  const panel = h("form", { class: "album-filters", hidden: true, "aria-label": "Filter albums" });
+  const toggle = h("button", { type: "button", class: "shelf-action filter-toggle", title: "Filter albums",
+    "aria-label": "Filter albums", "aria-expanded": "false", onclick: () => show(panel.hidden) }, svgIcon("filter"));
+  const submit = h("button", { class: "btn small", type: "submit" }, "Apply");
+  const clear = h("button", { class: "shelf-action", type: "button", onclick: act(() => apply([])) }, "Clear");
+  const select = (label) => h("select", { class: "inp", "aria-label": label }, h("option", { value: "" }, label));
+  const heard = select("Any listening history"), genre = select("All genres"), decade = select("All decades");
+  const fields = [heard, genre, decade];
+  const option = (value, label) => h("option", { value, selected: active.includes(value) }, label);
+  heard.append(option("album_history:played", "Played before"), option("album_history:rediscover", "Last played over 6 weeks ago"),
+    option("album_history:unplayed", "Never played"));
+  panel.append(...fields, submit, clear);
+  panel.addEventListener("submit", act(async (event) => {
+    event.preventDefault();
+    await apply(fields.map((field) => field.value).filter(Boolean));
+  }));
+  async function apply(next) {
+    if (submit.disabled) return;
+    submit.disabled = clear.disabled = true;
+    try {
+      if (update) await update(next);
+      if (!panel.isConnected || S.pid !== player) return;
+      active = next;
+      history.replaceState({ ...history.state, albumFilters: active }, "");
+      if (!active.length) fields.forEach((field) => { field.value = ""; });
+      if (update) show(!!active.length);
+      else await route();
+    } finally { submit.disabled = clear.disabled = false; }
+  }
+  let requested = false;
+  function show(open) {
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.classList.toggle("active", !!active.length);
+    if (!open || requested) return;
+    requested = true;
+    genre.disabled = decade.disabled = submit.disabled = true;
+    Promise.all([cataloguePages(player, "genres", "previews:1"), cataloguePages(player, "years")]).then(([genres, years]) => {
+      genre.append(...genres.map((g) => option(`genre_id:${g.id}`, g.genre)));
+      const decades = new Set(years.map(({ year }) => Math.floor(year / 10) * 10));
+      decade.append(...[...decades].map((d) => option(`decade:${d}`, d ? `${d}s` : "Other years")));
+    }).catch((error) => { requested = false; if (panel.isConnected) toast(error.message, true); })
+      .finally(() => { genre.disabled = decade.disabled = submit.disabled = false; });
+  }
+  show(!!active.length);
+  return { toggle, panel };
+}
+
+function randomPicks(player, data, seed) {
+  const strip = h("div", { class: "pick-strip" });
+  const caption = h("span", { class: "pick-caption" });
+  function pick(a) {
+    const label = [a.album, a.artist].filter(Boolean).join(" · ");
+    const show = () => { caption.textContent = label; };
+    const clear = () => { caption.textContent = ""; };
+    return h("div", { class: "album-pick", onmouseenter: show, onmouseleave: clear, onfocusin: show, onfocusout: clear },
+      h("a", { href: `#/album/${a.id}`, title: label },
+        h("img", { src: cover(a.artwork_track_id, 150), alt: label, loading: "lazy" })),
+      h("button", { type: "button", "aria-label": `Play ${label}`, title: `Play ${a.album}`,
+        onclick: () => play([`album_id:${a.id}`]) }, svgIcon("play")));
+  }
+  let columns = 0;
+  function display() {
+    const width = strip.clientWidth;
+    if (!width) return;
+    const next = Math.min(36, Math.max(1, Math.floor(width / (width < 600 ? 50 : 64))));
+    if (columns === next) return;
+    columns = next;
+    strip.style.setProperty("--picks", columns);
+    const visible = data.albums_loop.slice(0, columns * 2);
+    while (strip.childElementCount > visible.length) strip.lastChild.remove();
+    strip.append(...visible.slice(strip.childElementCount).map(pick));
+  }
+  const ro = new ResizeObserver(() => {
+    if (strip.isConnected) display();
+    else ro.disconnect();
+  });
+  ro.observe(strip);
+  const shuffle = h("button", { type: "button", class: "shelf-action", "aria-label": "Shuffle random picks", title: "Shuffle random picks",
+    onclick: act(() => refresh(history.state?.albumFilters || [])) }, svgIcon("dice"));
+  const one = h("button", { type: "button", class: "shelf-action play-pick", "aria-label": "Play one random album", title: "Play a random album from these picks",
+    onclick: () => {
+      const album = data.albums_loop[Math.floor(Math.random() * strip.childElementCount)];
+      if (album) play([`album_id:${album.id}`], "load", `Playing ${album.album}`);
+    } }, svgIcon("play"), h("span", {}, "Play one"));
+  const full = h("button", { type: "button", class: "shelf-action random-grid-launch", "aria-haspopup": "dialog",
+    title: "Open full grid", "aria-label": "Open full grid",
+    onclick: () => openRandomGrid({ player, initial: data.albums_loop, seed, count: data.count, filters: history.state?.albumFilters }) },
+    svgIcon("grid"), h("span", {}, "Open full grid"));
+  const noMatch = h("p", { class: "muted", role: "status" }, "No albums match these filters.");
+  function availability() {
+    noMatch.hidden = !!data.albums_loop.length;
+    full.disabled = one.disabled = shuffle.disabled = !noMatch.hidden;
+  }
+  async function refresh(filters) {
+    const next = pickSeed();
+    shuffle.disabled = one.disabled = full.disabled = toggle.disabled = panel.inert = true;
+    try {
+      const result = await randomAlbums(player, next, filters);
+      if (!strip.isConnected || player !== S.pid) return;
+      data = result;
+      seed = next;
+      history.replaceState({ ...history.state, pickSeed: seed }, "");
+      columns = 0;
+      strip.replaceChildren();
+      display();
+    } finally {
+      toggle.disabled = panel.inert = false;
+      availability();
+    }
+  }
+  const { toggle, panel } = albumFilters(player, refresh);
+  availability();
+  return h("section", {},
+    h("div", { class: "shelf-head" }, h("h2", {}, "Random picks"), shuffle, toggle, caption, one, full),
+    panel, strip, noMatch);
+}
+
+function mixShelf(player, initial) {
+  if (!initial.mixes?.length) return null;
+  const cards = h("div", { class: "mixes" });
+  let blend;
+  const auto = h("button", { type: "button", class: "play-for-me", title: "Blend these mixes into one queue",
+    onclick: () => play([`track_id:${blend.join(",")}`], "load", "Playing a blend of these mixes") },
+    svgIcon("play"), "Play for me");
+  function render({ mixes, play_for_me }) {
+    blend = play_for_me;
+    auto.hidden = mixes.length < 2 || !blend?.length;
+    fill(cards, mixes.map(({ title, subtitle, covers, track_ids }) => {
+      const count = catalogueCount(track_ids.length, "track");
+      const label = [title, count, subtitle].filter(Boolean).join(" · ");
+      return h("button", { type: "button", class: "mix", title: label, "aria-label": `Play ${label}`,
+        onclick: () => play([`track_id:${track_ids.join(",")}`], "load", `Playing ${title}`) },
+        h("span", { class: "mix-art" }, (covers.length === 4 ? covers : [covers[0]]).map((id) =>
+          h("img", { src: cover(id, 80), alt: "", loading: "lazy" }))),
+        h("span", { class: "mix-info" }, h("b", {}, title), h("small", {}, subtitle || count)), svgIcon("play"));
+    }));
+  }
+  render(initial);
+  const shuffle = h("button", { type: "button", class: "shelf-action", title: "Shuffle mixes", "aria-label": "Shuffle mixes",
+    onclick: act(async () => {
+      shuffle.disabled = true;
+      try {
+        const seed = pickSeed();
+        const data = await rpc(player, ["mixes", `shuffle_seed:${seed}`]);
+        if (!cards.isConnected || S.pid !== player || !data.mixes?.length) return;
+        history.replaceState({ ...history.state, mixSeed: seed }, "");
+        render(data);
+      } finally { shuffle.disabled = false; }
+    }) }, svgIcon("dice"));
+  return h("section", { class: "mix-shelf" },
+    h("div", { class: "shelf-head" }, h("h2", {}, "Mixes"), shuffle, auto), cards);
+}
+
+function featuredAlbum(a, fresh) {
+  const label = [a.album, a.artist].filter(Boolean).join(" · ");
+  return h("div", { class: "tile featured-album" },
+    h("a", { class: "tile-link", href: `#/album/${a.id}`, title: label },
+      h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id, 150) }),
+      h("b", {}, a.album)),
+    h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null,
+      a.artist_id && a.artist ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist),
+    h("span", { class: "album-date" }, fresh ? addedDate(a.addedTime) : a.year || ""),
+    tileActions([`album_id:${a.id}`], a.album));
+}
+
 async function featuredBody() {
   const P = S.pid;
-  const shuffleSeed = () => Math.floor(Math.random() * 2 ** 32);
-  const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSEk", `sort:${sort}`, ...tags]);
-  const inProgress = (start = 0) => P ? rpc(P, ["books", "inprogress", start, RAIL_BATCH]) : Promise.resolve({});
-  const asPage = (data, key, start = 0) => {
-    const items = data[key] || [];
-    return { items, more: data.has_more ?? (start + items.length < data.count) };
-  };
-  const similarTags = [`shuffle_seed:${shuffleSeed()}`];
-  const randomSeed = shuffleSeed();
-  const randomTags = [`shuffle_seed:${randomSeed}`];
-  const [books, fresh, favs, similar, random, recent, tours] = await Promise.all([
-    inProgress().catch(() => ({})),
+  const seed = history.state?.pickSeed ?? pickSeed();
+  if (history.state?.pickSeed == null) history.replaceState({ ...history.state, pickSeed: seed }, "");
+  const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSEkD", `sort:${sort}`, ...tags]);
+  const similarTags = [catalogueShuffle()];
+  const [listening, fresh, favs, similar, random, recent, suggestions] = await Promise.all([
+    listeningPage(P, "music").catch(() => ({})),
     albums("new"),
-    rpc(P, ["favorites", "items", 0, 12]).catch(() => ({ loop_loop: [] })),
+    rpc(P, ["favorites", "items", 0, 12]).catch(() => ({})),
     albums("similar", 0, similarTags).catch(() => ({})),
-    albums("random", 0, randomTags).catch(() => ({})),
+    randomAlbums(P, seed).catch(() => ({})),
     albums("recentlyplayed").catch(() => ({})),
-    refreshTourNavigation().catch(() => null),
+    rpc(P, ["mixes", history.state?.mixSeed == null ? catalogueShuffle() : `shuffle_seed:${history.state.mixSeed}`]).catch(() => ({})),
   ]);
-  const albumRail = (title, initial, sort, tags) => musicRail(title, asPage(initial, "albums_loop"), (a) => albumTile(a),
-    async (start) => asPage(await albums(sort, start, tags()), "albums_loop", start));
-  const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
+  const shelf = (title, initial, sort, tags) => initial.albums_loop?.length ? musicRail(title,
+    asPage(initial, "albums_loop"), (a) => featuredAlbum(a, sort === "new"),
+    async (start) => asPage(await albums(sort, start, tags), "albums_loop", start)).rail : null;
   if (similar.recent_albums?.length) similarTags.push(`recent_albums:${similar.recent_albums.join(",")}`);
-  const randomRail = random.albums_loop?.length ? albumRail("Random picks", random, "random", () => randomTags) : null;
-  const gridButton = h("button", {
-    type: "button", class: "btn quiet random-grid-launch", title: "Random album grid",
-    "aria-label": "Random album grid", "aria-haspopup": "dialog",
-    onclick: () => openRandomGrid({ player: P, initial: random.albums_loop, seed: randomSeed, count: random.count }),
-  }, svgIcon("dice"));
+  const similarTitle = similar.seed ? `Because you played ${similar.seed}` : "Like your recent listening";
   return h("div", { class: "music-featured" },
-    books.books_loop?.length ? [h("h2", {}, "Continue listening"), musicRail("Continue listening", asPage(books, "books_loop"), (b) => bookTile(b),
-      async (start) => asPage(await inProgress(start), "books_loop", start)).rail] : null,
-    similar.albums_loop?.length ? [h("h2", {}, similarTitle), albumRail(similarTitle, similar, "similar", () => similarTags).rail] : null,
-    h("h2", {}, "Recently added"), fresh.albums_loop?.length ? albumRail("Recently added", fresh, "new", () => []).rail
+    listeningSection(P, "music", listening),
+    random.albums_loop && fresh.albums_loop?.length ? randomPicks(P, random, seed) : null,
+    mixShelf(P, suggestions),
+    fresh.albums_loop?.length ? h("div", { class: "featured-shelves" },
+      shelf("Recently added", fresh, "new"),
+      shelf("Recently played", recent, "recentlyplayed"),
+      shelf(similarTitle, similar, "similar", similarTags))
       : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
-    randomRail ? [h("div", { class: "head" }, h("h2", {}, "Random picks"), gridButton), randomRail.rail] : null,
-    recent.albums_loop?.length ? [h("h2", {}, "Recently played"), albumRail("Recently played", recent, "recentlyplayed", () => []).rail] : null,
-    tours?.enabled && tours.tours.length ? [h("div", { class: "head" }, h("h2", {}, "Tours"), h("a", { class: "btn quiet", href: "#/tours" }, "All tours")),
-      musicRail("Tours", { items: tours.tours, more: false }, tourTile, async () => ({ items: [], more: false })).rail] : null,
-    P || S.me ? [h("div", { class: "head" }, h("h2", {}, "Favourites"), h("a", { class: "btn quiet", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
-      favs.loop_loop?.length ? h("div", { class: "bar-row" }, favs.loop_loop.map((f) => favouriteItem(f, P, "btn quiet", f.name))) : null] : null);
+    P || S.me ? h("section", { class: "featured-favourites" },
+      h("div", { class: "shelf-head" }, h("h2", {}, "Favourites"),
+        h("a", { class: "shelf-action", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
+      favs.loop_loop?.length ? h("div", { class: "bar-row" }, favs.loop_loop.map((f) => favouriteItem(f, P, "btn quiet small", f.name))) : null) : null);
 }
 
 // ---------------------------------------------------------------- music
+// Keep shuffled pages on one seed when paging or returning to this entry.
+const catalogueShuffle = () => `shuffle_seed:${parseInt(entryKey().slice(0, 8), 36) >>> 0}`;
+
+// Read the entire index in bounded pages.
+async function cataloguePages(player, kind, ...tags) {
+  const rows = [];
+  for (;;) {
+    const page = await rpc(player, [kind, rows.length, 5000, ...tags]);
+    const batch = kind === "listening" ? page.items : page[`${kind}_loop`];
+    rows.push(...batch);
+    if (!batch.length || !page.count || rows.length >= page.count) return rows;
+  }
+}
+
+function catalogueGroups(items, key) {
+  const groups = new Map();
+  for (const item of items) {
+    const id = key(item);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(item);
+  }
+  return groups;
+}
+
+const catalogueCount = (n, noun) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+
+// The server's textkeys already fold accents and skip leading articles.
+// Keep all sections on one page so Back restores the same scroll position.
+function catalogueIndex(items, key, layout, render) {
+  const results = (rows) => h("div", { class: `catalogue-${layout}` }, rows.map(render));
+  if (!key) return results(items);
+  const letters = catalogueGroups(items, (item) => {
+    const letter = key(item);
+    return /^[A-Z]$/.test(letter) ? letter : "#";
+  });
+  if (letters.size < 2) return results(items);
+  const targets = new Map();
+  const sections = [];
+  for (const [letter, rows] of letters) {
+    const title = h("h2", { tabindex: "-1" }, letter);
+    sections.push(h("section", {}, title, results(rows)));
+    targets.set(letter, title);
+  }
+  return catalogueJumps(targets, sections);
+}
+
+function catalogueJumps(targets, content) {
+  const nav = h("nav", { class: "catalogue-az", "aria-label": "Jump to letter" });
+  for (const [letter, target] of targets) {
+    nav.append(h("button", { type: "button", "aria-label": `Jump to ${letter}`, onclick: () => {
+      target.scrollIntoView({ block: "start" });
+      target.focus({ preventScroll: true });
+    } }, letter));
+  }
+  return h("div", { class: "catalogue-index" }, nav, h("div", { class: "catalogue-sections" }, content));
+}
+
+function catalogueChoices(label, selected, options, change) {
+  return h("div", { class: "catalogue-choices", role: "group", "aria-label": label },
+    options.map(([value, text, icon]) => h("button", { type: "button", title: text, "aria-label": text, "aria-pressed": String(value === selected),
+      onclick: (e) => {
+        const button = e.currentTarget;
+        if (button.getAttribute("aria-pressed") === "true") return;
+        for (const b of button.parentNode.children) b.setAttribute("aria-pressed", String(b === button));
+        change(value);
+      },
+    }, icon ? svgIcon(icon) : value.toUpperCase())));
+}
+
+function cataloguePlay(label, params) {
+  return h("button", { class: "catalogue-play", type: "button", title: label, "aria-label": label, onclick: () => play(params) }, svgIcon("play"));
+}
+
+function albumListRow(a) {
+  const title = [a.album, a.artist].filter(Boolean).join(" · ");
+  return h("div", { class: "catalogue-row" },
+    h("a", { href: `#/album/${a.id}`, title },
+      h("img", { loading: "lazy", src: cover(a.artwork_track_id, 150), alt: "" }),
+      h("b", {}, a.explicit ? [albumExplicitMark(a), " "] : null, a.album)),
+    h("span", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}`, title: a.artist }, a.artist) : a.artist,
+      a.year ? h("span", { class: "catalogue-mobile-year" }, `${a.artist ? " · " : ""}${a.year}`) : null),
+    h("span", { title: "Year" }, a.year || "—"), h("span", { title: "Tracks" }, a.tracks),
+    h("span", { title: "Length" }, a.duration ? fmt(a.duration) : "—"),
+    h("span", { title: "Added" }, addedDate(a.addedTime)),
+    cataloguePlay(`Play ${title}`, [`album_id:${a.id}`]));
+}
+
+function shelfAlbum(a) {
+  return h("div", {},
+    h("a", { href: `#/album/${a.id}`, title: a.album },
+      h("img", { loading: "lazy", src: cover(a.artwork_track_id, 150), alt: "" }),
+      h("b", {}, a.album),
+      h("small", {}, a.explicit ? [albumExplicitMark(a), " "] : null, a.year || "")),
+    cataloguePlay(`Play ${a.album}`, [`album_id:${a.id}`]));
+}
+
+function albumArtistShelf(albums) {
+  const { artist_id, artist } = albums[0];
+  return h("div", { class: "catalogue-shelf" },
+    h("div", { class: "catalogue-credit" },
+      artist_id ? h("a", { href: `#/artist/${artist_id}` }, artist) : artist || "Unknown artist",
+      h("small", {}, catalogueCount(albums.length, "album"))),
+    h("div", { class: "catalogue-covers" }, albums.map(shelfAlbum)));
+}
+
+async function albumCatalogue(player, sort, newest) {
+  const saved = store.get("albumLayout");
+  const layout = saved === "shelves" && !newest ? "shelves" : saved === "list" ? "list" : "grid";
+  const shelves = layout === "shelves";
+  const byArtist = shelves || sort === "artistalbum";
+  const order = byArtist ? "artistalbum" : sort;
+  const shuffle = order === "random" ? [catalogueShuffle()] : [];
+  const filters = history.state?.albumFilters || [];
+  const [albums, artists] = await Promise.all([
+    cataloguePages(player, "albums", layout === "list" ? "tags:lyjaSEksdD" : "tags:lyjaSEks", `sort:${order}`, ...shuffle, ...filters),
+    byArtist ? cataloguePages(player, "artists", "role_id:ALBUMARTIST") : [],
+  ]);
+  if (!albums.length && !filters.length) return { body: empty("No albums yet", "Add music to your music folder and it will be picked up automatically.") };
+  const artistKeys = new Map(artists.map((a) => [String(a.id), a.textkey]));
+  const key = byArtist ? (a) => artistKeys.get(String(a.artist_id)) : order === "album" ? (a) => a.textkey : null;
+  const body = h("div", { class: "album-catalogue", "data-size": store.get("albumSize") || "s" });
+  const { toggle, panel } = albumFilters(player);
+  body.append(panel);
+  if (!albums.length) body.append(h("p", { class: "muted", role: "status" }, "No albums match these filters."));
+  if (albums.length && layout === "list") body.append(h("div", { class: "catalogue-row catalogue-columns" },
+    ["Album", "Artist", "Year", "Tracks", "Length", "Added"].map((label) => h("span", {}, label))));
+  if (shelves) {
+    const groups = catalogueGroups(albums, (a) => String(a.artist_id));
+    body.append(catalogueIndex([...groups.values()], (group) => key(group[0]), layout, albumArtistShelf));
+  } else {
+    body.append(catalogueIndex(albums, key, layout, layout === "list" ? albumListRow : albumTile));
+  }
+
+  const tools = h("div", { class: "catalogue-tools album-tools" },
+    h("small", {}, catalogueCount(albums.length, "album")), toggle,
+    layout === "grid" ? catalogueChoices("Cover size", body.dataset.size, [["s", "Small covers"], ["m", "Medium covers"], ["l", "Large covers"]], (size) => {
+      store.set("albumSize", size);
+      body.dataset.size = size;
+    }) : null,
+    catalogueChoices("Album layout", layout, [["grid", "Cover grid", "grid"], ["list", "Album list", "albumList"], ["shelves", "Group by album artist", "albumShelves"]], (next) => {
+      store.set("albumLayout", next);
+      if (newest && next === "shelves") location.hash = "#/music/albums";
+      else route();
+    }),
+    shelves ? h("span", {}, "By album artist") : h("select", { class: "inp", "aria-label": "Sort albums", onchange: (e) => {
+      store.set("albumSort", e.target.value);
+      if (newest) {
+        store.set("albumLayout", layout);
+        location.hash = "#/music/albums";
+      } else route();
+    } }, [["album", "By title"], ["artistalbum", "By artist"], ["yearalbum", "By year"], ["new", "Recently added"], ["random", "Shuffled"]]
+      .map(([v, l]) => h("option", { value: v, selected: v === sort }, l))));
+  return { body, tools };
+}
+
+async function artistCatalogue(player) {
+  const onlyAlbums = store.get("albumArtistsOnly") !== "0";
+  const [artists, albums] = await Promise.all([
+    cataloguePages(player, "artists", ...(onlyAlbums ? ["role_id:ALBUMARTIST"] : [])),
+    cataloguePages(player, "albums", "tags:Sj", "sort:new"),
+  ]);
+  const byArtist = catalogueGroups(albums, (a) => String(a.artist_id));
+  const visible = onlyAlbums ? artists.filter((a) => byArtist.has(String(a.id))) : artists;
+  const tools = h("div", { class: "catalogue-tools" }, h("small", {}, catalogueCount(visible.length, "artist")),
+    h("label", { class: "switch" }, h("input", { type: "checkbox", checked: !onlyAlbums, onchange: (event) => {
+      store.set("albumArtistsOnly", event.target.checked ? "0" : "1");
+      route();
+    } }), "Include guest artists"));
+  const card = (a) => {
+    const own = byArtist.get(String(a.id)) || [];
+    const art = own.filter((album) => album.artwork_track_id != null).slice(0, 3);
+    return h("div", { class: "catalogue-artist" },
+      h("a", { href: `#/artist/${a.id}`, title: a.artist },
+        h("span", { class: "catalogue-stack", "aria-hidden": "true" }, art.length ?
+          art.map((album) => h("img", { loading: "lazy", src: cover(album.artwork_track_id, 150), alt: "" })) : a.textkey || "♪"),
+        h("b", {}, a.artist), h("small", {}, own.length ? catalogueCount(own.length, "album") : "Guest artist")),
+      cataloguePlay(`Shuffle ${a.artist}`, [`artist_id:${a.id}`, "sort:random"]));
+  };
+  return { tools, body: visible.length ? catalogueIndex(visible, (a) => a.textkey, "artists", card) : empty("No artists yet") };
+}
+
 const MUSIC_TABS = [["featured", "Featured"], ["albums", "Albums"], ["artists", "Artists"], ["genres", "Genres"], ["years", "Years"], ["playlists", "Playlists"]];
 async function musicView(tab) {
   const newest = tab === "new";
@@ -2292,64 +2758,120 @@ async function musicView(tab) {
   if (!MUSIC_TABS.some(([k]) => k === tab)) tab = "featured";
   const P = S.pid;
   const sort = newest ? "new" : store.get("albumSort") || "album";
-  let body;
+  let body, tools;
   if (tab === "featured") {
     body = await featuredBody();
+    const shelves = $(".featured-shelves", body);
+    if (shelves?.childElementCount > 1) tools = h("div", { class: "catalogue-tools recent-layout" },
+      h("small", {}, "Recent albums"), shelfLayout("Recent albums", "recentLayout", shelves, "list"));
   } else if (tab === "playlists") {
     body = await savedPlaylistsView();
   } else if (tab === "albums") {
-    const r = await rpc(P, ["albums", 0, 5000, "tags:lyjaSEk", `sort:${sort}`]);
-    body = grid(r.albums_loop, albumTile, ["No albums yet", "Add music to your music folder and it will be picked up automatically."]);
+    ({ body, tools } = await albumCatalogue(P, sort, newest));
   } else if (tab === "artists") {
-    // Album artists only (the default) leaves out everyone who only guests.
-    const onlyAA = store.get("albumArtistsOnly") !== "0";
-    const r = await rpc(P, ["artists", 0, 20000, ...(onlyAA ? ["role_id:ALBUMARTIST"] : [])]);
-    body = h("div", {},
-      h("label", { class: "switch", style: "margin-bottom:14px" }, h("input", { type: "checkbox", checked: onlyAA ? true : null, onchange: (e) => { store.set("albumArtistsOnly", e.target.checked ? "1" : "0"); route(); } }), `Only album artists (${r.count})`),
-      names(r.artists_loop, (a) => a.artist, (a) => `#/artist/${a.id}`));
+    ({ body, tools } = await artistCatalogue(P));
   } else if (tab === "genres") {
-    const r = await rpc(P, ["genres", 0, 2000]);
-    body = h("div", { class: "chips" }, r.genres_loop.map((g) => h("a", { class: "chip", href: `#/artist/genre:${g.id}/${enc(g.genre)}` }, g.genre)));
+    ({ body, tools } = await genreCatalogue(P));
   } else {
-    const r = await rpc(P, ["years", 0, 500]);
-    const decades = new Map();
-    for (const { year } of r.years_loop) {
-      const decade = Math.floor(year / 10) * 10;
-      if (!decades.has(decade)) decades.set(decade, []);
-      decades.get(decade).push(year);
-    }
-    body = h("div", { class: "year-list" }, [...decades].map(([decade, years]) => h("section", {},
-      h("div", { class: "head" }, h("h2", {}, decade ? `${decade}s` : "Other years"),
-        decade ? eraMixButton("decade", decade) : null),
-      h("div", { class: "chips" }, years.map((y) => h("a", { class: "chip", href: `#/artist/year:${y}/${y || "Unknown year"}` }, String(y || "Unknown")))))));
+    ({ body, tools } = await yearCatalogue(P));
   }
-  return h("div", {},
-    h("div", { class: "head" }, h("h1", {}, "Music"),
-      tab === "featured" && !christmasLink.hidden
-        ? h("a", { class: "btn quiet small music-christmas", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null,
-      h("div", { class: "seg", role: "tablist" }, MUSIC_TABS.map(([k, l]) => h("button", { role: "tab", "aria-pressed": String(k === tab), onclick: () => (location.hash = `#/music/${k}`) }, l))),
-      tab === "albums" ? h("select", { class: "inp", style: "width:auto;margin-left:auto", "aria-label": "Sort albums", onchange: (e) => {
-        store.set("albumSort", e.target.value);
-        if (newest) location.hash = "#/music/albums";
-        else route();
-      } },
-        [["album", "By title"], ["artistalbum", "By artist"], ["yearalbum", "By year"], ["new", "Recently added"], ["random", "Shuffled"]].map(([v, l]) => h("option", { value: v, selected: v === sort ? true : null }, l))) : null),
+  return h("div", { class: "music-page" },
+    h("div", { class: "head music-head" }, h("h1", {}, "Music"),
+      tab === "featured" ? h("div", { class: "music-shortcuts" },
+        h("a", { class: "btn quiet small", href: "#/tours", hidden: !S.toursOn }, svgIcon("tours"), "Tours"),
+        !christmasLink.hidden ? h("a", { class: "btn quiet small", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null) : null,
+      h("nav", { class: "seg", "aria-label": "Music" }, MUSIC_TABS.map(([k, l]) => h("a", { href: `#/music/${k}`, "aria-current": k === tab ? "page" : null }, l))),
+      tools),
     body);
+}
+
+function musicCategory(href, name, preview) {
+  const count = preview?.album_count;
+  return h("a", { class: "music-category", href, title: name },
+    h("span", { class: "category-art" }, (preview?.covers?.length ? preview.covers : [null]).map((track) =>
+      h("img", { alt: "", src: cover(track, 150), loading: "lazy" }))),
+    h("span", { class: "category-name" }, h("b", {}, name),
+      count ? h("small", {}, catalogueCount(count, "album")) : null));
+}
+
+async function genreCatalogue(player) {
+  const genres = await cataloguePages(player, "genres", "previews:1", catalogueShuffle());
+  if (!genres.length) return { body: empty("No genres yet", "Genres appear here when music has genre tags.") };
+  const grid = h("div", { class: "genre-grid" });
+  const none = h("p", { class: "muted" }, "No genres match your filter.");
+  const count = h("small", { role: "status" });
+  const query = h("input", { class: "inp", type: "search", placeholder: "Filter genres", "aria-label": "Filter genres",
+    value: history.state?.genreFilter || "", oninput: () => {
+      history.replaceState({ ...history.state, genreFilter: query.value }, "");
+      filter();
+    } });
+  const sort = h("select", { class: "inp", "aria-label": "Sort genres", onchange: () => {
+    store.set("genreSort", sort.value);
+    order();
+  } }, h("option", { value: "albums" }, "Most albums"),
+    h("option", { value: "name", selected: store.get("genreSort") === "name" }, "A–Z"));
+  const rows = genres.map(({ id, genre, preview }) => {
+    const row = h("div", { class: "genre-pick" },
+      musicCategory(`#/artist/genre:${id}/${enc(genre)}`, genre, preview),
+      cataloguePlay(`Shuffle ${genre}`, [`genre_id:${id}`, "sort:random"]));
+    return { row, name: genre.toLowerCase(), albums: preview?.album_count || 0 };
+  });
+  function order() {
+    const ordered = sort.value === "albums" ? [...rows].sort((a, b) => b.albums - a.albums) : rows;
+    grid.replaceChildren(...ordered.map(({ row }) => row));
+  }
+  function filter() {
+    const text = query.value.trim().toLowerCase();
+    let shown = 0;
+    for (const { row, name } of rows) {
+      row.hidden = !name.includes(text);
+      if (!row.hidden) shown++;
+    }
+    none.hidden = shown !== 0;
+    count.textContent = catalogueCount(shown, "genre");
+  }
+  order();
+  filter();
+  return { tools: h("div", { class: "catalogue-tools genre-tools" }, count, query, sort), body: h("div", {}, grid, none) };
+}
+
+async function yearCatalogue(player) {
+  const years = await cataloguePages(player, "years", "previews:1", catalogueShuffle());
+  if (!years.length) return { body: empty("No years yet", "Add some music to browse by year.") };
+  const decades = catalogueGroups(years, ({ year }) => Math.floor(year / 10) * 10);
+  const label = (decade) => decade ? `${decade}s` : "Other years";
+  const sections = [...decades].map(([decade, entries]) => h("section", { "data-decade": decade },
+    h("div", { class: "head" }, h("h2", {}, label(decade)), decade ? eraMixButton("decade", decade) : null),
+    h("div", { class: "year-cards" }, entries.map(({ year, preview }) =>
+      musicCategory(`#/artist/year:${year}/${year || "Unknown year"}`, String(year || "Unknown"), preview)))));
+  const select = h("select", { class: "inp", "aria-label": "Filter by decade", onchange: () => {
+    history.replaceState({ ...history.state, decade: select.value }, "");
+    filter();
+  } }, h("option", { value: "" }, "All decades"), [...decades.keys()].map((d) =>
+    h("option", { value: d, selected: history.state?.decade === String(d) }, label(d))));
+  function filter() {
+    for (const section of sections) section.hidden = !!select.value && section.dataset.decade !== select.value;
+  }
+  filter();
+  return { body: h("div", { class: "year-list" }, sections),
+    tools: decades.size > 1 ? h("div", { class: "catalogue-tools year-tools" }, select) : null };
 }
 
 function eraMixButton(period, year) {
   const label = `Best of ${year}${period === "decade" ? "s" : ""} mix`;
-  return h("button", { type: "button", class: "btn quiet", onclick: act(async (event) => {
+  return h("button", { type: "button", class: "btn quiet", title: label, "aria-label": `Play ${label}`, onclick: act(async (event) => {
     const player = S.pid, button = event.currentTarget;
     if (!player) throw new Error("Choose a player first");
+    if (!confirmQueueReplacement()) return;
     button.disabled = true;
     try {
       await mobile?.streamTo(player);
+      if (S.pid !== player) return;
       await rpc(player, ["era", "play", `${period}:${year}`]);
       toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : `Playing ${label}`);
       await refreshStatus();
     } finally { button.disabled = false; }
-  }) }, label);
+  }) }, period === "decade" ? [svgIcon("play"), "Play mix"] : label);
 }
 
 async function savedPlaylistsView() {
@@ -3399,23 +3921,39 @@ function jumpToSearchSection(key) {
   heading?.scrollIntoView({ block: "start" });
 }
 
+// Change the presentation in place so switching layouts never changes
+// the items on a shelf, or the order chosen by the listener.
+function shelfLayout(label, preference, target, initial = "grid") {
+  const layout = store.get(preference) || initial;
+  target.dataset.layout = layout;
+  return catalogueChoices(label, layout, [["grid", "Grid", "grid"], ["list", "Compact list", "albumList"]], (next) => {
+    store.set(preference, next);
+    target.dataset.layout = next;
+  });
+}
+
 // ---------------------------------------------------------------- audiobooks
+async function bookPlaces(player) {
+  const places = await cataloguePages(player, "listening", "library_id:audiobooks").catch(() => []);
+  return {
+    prog: Object.fromEntries(places.map((b) => [b.album_id, b])),
+    listening: { items: places.slice(0, RAIL_BATCH), count: places.length },
+  };
+}
 async function booksView(authorId) {
   const P = S.pid;
-  const [books, inprog, series] = await Promise.all([
-    rpc(P, ["albums", 0, 5000, "tags:lyjaSd", "library_id:audiobooks", "book_ages:1", ...(authorId ? [`artist_id:${authorId}`, "sort:yearalbum"] : [])]),
-    P ? rpc(P, ["books", "inprogress"]).catch(() => ({ books_loop: [] })) : { books_loop: [] },
-    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
-  const all = books.albums_loop || [];
+  const [all, { prog, listening }, series] = await Promise.all([
+    cataloguePages(P, "albums", "tags:lyjaSd", "library_id:audiobooks", ...(authorId ? [`artist_id:${authorId}`, "sort:yearalbum"] : [])),
+    bookPlaces(P),
+    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] })),
+  ]);
   if (!authorId && !all.length) {
     const restricted = S.me?.role === "child" || pstate[P]?.profile;
     return h("div", {}, h("h1", {}, "Audiobooks"), restricted
       ? empty("No audiobooks available", "The current rules don’t allow any books.")
       : empty("No audiobooks yet", "Start the server with --audiobooks <folder> to add an audiobook library."));
   }
-  const prog = Object.fromEntries((inprog.books_loop || []).map((b, i) => [b.album_id, { ...b, rank: i }]));
   const toBook = (a) => ({ ...a, title: a.album, author: a.artist, duration_ms: (a.duration || 0) * 1000, position_ms: prog[a.id]?.position_ms });
-  const rankOf = (ids) => Math.min(...ids.map((id) => prog[id]?.rank ?? 1e9));
   // On the main shelf a series an author has more books outside of sits with
   // that author (Zog among Julia Donaldson's); their own page shows it.
   function groupSeries(albums, shelf = false) {
@@ -3425,7 +3963,7 @@ async function booksView(authorId) {
       const books = se.books.filter((b) => ids.has(b.album_id));
       if (books.length < 2) return [];
       for (const b of books) grouped.add(b.album_id);
-      return [{ series: { ...se, books, count: books.length }, name: se.name, rank: rankOf(books.map((b) => b.album_id)) }];
+      return [{ series: { ...se, books, count: books.length }, name: se.name }];
     });
     return { seriesTiles, loose: albums.filter((a) => !grouped.has(a.id)) };
   }
@@ -3441,11 +3979,12 @@ async function booksView(authorId) {
         h("div", {}, info.bio ? clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null) : null));
     }).catch(() => {});
     if (!all.length) return empty("No books by this author", "None of their books can play on this player.");
-    return h("div", {}, h("p", { class: "crumb" }, h("a", { href: "#/books" }, "Audiobooks")), h("h1", {}, name), about,
+    return h("div", { class: "book-shelf" }, h("p", { class: "crumb" }, h("a", { href: "#/books" }, "Audiobooks")), h("h1", {}, name), about,
       seriesTiles.length ? [h("h2", {}, "Series"), grid(seriesTiles, (t) => seriesTile(t.series, prog), ["", ""])] : null,
       loose.length ? [seriesTiles.length ? h("h2", {}, "Other books") : null, grid(loose.map(toBook), bookTile, ["", ""])] : null);
   }
 
+  const sortName = (n) => (n || "").replace(/^(the|a|an)\s+/i, "").toLowerCase();
   function shelfTiles(albums) {
     const { seriesTiles, loose } = groupSeries(albums, true);
     const byAuthor = new Map();
@@ -3456,14 +3995,26 @@ async function booksView(authorId) {
     }
     const tiles = [...seriesTiles];
     for (const bs of byAuthor.values()) {
-      if (bs.length === 1) tiles.push({ book: toBook(bs[0]), name: bs[0].album, rank: rankOf([bs[0].id]) });
-      else tiles.push({ author: { id: bs[0].artist_id, name: bs[0].artist, books: bs.map(toBook) }, name: bs[0].artist, rank: rankOf(bs.map((b) => b.id)) });
+      if (bs.length === 1) tiles.push({ book: toBook(bs[0]), name: bs[0].album });
+      else tiles.push({ author: { id: bs[0].artist_id, name: bs[0].artist, books: bs.map(toBook) }, name: bs[0].artist });
     }
-    const sortName = (n) => (n || "").replace(/^(the|a|an)\s+/i, "").toLowerCase();
-    return tiles.sort((x, y) => x.rank - y.rank || sortName(x.name).localeCompare(sortName(y.name)));
+    return tiles.sort((x, y) => sortName(x.name).localeCompare(sortName(y.name)));
   }
-  return h("div", {}, h("h1", {}, "Audiobooks"),
-    grid(shelfTiles(all), (t) => t.series ? seriesTile(t.series, prog) : t.author ? authorTile(t.author, prog) : bookTile(t.book), ["", ""]));
+  const tiles = shelfTiles(all);
+  const shelf = grid(tiles, (t) => t.series ? seriesTile(t.series, prog) : t.author ? authorTile(t.author, prog) : bookTile(t.book), ["", ""]);
+  // Jump straight to the first matching cover, leaving the shelf continuous.
+  const targets = new Map();
+  if (tiles.length >= 30) tiles.forEach((item, i) => {
+    const first = sortName(item.name).normalize("NFD")[0]?.toUpperCase();
+    const letter = /^[A-Z]$/.test(first || "") ? first : "#";
+    if (!targets.has(letter)) targets.set(letter, $(".tile-link", shelf.children[i]));
+  });
+  return h("div", { class: "book-shelf" },
+    h("div", { class: "head" }, h("h1", {}, "Audiobooks"),
+      h("div", { class: "catalogue-tools" }, h("small", {}, catalogueCount(all.length, "book")),
+        shelfLayout("Audiobook layout", "bookLayout", shelf))),
+    listeningSection(P, "audiobooks", listening),
+    targets.size > 1 ? catalogueJumps(targets, shelf) : shelf);
 }
 // An author's books outside any series: a mosaic of covers.
 function authorTile(au, prog) {
@@ -3472,7 +4023,7 @@ function authorTile(au, prog) {
   return h("div", { class: "tile author-tile" },
     h("a", { class: "tile-link", href: `#/books/${au.id}` },
       h("span", { class: `art mosaic n${covers.length}` }, covers.map((b) => h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id, 150), srcset: coverSrcset(b.artwork_track_id, 150), sizes: "auto, 130px" }))),
-      h("b", {}, au.name), h("small", {}, cur ? `${cur.title} under way` : `${au.books.length} books`)));
+      h("b", {}, au.name), h("small", {}, cur ? (prog[cur.id].next_in_series ? `Up next · ${cur.title}` : `${cur.title} under way`) : `${au.books.length} books`)));
 }
 // When a listening session was: "This morning, 08:12", "Last night, 20:14",
 // "Saturday evening", "3 Dec, afternoon".
@@ -3489,7 +4040,6 @@ function listenedWhen(secs) {
 }
 async function bookView(id) {
   const P = S.pid;
-  if (!P) return empty("Choose a player first", "Book positions are remembered separately for each player.");
   const b = await rpc(P, ["bookinfo", `album_id:${id}`]);
   const pos = b.position_ms || 0;
   const pct = b.duration_ms ? (100 * pos) / b.duration_ms : 0;
@@ -3504,14 +4054,14 @@ async function bookView(id) {
   const who = S.me ? "You" : playerName(P);
   const saved = () => b.position_ms
     ? `${who} stopped at ${fmtMs(b.position_ms)}, ${partAt(b.position_ms)}${b.updated ? `, ${ago(b.updated)}` : ""}`
-    : S.me ? "Not started yet" : `Not started on ${playerName(P)}`;
+    : S.me || !P ? "Not started yet" : `Not started on ${playerName(P)}`;
   const show = (ms, text) => { fillBar.style.width = `${b.duration_ms ? (100 * ms) / b.duration_ms : 0}%`; place.textContent = text; };
   show(pos, saved());
   let wasHere = false;
   S.bookPage = () => {
     if (!place.isConnected || S.pid !== P) { S.bookPage = null; return; }
     const st = S.status, book = st?.audiobook;
-    if (book && String(book.album_id) === String(id) && book.position_ms != null && st.mode !== "stop") {
+    if (!waitingForPlayer && book && String(book.album_id) === String(id) && book.position_ms != null && st.mode !== "stop") {
       wasHere = true;
       const ms = Math.max(0, book.position_ms + (liveTime() - (st.time || 0)) * 1000);
       show(ms, `${st.mode === "play" ? "Playing" : "Paused"} at ${fmtMs(ms)}, ${partAt(ms)}`);
@@ -3522,7 +4072,6 @@ async function bookView(id) {
       }).catch(() => {});
     }
   };
-  S.bookPage();
   // Admins change the cover by clicking it, as on an album.
   const coverImg = h("img", { src: cover(b.artwork_track_id, 440), alt: "" });
   const bookCover = S.admin ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
@@ -3663,14 +4212,15 @@ async function radioOverview(providers, radio) {
     })));
   const choices = sections.filter(({ live }) => live?.can_choose);
   const choosers = choices.map(({ provider }) =>
-    h("button", { type: "button", class: "btn quiet", onclick: act(() => stationChooser(provider, true)) },
+    h("button", { type: "button", class: "btn quiet small", onclick: act(() => stationChooser(provider, true)) },
       choices.length > 1 ? `Choose ${provider.navigation.label} stations` : "Choose stations"));
+  const stations = h("div", { class: "stations" }, live);
   return h("div", { class: "radio-overview" },
     h("section", {},
-      h("div", { class: "head radio-section-head" }, h("h2", {}, "Live stations"), h("span", { class: "grow" }), choosers),
-      live.length ? h("div", { class: "stations" }, live) : h("p", { class: "muted" }, "No live stations in your list.")),
-    progress.length ? h("section", {}, h("h2", {}, "Continue listening"),
-      h("ol", { class: "list eps" }, progress.map(({ episode, provider }) => episodeRow(episode, { art: true, saved, provider })))) : null,
+      h("div", { class: "head radio-section-head" }, h("h2", {}, "Live stations"), h("span", { class: "grow" }),
+        live.length ? shelfLayout("Station layout", "stationLayout", stations, "list") : null, choosers),
+      live.length ? stations : h("p", { class: "muted" }, "No live stations in your list.")),
+    continuingEpisodes(progress.map(({ episode, provider }) => episodeRow(episode, { art: true, saved, provider }))),
     h("section", {}, h("h2", {}, "Subscribed programmes"),
       subscriptions.length ? h("div", { class: "grid" }, subscriptions)
         : h("p", { class: "muted" }, "Find programmes to subscribe to in the provider tabs.")));
@@ -4142,6 +4692,18 @@ const epPlay = (e, mode = "play", restart) => act(async () => {
   toast(mode === "add" ? "Added to the queue" : mode === "insert" ? "Playing next" : r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
   refreshStatus();
 })();
+function continuingEpisodes(rows) {
+  if (!rows.length) return null;
+  const section = h("section", {}, h("h2", {}, "Continue listening"), h("ol", { class: "list eps" }, rows));
+  S.refreshListening = () => {
+    const url = playingItem()?.url;
+    for (const row of rows) row.hidden = row.episode[0] === url;
+    section.hidden = rows.every((row) => row.hidden);
+  };
+  S.refreshListening();
+  return section;
+}
+
 function episodeRow(e, opts = {}) {
   const remote = !!e.url;
   const provider = opts.provider?.id || PODCASTS.id;
@@ -4165,12 +4727,14 @@ function episodeRow(e, opts = {}) {
   const fromHere = () => {
     // Include pages appended with "Load more" in the displayed order.
     const episodes = [];
-    for (let el = row; el?.episode; el = el.nextElementSibling) episodes.push(el.episode);
+    for (let el = row; el?.episode; el = el.nextElementSibling) {
+      if (!el.hidden) episodes.push(el.episode);
+    }
     if (episodes.length === 1) return playEpisode("play");
     return act(async () => {
       const player = S.pid;
       if (!player) throw new Error("Choose a player first");
-      if (S.prefs?.confirm_replace && S.status?.playlist_tracks > 0 && !S.status?.keep_queue && !confirm("Replace what's in the queue?")) return;
+      if (!confirmQueueReplacement()) return;
       await mobile?.streamTo(player);
       const r = await rpc(player, ["playlist", "play", `episodes:${JSON.stringify(episodes)}`]);
       toast(r.resumed_ms ? `Resuming from ${fmtMs(r.resumed_ms)}` : `Playing ${e.title}`);
@@ -4242,8 +4806,7 @@ async function subscribedPodcastsView() {
   if (subscriptions.blocked) return empty(subscriptions.blocked, "");
   return h("div", { class: "radio-overview" },
     h("section", {}, h("h2", {}, "Add a podcast by RSS"), addPodcastFeed(player)),
-    progress.episodes?.length ? h("section", {}, h("h2", {}, "Continue listening"),
-      h("ol", { class: "list eps" }, progress.episodes.map((episode) => episodeRow(episode, { art: true, saved })))) : null,
+    continuingEpisodes((progress.episodes || []).map((episode) => episodeRow(episode, { art: true, saved }))),
     h("section", {}, h("h2", {}, "Subscribed podcasts"),
       (subscriptions.shows || []).length ? h("div", { class: "grid" }, subscriptions.shows.map(podcastSubscriptionTile))
         : h("p", { class: "muted" }, "No podcast subscriptions yet.")));

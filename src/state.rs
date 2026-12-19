@@ -42,6 +42,8 @@ pub struct QueueSnapshot {
     pub reason: String,
     pub items: Vec<SavedItem>,
     pub order: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub album_plays: Vec<Option<crate::queue::AlbumPlay>>,
     pub index: usize,
     pub position_ms: u32,
     pub repeat: u8,
@@ -80,6 +82,8 @@ pub struct PlayerPrefs {
     pub power: bool,
     pub queue: Vec<SavedItem>,
     pub queue_order: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub album_plays: Vec<Option<crate::queue::AlbumPlay>>,
     pub index: usize,
     pub repeat: u8,
     pub shuffle: u8,
@@ -199,6 +203,7 @@ impl Default for PlayerPrefs {
             power: true,
             queue: vec![],
             queue_order: vec![],
+            album_plays: vec![],
             index: 0,
             repeat: 0,
             shuffle: 0,

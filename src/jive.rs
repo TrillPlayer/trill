@@ -258,7 +258,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
             };
             let extra_total = extras.len();
             let shown: Vec<Value> = extras.into_iter().skip(start).take(count).collect();
-            let (total, rows) = lib.albums(v, &AlbumQuery { kind: Some(kind), search, artist, genre, year, compilation: None, sort }, start.saturating_sub(extra_total), count - shown.len());
+            let (total, rows) = lib.albums(v, &AlbumQuery { kind: Some(kind), search, artist, genre, year, sort, ..Default::default() }, start.saturating_sub(extra_total), count - shown.len());
             let total = total + extra_total;
             let items = shown.into_iter().chain(rows
                 .iter()

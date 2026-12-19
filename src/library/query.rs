@@ -8,6 +8,7 @@
 use super::*;
 use crate::parental::Profile;
 use rusqlite::types::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Default)]
 pub struct BitSet(Vec<u64>);
@@ -159,9 +160,20 @@ pub enum AlbumSort {
     SeededRandom(u32),
 }
 
-pub(super) fn album_shuffle_order(seed: u32) -> String {
+pub(super) fn shuffle_order(seed: u32, id: &str) -> String {
     let multiplier = (seed & 0x7fff_ffff) | 0x4000_0001;
-    format!("((al.id * {multiplier}) & 2147483647), al.id")
+    format!("(({id} * {multiplier}) & 2147483647), {id}")
+}
+
+pub(super) fn album_shuffle_order(seed: u32) -> String {
+    shuffle_order(seed, "al.id")
+}
+
+#[derive(Clone, Copy)]
+pub enum AlbumHistory {
+    Played,
+    Rediscover,
+    Unplayed,
 }
 
 #[derive(Default)]
@@ -171,6 +183,8 @@ pub struct AlbumQuery<'a> {
     pub artist: Option<ArtistId>,
     pub genre: Option<GenreId>,
     pub year: Option<u16>,
+    pub decade: Option<u16>,
+    pub history: Option<AlbumHistory>,
     pub compilation: Option<bool>,
     pub sort: AlbumSort,
 }
@@ -180,6 +194,12 @@ pub struct ArtistRow {
     pub id: ArtistId,
     pub name: String,
     pub sort: String,
+}
+
+#[derive(Default, Serialize)]
+pub struct MusicPreview {
+    album_count: usize,
+    covers: Vec<TrackId>,
 }
 
 #[derive(Default)]
@@ -252,7 +272,27 @@ impl Library {
             );
         }
         if let Some(g) = q.genre {
-            w.and("al.id IN (SELECT t.album_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE tg.genre_id = ?)", [Value::Integer(g as i64)]);
+            let mut songs = Where::default();
+            songs.and("tg.genre_id = ?", [Value::Integer(g as i64)]);
+            songs.view(view, "t.id", "t");
+            w.and(&format!("al.id IN (SELECT t.album_id FROM tracks t JOIN track_genres tg ON tg.track_id = t.id WHERE 1{})", songs.sql), songs.vals);
+        }
+        if let Some(decade) = q.decade {
+            w.and("al.year BETWEEN ? AND ?", [Value::from(decade), Value::from(decade.saturating_add(9))]);
+        }
+        if let Some(history) = q.history {
+            // A recent play of any visible song rules the whole record out
+            // of Rediscover. Ignore plays of hidden tracks on a shared album.
+            let mut songs = Where::default();
+            songs.view(view, "t.id", "t");
+            let op = if matches!(history, AlbumHistory::Unplayed) { "NOT IN" } else { "IN" };
+            let older = if matches!(history, AlbumHistory::Rediscover) {
+                songs.vals.push(Value::Integer(super::mixes::rediscover_cutoff()));
+                " GROUP BY t.album_id HAVING MAX(s.last_played) < ?"
+            } else { "" };
+            w.and(&format!(
+                "al.id {op} (SELECT t.album_id FROM stats s {STATS_TRACK}
+                 WHERE s.last_played > 0 AND t.album_id IS NOT NULL{}{older})", songs.sql), songs.vals);
         }
         if let Some(y) = q.year {
             w.and("al.year = ?", [Value::Integer(y as i64)]);
@@ -377,10 +417,58 @@ impl Library {
             .unwrap_or_default()
     }
 
+    /// Each row is one album in a category. Keep a small sample without
+    /// sorting the entire library or fetching each category separately.
+    fn music_previews(&self, sql: &str, vals: Vec<Value>, limit: usize, seed: u32) -> DbResult<HashMap<u32, MusicPreview>> {
+        self.db.read(|c| {
+            let mut st = c.prepare(sql)?;
+            let mut rows = st.query(rusqlite::params_from_iter(vals))?;
+            let mut previews = HashMap::<u32, MusicPreview>::new();
+            // A page's seed keeps the covers in place on Back.
+            let mut rng = fastrand::Rng::with_seed(seed.into());
+            while let Some(row) = rows.next()? {
+                let sample = previews.entry(row.get(0)?).or_default();
+                sample.album_count += 1;
+                let Some(cover) = row.get::<_, Option<TrackId>>(1)? else { continue };
+                if sample.covers.len() < limit {
+                    sample.covers.push(cover);
+                } else {
+                    let slot = rng.usize(0..sample.album_count);
+                    if slot < limit { sample.covers[slot] = cover; }
+                }
+            }
+            Ok(previews)
+        })
+    }
+
+    pub fn genre_previews(&self, view: Option<&View>, seed: u32) -> DbResult<HashMap<GenreId, MusicPreview>> {
+        // On mixed albums use only visible songs that carry this tag.
+        let mut w = Where::default();
+        w.view(view, "t.id", "t");
+        let sql = format!(
+            "SELECT tg.genre_id, MIN(t.id) FROM track_genres tg JOIN tracks t ON t.id = tg.track_id
+             WHERE t.kind = 0 AND t.album_id IS NOT NULL{}
+             GROUP BY tg.genre_id, t.album_id ORDER BY tg.genre_id, t.album_id", w.sql);
+        self.music_previews(&sql, w.vals, 3, seed)
+    }
+
+    pub fn year_previews(&self, view: Option<&View>, seed: u32) -> DbResult<HashMap<u32, MusicPreview>> {
+        // Match the album page's release year even on compilations.
+        let mut w = Where::default();
+        w.view(view, "t.id", "t");
+        let sql = if view.is_some() {
+            format!("SELECT al.year, MIN(t.id) FROM albums al JOIN tracks t ON t.album_id = al.id
+                     WHERE al.kind = 0 AND al.tracks > 0{} GROUP BY al.id ORDER BY al.id", w.sql)
+        } else {
+            "SELECT year, art_track FROM albums WHERE kind = 0 AND tracks > 0 ORDER BY id".into()
+        };
+        self.music_previews(&sql, w.vals, 1, seed)
+    }
+
     /// Rank music from release tags and local listening signals, then mix
     /// among the highest-ranked candidates without repeating a recording.
     pub fn era_mix(&self, view: Option<&View>, first: u16, last: u16, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
-        use std::collections::{HashMap, HashSet};
+        use std::collections::HashSet;
         let mut w = Where::default();
         w.and("t.kind = 0 AND COALESCE(NULLIF(t.year, 0), al.year) BETWEEN ? AND ?", [Value::from(first), Value::from(last)]);
         if clean {
@@ -613,6 +701,67 @@ impl Library {
         }
         View { generation, profile: name.to_string(), tracks }
     }
+}
+
+#[test]
+fn music_previews_count_albums_and_show_only_visible_music() {
+    use crate::library::scan::{RawTrack, apply};
+
+    let dir = std::env::temp_dir().join(format!("trill-music-previews-{}", crate::security::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(&dir.join("lib.db")).unwrap();
+    let roots = [("/music".into(), Kind::Music), ("/books".into(), Kind::Audiobook)];
+    let mut tracks = (1..=5).map(|n| RawTrack {
+        kind: Some(Kind::Music), path: format!("/music/{n}/01.mp3").into(), album: n.to_string(),
+        year: 1999, genres: vec!["Pop".into()], ..Default::default()
+    }).collect::<Vec<_>>();
+    tracks[0].genres.push("Blocked".into());
+    tracks.push(RawTrack {
+        kind: Some(Kind::Music), path: "/music/1/02.mp3".into(), album: "1".into(),
+        year: 2001, genres: vec!["Pop".into(), "Soul".into()], ..Default::default()
+    });
+    tracks.push(RawTrack {
+        kind: Some(Kind::Audiobook), path: "/books/Story/01.mp3".into(), album: "Story".into(),
+        year: 1999, genres: vec!["Pop".into()], ..Default::default()
+    });
+    lib.db.write(|c| apply(c, &roots, tracks, &[])).unwrap();
+    let genres = lib.genres(None, None, 0, 10).1;
+    let id = |genre: &str| genres.iter().find(|(_, name)| name == genre).unwrap().0;
+    let all = lib.genre_previews(None, 42).unwrap();
+    assert_eq!(all[&id("Pop")].album_count, 5);
+    assert_eq!(all[&id("Pop")].covers.len(), 3);
+    assert_eq!(all[&id("Pop")].covers, lib.genre_previews(None, 42).unwrap()[&id("Pop")].covers);
+    let years = lib.year_previews(None, 42).unwrap();
+    assert_eq!(years.len(), 1);
+    assert_eq!(years[&1999].album_count, 5);
+    assert_eq!(years[&1999].covers.len(), 1);
+
+    let view = lib.build_view("restricted", &Profile { allowed_genres: vec!["Soul".into()], all_audiobooks: true, ..Default::default() }, None);
+    let allowed = lib.find_track_by_path(Path::new("/music/1/02.mp3")).unwrap();
+    let filtered = lib.genre_previews(Some(&view), 42).unwrap();
+    assert!(!filtered.contains_key(&id("Blocked")));
+    assert_eq!(filtered[&id("Pop")].album_count, 1);
+    assert_eq!(filtered[&id("Pop")].covers, [allowed]);
+    assert_eq!(lib.year_previews(Some(&view), 42).unwrap()[&1999].covers, [allowed]);
+
+    // The same album, genre and decade filters apply before shuffling or
+    // paging. Only the allowed song on album 1 has been left alone for weeks.
+    lib.record_play(Path::new("/music/1/02.mp3"));
+    lib.record_play(Path::new("/music/2/01.mp3"));
+    lib.db.write(|c| c.execute("UPDATE stats SET last_played = 1", [])).unwrap();
+    lib.record_play(Path::new("/music/1/01.mp3"));
+    let picks = |view, history, decade, genre| lib.albums(view, &AlbumQuery {
+        kind: Some(Kind::Music), sort: AlbumSort::SeededRandom(17), genre: Some(id(genre)),
+        decade: Some(decade), history: Some(history), ..Default::default()
+    }, 0, 1);
+    use AlbumHistory::*;
+    assert_eq!(picks(None, Played, 1990, "Pop").0, 2);
+    assert_eq!(picks(None, Unplayed, 1990, "Pop").0, 3);
+    assert_eq!(picks(None, Rediscover, 1990, "Pop").1[0].title, "2");
+    assert_eq!(picks(None, Played, 2000, "Pop").0, 0);
+    assert_eq!(picks(Some(&view), Rediscover, 1990, "Soul").1[0].title, "1");
+    assert_eq!(picks(Some(&view), Played, 1990, "Blocked").0, 0);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[cfg(test)]
