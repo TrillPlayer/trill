@@ -47,17 +47,3 @@
 .android-servers:empty { display: none; }
 .android-server { display: grid; gap: 2px; padding: 10px 14px; text-align: start; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--card); color: var(--ink); }
 .android-server small { color: var(--ink-2); }
-@media (orientation: portrait) and (max-width: 860px) {
-  :root { --wren-watermark: url("/ui/trill-bird-light.svg"); }
-  :root[data-theme="dark"] { --wren-watermark: url("/ui/trill-bird-dark.svg"); }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) { --wren-watermark: url("/ui/trill-bird-dark.svg"); }
-  }
-  .android-app:not(.android-setup) .view:not(.now) { position: relative; isolation: isolate; }
-  .android-app:not(.android-setup) .view:not(.now)::before {
-    content: ""; position: absolute; top: 6px; right: 8px;
-    width: clamp(100px, 32vw, 150px); aspect-ratio: 1;
-    background: var(--wren-watermark) right top / contain no-repeat;
-    opacity: .09; z-index: -1; pointer-events: none;
-  }
-}
