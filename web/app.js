@@ -5513,7 +5513,7 @@ function renderNow() {
   const stationProvider = providerForUrl(cur?.url);
   const podcast = podcastOf(st);
   if (st?.audiobook || podcast) { renderListeningNow(st.audiobook, podcast); return; }
-  view.classList.remove("now-listening", "show-words", "show-queue");
+  view.classList.remove("now-listening", "listening-pane", "show-words", "show-queue");
   if (!st) { view.replaceChildren(h("div", { class: "now-main" }, h("p", {}, "Choose a player to see what's playing."))); return; }
   const pane = store.get("nowPane") === "queue" ? "queue" : "words";
   view.classList.add(`show-${pane}`);
@@ -5616,6 +5616,46 @@ function favouriteOption(kind, tags, title, saved) {
   };
 }
 
+// Audiobooks and podcasts. Laid out as Apple's players are: the cover, then
+// what you're listening to, read left to right, then the position and
+// controls. Chapters and the queue stay out of the way until asked for, in
+// a side panel (on a phone, in place of the cover).
+const bookLeft = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  return m < 1 ? "Less than a minute left" : m < 60 ? `${m} min left` : `${Math.floor(m / 60)} h ${m % 60} min left`;
+};
+// The open panel: chapters, the queue or neither. The queue has no panel
+// here while it's docked beside every page.
+function listeningPane() {
+  const pane = store.get("listeningPane");
+  if (pane === "chapters" && S.status?.audiobook) return pane;
+  if (pane === "queue" && !$(".app").classList.contains("queue-docked")) return pane;
+  return "";
+}
+function showListeningPane(pane) {
+  store.set("listeningPane", listeningPane() === pane ? "" : pane);
+  syncQueue();
+}
+function paintListeningPane() {
+  const nav = $(".book-navigation", view);
+  if (!nav) return;
+  const pane = listeningPane();
+  view.classList.toggle("listening-pane", !!pane);
+  nav.hidden = !pane;
+  const chapters = $("#book-chapters", nav);
+  if (chapters) chapters.hidden = pane !== "chapters";
+  // The queue brings its own heading.
+  const title = $("#listening-pane-title", nav);
+  title.textContent = "Chapters";
+  title.hidden = pane !== "chapters";
+  for (const button of view.querySelectorAll("[data-pane]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.pane === pane));
+    if (button.dataset.pane === "queue") button.hidden = $(".app").classList.contains("queue-docked");
+  }
+  if (pane === "chapters" && nav.dataset.shown !== "chapters") requestAnimationFrame(() => $("#book-now")?.updateChapters?.(S.status?.audiobook?.chapter, true));
+  nav.dataset.shown = pane;
+}
+
 function renderListeningNow(book, podcast) {
   const player = S.pid;
   const key = JSON.stringify([player, book?.album_id, podcast?.url, podcast?.title, podcast?.artist, podcast?.artwork_url]);
@@ -5628,12 +5668,6 @@ function renderListeningNow(book, podcast) {
   }
   const scrub = scrubber(book ? "Chapter position" : "Episode position");
   const chapters = book ? h("div", { class: "book-chapters", id: "book-chapters" }, h("p", {}, "Loading chapters…")) : null;
-  const tabs = book ? h("div", { class: "seg", role: "group", "aria-label": "Audiobook navigation" },
-    ["Chapters", "Queue"].map((label) => h("button", { type: "button", "aria-pressed": String(label === "Chapters"),
-      "aria-controls": label === "Chapters" ? "book-chapters" : "queue", onclick: (e) => {
-      for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab === e.currentTarget));
-      syncQueue();
-    } }, label))) : null;
   const previous = nowButton("previous", book ? "Previous chapter" : "Previous in queue", () => jump(-1), { disabled: true });
   const next = nowButton("nextTrack", book ? "Next chapter" : "Next in queue", () => jump(1), { disabled: true });
   let parts = [];
@@ -5648,13 +5682,15 @@ function renderListeningNow(book, podcast) {
   // Author and series become links once the book's details arrive.
   const authorLine = h("p", { class: "book-author" }, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author);
   const seriesLine = h("p", { class: "book-series", hidden: true });
-  const overall = book ? h("div", { class: "book-overall" },
-    h("div", { class: "book-times" }, h("span", {}, "Book progress"), h("span", { id: "book-left" })),
-    h("progress", { id: "book-progress", max: book.duration_ms || 1, value: 0, "aria-label": "Book progress" })) : null;
+  const paneButton = (pane, icon, label) => h("button", { type: "button", class: "ico book-pane-btn", "data-pane": pane,
+    "aria-pressed": "false", "aria-controls": pane === "chapters" ? "book-chapters" : "queue", title: label,
+    onclick: () => showListeningPane(pane) }, svgIcon(icon), h("span", {}, label));
   const panel = h("section", { id: "book-now", class: "book-now", "data-book": key },
+    h("div", { class: "book-stage" },
     h("img", { class: "book-cover", src: artOf(S.status.playlist_loop?.[0], 600), alt: "" }),
     h("div", { class: "book-listening" },
       h("div", { class: "book-identity" },
+        book ? h("p", { class: "book-chapter" }, h("span", { id: "chapter-number" }), h("span", { id: "chapter-title" })) : null,
         h("div", { class: "now-heading" },
           h("h1", {}, book ? h("a", { href: `#/book/${book.album_id}` }, book.title) : podcast.title),
           podcast ? podcast.url?.startsWith("podcast:ep:")
@@ -5662,34 +5698,42 @@ function renderListeningNow(book, podcast) {
             : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
         author ? authorLine : null,
         seriesLine),
-      book ? h("div", { class: "book-chapter" }, h("p", { id: "chapter-number" }), h("h2", { id: "chapter-title" })) : null,
       // Position and controls: on a phone, at the bottom of the screen as
-      // for any other playing.
+      // for any other playing. The player bar has them on a computer.
       h("div", { class: "book-player" },
         scrub,
-        h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { id: "chapter-left" })),
+        h("div", { class: "book-times" }, h("span", { id: "chapter-elapsed" }), h("span", { class: "book-left", id: "book-left-mobile" }), h("span", { id: "chapter-left" })),
         h("div", { class: "book-transport now-control-row" },
-          h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next),
-          nowVolumeButton("book-volume")))));
+          h("div", { class: "buttons" }, previous, skips[0], nowPlayButton(), skips[1], next))),
+      h("p", { class: "book-left", id: "book-left" }),
+      h("div", { class: "book-actions" },
+        book ? paneButton("chapters", "albumList", "Chapters") : null,
+        sleepButton(player, S.status),
+        nowVolumeButton("book-volume"),
+        paneButton("queue", "queue", "Queue")))));
   panel.updateTransport = (st) => {
     if (book) return;
     previous.disabled = Number(st.playlist_cur_index) <= 0;
     next.disabled = Number(st.playlist_cur_index) + 1 >= Number(st.playlist_tracks);
     for (const button of skips) button.disabled = !st.can_seek || !st.duration;
   };
-  panel.updateChapters = (chapter) => {
+  panel.updateChapters = (chapter, centre) => {
     previous.disabled = !parts[chapter - 2];
     next.disabled = !parts[chapter];
-    chapters.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+    const was = chapters.querySelector('[aria-current="true"]');
     const active = chapters.querySelector(`[data-chapter="${chapter}"]`);
-    if (active) {
-      active.setAttribute("aria-current", "true");
-      if (chapters.scrollHeight > chapters.clientHeight && chapters.clientHeight) {
-        chapters.scrollTop += active.getBoundingClientRect().top - chapters.getBoundingClientRect().top - chapters.clientHeight / 2 + active.offsetHeight / 2;
-      }
+    if (was !== active) was?.removeAttribute("aria-current");
+    if (!active) return;
+    active.setAttribute("aria-current", "true");
+    // Keep the playing chapter in view as the list opens and as chapters change.
+    if ((centre || was !== active) && !chapters.hidden && chapters.clientHeight) {
+      chapters.scrollTop += active.getBoundingClientRect().top - chapters.getBoundingClientRect().top - chapters.clientHeight / 2 + active.offsetHeight / 2;
     }
   };
-  fill(view, panel, book && h("aside", { class: "book-navigation" }, overall, tabs, chapters));
+  const nav = h("aside", { class: "book-navigation", hidden: true },
+    h("h2", { class: "book-pane-title", id: "listening-pane-title" }), chapters);
+  fill(view, panel, nav);
+  syncQueue();
   tickListening();
   if (!book) return;
   rpc(player, ["bookinfo", `album_id:${book.album_id}`]).then((info) => {
@@ -5704,37 +5748,52 @@ function renderListeningNow(book, podcast) {
       h("button", { type: "button", "data-chapter": i + 1, onclick: () => seek(part) },
         h("span", { class: "chapter-index" }, String(i + 1)), h("b", {}, part.title), h("span", { class: "chapter-length" }, fmtMs(part.duration_ms))))))
       : h("p", {}, "No chapters available."));
-    panel.updateChapters(S.status.audiobook.chapter);
+    panel.updateChapters(S.status.audiobook.chapter, true);
   }).catch((e) => { chapters.textContent = e.message; });
 }
 
 function tickListening() {
   const st = S.status, book = st?.audiobook, panel = $("#book-now");
+  const whole = book ? Math.min(book.duration_ms, Math.max(0, (book.position_ms ?? 0) + (liveTime() - (st.time || 0)) * 1000)) : 0;
+  // A book in the queue is one row, with the time left in it.
+  const queued = $("#queue-book-left");
+  if (queued && book) queued.textContent = `Chapter ${book.chapter} of ${book.chapters} · ${bookLeft(book.duration_ms - whole)}`;
   if (!panel || !(book || podcastOf(st))) return;
   const segment = String(book ? book.chapter : st.playlist_cur_index);
   if (panel.dataset.chapter !== segment) {
     panel.dataset.chapter = segment;
     if (book) {
-      $("#chapter-number").textContent = `Chapter ${book.chapter} of ${book.chapters}`;
+      $("#chapter-number").textContent = book.chapters > 1 ? `Chapter ${book.chapter} of ${book.chapters}` : "";
       panel.updateChapters(book.chapter);
     }
   }
   if (book) {
+    // The chapter's own name, when it has one worth showing.
     const title = st.playlist_loop?.[0]?.title || "";
+    // ("Chapter 7: Night Market" is shown as "Night Market" beside "Chapter 7 of 24".)
+    const name = title.trim().replace(/^(chapter|part|track)?\s*\d+\s*([:.–—-]\s*|$)/i, "");
+    const named = name && title !== book.title ? name : "";
     const heading = $("#chapter-title");
-    heading.hidden = !title || title === book.title;
-    if (heading.textContent !== title) heading.textContent = title;
+    if (heading.textContent !== named) heading.textContent = named;
   }
   panel.updateTransport(st);
+  // The sleep timer is set from other places too: follow its deadline.
+  const secs = Number(st.will_sleep_in ?? st.sleep ?? 0);
+  const sleepKey = String(secs > 0 ? Math.round((Date.now() + secs * 1000) / 60000) : 0);
+  const sleep = $(".book-actions .sleepq", panel);
+  if (sleep && panel.dataset.sleep !== sleepKey) {
+    if (panel.dataset.sleep != null) sleep.replaceWith(sleepButton(S.pid, st));
+    panel.dataset.sleep = sleepKey;
+  }
   const duration = st.duration || 0;
   const elapsed = Math.min(duration, liveTime());
   const position = S.scrubPreview != null ? S.scrubPreview * duration : elapsed;
   $("#chapter-elapsed").textContent = fmt(position);
-  $("#chapter-left").textContent = duration ? `${fmt(Math.max(0, duration - position))} left in ${book ? "chapter" : "episode"}` : "";
-  if (!book) return;
-  const whole = Math.min(book.duration_ms, Math.max(0, (book.position_ms ?? 0) + (position - (st.time || 0)) * 1000));
-  $("#book-progress").value = whole;
-  $("#book-left").textContent = `${fmtMs(book.duration_ms - whole)} left in book`;
+  $("#chapter-left").textContent = duration ? `−${fmt(Math.max(0, duration - position))}` : "";
+  const left = book
+    ? bookLeft(book.duration_ms - Math.min(book.duration_ms, Math.max(0, whole + (position - elapsed) * 1000)))
+    : duration ? bookLeft((duration - position) * 1000) : "";
+  for (const id of ["book-left", "book-left-mobile"]) if ($(`#${id}`).textContent !== left) $(`#${id}`).textContent = left;
 }
 // The queue can grow to thousands of songs, so it's a virtual list: the
 // full scroll height is kept, but only rows near the screen exist, and their
@@ -5760,14 +5819,9 @@ function syncQueue() {
     }
     return;
   }
-  let showChapters = false;
-  if (nav) {
-    const tabs = $(".seg", nav);
-    tabs.hidden = docked;
-    showChapters = docked || $('[aria-controls="book-chapters"]', tabs).getAttribute("aria-pressed") === "true";
-    $("#book-chapters", nav).hidden = !showChapters;
-  }
-  queuePanel.hidden = !docked && showChapters;
+  // Beside an audiobook or podcast, the queue shows only when asked for.
+  if (nav) paintListeningPane();
+  queuePanel.hidden = !docked && !!nav && listeningPane() !== "queue";
   const detached = !queuePanel.isConnected;
   if (queuePanel.parentNode !== host) host.append(queuePanel);
   if (!S.status || !S.pid) {
@@ -5798,22 +5852,44 @@ async function loadQueue(status) {
   if (n && sections[0]?.start !== 0) sections.unshift({ start: 0, kind: "history" });
   const labels = { history: "History", current: "Now Playing", manual: "Queue",
     source: ["Continue Playing", st.queue_source].filter(Boolean).join(" · "),
-    after: "Queued After Source", auto: "Autoplay" };
+    after: st.queue_key?.startsWith("book:") ? "After This Book" : "Queued After Source", auto: "Autoplay" };
   const first = st.queue_finished ? n : st.queue_pending ? cur : cur + 1;
   const bookSource = st.queue_key?.startsWith("book:") || st.audiobook;
   const movable = i => i >= first && i < n && (!bookSource || i >= sections.find(section => section.kind === "after")?.start);
-  const rowTop = i => i * QROW + sections.filter(section => section.start <= i).length * QHEAD;
+  // A book playing from its own queue is one row, not a row per file: its
+  // other files (and what's been played before it) are left out.
+  let hidden = [], bookAt = null;
+  if (st.queue_key?.startsWith("book:")) {
+    const at = st.audiobook && sections.some(section => section.kind === "current") ? cur
+      : sections.find(section => section.kind === "source")?.start;
+    if (at != null && at < n) {
+      bookAt = at;
+      sections.forEach((section, k) => {
+        if (!["history", "source"].includes(section.kind) && !(section.kind === "current" && st.audiobook)) return;
+        const lo = section.start, hi = sections[k + 1]?.start ?? n;
+        if (lo <= at && at < hi) hidden.push([lo, at], [at + 1, hi]);
+        else hidden.push([lo, hi]);
+      });
+      hidden = hidden.filter(([lo, hi]) => hi > lo).sort((a, b) => a[0] - b[0]);
+    }
+  }
+  // Rows on screen (slots) and queue positions, either side of those left out.
+  const slot = i => { let s = i; for (const [lo, hi] of hidden) { if (lo >= i) break; s -= Math.min(hi, i) - lo; } return s; };
+  const indexAt = s => { let i = s; for (const [lo, hi] of hidden) { if (lo <= i) i += hi - lo; else break; } return i; };
+  const shown = slot(n);
+  const headed = sections.filter((section, k) => slot(sections[k + 1]?.start ?? n) > slot(section.start));
+  const rowTop = i => slot(i) * QROW + headed.filter(section => section.start <= i).length * QHEAD;
   const rowAt = y => {
-    let lo = 0, hi = n;
+    let lo = 0, hi = shown;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (rowTop(mid) + QROW / 2 < y) lo = mid + 1;
+      if (rowTop(indexAt(mid)) + QROW / 2 < y) lo = mid + 1;
       else hi = mid;
     }
-    return Math.min(lo, n - 1);
+    return indexAt(Math.min(lo, shown - 1));
   };
   const pages = new Map(), loading = new Set();
-  const list = h("ol", { class: "vlist", style: `height:${n * QROW + sections.length * QHEAD}px` });
+  const list = h("ol", { class: "vlist", style: `height:${shown * QROW + headed.length * QHEAD}px` });
   const items = h("div", { class: "queue-items" }, n ? list : h("p", { class: "queue-empty" }, "The queue is empty."));
   const nodes = new Map();
   const oldScroll = queueState?.player === player && queueState.cur === cur ? queueState.scroll : null;
@@ -5830,7 +5906,7 @@ async function loadQueue(status) {
       if (result) toast(`Cleared ${result.removed} queued ${result.removed === 1 ? "track" : "tracks"}`);
     }) }, "Clear queued");
   const requested = sections.find(section => ["manual", "after"].includes(section.kind));
-  sections.forEach(section => {
+  headed.forEach(section => {
     list.append(h("li", { class: "queue-section", style: `top:${rowTop(section.start) - QHEAD}px;height:${QHEAD}px` },
       h("h3", { title: labels[section.kind] }, labels[section.kind]), section === requested && clearRequests));
   });
@@ -5911,6 +5987,24 @@ async function loadQueue(status) {
       more, !chapter && h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(() => edit("delete", i)) }, "×"));
     return more ? itemGestures(li, more, menu) : li;
   };
+  // The book: its cover, title and how far through it is. Tapping the book
+  // that's playing opens its chapters.
+  const bookRow = (i, it) => {
+    const book = i === cur && st.audiobook;
+    const open = () => {
+      if (!book) { jump(i, it.album || it.title); return; }
+      store.set("listeningPane", "chapters");
+      if (location.hash.startsWith("#/now")) syncQueue();
+      else location.hash = "#/now";
+    };
+    const li = h("li", { class: `queue-book${i === cur && !st.queue_pending && !st.queue_finished ? " cur" : ""}`, style: `top:${rowTop(i)}px` },
+      h("img", { src: artOf(it, 80), alt: "", loading: "lazy", draggable: "false" }),
+      h("div", { class: "qt" }, h("button", { class: "q", title: book ? "Show chapters" : null, onclick: open },
+        h("b", {}, book ? book.title : it.album || st.queue_source || it.title)),
+        h("small", { id: book ? "queue-book-left" : null }, book ? `Chapter ${book.chapter} of ${book.chapters}` : it.artist || "")));
+    if (book) queueMicrotask(tickListening);
+    return li;
+  };
   const fetchPage = async (pg) => {
     if (pages.has(pg) || loading.has(pg)) return;
     loading.add(pg);
@@ -5925,13 +6019,14 @@ async function loadQueue(status) {
     if (!list.isConnected) return;
     const sc = scroller();
     const top = sc.scrollTop - (list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop);
-    const first = Math.max(0, rowAt(top) - 15), last = Math.min(n, rowAt(top + sc.clientHeight) + 16);
-    for (const [i, el] of nodes) if ((i < first || i >= last) && !el.classList.contains("dragging")) { el.remove(); nodes.delete(i); }
-    for (let i = first; i < last; i++) {
+    const from = Math.max(0, slot(rowAt(top)) - 15), to = Math.min(shown, slot(rowAt(top + sc.clientHeight)) + 16);
+    for (const [i, el] of nodes) if ((slot(i) < from || slot(i) >= to) && !el.classList.contains("dragging")) { el.remove(); nodes.delete(i); }
+    for (let s = from; s < to; s++) {
+      const i = indexAt(s);
       if (nodes.has(i)) continue;
       const pg = Math.floor(i / QPAGE), it = pages.get(pg)?.[i - pg * QPAGE];
       if (!it) { fetchPage(pg); continue; }
-      const el = row(i, it); nodes.set(i, el); list.append(el);
+      const el = i === bookAt ? bookRow(i, it) : row(i, it); nodes.set(i, el); list.append(el);
     }
   };
   // "Protect": playing something adds it to the end instead of replacing all this.

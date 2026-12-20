@@ -11,10 +11,16 @@ trill --music "$HOME/Music" --audiobooks "$HOME/Audiobooks"
 
 Open **Audiobooks**, choose a book and select the bedroom player. Check the
 listener before you start so Trill saves progress for the right person.
-Set a sleep timer from the moon button under the queue: it fades the room
-out and switches it off after 15 to 90 minutes, or at the end of the song or
-chapter, even with your phone closed. The next evening, resume the book and replay
-the end of the previous chapter if you need a reminder.
+Set a sleep timer from **Sleep timer** on Now Playing or the moon button under
+the queue: it fades the room out and switches it off after 15 to 90 minutes,
+or at the end of the song or chapter, even with your phone closed. The next
+evening, resume the book and replay the end of the previous chapter if you
+need a reminder.
+
+Now Playing shows the cover, the chapter you're in, the book and author, and
+how long is left in the book. **Chapters** and **Queue** open beside it when
+you want them; on a phone the cover shrinks beside the title to make room. A
+book is one row in the queue, with what you've queued after it below.
 
 ![Audiobook with its chapters and playback progress](../../assets/book.webp)
 
