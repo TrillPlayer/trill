@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod mobile;
+pub(crate) use mobile::local_revision;
 pub(crate) mod subsonic;
 mod settings;
 mod setup;

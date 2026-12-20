@@ -62,6 +62,9 @@ class PlaybackService : MediaSessionService() {
     private var homeRefresh: Job? = null
     private var homeRouteRefresh: Job? = null
     private var homeAccount: Account? = null
+    /** Downloads the home player may play instead of streaming (see [RustLibrary.localFiles]). */
+    private var localFiles = ""
+    private var localFilesJob: Job? = null
     private var remoteRefresh: Job? = null
     private var remoteId: String? = null
     private var playingDownload: Download? = null
@@ -103,7 +106,10 @@ class PlaybackService : MediaSessionService() {
             val (network, host) = requestedAddress ?: run { stopHome(); return }
             try {
                 native?.send(Message.obtain(null, EngineService.START).apply {
-                    data = Bundle().apply { putString("host", host); putString("id", api.playerId); putParcelable("network", network) }
+                    data = Bundle().apply {
+                        putString("host", host); putString("id", api.playerId); putParcelable("network", network)
+                        putString("files", localFiles)
+                    }
                     replyTo = Messenger(Handler(Looper.getMainLooper()) { reply ->
                         if (reply.what == EngineService.FAILED) stopHome()
                         true
@@ -255,6 +261,18 @@ class PlaybackService : MediaSessionService() {
         binding = bindService(Intent(this, EngineService::class.java), engineConnection, BIND_AUTO_CREATE)
         check(binding) { "Can’t start the home player" }
         updateSessionPlayer()
+        localFilesJob = scope.launch {
+            DownloadsDb.get(this@PlaybackService).downloads().observe(account.key).collect { downloads ->
+                val files = withContext(Dispatchers.IO) { localFileList(downloads) }
+                if (files == localFiles) return@collect
+                localFiles = files
+                runCatching {
+                    native?.send(Message.obtain(null, EngineService.LOCAL_FILES).apply {
+                        data = Bundle().apply { putString("files", files) }
+                    })
+                }
+            }
+        }
         homeRefresh = scope.launch {
             var lastDirectTry = 0L
             while (api.account == account) {
@@ -290,7 +308,9 @@ class PlaybackService : MediaSessionService() {
                     focusHeld = false
                 }
                 home.show(status)
-                delay(750)
+                // Playing a download, the player needs no close watch: its
+                // position is extrapolated, and Trill reports its changes.
+                delay(if (status.optInt("local_copy") == 1) 5_000 else 750)
             }
             if (homeAccount == account) stopHome()
         }
@@ -305,9 +325,24 @@ class PlaybackService : MediaSessionService() {
         } else status
     }
 
+    /** Ready downloads as the player takes them: revision, MIME type and path. */
+    private fun localFileList(downloads: List<Download>) = buildString {
+        for (download in downloads.filter { it.ready }) {
+            for (track in download.tracks()) {
+                val file = download.file(this@PlaybackService, track)
+                val revision = track.optString("revision")
+                if (revision.isEmpty() || !file.isFile) continue
+                append(revision).append('\t').append(track.optString("mime")).append('\t').append(file.absolutePath).append('\n')
+            }
+        }
+    }
+
     private fun stopHome() {
         homeRefresh?.cancel()
         homeRefresh = null
+        localFilesJob?.cancel()
+        localFilesJob = null
+        localFiles = ""
         homeRouteRefresh?.cancel()
         homeRouteRefresh = null
         homeAccount = null
@@ -517,7 +552,10 @@ class PlaybackService : MediaSessionService() {
                         .setIsDynamic(entryDuration <= 0)
                         .setDurationUs(if (entryDuration > 0) entryDuration * 1000 else C.TIME_UNSET).build()
                 }).setCurrentMediaItemIndex(current)
-                    .setContentPositionMs(if (duration > 0) position.coerceAtMost(duration) else position)
+                val shown = if (duration > 0) position.coerceAtMost(duration) else position
+                // Status comes every few seconds at most: carry the position on between them.
+                if (mode == "play") state.setContentPositionMs(PositionSupplier.getExtrapolating(shown, 1f))
+                else state.setContentPositionMs(shown)
             }
             return state.build()
         }

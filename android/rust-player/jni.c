@@ -8,6 +8,7 @@ extern int trill_rust_play(const char *host, const char *mac, const char *name);
 extern void trill_rust_tap(_Bool on);
 extern void trill_rust_host_volume(_Bool on);
 extern int trill_rust_tap_read(float *out, int max_frames);
+extern void trill_rust_local_files(const char *list);
 
 JNIEXPORT void JNICALL Java_com_trillplayer_android_RustLibrary_prepare(JNIEnv *env, jobject library) {
     (void)env;
@@ -97,4 +98,19 @@ JNIEXPORT void JNICALL Java_com_trillplayer_android_RustLibrary_hostVolume(JNIEn
     (void)env;
     (void)library;
     trill_rust_host_volume(on == JNI_TRUE);
+}
+
+/* The downloads the player may play instead of streaming: one per line, as
+   revision, MIME type and path separated by tabs. */
+JNIEXPORT void JNICALL Java_com_trillplayer_android_RustLibrary_localFiles(JNIEnv *env, jobject library, jstring list) {
+    (void)library;
+    if (list == NULL) {
+        return;
+    }
+    const char *files = (*env)->GetStringUTFChars(env, list, NULL);
+    if (files == NULL) {
+        return;
+    }
+    trill_rust_local_files(files);
+    (*env)->ReleaseStringUTFChars(env, list, files);
 }

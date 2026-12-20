@@ -18,6 +18,12 @@ internal class RustLibrary {
      * device's own volume (the TV, and through it an AVR). Set before [run].
      */
     external fun hostVolume(on: Boolean)
+    /**
+     * The downloads the player may play instead of streaming, one per line as
+     * revision, MIME type and path separated by tabs. Set before [run] (so
+     * Trill hears that the player keeps files), then on each change.
+     */
+    external fun localFiles(list: String)
 
     companion object {
         init {

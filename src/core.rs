@@ -106,6 +106,8 @@ pub struct Transport {
     pub offsets: VecDeque<(u32, u32)>,
     pub signal: u16,
     pub last_status_req: Instant,
+    /// Streams the player said it plays from its own copy (a download).
+    pub local: VecDeque<u32>,
     waiting_since: Option<Instant>,
     history: diagnostics::History,
     network: network::LinkHealth,
@@ -130,6 +132,7 @@ impl Transport {
             offsets: VecDeque::new(),
             signal: 0,
             last_status_req: now - Duration::from_secs(10),
+            local: VecDeque::new(),
             waiting_since: None,
             history: diagnostics::History::default(),
             network: network::LinkHealth::default(),
@@ -230,6 +233,11 @@ pub struct PlayerRt {
 }
 
 impl PlayerRt {
+    /// Whether what's playing comes from the player's own copy (a download).
+    pub fn plays_local(&self) -> bool {
+        self.tr.playing_seq.is_some_and(|seq| self.tr.local.contains(&seq))
+    }
+
     pub fn local_volume(&self) -> bool {
         self.helo.cap("LocalVolume") == Some("1")
     }
@@ -841,6 +849,15 @@ impl Core {
             ClientMsg::NativeSync { seq, jiffies, position_ms, output_ms, flags } => {
                 self.sync_on_native(mac, sync::NativeSample { seq, jiffies, position_ms, output_ms, flags, at });
             }
+            ClientMsg::NativeLocal { seq } => {
+                if let Some(p) = self.players.get_mut(mac).filter(|p| p.native_session().is_some()) {
+                    tracing::debug!("{mac}: stream seq {seq} plays from the player's own copy");
+                    p.tr.local.push_back(seq);
+                    while p.tr.local.len() > 4 {
+                        p.tr.local.pop_front();
+                    }
+                }
+            }
             ClientMsg::NativeEnd => {
                 if let Some(p) = self.players.get_mut(mac).filter(|p| p.native_session().is_some()) {
                     p.tr.network.ending = true;
@@ -1157,6 +1174,7 @@ impl Core {
         if p.conn.is_none() {
             return false;
         }
+        let mut local = None;
         let (plan, fmt, gain) = match &playing.item {
             _ if let Some(input) = &playing.input => {
                 let rate = input.rate;
@@ -1186,6 +1204,13 @@ impl Core {
                     tracing::warn!("{id}: no way to play {}", path.display());
                     return false;
                 };
+                // A player with a download of this file plays its own copy,
+                // unless it's synced with others or the sound is processed here.
+                local = (sound.is_none() && p.helo.cap("TrillLocal") == Some("1") && playing.input.is_none()
+                    && self.group(&self.master_of(id)).len() == 1)
+                    .then(|| crate::http::local_revision(tr.id, &path))
+                    .flatten()
+                    .map(|revision| format!("&local={revision}&ms={}", playing.offset_ms));
                 (plan, fmt, self.replay_gain_param(id, *t))
             }
             Item::Url { url: source, .. } if crate::plugins::tracks::is_track(source) => {
@@ -1276,7 +1301,7 @@ impl Core {
             param: gain,
             port: self.server.cfg.network.http_port,
             ip: 0,
-            request: format!("GET /stream.mp3?player={}&seq={}{native} HTTP/1.0\r\n\r\n", id, playing.seq),
+            request: format!("GET /stream.mp3?player={}&seq={}{native}{} HTTP/1.0\r\n\r\n", id, playing.seq, local.unwrap_or_default()),
         };
         // A re-join sends the same track again from a new place: the new plan
         // replaces the old one, or the player would be served the old start.
@@ -1933,6 +1958,10 @@ impl Core {
             let interval = match (playing, grouped) {
                 _ if p.tr.history.watching(self.server.now_ms()) => Duration::from_millis(500),
                 (true, true) => Duration::from_millis(500),
+                // Playing its own copy, a lone player needs no close watch:
+                // it reports track ends itself. (Its link gives up after 12 s
+                // without a word from Trill.)
+                (true, false) if p.plays_local() => Duration::from_secs(5),
                 (true, false) => Duration::from_millis(1000),
                 _ => Duration::from_secs(5),
             };
@@ -2356,7 +2385,9 @@ impl Core {
         if mp.mode == Mode::Play && !r.tr.paused && r.conn.is_some()
             && !r.tr.network.native.as_ref().is_some_and(|report| report.flags & 1 != 0 && report.at.elapsed() < Duration::from_secs(3))
         {
-            e += r.tr.stat_at.elapsed().as_millis().min(3_000) as u64;
+            // A player on its own copy reports only every five seconds.
+            let reach = if r.plays_local() { 7_000 } else { 3_000 };
+            e += r.tr.stat_at.elapsed().as_millis().min(reach) as u64;
         }
         if cur.duration_ms > 0 {
             e = e.min(cur.duration_ms as u64);
@@ -2445,6 +2476,9 @@ impl Core {
         let mut r = Map::new();
         r.insert("player_name".into(), json!(p.name));
         r.insert("player_connected".into(), json!(p.conn.is_some() as u8));
+        if p.plays_local() {
+            r.insert("local_copy".into(), json!(1));
+        }
         if let Some(c) = &p.conn {
             r.insert("player_ip".into(), json!(format!("{}:3483", c.ip)));
         }

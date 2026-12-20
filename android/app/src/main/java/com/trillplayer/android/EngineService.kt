@@ -50,6 +50,7 @@ class EngineService : Service() {
                     rust = rust ?: RustLibrary()
                     rust?.prepare()
                     rust?.updateRoute(host)
+                    message.data.getString("files")?.let { rust?.localFiles(it) }
                 } catch (_: LinkageError) {
                     getSystemService(ConnectivityManager::class.java).bindProcessToNetwork(null)
                     result?.send(Message.obtain(null, FAILED))
@@ -73,6 +74,9 @@ class EngineService : Service() {
                 result?.send(Message.obtain(null, STARTED))
             }
             STOP -> rust?.stop()
+            LOCAL_FILES -> message.data.getString("files")?.let { files ->
+                try { rust?.localFiles(files) } catch (_: LinkageError) {}
+            }
             ROUTE -> if (worker?.isAlive == true) {
                 val network = message.data.getParcelable<Network>("network")
                 val host = message.data.getString("host")
@@ -100,5 +104,6 @@ class EngineService : Service() {
         const val STARTED = 3
         const val FAILED = 4
         const val ROUTE = 5
+        const val LOCAL_FILES = 6
     }
 }

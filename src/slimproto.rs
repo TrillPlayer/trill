@@ -64,6 +64,8 @@ pub enum ClientMsg {
     NativeNetwork { buffered_ms: u32, target_ms: u32, throughput_kbps: u32, limit_kbps: u32, flags: u8 },
     NativeSync { seq: u32, jiffies: u32, position_ms: u32, output_ms: u32, flags: u8 },
     NativeEnd,
+    /// The player is playing stream `seq` from its own copy of the file.
+    NativeLocal { seq: u32 },
     Bye,
     Ir { code: u32 },
     Butn { button: u32 },
@@ -147,6 +149,7 @@ pub fn parse_client(op: &[u8; 4], p: &[u8]) -> ClientMsg {
             seq: be32(p, 0), jiffies: be32(p, 4), position_ms: be32(p, 8), output_ms: be32(p, 12), flags: p[16],
         },
         b"NEND" => ClientMsg::NativeEnd,
+        b"NLOC" if p.len() == 4 => ClientMsg::NativeLocal { seq: be32(p, 0) },
         b"BYE!" => ClientMsg::Bye,
         b"IR  " => ClientMsg::Ir { code: be32(p, 6) },
         b"BUTN" => ClientMsg::Butn { button: be32(p, 4) },

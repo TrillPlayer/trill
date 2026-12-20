@@ -51,12 +51,22 @@ pub(super) fn mime(track: &TrackInfo) -> Option<&'static str> {
 }
 
 fn revision(track: &TrackInfo, metadata: &std::fs::Metadata) -> String {
+    format!("\"{}\"", bare_revision(track.id, metadata))
+}
+
+fn bare_revision(id: u32, metadata: &std::fs::Metadata) -> String {
     let modified = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |time| time.as_nanos());
-    format!("\"{:x}-{:x}-{:x}\"", track.id, metadata.len(), modified)
+    format!("{:x}-{:x}-{:x}", id, metadata.len(), modified)
+}
+
+/// The revision a download of this file carries (without its quotes), so a
+/// player can tell whether its copy is this file as it is now.
+pub fn local_revision(id: u32, path: &std::path::Path) -> Option<String> {
+    std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| bare_revision(id, &m))
 }
 
 pub(super) async fn manifest(

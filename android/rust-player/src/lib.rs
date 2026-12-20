@@ -71,6 +71,28 @@ fn tap(samples: &[f32], channels: usize) {
     tap.drain(..excess);
 }
 
+/// The downloads the player may play instead of streaming: one per line,
+/// as `revision<TAB>mime<TAB>path`.
+///
+/// # Safety
+/// `list` must point to a live, NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn trill_rust_local_files(list: *const c_char) {
+    if list.is_null() {
+        return;
+    }
+    let Ok(list) = unsafe { CStr::from_ptr(list) }.to_str() else { return };
+    trill_slimproto_player::set_local_files(list.lines().filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let (revision, mime, path) = (fields.next()?, fields.next()?, fields.next()?);
+        Some(trill_slimproto_player::LocalFile {
+            revision: revision.into(),
+            mime: (!mime.is_empty()).then(|| mime.into()),
+            path: path.into(),
+        })
+    }));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn trill_rust_prepare() {
     *ROUTE.lock().expect("Android player route") = None;

@@ -75,13 +75,15 @@ impl Core {
         let Some(p) = self.players.get(id) else { return false };
         let session = p.native_session();
         let on_player = helo.cap("ResumeSeq").and_then(|seq| seq.parse::<u32>().ok());
+        // A player on its own copy of the track played on without Trill.
+        let local = p.cur.as_ref().is_some_and(|cur| p.tr.local.contains(&cur.seq));
         session.is_some() && session == helo.cap("TrillSession") && !p.tr.network.ending
-            && self.native_buffer_seconds(id) > 0 && p.mode == Mode::Play && !p.tr.paused
+            && p.mode == Mode::Play && !p.tr.paused
             && on_player.is_some_and(|seq| p.tr.sent.contains(&seq))
-            && p.cur.as_ref().is_some_and(|cur| p.plans.iter().any(|(seq, plan)| {
-                *seq == cur.seq && plan.resumable()
+            && (local || self.native_buffer_seconds(id) > 0 && p.cur.as_ref().is_some_and(|cur| {
+                p.plans.iter().any(|(seq, plan)| *seq == cur.seq && plan.resumable())
             }))
-            && p.tr.network.disconnected.is_none_or(|t| t.elapsed() < Duration::from_secs(315))
+            && p.tr.network.disconnected.is_none_or(|t| t.elapsed() < Duration::from_secs(if local { 3 * 3600 } else { 315 }))
     }
 
     pub(super) fn sample_link_health(&mut self, id: &str, s: &Stat, at: Instant) {

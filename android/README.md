@@ -50,6 +50,14 @@ menu for offline playback and the option to keep the current audiobook
 downloaded. Progress reconciles when the phone reconnects. Away from the
 server, the library shows downloaded media.
 
+When **This phone** plays something it has downloaded, it plays its own copy
+instead of streaming it, at home or through the relay. Trill still runs the
+queue and the controls, but nothing is streamed, the phone reports only every
+five seconds, and the track keeps playing if the connection drops. Trill
+streams as usual when the phone is synced with other players, when the
+player's sound settings (speech softening, balance) need processing, or when
+the download is older than the file on the server.
+
 A VPN route to the server needs TCP 9000 for app requests and TCP 3483 for
 live playback. Trill also needs to allow the address it sees from the VPN.
 Discovery uses the LAN.
