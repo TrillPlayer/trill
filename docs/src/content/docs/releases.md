@@ -3,6 +3,12 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## Unreleased
+
+- **Search for an exact phrase.** Library search forgives typos. Put words
+  in "double quotes" to match that phrase exactly, with no spelling
+  correction.
+
 ## v0.1.6
 
 ### Scrobbling for each listener

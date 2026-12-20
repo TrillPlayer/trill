@@ -90,6 +90,10 @@ Stuck for something to play? The dice button in the header, between search
 and **Ask**, opens a wall of random albums; drag it, or scroll with the wheel
 or trackpad, which follows the grid's tilt.
 
+Search in the header finds artists, albums, songs and audiobooks, and forgives
+small typos. Put words in "double quotes" to match that exact phrase, with no
+spelling correction.
+
 ![Trill showing albums on the Music page](../../assets/library.webp)
 
 ## Keep your settings

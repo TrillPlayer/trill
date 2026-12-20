@@ -4381,7 +4381,7 @@ async function searchView(term) {
     rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSEk"]),
     rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
     rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
-  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = term.toLowerCase().replace(/["\u201c\u201d]/g, " ").split(/\s+/).filter(Boolean);
   const series = (sr.series_loop || []).filter((se) => words.every((w) => se.name.toLowerCase().includes(w)));
   const sections = [
     ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => collection(h("a", { href: `#/artist/${a.id}` }, a.artist), a.artist, [`artist_id:${a.id}`, `source:${a.artist}`])))],
