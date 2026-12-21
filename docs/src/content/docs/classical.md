@@ -53,12 +53,18 @@ three tabs:
   first by composers you already have, then by others from the eras you
   listen to most. Where a plugin can find music you don't own, its buttons
   appear beside each one. **Composers** lists everyone by surname in columns
-  by era, the ones you have most of in bold; choose an era to see its works.
+  by era, in bold those with 20 or more tracks in your library; choose an era
+  to see its works.
   **By form** jumps to the symphonies, concertos, sonatas, opera, choral,
   chamber, orchestral, keyboard, dances and suites, songs or film music.
 * **Works** lists every work in compact columns, grouped by composer in date
   order, with a filter box and choices of era and form. A star marks a
   composer's best-known works.
+* **Performers** lists the orchestras, conductors, ensembles and soloists
+  heard in the Classical library, most played first, then by how many
+  recordings they're on, each with the composers they play most. A name
+  opens the performer's artist page. Discover shows the top few under the
+  composers.
 * **Albums** shows the classical albums with their covers.
 
 * A **composer's page** opens with their portrait across the page, then

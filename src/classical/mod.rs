@@ -591,6 +591,62 @@ fn performers(lib: &Library, tracks: &[TrackId], composer: Option<&str>) -> DbRe
     Ok(out)
 }
 
+/// Who plays the classical music: orchestras, conductors, ensembles and
+/// soloists, most played first, then those on the most recordings, with
+/// the composers they play most.
+pub fn performer_list(lib: &Library, v: Option<&View>) -> DbResult<Value> {
+    let rows = rows(lib, v, "1", None)?;
+    let (shorts, plays): (HashMap<i64, (String, String)>, HashMap<TrackId, i64>) = lib.db.read(|c| {
+        let mut st = c.prepare("SELECT id, name, short FROM classical_composers")?;
+        let shorts = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<DbResult<_>>()?;
+        let mut st = c.prepare("SELECT ct.track_id, s.plays FROM classical_tracks ct JOIN tracks t ON t.id = ct.track_id
+            JOIN dirs d ON d.id = t.dir_id JOIN stats s ON s.path = d.path || '/' || t.file WHERE s.plays > 0")?;
+        let plays = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<DbResult<_>>()?;
+        Ok((shorts, plays))
+    })?;
+    // Each recording: an album's songs of one work (or one composer).
+    let mut groups: BTreeMap<(AlbumId, Option<i64>, Option<i64>), Vec<TrackId>> = BTreeMap::new();
+    for (t, al, c, w) in &rows {
+        groups.entry((*al, *w, if w.is_some() { None } else { *c })).or_default().push(*t);
+    }
+    let composer_of: HashMap<TrackId, i64> = rows.iter().filter_map(|r| r.2.map(|c| (r.0, c))).collect();
+    #[derive(Default)]
+    struct Who { name: String, artist_id: Option<i64>, role: Option<String>, recordings: usize, plays: i64, composers: HashMap<i64, usize> }
+    let mut who: HashMap<String, Who> = HashMap::new();
+    for ids in groups.values() {
+        let composer = composer_of.get(&ids[0]).and_then(|c| shorts.get(c)).map(|(n, _)| n.as_str());
+        for p in performers(lib, ids, composer)? {
+            let name = p["name"].as_str().unwrap_or_default();
+            let w = who.entry(parse::name_key(name)).or_insert_with(|| Who { name: name.to_string(), ..Default::default() });
+            w.artist_id = w.artist_id.or(p["artist_id"].as_i64());
+            w.role = w.role.take().or(p["role"].as_str().map(str::to_string));
+            w.recordings += 1;
+            w.plays += ids.iter().filter_map(|t| plays.get(t)).sum::<i64>();
+            for t in ids {
+                if let Some(c) = composer_of.get(t) {
+                    *w.composers.entry(*c).or_default() += 1;
+                }
+            }
+        }
+    }
+    let mut list: Vec<Who> = who.into_values().collect();
+    // Credits from tags name people without an artist page link: find it.
+    lib.db.read(|c| {
+        let mut st = c.prepare("SELECT id FROM artists WHERE fold = ?1")?;
+        for w in list.iter_mut().filter(|w| w.artist_id.is_none()) {
+            w.artist_id = st.query_row([fold(&w.name)], |r| r.get(0)).optional()?;
+        }
+        Ok(())
+    })?;
+    list.sort_by(|a, b| b.plays.cmp(&a.plays).then(b.recordings.cmp(&a.recordings)).then_with(|| fold(&a.name).cmp(&fold(&b.name))));
+    Ok(json!({"performers": list.into_iter().map(|w| {
+        let mut top: Vec<(i64, usize)> = w.composers.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let composers: Vec<Value> = top.iter().take(3).filter_map(|(c, _)| shorts.get(c).map(|(_, short)| json!({"id": c, "short": short}))).collect();
+        json!({"name": w.name, "artist_id": w.artist_id, "role": w.role, "recordings": w.recordings, "plays": w.plays, "composers": composers})
+    }).collect::<Vec<_>>()}))
+}
+
 fn recordings(lib: &Library, tracks: Vec<TrackRow>, composer: &str) -> DbResult<Vec<Value>> {
     let mut groups: Vec<((AlbumId, Option<i64>), Vec<TrackRow>)> = Vec::new();
     for t in tracks {
@@ -932,6 +988,13 @@ mod tests {
         assert_eq!(parts.as_array().unwrap().len(), 3);
         assert_eq!(parts[1]["title"], "XXXVII. Hallelujah");
         assert_eq!(parts[2]["part_no"], 3);
+        // Performers, with the composers they play; never a composer.
+        let who = performer_list(&lib, None).unwrap();
+        let who = who["performers"].as_array().unwrap();
+        let lpo = who.iter().find(|p| p["name"] == "London Philharmonic Orchestra").unwrap();
+        assert_eq!(lpo["recordings"], 1);
+        assert_eq!(lpo["composers"][0]["short"], "Handel");
+        assert!(who.iter().all(|p| p["name"] != "Philip Glass" && p["name"] != "Ludwig van Beethoven"));
         let bach = composer(&lib, None, home["periods"][0]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
         assert_eq!(bach["works"].as_array().unwrap().len(), 1);
         assert_eq!(bach["works"][0]["title"], "Suite No. 3 in D major, BWV 1068");

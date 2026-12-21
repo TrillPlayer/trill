@@ -3555,7 +3555,7 @@ async function refreshClassical() {
   S.composerArtists = r?.artists || {};
   document.querySelectorAll('a[href="#/classical"]').forEach((a) => (a.hidden = !S.classical));
 }
-const CLASSICAL_TABS = [["discover", "Discover"], ["works", "Works"], ["albums", "Albums"]];
+const CLASSICAL_TABS = [["discover", "Discover"], ["works", "Works"], ["performers", "Performers"], ["albums", "Albums"]];
 // Paragraphs of a whole article, its "## Heading" lines as headings.
 function articleText(text) {
   return text.split(/\n{2,}/).map((para) => {
@@ -3586,8 +3586,18 @@ function eraStrip(composers, works) {
     return h("section", { class: "era-col" },
       h("a", { class: "era-head", href: `#/classical/works/era:${enc(era)}` }, era, h("small", {}, ` ${catalogueCount(n, "work")}`)),
       h("p", {}, by.get(era).map((c, i) => [i ? " · " : "",
-        h("a", { href: `#/composer/${c.id}`, class: c.tracks >= 20 ? "many" : null, title: [c.name, c.life].filter(Boolean).join(", ") }, c.short)])));
+        h("a", { href: `#/composer/${c.id}`, class: c.tracks >= 20 ? "many" : null,
+          title: `${[c.name, c.life].filter(Boolean).join(", ")} · ${catalogueCount(c.tracks, "track")}` }, c.short)])));
   }));
+}
+// A performer's name, linking to their artist page when they have one.
+const performerName = (p) => p.artist_id ? h("a", { href: `#/artist/${p.artist_id}` }, p.name) : h("span", {}, p.name);
+// A performer in a dense list: who, how many recordings, whose music.
+function performerRow(p) {
+  return h("li", { class: "performer-row", "data-text": `${p.name} ${p.role || ""} ${p.composers.map((c) => c.short).join(" ")}`.toLowerCase() },
+    h("span", {}, performerName(p), p.role && !/^(orchestra|ensemble)$/i.test(p.role) ? h("small", { class: "muted" }, ` ${p.role}`) : null),
+    h("small", { class: "muted" }, catalogueCount(p.recordings, "recording"),
+      p.composers.length ? [" · ", p.composers.map((c, i) => [i ? ", " : "", h("a", { href: `#/composer/${c.id}` }, c.short)])] : null));
 }
 // A work in a dense list: play, whose, what, and form and length.
 function workRow(w, { composer = true } = {}) {
@@ -3635,12 +3645,14 @@ function formChips(works, forms, current, era) {
 async function classicalView(tab, arg) {
   if (!CLASSICAL_TABS.some(([k]) => k === tab)) tab = "discover";
   const P = S.pid;
-  const [r, w] = await Promise.all([rpc(P, ["classical", "home"]), tab === "albums" ? null : rpc(P, ["classical", "works"])]);
+  const [r, w, pf] = await Promise.all([rpc(P, ["classical", "home"]), tab === "albums" || tab === "performers" ? null : rpc(P, ["classical", "works"]),
+    tab === "discover" || tab === "performers" ? rpc(P, ["classical", "performers"]).catch(() => null) : null]);
+  const performers = pf?.performers || [];
   const works = w?.works || [];
   const head = h("div", { class: "head music-head" }, h("h1", {}, "Classical"),
     h("nav", { class: "seg", "aria-label": "Classical" }, CLASSICAL_TABS.map(([k, l]) => h("a", { href: `#/classical/${k}`, "aria-current": k === tab ? "page" : null }, l))));
   if (!r.tracks) return h("div", { class: "classical-page" }, head, empty("No classical music yet",
-    "Albums show here when most of their songs have a classical genre and a composer Trill knows. An admin can also add an album from its ⋯ menu."));
+    "Albums in the Classical folders show here. An admin can move an album from Music with Move to Classical in its ⋯ menu."));
   let body;
   if (tab === "albums") {
     body = grid(r.albums, (a) => albumCollection(a, h("div", { class: "tile" },
@@ -3648,6 +3660,17 @@ async function classicalView(tab, arg) {
         h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
         h("b", {}, a.album)),
       h("small", {}, a.composer_count > 3 ? `${a.composers} and others` : a.composers || a.artist))), ["No albums", ""]);
+  } else if (tab === "performers") {
+    const query = h("input", { class: "inp", type: "search", placeholder: "Filter performers", "aria-label": "Filter performers", value: history.state?.performerFilter || "" });
+    const list = h("ul", { class: "performer-list" }, performers.map(performerRow));
+    const filter = () => {
+      const t = query.value.trim().toLowerCase();
+      history.replaceState({ ...history.state, performerFilter: query.value }, "");
+      for (const li of list.children) li.hidden = !!t && !li.dataset.text.includes(t);
+    };
+    query.oninput = filter;
+    filter();
+    body = h("div", {}, h("div", { class: "catalogue-tools" }, h("small", {}, `${catalogueCount(performers.length, "performer")}, most played first`), query), list);
   } else if (tab === "works") {
     const choice = arg ? decodeURIComponent(arg) : "";
     const era = choice.startsWith("era:") ? choice.slice(4) : null;
@@ -3695,7 +3718,10 @@ async function classicalView(tab, arg) {
         missing.length ? h("section", {}, h("div", { class: "head" }, h("h2", {}, "Not in your library yet"),
           h("button", { class: "btn quiet small", type: "button", onclick: () => theirs.replaceChildren(...missingPicks(missing, (page += 10)).map(missingRow)) }, svgIcon("shuffle"), "More")),
           h("p", { class: "muted rec-note" }, `Best-known works by your composers, then others from the same eras. You have ${have} of the ${have + missing.length} Trill knows.`), theirs) : null),
-      h("section", {}, h("div", { class: "head" }, h("h2", {}, "Composers")), eraStrip(composers, works)),
+      h("section", {}, h("div", { class: "head" }, h("h2", {}, "Composers")), eraStrip(composers, works),
+        composers.some((c) => c.tracks >= 20) ? h("p", { class: "muted rec-note" }, h("b", {}, "Bold"), ": 20 or more tracks in your library.") : null),
+      performers.length ? h("section", {}, h("div", { class: "head" }, h("h2", {}, "Top performers"), h("a", { class: "btn quiet small", href: "#/classical/performers" }, "All")),
+        h("p", { class: "performer-strip" }, performers.slice(0, 16).map((p, i) => [i ? " · " : "", performerName(p)]))) : null,
       h("section", {}, h("div", { class: "head" }, h("h2", {}, "By form")), formChips(works, w.forms, null, null)));
   }
   return h("div", { class: "classical-page" }, head, body);

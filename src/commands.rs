@@ -877,6 +877,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 }).map_err(db),
                 "home" => crate::classical::home(&lib, v).map_err(db),
                 "works" => crate::classical::works(&lib, v).map_err(db),
+                "performers" => crate::classical::performer_list(&lib, v).map_err(db),
                 "composer" => crate::classical::composer(&lib, v, num("composer_id")?).map_err(db)?.ok_or_else(|| "No such composer".into()),
                 // The composer an artist is, for their works on the artist page.
                 "for_artist" => {
