@@ -40,13 +40,12 @@ three tabs:
   composer's best-known works.
 * **Albums** shows the classical albums with their covers.
 
-* A **composer's page** starts with their **best-known works**, ticking the
-  ones you have and offering ways to hear the rest. Below them come their
-  works in the library. Each work shows every recording in
-  the library, with its performers, its movements in order and a button
-  that plays the whole work. Excerpts on best-of compilations appear here
-  too, under the right composer.
-* A **work's page** gathers its recordings across albums. Trill treats
+* A **composer's page** opens with their portrait across the page, then
+  their **best-known works**, ticking the ones you have and offering ways
+  to hear the rest. Below come their works in the library, one line each,
+  grouped by form, including excerpts on best-of compilations.
+* A **work's page** gathers its recordings across albums, each with its
+  performers, its movements in order and a button that plays the whole work. Trill treats
   "Symphony No.3 In E Flat Major, Op.55" and "Symphony 3" by the same composer
   as one work.
 * On a classical album's page, each song shows its composer and work.

@@ -3462,7 +3462,7 @@ function workRow(w, { composer = true } = {}) {
 function missingRow(m) {
   return h("li", { class: "work-row missing-work" },
     h("span", { class: "missing-mark", "aria-hidden": "true" }, "+"),
-    h("span", { class: "missing-title" }, m.composer_id ? h("a", { class: "work-composer", href: `#/composer/${m.composer_id}` }, m.short) : h("b", { class: "work-composer" }, m.short),
+    h("span", { class: "missing-title" }, !m.short ? null : m.composer_id ? h("a", { class: "work-composer", href: `#/composer/${m.composer_id}` }, m.short) : h("b", { class: "work-composer" }, m.short),
       m.title, m.catalogue ? h("small", { class: "muted" }, ` ${m.catalogue}`) : null),
     h("span", { class: "missing-acts" }, h("small", { class: "muted" }, m.form || ""),
       pluginActions("top_track.missing", { artist: m.composer, title: m.title, album: "" }, true)));
@@ -3581,38 +3581,71 @@ function recordingBlock(rec, { showWork, composerName } = {}) {
           svgIcon("play"), rec.tracks.length > 1 ? "Play work" : "Play")),
       rec.tracks.length > 1 || !showWork ? songs : null));
 }
+// Wikipedia's summary photo is a small thumbnail: ask for a wide one, and
+// fall back to the small one if that doesn't load.
+function widePhoto(url) {
+  const m = /^(https:\/\/[^/]*wikimedia\.org\/.+\/)\d+px-([^/?]+)(\?.*)?$/.exec(url || "");
+  return m ? `${m[1]}1280px-${m[2]}` : url;
+}
+// A page header over a photo, the name large. The photo stays sharp at its
+// own size on the right; a blurred, grained copy fills the rest, so a small
+// portrait never looks stretched on a wide screen.
+function photoHero(cls, ...content) {
+  const blur = h("div", { class: "hero-blur" });
+  const sharp = h("div", { class: "hero-photo" });
+  const text = h("div", { class: "hero-text" }, ...content);
+  const el = h("header", { class: `photo-hero ${cls}` }, blur, sharp, text);
+  el.text = text;
+  el.setPhoto = (url) => {
+    if (!url) return;
+    const img = h("img", { alt: "", src: widePhoto(url), referrerpolicy: "no-referrer" });
+    img.onerror = () => { if (img.src !== url) img.src = url; };
+    img.onload = () => {
+      blur.style.backgroundImage = `url("${img.currentSrc.replace(/["\\]/g, encodeURIComponent)}")`;
+      el.classList.add("has-photo");
+    };
+    sharp.replaceChildren(img);
+  };
+  return el;
+}
 async function composerView(id) {
   const c = await rpc(S.pid, ["classical", "composer", `composer_id:${id}`]);
-  const bio = h("div", { class: "artist-bio" });
-  rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
-    if (info?.text) bio.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
-      clampText(info.text, info.url ? h("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, `Read more on ${info.source}`) : null));
-  }).catch(() => {});
   const everything = [...c.works.flatMap((w) => w.recordings), ...c.other].flatMap((r) => r.tracks.map((t) => t.id));
   const selection = [`track_id:${everything.join(",")}`, `source:${c.name}`];
-  const head = h("div", { class: "head" },
-    h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", c.period] : null),
-    h("h1", {}, c.name),
-    h("p", { class: "muted composer-life" }, composerLife(c), c.period_span ? ` · ${c.period} era, ${c.period_span.toLowerCase()}` : ""),
-    h("div", { class: "bar-row" }, playGroup(selection),
-      c.artist_id ? h("a", { class: "btn quiet", href: `#/artist/${c.artist_id}` }, "Artist page") : null));
-  const works = c.works.map((w) => h("section", { class: "classical-work" },
-    h("div", { class: "head" }, h("h3", {}, h("a", { href: `#/work/${w.id}` }, w.title)),
-      h("small", { class: "muted" }, w.recordings.length > 1 ? `${w.recordings.length} recordings` : "")),
-    w.recordings.map((rec) => recordingBlock({ ...rec, work_title: w.title }, { composerName: c.short }))));
-  const other = c.other.length ? h("section", { class: "classical-work" }, h("div", { class: "head" }, h("h3", {}, "Other pieces")),
-    c.other.map((rec) => recordingBlock(rec, { composerName: c.short }))) : null;
+  const era = CLASSICAL_ERAS.includes(c.period) ? c.period.toLowerCase() : "other";
+  const hero = photoHero(`composer-hero era-${era}`,
+      h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", h("a", { href: `#/classical/works/era:${enc(c.period)}` }, `${c.period} era`)] : null),
+      h("h1", {}, c.short),
+      h("p", { class: "hero-name" }, [c.name !== c.short ? c.name : null, c.life, c.nation].filter(Boolean).join(" · ")),
+      h("div", { class: "bar-row" }, playGroup(selection),
+        c.artist_id ? h("a", { class: "btn quiet", href: `#/artist/${c.artist_id}` }, "Artist page") : null));
+  const bio = h("div", { class: "artist-bio composer-bio" });
+  rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
+    hero.setPhoto(info?.image);
+    if (info?.text) bio.replaceChildren(clampText(info.text, info.url ? h("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, `Read more on ${info.source}`) : null));
+  }).catch(() => {});
   // Their best-known works: which the library has, and ways to hear the rest.
   const ess = c.essentials || [];
-  const owned = ess.filter((e) => e.work_id).length;
-  const essentials = ess.length ? [h("h2", {}, "Best-known works"),
+  const starred = new Set(ess.map((e) => e.work_id).filter(Boolean));
+  const owned = starred.size;
+  const essentials = ess.length ? h("section", { class: "composer-section" }, h("h2", {}, "Best-known works"),
     h("p", { class: "muted rec-note" }, owned === ess.length ? `You have all ${ess.length}.` : `You have ${owned} of ${ess.length}.`),
     h("ul", { class: "rec-list essentials-list" }, ess.map((e) => e.work_id
       ? h("li", { class: "work-row have-work" }, h("span", { class: "have-mark", "aria-label": "In your library" }, "✓"),
-        h("a", { href: `#/work/${e.work_id}` }, e.title, e.catalogue ? h("small", { class: "muted" }, ` ${e.catalogue}`) : null), h("small", {}))
-      : missingRow({ ...e, short: "", composer: c.name, composer_id: null })))] : null;
-  return h("div", { class: "composer-page" }, head, bio, essentials, h("h2", {}, c.works.length === 1 ? "Work" : "Works"), works, other,
-    c.albums.length ? [h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])] : null);
+        h("a", { href: `#/work/${e.work_id}` }, e.title, e.catalogue ? h("small", { class: "muted" }, ` ${e.catalogue}`) : null), h("small", { class: "muted" }, e.form || ""))
+      : missingRow({ ...e, short: "", composer: c.name, composer_id: null })))) : null;
+  // Their works in the library, by form, one line each; recordings are on
+  // each work's page.
+  const rows = c.works.map((w) => ({ id: w.id, title: w.title, catalogue: w.catalogue, short: c.short, composer: c.name, form: w.form,
+    essential: starred.has(w.id), recordings: w.recordings.length, tracks: w.recordings[0].tracks.map((t) => t.id), duration_ms: w.recordings[0].duration_ms }));
+  const forms = [...new Set(rows.map((w) => w.form || "Other"))].sort((a, b) => (a === "Other") - (b === "Other"));
+  const works = h("section", { class: "composer-section" }, h("h2", {}, c.works.length === 1 ? "In your library" : `${c.works.length} works in your library`),
+    h("div", { class: "works-list" }, forms.map((f) => h("section", { class: "works-group" }, h("h3", {}, f === "Other" && forms.length === 1 ? "Works" : f),
+      h("ul", {}, rows.filter((w) => (w.form || "Other") === f).map((w) => workRow({ ...w, form: null }, { composer: false })))))));
+  const other = c.other.length ? h("section", { class: "composer-section" }, h("h2", {}, "Other pieces"),
+    c.other.map((rec) => recordingBlock(rec, { composerName: c.short }))) : null;
+  return h("div", { class: "composer-page" }, hero, h("div", { class: "composer-body" }, bio, essentials, works, other,
+    c.albums.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])) : null));
 }
 async function workView(id) {
   const w = await rpc(S.pid, ["classical", "work", `work_id:${id}`]);
@@ -4503,6 +4536,7 @@ async function artistView(id, label) {
   // Bio, top tracks and related artists come from outside services: the
   // page shows straight away and these fill in when they arrive.
   const bioBox = h("div", { class: "artist-bio" });
+  const heroBox = h("div", { class: "hero-slot" });
   const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related" });
   const missingBox = h("div", { class: "records-missing" });
@@ -4515,8 +4549,14 @@ async function artistView(id, label) {
   if (someone) {
     rpc(P, ["artistinfo", `artist_id:${id}`]).then((info) => {
       showAka(info.aliases || []);
-      if (info.bio) bioBox.replaceChildren(info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
-        clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null));
+      // With a photo, the name and buttons go over it, full width.
+      if (info.image) {
+        const hero = photoHero("artist-hero");
+        hero.text.append(head);
+        heroBox.replaceChildren(hero);
+        hero.setPhoto(info.image);
+      }
+      if (info.bio) bioBox.replaceChildren(clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null));
       // Similar artists from the library itself, then a few more suggested
       // online that aren't in the library.
       const local = info.similar || [];
@@ -4547,7 +4587,7 @@ async function artistView(id, label) {
   // Artists: name, bio and similar artists, then albums, with the top tracks
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
-  if (someone) return splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums);
+  if (someone) return h("div", { class: "artist-wrap" }, heroBox, splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums));
   return h("div", {}, head, ...albums.flat());
 }
 // Edit the other names an artist goes by.
@@ -4661,13 +4701,16 @@ async function outsideArtistView(name) {
     const parts = recordsSection(r, name, false);
     recordsBox.replaceChildren(...(parts.length ? parts.flat().filter(Boolean) : [h("p", { class: "muted" }, "No records found for them.")]));
   }).catch(() => recordsBox.replaceChildren());
-  const bio = info.bio ? h("div", { class: "artist-bio" }, info.image ? h("img", { class: "artist-photo", src: info.image, alt: "" }) : "",
+  const bio = info.bio ? h("div", { class: "artist-bio" },
     clampText(info.bio, info.bio_url ? h("a", { href: info.bio_url, target: "_blank", rel: "noopener" }, `Read more on ${info.bio_source}`) : null)) : null;
   const rel = info.related || [];
   const head = h("div", { class: "head" }, h("h1", {}, name),
     h("div", { class: "bar-row" }, h("span", { class: "muted" }, "Not in your library"), pluginActions("related_artist.missing", { artist: name })));
   const relBox = rel.length ? h("section", { class: "related" }, h("h3", {}, "Similar artists"), h("div", { class: "chips" }, rel.slice(0, 16).map(relatedChip))) : null;
-  return splitPage("artist-page", [head, h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]);
+  if (!info.image) return splitPage("artist-page", [head, h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]);
+  const hero = photoHero("artist-hero", head);
+  hero.setPhoto(info.image);
+  return h("div", { class: "artist-wrap" }, hero, splitPage("artist-page", [h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]));
 }
 // A similar artist: ours link to their page, others to what they've made.
 function relatedChip(x) {

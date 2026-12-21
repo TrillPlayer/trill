@@ -623,7 +623,9 @@ pub fn composer(lib: &Library, v: Option<&View>, id: i64) -> DbResult<Option<Val
     for (wid, title, cat) in works {
         let Some(ts) = by_work.remove(&Some(wid)) else { continue };
         let recs = recordings(lib, ts, &name)?;
-        list.push((natural_key(&title), json!({"id": wid, "title": title, "catalogue": cat, "recordings": recs})));
+        let form = find_composer(&name, false).and_then(|k| essentials::find(k, &title, cat.as_deref()))
+            .and_then(|e| essentials::list()[e].form).or_else(|| parse::form(&title));
+        list.push((natural_key(&title), json!({"id": wid, "title": title, "catalogue": cat, "form": form, "recordings": recs})));
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
     // Their essential works, with the library's copy where it has one.
