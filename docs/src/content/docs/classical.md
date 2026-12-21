@@ -52,7 +52,9 @@ three tabs:
   the works [Open Opus](https://openopus.org) marks as popular or essential
   for a composer, or the most-listened songs of all time on Last.fm for
   anyone else. **Popular now** switches to this month's chart from Deezer,
-  which favours whatever a film or advert has just made popular.
+  which favours whatever a film or advert has just made popular. A work on the
+  chart that you have plays whole, every part in order, even when your copy
+  names it differently ("Preludes, Op. 28" finds your Raindrop Prelude).
 * A **work's page** gathers its recordings across albums, each with its
   performers, its movements in order and a button that plays the whole work. Trill treats
   "Symphony No.3 In E Flat Major, Op.55" and "Symphony 3" by the same composer

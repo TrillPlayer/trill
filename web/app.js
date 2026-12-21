@@ -4812,7 +4812,10 @@ function fillTopTracks(topBox, t, title, opts = {}) {
   const lo = Math.min(...scores), hi = Math.max(...scores);
   const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
   const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
-  const params = [`track_id:${have.map(x => x.track_id).join(",")}`, `source:${title} · ${name}`];
+  // A whole work plays all its parts.
+  const ids = (i) => i.parts?.length ? i.parts : [i.track_id];
+  const all = have.flatMap(ids);
+  const params = [`track_id:${all.join(",")}`, `source:${title} · ${name}`];
   function missing(i) {
     const ctx = { artist: title, title: i.title, album: i.album || "" };
     const label = h("button", { type: "button", class: "main-col", disabled: true, title: "Not in your library" },
@@ -4828,14 +4831,14 @@ function fillTopTracks(topBox, t, title, opts = {}) {
     return h("li", { class: "missing", style: pop(i) }, lead(i), label, h("span", { class: "d" }), actions);
   }
   list.append(...items.map((i) => i.track_id
-    ? trackRow({ ...i, id: i.track_id, album: i.local_album },
-        () => play([...params, `play_index:${have.indexOf(i)}`]), lead(i), { meta: true, style: pop(i) })
+    ? trackRow({ ...i, id: i.track_id, album: i.parts?.length ? `${i.parts.length} parts · ${i.local_album}` : i.local_album },
+        () => play([...params, `play_index:${all.indexOf(i.track_id)}`]), lead(i), { meta: true, style: pop(i), selection: [`track_id:${ids(i).join(",")}`] })
     : missing(i)));
   topBox.replaceChildren(
     h("div", { class: "head" }, h("h2", {}, opts.toggle ? "Top tracks" : name),
       opts.toggle ? h("div", { class: "seg tight chart-seg", role: "group", "aria-label": "Chart" },
         [[true, "Best known"], [false, "Popular now"]].map(([b, l]) => h("button", { type: "button", "aria-pressed": String(b === !!opts.best), onclick: () => b !== !!opts.best && opts.toggle(b) }, l))) : null,
-      have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s ${name.toLowerCase()}`) }, `Play ${opts.toggle ? "these" : "top tracks"} (${have.length})`) : null),
+      have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s ${name.toLowerCase()}`) }, `Play ${opts.toggle ? "these" : "top tracks"} (${all.length})`) : null),
     list,
     t.source ? h("p", { class: "muted chart-source" }, opts.best ? `All-time, from ${t.source}.` : `From ${t.source}.`) : null,
     ...(items.length > 5 ? [h("button", { class: "linkish", "aria-expanded": "false", onclick: (e) => {

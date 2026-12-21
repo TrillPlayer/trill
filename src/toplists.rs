@@ -289,6 +289,12 @@ pub struct Item {
     pub album_id: Option<u32>,
     pub local_album: Option<String>,
     pub duration: Option<f64>,
+    /// A whole work (a best-known list names works, not movements): all
+    /// its parts on that album, in order, starting with `track_id`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TrackId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_id: Option<i64>,
 }
 
 /// "Song (feat. X) - 2011 Remaster [Live]" -> "song"
@@ -465,7 +471,7 @@ pub async fn chart(lib: std::sync::Arc<Library>, artist_id: u32, best: bool) -> 
 /// Top tracks of an artist the library doesn't have (none of them matched).
 pub async fn top_tracks_named(name: &str, best: bool) -> Option<(String, Vec<Item>)> {
     let (source, list) = top_list(&Who::named(name), false, best).await?;
-    Some((source, list.into_iter().map(|t| Item { top: t, track_id: None, album_id: None, local_album: None, duration: None }).collect()))
+    Some((source, list.into_iter().map(|t| Item { top: t, track_id: None, album_id: None, local_album: None, duration: None, parts: Vec::new(), work_id: None }).collect()))
 }
 
 /// The cached list (refreshed in the background when stale), else fetched now.
@@ -513,6 +519,9 @@ struct Mine {
     catalogue: Option<String>,
     part: Option<String>,
     part_no: Option<u16>,
+    work_id: Option<i64>,
+    /// Disc and track number, for playing a work's parts in order.
+    order: i64,
 }
 
 /// Pair each top track with the library's best copy by this artist.
@@ -528,7 +537,7 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
                 "SELECT t.id, t.title, al.id, al.title,
                         al.compilation OR lower(al.title) LIKE '%live%'
                           OR NOT (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0)),
-                        al.year, t.duration_ms / 1000.0, w.title, w.catalogue, ct.part, ct.part_no
+                        al.year, t.duration_ms / 1000.0, w.title, w.catalogue, ct.part, ct.part_no, ct.work_id, t.disc * 1000 + t.track_no
                  FROM tracks t JOIN albums al ON al.id = t.album_id
                  LEFT JOIN classical_tracks ct ON ct.track_id = t.id LEFT JOIN classical_works w ON w.id = ct.work_id
                  WHERE t.kind = 0 AND (al.artist_id = ?1
@@ -538,7 +547,7 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
             st.query_map([artist_id], |r| {
                 Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: r.get(4)?, year: r.get::<_, i64>(5)? as u32, duration: r.get(6)?,
                     work: r.get::<_, Option<String>>(7)?.map(|w| crate::classical::parse::work_key(&w)), catalogue: r.get(8)?,
-                    part: r.get::<_, Option<String>>(9)?.map(|p| part_key(&p)), part_no: r.get(10)? })
+                    part: r.get::<_, Option<String>>(9)?.map(|p| part_key(&p)), part_no: r.get(10)?, work_id: r.get(11)?, order: r.get(12)? })
             })?
             .collect()
         })
@@ -549,7 +558,20 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
     list.into_iter()
         .filter(|t| used.insert(norm_title(&t.title)))
         .filter_map(|t| {
-            let best = pick(&artist, &t, &mine, &keys).map(|i| &mine[i]);
+            let (best, whole) = match pick(&artist, &t, &mine, &keys) {
+                Some(i) => (Some(&mine[i]), false),
+                None => match whole_work(&t, &mine) {
+                    Some(i) => (Some(&mine[i]), true),
+                    None => (None, false),
+                },
+            };
+            // Every part of the work on that album, in order (the album, when
+            // the work is the album: Glassworks).
+            let parts: Vec<&Mine> = best.filter(|_| whole).map(|b| {
+                let mut p: Vec<&Mine> = mine.iter().filter(|m| m.album_id == b.album_id && (b.work_id.is_none() || m.work_id == b.work_id)).collect();
+                p.sort_by_key(|m| m.order);
+                p
+            }).unwrap_or_default();
             // Two of the provider's names for one song ("Glassworks: Opening"
             // and "Glassworks: I. Opening"): list it once.
             if best.is_some_and(|b| !matched.insert(b.id)) {
@@ -561,10 +583,12 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
             }
             Some(Item {
                 top: t,
-                track_id: best.map(|b| b.id),
+                track_id: parts.first().or(best.as_ref()).map(|b| b.id),
                 album_id: best.map(|b| b.album_id),
                 local_album: best.map(|b| b.album.clone()),
-                duration: best.map(|b| b.duration),
+                duration: if parts.is_empty() { best.map(|b| b.duration) } else { Some(parts.iter().map(|m| m.duration).sum()) },
+                work_id: best.filter(|_| whole).and_then(|b| b.work_id),
+                parts: if parts.len() > 1 { parts.iter().map(|m| m.id).collect() } else { Vec::new() },
             })
         })
         .collect()
@@ -681,6 +705,58 @@ fn classical_pick(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
         .or_else(|| part.is_none().then(|| best(&|m| m.part.as_deref() == Some(whole.as_str()))).flatten())
         // The whole work: its first part in the library.
         .or_else(|| part.is_none().then(|| best(&same_work)).flatten())
+}
+
+/// The library's recording of a whole work a list names ("Nocturnes, Op. 9",
+/// "Peer Gynt Suite No. 1, Op. 46", "Glassworks"), by catalogue number,
+/// by name (allowing a slip of spelling: "Koyaanisquatsi"), or by an album
+/// of that name. Returns its first part; the caller gathers the rest.
+fn whole_work(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
+    use crate::classical::parse;
+    if !mine.iter().any(|m| m.work.is_some()) {
+        return None;
+    }
+    let title = parse::composer_in_title(&top.title).map(|(_, rest)| rest).unwrap_or_else(|| top.title.clone());
+    let (work, part) = parse::work_and_part(&title);
+    if part.is_some() {
+        return None;
+    }
+    let key = parse::work_key(work.as_deref().unwrap_or(&title));
+    let cat = parse::catalogue(&title);
+    let rank = |i: &usize| (mine[*i].lesser, mine[*i].order, if mine[*i].year == 0 { 9999 } else { mine[*i].year });
+    let best = |ok: &dyn Fn(&Mine) -> bool| (0..mine.len()).filter(|&i| ok(&mine[i])).min_by_key(rank);
+    // The same catalogue number, or a piece within the opus the list names
+    // as a set ("Preludes, Op. 28" holds "Op. 28 No. 15").
+    let by_number = |m: &Mine| {
+        let theirs = m.catalogue.clone().or_else(|| parse::catalogue(&m.title));
+        cat.as_deref().zip(theirs.as_deref()).is_some_and(|(a, b)| a == b || b.strip_prefix(a).is_some_and(|r| r.starts_with(" No")))
+    };
+    best(&|m| m.work.is_some() && by_number(m))
+        .or_else(|| (key.len() >= 4).then(|| best(&|m| m.work.as_deref().is_some_and(|w| near(w, &key)))).flatten())
+        .or_else(|| (key.len() >= 4).then(|| best(&|m| near(&parse::work_key(&m.album), &key))).flatten())
+}
+
+/// The same name, give or take a letter in every eight.
+fn near(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let allow = a.len().min(b.len()) / 8;
+    if allow == 0 || a.len().abs_diff(b.len()) > allow {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut prev = row[0];
+        row[0] = i;
+        for j in 1..=b.len() {
+            let here = row[j];
+            row[j] = (prev + usize::from(a[i - 1] != b[j - 1])).min(row[j] + 1).min(row[j - 1] + 1);
+            prev = here;
+        }
+    }
+    row[b.len()] <= allow
 }
 
 // ------------------------------------------------------------------ introductions & similar artists
@@ -1232,7 +1308,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, (title, album, year))| Mine { id: i as TrackId, title: title.to_string(), album_id: 0, album: album.to_string(), lesser: false, year: *year, duration: 0.0,
-                work: None, catalogue: None, part: None, part_no: None })
+                work: None, catalogue: None, part: None, part_no: None, work_id: None, order: i as i64 })
             .collect();
         let keys: Vec<_> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
         let top = TopTrack { rank: 1, title: top.0.to_string(), plays: None, album: Some(top.1.to_string()), explicit: None };
@@ -1247,7 +1323,7 @@ mod tests {
             let (work, part) = parse::work_and_part(t);
             Mine { id: i as TrackId, title: t.to_string(), album_id: 0, album: "Album".into(), lesser: true, year: 2000, duration: 0.0,
                 work: work.as_deref().map(parse::work_key), catalogue: parse::catalogue(t),
-                part_no: part.as_deref().and_then(parse::movement_number), part: part.as_deref().map(part_key) }
+                part_no: part.as_deref().and_then(parse::movement_number), part: part.as_deref().map(part_key), work_id: None, order: i as i64 }
         }).collect();
         let keys: Vec<_> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
         let top = TopTrack { rank: 1, title: top.to_string(), plays: None, album: None, explicit: None };
@@ -1269,6 +1345,28 @@ mod tests {
         assert_eq!(classical("Nocturnes, Op. 9: No. 2 in E-Flat Major", &chopin), Some(chopin[1]));
         // Another work's movement of the same name isn't it.
         assert_eq!(classical("Symphony No. 9 in D Minor, Op. 125: II. Allegretto", &lib), None);
+    }
+
+    #[test]
+    fn whole_works() {
+        use crate::classical::parse;
+        let lib = [("Nocturne No. 2 in E-flat major, Op. 9 No. 2", "Chopin", 1), ("Prelude in D-flat major, Op. 28 No. 15 \"Raindrop\"", "Chopin", 1),
+            ("Peer Gynt Suite No. 1, Op. 46: Au matin", "Peer Gynt", 2), ("Peer Gynt Suite No. 1, Op. 46: Dans le hall du roi de la montagne", "Peer Gynt", 2),
+            ("Opening", "Glassworks", 3), ("Floe", "Glassworks", 3), ("Vessels", "Koyaanisqatsi", 4)];
+        let mine: Vec<Mine> = lib.iter().enumerate().map(|(i, (t, al, a))| {
+            let (work, part) = parse::work_and_part(t);
+            Mine { id: i as TrackId, title: t.to_string(), album_id: *a, album: al.to_string(), lesser: false, year: 2000, duration: 0.0,
+                work: work.as_deref().map(parse::work_key).or_else(|| Some(parse::work_key(t))), catalogue: parse::catalogue(t),
+                part_no: part.as_deref().and_then(parse::movement_number), part: part.as_deref().map(part_key), work_id: Some(i as i64), order: i as i64 }
+        }).collect();
+        let w = |t: &str| whole_work(&TopTrack { rank: 1, title: t.into(), plays: None, album: None, explicit: None }, &mine).map(|i| lib[i].0);
+        assert_eq!(w("Nocturnes, op. 9"), Some(lib[0].0));
+        assert_eq!(w("Preludes, op. 28"), Some(lib[1].0));
+        assert_eq!(w("Peer Gynt Suite no. 1, op. 46"), Some(lib[2].0));
+        assert_eq!(w("Glassworks"), Some(lib[4].0));
+        assert_eq!(w("Koyaanisquatsi"), Some(lib[6].0));
+        assert_eq!(w("Akhnaten"), None);
+        assert_eq!(w("Nocturnes, op. 27"), None);
     }
 
     #[test]
