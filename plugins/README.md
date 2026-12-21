@@ -87,6 +87,11 @@ and plays it from there like a file, so seeking and synced rooms work.
 `[plugins] track_cache_mb` caps the cache; the songs played longest ago go
 first. Players whose rules turn off internet radio don't play these either.
 
+If a plugin has another source available, it can include `"retry_on_403": true`
+in its fetch reply. On an HTTP 403 from the audio server, Trill discards
+the partial file and repeats the fetch operation once with `"retry": true`.
+The new URL must also match `stream_hosts`. The download starts at byte zero.
+
 An admin can keep a song that's playing (**Keep** on Now Playing). Trill asks
 the plugin for `{"operation": "details", "id", "known"}`, which answers the
 song's album tags: `title`, `artist`, `album`, `album_artist`, `year`,

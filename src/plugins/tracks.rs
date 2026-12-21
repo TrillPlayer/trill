@@ -123,55 +123,78 @@ pub async fn fetch(plugin: &Arc<Plugin>, source: &str, data_dir: &Path, cache_mb
         }
     }
     let _busy = crate::activity::begin("lookup", "Fetching a song", &plugin.manifest.name);
-    let found = plugin.call(json!({"operation": "fetch", "id": key, "settings": plugin.values()})).await?;
-    let url = runtime::allowed_url(found["url"].as_str().unwrap_or_default(), &plugin.manifest.stream_hosts)
-        .ok_or_else(|| format!("{} gave an address it isn't allowed to fetch from", plugin.manifest.name))?;
-    let ext = found["ext"].as_str().filter(|e| FORMATS.contains(e)).ok_or("Unknown audio format")?;
-    let client = plugin.stream_client()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{stem}.{ext}"));
-    let part = dir.join(format!("{stem}.{ext}.{}.part", crate::security::random_hex(12)));
-    let mut out = tokio::fs::File::create_new(&part).await.map_err(|e| e.to_string())?;
-    let mut total = found["size"].as_u64();
-    let mut at = 0u64;
-    let result: Result<(), String> = async {
-        use tokio::io::AsyncWriteExt;
-        loop {
-            let end = at + PIECE - 1;
-            let reply = client.get(url.clone()).header(reqwest::header::RANGE, format!("bytes={at}-{end}"))
-                .timeout(std::time::Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
-            if !reply.status().is_success() {
-                return Err(format!("the audio server said {}", reply.status()));
-            }
-            if total.is_none() {
-                total = reply.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.rsplit('/').next()?.parse().ok());
-            }
-            let whole = reply.status() == reqwest::StatusCode::OK;
-            let mut reply = reply;
-            let start = at;
-            while let Some(chunk) = reply.chunk().await.map_err(|e| e.to_string())? {
-                at += chunk.len() as u64;
-                if at > MAX_SIZE || (!whole && at - start > PIECE) {
-                    return Err("the song is too large".into());
-                }
-                out.write_all(&chunk).await.map_err(|e| e.to_string())?;
-            }
-            if whole || at == start || total.is_some_and(|t| at >= t) || (total.is_none() && at - start < PIECE) {
-                break;
-            }
+    let client = plugin.stream_client()?;
+    let mut retry = false;
+    let (path, bytes) = loop {
+        let mut request = json!({"operation": "fetch", "id": key, "settings": plugin.values()});
+        if retry {
+            request["retry"] = json!(true);
         }
-        out.flush().await.map_err(|e| e.to_string())
-    }.await;
-    drop(out);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("Couldn't fetch the song: {e}"));
-    }
-    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-    tracing::info!("{}: fetched {source} ({} KB)", plugin.manifest.id, at / 1024);
+        let found = plugin.call(request).await?;
+        let url = runtime::allowed_url(found["url"].as_str().unwrap_or_default(), &plugin.manifest.stream_hosts)
+            .ok_or_else(|| format!("{} gave an address it isn't allowed to fetch from", plugin.manifest.name))?;
+        let ext = found["ext"].as_str().filter(|e| FORMATS.contains(e)).ok_or("Unknown audio format")?;
+        let path = dir.join(format!("{stem}.{ext}"));
+        let retry_on_403 = !retry && found["retry_on_403"] == true;
+        if let Some(bytes) = download(client, url, &path, found["size"].as_u64(), retry_on_403).await
+            .map_err(|e| format!("Couldn't fetch the song: {e}"))? {
+            break (path, bytes);
+        }
+        tracing::debug!("{id}: audio server refused {source}, asking for an alternative");
+        retry = true;
+    };
+    tracing::info!("{id}: fetched {source} ({} KB)", bytes / 1024);
     prune(&data_dir.join("cache").join("plugin-tracks"), cache_mb << 20);
     Ok(path)
+}
+
+/// Return None only when the plugin can offer another stream. Discard
+/// every piece of the rejected stream before starting again at byte zero.
+async fn download(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    path: &Path,
+    mut total: Option<u64>,
+    retry_on_403: bool,
+) -> Result<Option<u64>, String> {
+    use tokio::io::AsyncWriteExt;
+    let part = path.with_added_extension(format!("{}.part", crate::security::random_hex(12)));
+    let mut out = tokio::fs::File::create_new(&part).await.map_err(|e| e.to_string())?;
+    let part = Temporary(part);
+    let mut at = 0u64;
+    loop {
+        let end = at + PIECE - 1;
+        let reply = client.get(url.clone()).header(reqwest::header::RANGE, format!("bytes={at}-{end}"))
+            .timeout(std::time::Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
+        if retry_on_403 && reply.status() == reqwest::StatusCode::FORBIDDEN {
+            return Ok(None);
+        }
+        if !reply.status().is_success() {
+            return Err(format!("the audio server said {}", reply.status()));
+        }
+        if total.is_none() {
+            total = reply.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next()?.parse().ok());
+        }
+        let whole = reply.status() == reqwest::StatusCode::OK;
+        let mut reply = reply;
+        let start = at;
+        while let Some(chunk) = reply.chunk().await.map_err(|e| e.to_string())? {
+            at += chunk.len() as u64;
+            if at > MAX_SIZE || (!whole && at - start > PIECE) {
+                return Err("the song is too large".into());
+            }
+            out.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        }
+        if whole || at == start || total.is_some_and(|t| at >= t) || (total.is_none() && at - start < PIECE) {
+            break;
+        }
+    }
+    out.flush().await.map_err(|e| e.to_string())?;
+    drop(out);
+    std::fs::rename(&part.0, path).map_err(|e| e.to_string())?;
+    Ok(Some(at))
 }
 
 /// Keep the cache under its size, dropping the songs played longest ago.
@@ -358,4 +381,39 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
     }
     tracing::info!("kept {source} as {}", dest.display());
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+
+    #[tokio::test]
+    async fn rejected_piece_discards_partial_audio_before_retry() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let app = Router::new()
+            .route("/first", get(|headers: axum::http::HeaderMap| async move {
+                if headers["range"].to_str().unwrap().starts_with("bytes=0-") {
+                    (StatusCode::PARTIAL_CONTENT, "old")
+                } else {
+                    (StatusCode::FORBIDDEN, "")
+                }
+            }))
+            .route("/next", get(|| async { "new audio" }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = std::env::temp_dir().join(crate::security::random_hex(12));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("song.m4a");
+        let client = crate::http_client().no_proxy().build().unwrap();
+        let first = base.join("first").unwrap();
+        assert_eq!(download(&client, first.clone(), &path, Some(10), true).await.unwrap(), None);
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        assert!(download(&client, first, &path, Some(10), false).await.unwrap_err().contains("403"));
+        assert_eq!(download(&client, base.join("next").unwrap(), &path, None, false).await.unwrap(), Some(9));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new audio");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        server.abort();
+    }
 }
