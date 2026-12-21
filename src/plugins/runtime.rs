@@ -142,8 +142,10 @@ impl Runtime {
             },
         );
         store.limiter(|call| &mut call.limits);
-        // Podcast feeds are substantially larger than the other responses.
-        let fuel = if input["operation"] == "episodes" { 1_000_000_000 } else { FUEL };
+        // Podcast feeds and a famous artist's all-time chart (ListenBrainz
+        // sends every recording: megabytes for Radiohead) are far larger
+        // than the other responses.
+        let fuel = if matches!(input["operation"].as_str(), Some("episodes" | "best_tracks")) { 1_000_000_000 } else { FUEL };
         store.set_fuel(fuel).map_err(|e| e.to_string())?;
         let mut linker = Linker::new(&runtime.engine);
         linker
