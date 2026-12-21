@@ -141,17 +141,16 @@ svg { flex: none; }
 .intake-review .rules-error:empty { display: none; }
 
 /* main view */
-.view { --view-padding: 16px 28px 40px; overflow-y: auto; padding: var(--view-padding); min-width: 0; outline: none; }
+.view { --view-gutter: 28px; --view-padding: 16px var(--view-gutter) 40px; overflow-y: auto; padding: var(--view-padding); min-width: 0; outline: none; }
 .view h1 { margin: 4px 0 16px; font-size: 32px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.1; }
 .view h2 { margin: 28px 0 12px; font-size: 19px; font-weight: 750; }
-.bedtime-banner { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: 8px 12px; margin-bottom: 18px; padding: 12px 14px; border-radius: var(--r-l); background: var(--glass); color: var(--glass-ink); }
-.bedtime-banner > svg { width: 22px; height: 22px; fill: var(--phosphor); }
-.bedtime-copy { grid-column: 2; overflow-wrap: anywhere; }
-.bedtime-copy small { display: block; color: var(--glass-ink-2); }
-.bedtime-banner .btn { grid-column: 3; background: var(--phosphor); color: var(--brand-night); }
-.bedtime-banner .btn svg { width: 16px; height: 16px; fill: currentColor; }
-.bedtime-banner .bedtime-dismiss { grid-column: 4; grid-row: 1; width: 36px; height: 36px; padding: 0; background: transparent; color: var(--glass-ink); border-color: transparent; font-size: 23px; }
-.bedtime-banner .bedtime-dismiss:hover { background: var(--glass-2); }
+/* A slim strip across the full width of the view, cancelling its padding. */
+.bedtime-banner { display: flex; align-items: center; gap: 10px; margin: -16px calc(-1 * var(--view-gutter)) 16px; padding: 6px var(--view-gutter); background: var(--glass); color: var(--glass-ink); font-size: 14px; }
+.bedtime-banner > svg { flex: none; width: 18px; height: 18px; fill: var(--phosphor); }
+.bedtime-copy { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bedtime-copy small { margin-left: 8px; font-size: 13px; color: var(--glass-ink-2); }
+.bedtime-banner .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; background: var(--phosphor); color: var(--brand-night); }
+.bedtime-banner .btn svg { width: 14px; height: 14px; fill: currentColor; }
 .head { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-bottom: 16px; }
 .head > :is(h1, h2) { margin: 0; }
 .music-page { container: music / inline-size; }
@@ -1477,7 +1476,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .picker { inset: auto 8px 8px 8px; width: auto; max-height: 75dvh; border-radius: 16px; padding: 10px 8px 14px; }
   .picker::before { content: ""; flex: none; align-self: center; width: 36px; height: 4px; margin: 2px 0 8px; border-radius: 2px; background: var(--line-2); }
   .picker button { padding: 14px 12px; }
-  .view { --view-padding: 16px 16px 24px; }
+  .view { --view-gutter: 16px; --view-padding: 16px var(--view-gutter) 24px; }
   .view h1 { font-size: 26px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 16px 12px; }
   .stations { grid-template-columns: minmax(0, 1fr); }
@@ -1604,9 +1603,7 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .list .d { display: none; }
 }
 @media (max-width: 500px) {
-  .bedtime-banner { grid-template-columns: 24px minmax(0, 1fr) auto; }
-  .bedtime-banner .btn { grid-column: 2 / -1; grid-row: 2; justify-self: start; }
-  .bedtime-banner .bedtime-dismiss { grid-column: 3; }
+  .bedtime-banner:has(.btn) .bedtime-copy small { display: none; }
 }
 @media (max-width: 860px) and (orientation: portrait) {
   .picker {

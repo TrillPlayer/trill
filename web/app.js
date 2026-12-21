@@ -1595,24 +1595,19 @@ async function refreshBedtimeBanner() {
   if (slot.dataset.book === key) return;
   slot.dataset.book = key;
   const onBooks = location.hash.split("/")[1] === "books";
-  const start = book && player ? h("button", { type: "button", class: "btn", onclick: act(async (event) => {
+  const start = book && player ? h("button", { type: "button", class: "btn small", onclick: act(async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
       await playBedtime(player, `album_id:${book.id}`);
     } finally { button.disabled = false; }
   }) }, svgIcon("play"), book.extend ? "Extend bedtime" : "Start bedtime book") : !onBooks
-    ? h("a", { class: "btn", href: "#/books" }, "Choose a bedtime book") : null;
+    ? h("a", { class: "btn small", href: "#/books" }, "Choose a bedtime book") : null;
   fill(slot, h("section", { class: "bedtime-banner", "aria-label": "Bedtime" },
     svgIcon("moon"),
     h("div", { class: "bedtime-copy" }, h("b", {}, book?.title || "Bedtime"),
       h("small", {}, book ? "Your bedtime book" : "Open an audiobook to make it your bedtime book.")),
-    start,
-    S.me ? h("button", { type: "button", class: "mini bedtime-dismiss", title: "Hide for tonight", "aria-label": "Hide bedtime reminder for tonight",
-      onclick: act(async () => {
-        await rpc("", ["bedtime", "dismiss"]);
-        slot.hidden = true;
-      }) }, "×") : null));
+    start));
 }
 setInterval(refreshBedtimeBanner, 30_000);
 document.addEventListener("visibilitychange", refreshBedtimeBanner);

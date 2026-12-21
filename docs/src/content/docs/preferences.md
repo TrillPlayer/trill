@@ -84,7 +84,9 @@ to restore connections.
 ## Bedtime
 
 * **Show the bedtime reminder from**: when the bedtime book banner appears
-  (7 pm for children and 9 pm for everyone else, unless you change it).
+  (7 pm for children and 9 pm for everyone else, unless you change it). It's
+  a slim strip across the top of Music and Audiobooks, with a button on the
+  right to start or extend your bedtime book, and it stays until morning.
 * **Audiobooks become bedtime stories**: from this time until 6 am, playing a
   book starts a [bedtime story](/docs/books/#bedtime-story). Choose **Only
   when I choose Bedtime story** to play books normally in the evening.
