@@ -388,7 +388,7 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "4";
+const VERSION: &str = "5";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).

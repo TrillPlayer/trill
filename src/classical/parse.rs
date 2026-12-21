@@ -355,12 +355,42 @@ fn has_number_or_catalogue(w: &str) -> bool {
 /// title doesn't name one ("II. Andante", "Act I, Scene 2: Trial").
 pub fn work_and_part(title: &str) -> (Option<String>, Option<String>) {
     let t = unrip(title);
-    match split_work(&t) {
-        Some((w, p)) => (Some(tidy_title(&w)), Some(p)),
-        None if looks_like_part(&t) => (None, Some(t)),
-        None if let Some((w, p)) = split_numbered_part(&t) => (Some(tidy_title(&w)), Some(p)),
-        None => (Some(tidy_title(&t)), None),
+    let (w, p) = match split_work(&t) {
+        Some((w, p)) => (w, Some(p)),
+        None if looks_like_part(&t) => return (None, Some(t)),
+        None if let Some((w, p)) = split_numbered_part(&t) => (w, Some(p)),
+        None => (t, None),
+    };
+    // "Suite bergamasque, L. 75 No. 3: Clair de lune": the number after the
+    // catalogue mark is the piece within the set.
+    if let Some((set, n)) = set_number(&w) {
+        let part = match p {
+            Some(p) => format!("{n}. {p}"),
+            None => format!("No. {n}"),
+        };
+        return (Some(tidy_title(&set)), Some(part));
     }
+    (Some(tidy_title(&w)), p)
+}
+
+/// "Estampes, L. 100 No. 1" -> ("Estampes, L. 100", 1). Not after an opus
+/// ("Op. 27 No. 2" is a sonata of its own).
+fn set_number(work: &str) -> Option<(String, u16)> {
+    let w = work.trim();
+    let digits = w.len() - w.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return None;
+    }
+    let n: u16 = w[w.len() - digits..].parse().ok()?;
+    let before = w[..w.len() - digits].trim_end();
+    let lower = before.to_ascii_lowercase();
+    let head = ["no.", "no", "nr.", "nr"].iter().find_map(|m| lower.strip_suffix(m).map(|_| before[..before.len() - m.len()].trim_end()))?;
+    let head = head.trim_end_matches(',').trim_end();
+    let cat = catalogue(head)?;
+    if cat.starts_with("Op.") || !fold(head).ends_with(&fold(cat.split(' ').next_back().unwrap_or_default())) {
+        return None;
+    }
+    Some((head.to_string(), n))
 }
 
 /// "Spring Passes, Pt. 1" -> ("Spring Passes", "Part 1").
@@ -563,6 +593,9 @@ mod tests {
         assert_eq!(work_and_part("II: Molto Vivace - Presto - Molto Vivace - Presto"), (None, Some("II: Molto Vivace - Presto - Molto Vivace - Presto".into())));
         assert_eq!(work_and_part("Act I, Scene 2: Trial"), (None, Some("Act I, Scene 2: Trial".into())));
         assert_eq!(work_and_part("Spring Passes, Pt. 2"), (Some("Spring Passes".into()), Some("Part 2".into())));
+        assert_eq!(work_and_part("Suite bergamasque, L. 75 No. 3: Clair de lune"), (Some("Suite bergamasque, L. 75".into()), Some("3. Clair de lune".into())));
+        assert_eq!(work_and_part("Preludes, Book I, L. 117 No. 10"), (Some("Preludes, Book I, L. 117".into()), Some("No. 10".into())));
+        assert_eq!(work_and_part("Piano Sonata No. 14 in C-Sharp Minor, Op. 27 No. 2: I. Adagio sostenuto").0.as_deref(), Some("Piano Sonata No. 14 in C-Sharp minor, Op. 27 No. 2"));
         assert_eq!(work_key("Nocturne No. 2 in E-Flat major, Op. 9 No. 2"), work_key("Nocturne No. 2"));
         assert_eq!(work_and_part("Akhnaten: Act I, Scene 1. \"Funeral of Amenhotep III\"").0.unwrap(), "Akhnaten");
         assert_eq!(work_and_part("Orchestral Suite no. 3: Air"), (Some("Orchestral Suite No. 3".into()), Some("Air".into())));
