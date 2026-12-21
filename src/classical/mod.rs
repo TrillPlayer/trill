@@ -591,6 +591,9 @@ fn performers(lib: &Library, tracks: &[TrackId], composer: Option<&str>) -> DbRe
     Ok(out)
 }
 
+/// Words rips put in artist tags in place of a name.
+const ROLE_WORDS: &[&str] = &["compositeur", "composer", "interprete", "performer", "artist", "artiste", "orchestra", "orchestre", "soloist", "soliste", "conductor", "chef d orchestre", "direction"];
+
 /// Who plays the classical music: orchestras, conductors, ensembles and
 /// soloists, most played first, then those on the most recordings, with
 /// the composers they play most.
@@ -616,7 +619,12 @@ pub fn performer_list(lib: &Library, v: Option<&View>) -> DbResult<Value> {
     for ids in groups.values() {
         let composer = composer_of.get(&ids[0]).and_then(|c| shorts.get(c)).map(|(n, _)| n.as_str());
         for p in performers(lib, ids, composer)? {
-            let name = p["name"].as_str().unwrap_or_default();
+            // Rips credit roles as people: "compositeur", "interprète - Christophe Coin".
+            let raw = p["name"].as_str().unwrap_or_default();
+            let name = raw.split_once(" - ").filter(|(role, _)| ROLE_WORDS.contains(&fold(role).as_str())).map_or(raw, |(_, n)| n.trim());
+            if ROLE_WORDS.contains(&fold(name).as_str()) {
+                continue;
+            }
             let w = who.entry(parse::name_key(name)).or_insert_with(|| Who { name: name.to_string(), ..Default::default() });
             w.artist_id = w.artist_id.or(p["artist_id"].as_i64());
             w.role = w.role.take().or(p["role"].as_str().map(str::to_string));
@@ -625,6 +633,23 @@ pub fn performer_list(lib: &Library, v: Option<&View>) -> DbResult<Value> {
             for t in ids {
                 if let Some(c) = composer_of.get(t) {
                     *w.composers.entry(*c).or_default() += 1;
+                }
+            }
+        }
+    }
+    // "David Parry & London Philharmonic Orchestra" counts for each of them
+    // when both are listed in their own right.
+    let pairs: Vec<(String, Vec<String>)> = who.iter().filter(|(_, w)| w.name.contains(" & "))
+        .map(|(k, w)| (k.clone(), w.name.split(" & ").map(parse::name_key).collect())).collect();
+    for (k, parts) in pairs {
+        if parts.iter().all(|p| who.contains_key(p)) {
+            let pair = who.remove(&k).unwrap();
+            for p in parts {
+                let w = who.get_mut(&p).unwrap();
+                w.plays += pair.plays;
+                w.recordings += pair.recordings;
+                for (c, n) in &pair.composers {
+                    *w.composers.entry(*c).or_default() += n;
                 }
             }
         }
