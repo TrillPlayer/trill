@@ -793,7 +793,7 @@ pub async fn series_info(name: &str) -> Option<(String, String, String)> {
 /// An introduction to a classical work ("Symphony No. 5 in C minor" by
 /// Beethoven), cached for six months (a fortnight if not found).
 pub async fn work_info(composer: &str, work: &str, catalogue: Option<&str>) -> Option<(String, String, String)> {
-    let key = format!("work2:{}:{}", fold(composer), fold(work));
+    let key = format!("work3:{}:{}", fold(composer), fold(work));
     if let Some((v, stale)) = cached("artist_info", "artist_fold", &key)
         && !stale
     {

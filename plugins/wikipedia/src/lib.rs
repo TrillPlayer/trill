@@ -38,9 +38,13 @@ fn work_page(composer: &str, work: &str, catalogue: &str) -> Result<Option<Strin
     if !catalogue.is_empty() && !catalogue.starts_with("Op.") {
         queries.insert(0, format!("{catalogue} {who}"));
     }
+    // With a catalogue number, a page only counts when its introduction
+    // gives that number (or a range holding it, as "BWV 1066–1069"): the
+    // English Suites share the word "suite" with the orchestral suites.
+    let check = !catalogue.is_empty() && !catalogue.starts_with("Op.");
     for q in queries {
         let Some(r) = get_json(&format!("https://en.wikipedia.org/w/rest.php/v1/search/page?q={}&limit=6", enc(&q)), 300)? else { continue };
-        let hit = r["pages"].as_array().into_iter().flatten().find(|p| {
+        let hits = r["pages"].as_array().into_iter().flatten().filter(|p| {
             let title = fold(p["title"].as_str().unwrap_or(""));
             let desc = p["description"].as_str().unwrap_or("");
             let about = format!("{title} {}", fold(desc));
@@ -49,12 +53,46 @@ fn work_page(composer: &str, work: &str, catalogue: &str) -> Result<Option<Strin
                 && (has_word(desc, WORKS) || has_word(&title, WORKS) || title.contains(&format!("({who})")))
                 && !has_word(desc, &["album", "film", "band", "song by"])
                 && !title.starts_with("list of") && !title.starts_with("lists of")
-        });
-        if let Some(p) = hit {
-            return Ok(p["key"].as_str().map(str::to_string));
+        }).filter_map(|p| p["key"].as_str().map(str::to_string)).take(3).collect::<Vec<_>>();
+        for key in hits {
+            if !check {
+                return Ok(Some(key));
+            }
+            let Some(sum) = get_json(&format!("https://en.wikipedia.org/api/rest_v1/page/summary/{}", enc(&key)), 300)? else { continue };
+            if covers(sum["extract"].as_str().unwrap_or_default(), catalogue) {
+                return Ok(Some(key));
+            }
         }
     }
     Ok(None)
+}
+
+/// Whether `text` gives catalogue number `cat` ("BWV 1068"), alone or in a
+/// range ("BWV 1066–1069").
+fn covers(text: &str, cat: &str) -> bool {
+    let Some((mark, num)) = cat.rsplit_once(' ') else { return false };
+    let Ok(want) = num.parse::<u32>() else { return false };
+    let mark = mark.trim_end_matches('.').to_lowercase();
+    let lower = text.to_lowercase().replace(['\u{2013}', '\u{2014}'], "-");
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(&mark) {
+        let start = from + at;
+        from = start + mark.len();
+        if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let rest = lower[from..].trim_start_matches(['.', ' ']);
+        let first: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(a) = first.parse::<u32>() else { continue };
+        let after = rest[first.len()..].trim_start();
+        let b = after.strip_prefix('-').map(|r| r.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>())
+            .and_then(|d| d.parse::<u32>().ok()).unwrap_or(a);
+        if a == want || (a < want && want <= b) {
+            return true;
+        }
+    }
+    false
 }
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -190,3 +228,16 @@ fn run(input: Value) -> Result<Value, String> {
 }
 
 include!("../../common/guest.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::covers;
+
+    #[test]
+    fn catalogue_numbers_and_ranges() {
+        assert!(covers("The four Orchestral Suites, BWV 1066\u{2013}1069, are four suites by Bach", "BWV 1068"));
+        assert!(!covers("The English Suites, BWV 806\u{2013}811, are a set of six suites", "BWV 1068"));
+        assert!(covers("Serenade No. 13, K. 525", "K. 525"));
+        assert!(!covers("Serenade, K. 5250", "K. 525"));
+    }
+}
