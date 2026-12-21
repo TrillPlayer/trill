@@ -575,7 +575,9 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
         .filter(|t| used.insert(norm_title(&t.title)))
         .filter_map(|t| {
             let (best, whole) = match pick(&artist, &t, &mine, &keys) {
-                Some(i) => (Some(&mine[i]), false),
+                // A work named whole ("Symphony No. 5 in C minor, Op. 67")
+                // found by one of its movements: the whole work.
+                Some(i) => (Some(&mine[i]), names_whole_work(&t.title, &mine[i])),
                 None => match whole_work(&t, &mine, &others) {
                     Some(i) => (Some(if i < mine.len() { &mine[i] } else { &others[i - mine.len()] }), true),
                     None => (None, false),
@@ -763,6 +765,20 @@ fn whole_work(top: &TopTrack, mine: &[Mine], others: &[Mine]) -> Option<usize> {
         .or_else(|| best(&|m| !differs(m) && m.work.as_deref().is_some_and(named_like)))
         .or_else(|| best(&|m| !differs(m) && named_like(&parse::work_key(&m.album))))
         .or_else(|| (0..others.len()).filter(|&i| named_like(&parse::work_key(&others[i].album))).min_by_key(|&i| others[i].order).map(|i| mine.len() + i))
+}
+
+/// Whether `title` names the whole work `m` is a movement of, rather than
+/// that movement ("Clair de lune" is a movement known by its own name).
+fn names_whole_work(title: &str, m: &Mine) -> bool {
+    use crate::classical::parse;
+    if m.work_id.is_none() || (m.part.is_none() && m.part_no.is_none()) {
+        return false;
+    }
+    let full = title.rsplit(" : ").next().unwrap_or(title);
+    let title = parse::composer_in_title(full).map(|(_, rest)| rest).unwrap_or_else(|| full.to_string());
+    let (work, part) = parse::work_and_part(&title);
+    part.is_none() && m.part.as_deref() != Some(tidy(&title).as_str())
+        && m.work.as_deref().is_some_and(|w| parse::work_key(work.as_deref().unwrap_or(&title)) == w || parse::catalogue(&title).is_some_and(|c| m.catalogue.as_deref() == Some(c.as_str())))
 }
 
 /// The same name, give or take a letter in every eight.
@@ -1403,6 +1419,11 @@ mod tests {
         assert_eq!(w("Nocturnes, op. 27"), None);
         assert_eq!(w("Koyaanisquatsi, film score"), Some(lib[6].0));
         assert!(!near("ballade 1", "ballade 2"));
+        let movement = Mine { id: 0, title: "Symphony No. 5 in C minor, Op. 67: I. Allegro con brio".into(), album_id: 0, album: "A".into(), lesser: false, year: 0, duration: 0.0,
+            work: Some(parse::work_key("Symphony No. 5 in C minor, Op. 67")), catalogue: Some("Op. 67".into()), part: Some("allegro con brio".into()), part_no: Some(1), work_id: Some(1), order: 0 };
+        assert!(names_whole_work("Symphony no. 5 in C minor, op. 67", &movement));
+        assert!(!names_whole_work("Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio", &movement));
+        assert!(!names_whole_work("Allegro con brio", &movement));
     }
 
     #[test]
