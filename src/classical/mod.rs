@@ -622,7 +622,7 @@ pub fn performer_list(lib: &Library, v: Option<&View>) -> DbResult<Value> {
             // Rips credit roles as people: "compositeur", "interprète - Christophe Coin".
             let raw = p["name"].as_str().unwrap_or_default();
             let name = raw.split_once(" - ").filter(|(role, _)| ROLE_WORDS.contains(&fold(role).as_str())).map_or(raw, |(_, n)| n.trim());
-            if ROLE_WORDS.contains(&fold(name).as_str()) {
+            if ROLE_WORDS.contains(&fold(name).as_str()) || find_composer(name, false).is_some() {
                 continue;
             }
             let w = who.entry(parse::name_key(name)).or_insert_with(|| Who { name: name.to_string(), ..Default::default() });
