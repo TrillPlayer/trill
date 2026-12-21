@@ -494,22 +494,38 @@ struct Mine {
     lesser: bool,
     year: u32,
     duration: f64,
+    /// Classical: the work it's part of (its key and catalogue mark), and
+    /// which part ("Clair de lune" is part 3 of Suite bergamasque).
+    work: Option<String>,
+    catalogue: Option<String>,
+    part: Option<String>,
+    part_no: Option<u16>,
 }
 
 /// Pair each top track with the library's best copy by this artist.
 fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item> {
     let artist: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0))).unwrap_or_default();
-    // Every track by the artist (as performer, or on their albums).
+    // Every track by the artist (as performer, or on their albums), and the
+    // pieces they composed, which count as lesser copies when someone else's
+    // song (a composer's music is mostly played by others).
     let mine: Vec<Mine> = lib
         .db
         .read(|c| {
             let mut st = c.prepare(
-                "SELECT t.id, t.title, al.id, al.title, al.compilation OR lower(al.title) LIKE '%live%', al.year, t.duration_ms / 1000.0
+                "SELECT t.id, t.title, al.id, al.title,
+                        al.compilation OR lower(al.title) LIKE '%live%'
+                          OR NOT (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0)),
+                        al.year, t.duration_ms / 1000.0, w.title, w.catalogue, ct.part, ct.part_no
                  FROM tracks t JOIN albums al ON al.id = t.album_id
-                 WHERE t.kind = 0 AND (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0))",
+                 LEFT JOIN classical_tracks ct ON ct.track_id = t.id LEFT JOIN classical_works w ON w.id = ct.work_id
+                 WHERE t.kind = 0 AND (al.artist_id = ?1
+                   OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role IN (0, 1))
+                   OR EXISTS(SELECT 1 FROM classical_composers cc WHERE cc.id = ct.composer_id AND cc.artist_id = ?1))",
             )?;
             st.query_map([artist_id], |r| {
-                Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: r.get(4)?, year: r.get::<_, i64>(5)? as u32, duration: r.get(6)? })
+                Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: r.get(4)?, year: r.get::<_, i64>(5)? as u32, duration: r.get(6)?,
+                    work: r.get::<_, Option<String>>(7)?.map(|w| crate::classical::parse::work_key(&w)), catalogue: r.get(8)?,
+                    part: r.get::<_, Option<String>>(9)?.map(|p| part_key(&p)), part_no: r.get(10)? })
             })?
             .collect()
         })
@@ -587,6 +603,46 @@ fn pick(artist: &str, top: &TopTrack, mine: &[Mine], keys: &[(TitleKeys, String)
         // One title's second name is the other's main one: "Theme from
         // M*A*S*H (Suicide Is Painless)".
         .or_else(|| best(&|k, _| want.aka.as_ref() == Some(&k.norm) || k.aka.as_ref() == Some(&want.norm)))
+        .or_else(|| classical_pick(top, mine))
+}
+
+/// "III. Clair de lune", "3. Clair de lune", "No. 3: Clair de lune" -> "clair de lune".
+fn part_key(p: &str) -> String {
+    let p = p.trim();
+    let p = p.strip_prefix("No. ").or_else(|| p.strip_prefix("No.")).map(|r| r.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches([':', '.', ',', ' '])).unwrap_or(p);
+    let p = p.split_once(". ").filter(|(n, _)| !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "IVXLCivxlc".contains(c)))).map(|(_, r)| r).unwrap_or(p);
+    tidy(p)
+}
+
+/// A classical piece, named however the provider names it: by its work and
+/// catalogue number ("Symphony No. 5 in C Minor, Op. 67: I. Allegro con
+/// brio" is the first movement whatever the library calls the work), or by
+/// a movement's own name ("Clair de lune" is Suite bergamasque's third).
+fn classical_pick(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
+    use crate::classical::parse;
+    if !mine.iter().any(|m| m.work.is_some()) {
+        return None;
+    }
+    let title = parse::composer_in_title(&top.title).map(|(_, rest)| rest).unwrap_or_else(|| top.title.clone());
+    let (work, part) = parse::work_and_part(&title);
+    let work_key = work.as_deref().map(parse::work_key).filter(|k| !k.is_empty());
+    let cat = parse::catalogue(&title);
+    let part_no = part.as_deref().and_then(parse::movement_number);
+    let part_name = part.as_deref().map(part_key).filter(|p| !p.is_empty());
+    let whole = tidy(&title);
+    let rank = |i: &usize| (mine[*i].lesser, mine[*i].part_no.unwrap_or(0), if mine[*i].year == 0 { 9999 } else { mine[*i].year });
+    let best = |ok: &dyn Fn(&Mine) -> bool| (0..mine.len()).filter(|&i| ok(&mine[i])).min_by_key(rank);
+    // By its name, or by a catalogue number that names one work ("BWV 1068",
+    // not "Op. 27", which holds two sonatas).
+    let same_work = |m: &Mine| {
+        m.work.is_some() && (m.work == work_key || (cat.as_deref().is_some_and(|c| !c.starts_with("Op.")) && m.catalogue == cat))
+    };
+    // The same work and movement, by number or by name.
+    best(&|m| same_work(m) && part.is_some() && ((part_no.is_some() && m.part_no == part_no) || (part_name.is_some() && m.part == part_name)))
+        // A movement known by its own name: "Clair de lune", "Air on the G String".
+        .or_else(|| part.is_none().then(|| best(&|m| m.part.as_deref() == Some(whole.as_str()))).flatten())
+        // The whole work: its first part in the library.
+        .or_else(|| part.is_none().then(|| best(&same_work)).flatten())
 }
 
 // ------------------------------------------------------------------ introductions & similar artists
@@ -1137,11 +1193,40 @@ mod tests {
         let mine: Vec<Mine> = library
             .iter()
             .enumerate()
-            .map(|(i, (title, album, year))| Mine { id: i as TrackId, title: title.to_string(), album_id: 0, album: album.to_string(), lesser: false, year: *year, duration: 0.0 })
+            .map(|(i, (title, album, year))| Mine { id: i as TrackId, title: title.to_string(), album_id: 0, album: album.to_string(), lesser: false, year: *year, duration: 0.0,
+                work: None, catalogue: None, part: None, part_no: None })
             .collect();
         let keys: Vec<_> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
         let top = TopTrack { rank: 1, title: top.0.to_string(), plays: None, album: Some(top.1.to_string()), explicit: None };
         pick(artist, &top, &mine, &keys).map(|i| format!("{} / {}", library[i].0, library[i].1).leak() as &str)
+    }
+
+    /// Which of the library's classical tracks (title as Classical reads it
+    /// into work and part) a top track matches.
+    fn classical(top: &str, library: &[&'static str]) -> Option<&'static str> {
+        use crate::classical::parse;
+        let mine: Vec<Mine> = library.iter().enumerate().map(|(i, t)| {
+            let (work, part) = parse::work_and_part(t);
+            Mine { id: i as TrackId, title: t.to_string(), album_id: 0, album: "Album".into(), lesser: true, year: 2000, duration: 0.0,
+                work: work.as_deref().map(parse::work_key), catalogue: parse::catalogue(t),
+                part_no: part.as_deref().and_then(parse::movement_number), part: part.as_deref().map(part_key) }
+        }).collect();
+        let keys: Vec<_> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
+        let top = TopTrack { rank: 1, title: top.to_string(), plays: None, album: None, explicit: None };
+        pick("Claude Debussy", &top, &mine, &keys).map(|i| library[i])
+    }
+
+    #[test]
+    fn classical_by_work_and_movement() {
+        let lib = ["Suite bergamasque, L. 75 No. 3: Clair de lune", "Suite bergamasque, L. 75 No. 1: Prélude",
+            "Symphony No.5 In C Minor, Op.67: Allegro con brio", "Symphony No.5 In C Minor, Op.67: Andante con moto",
+            "Orchestral Suite No. 3 in D major, BWV 1068: II. Air", "Symphony No. 7 in A major, Op. 92: II. Allegretto"];
+        assert_eq!(classical("Clair de lune", &lib), Some(lib[0]));
+        assert_eq!(classical("Suite bergamasque, L. 75: III. Clair de lune", &lib), Some(lib[0]));
+        assert_eq!(classical("Symphony No. 5 in C Minor, Op. 67: II. Andante con moto", &lib), Some(lib[3]));
+        assert_eq!(classical("Suite No. 3, BWV 1068: Air", &lib), Some(lib[4]));
+        // Another work's movement of the same name isn't it.
+        assert_eq!(classical("Symphony No. 9 in D Minor, Op. 125: II. Allegretto", &lib), None);
     }
 
     #[test]
