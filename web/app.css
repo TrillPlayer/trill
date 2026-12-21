@@ -2325,3 +2325,17 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .recording-art img { width: 48px; height: 48px; }
   .recording-head { flex-wrap: wrap; }
 }
+
+/* Artwork has square corners everywhere. People (artist and author photos)
+   and the small station-logo badges stay round; cards and buttons keep
+   their own rounding. This comes last so it wins over the earlier rules. */
+.tile img, .tile .no-art, .tile .art, .series-tile .art, .tile .art.mosaic, .art-meter,
+.radio-art, .st-art img, .programme-art, .listening-play, .listening-play img,
+.featured-album img, .subsonic-playing img, .ed-cover img, .ed-cover-btn, .cover-opt img, .cv-preview,
+.eps li.ep > img, .pod-row img, .track-thumbnail, .hero img, .hero-cover-btn, .sonic-id img, .sonic-icon,
+.category-art img, .now-art img, .book-cover, .listening-pane .book-cover, .queue li img, .bar .np img,
+.now-text::before, .show-queue .now-text::before, .tour-fig img, .guide-art img,
+.catalogue-row img, .catalogue-covers img, .catalogue-stack, .catalogue-stack img, .recording-art img {
+  border-radius: 0;
+}
+.outside-artist .art img, .outside-artist .no-art { border-radius: 50%; }
