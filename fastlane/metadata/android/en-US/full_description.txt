@@ -1,0 +1,21 @@
+Trill plays the music and audiobooks on your own Trill server. Use your phone as a player, or as a remote for the speakers in another room.
+
+You need a Trill server on your network. It's free, open source and runs on Linux. The app has no ads or trackers. It talks to your server, or to a relay you set up. Some radio and podcast pictures load from their own websites.
+
+<b>On your phone</b>
+<ul>
+<li>Browse and search your albums, artists, playlists, audiobooks, podcasts and radio.</li>
+<li>Play on the phone, in sync with Squeezebox and other Trill players.</li>
+<li>Control any room from the app, the lock screen or your headphones.</li>
+<li>Download albums and audiobooks to play offline. Your place in a book catches up when you reconnect.</li>
+<li>Keep the audiobook you're reading downloaded automatically.</li>
+</ul>
+
+<b>On Android TV</b>
+<ul>
+<li>An interface made for the remote.</li>
+<li>Timed lyrics when your server has them.</li>
+<li>MilkDrop visualisations of the music.</li>
+</ul>
+
+Set up a server: https://github.com/TrillPlayer/trill

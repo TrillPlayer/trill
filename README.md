@@ -56,7 +56,7 @@ Add `--audiobooks "$HOME/Audiobooks"` for a separate book library.
 
 ### 2. Android phones
 
-Install the debug APK on an ARM phone running Android 9 or later. Open Trill,
+Install the APK (`trill-vX.Y.Z-android.apk`) on an ARM phone running Android 9 or later. Open Trill,
 choose your server on Wi-Fi and select the phone to play locally. Pick a
 different room to use the phone as a remote. [Phone guide](docs/src/content/docs/android.md)
 
@@ -78,3 +78,8 @@ The previous standalone TV app keeps its own settings.
 [Home Assistant](docs/src/content/docs/home-assistant.md) ·
 [Books at bedtime](docs/src/content/docs/books.md) ·
 [Troubleshooting](docs/src/content/docs/troubleshooting.md)
+
+## Licence
+
+Trill is free software under the [GPL, version 3 or later](LICENSE). Some parts
+have [other free licences](LICENSING.md).

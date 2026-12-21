@@ -2,17 +2,18 @@
 
 The WebView uses the shared Trill UI. Keep native hooks, media notifications,
 download storage, and network selection in the Android app. Match the shared
-Trill visual styles. Preserve the app ID and existing pairing data on updates.
+Trill visual styles. Google Play services may only be used in the `play`
+sources, with a matching stub in `foss`. Preserve the app ID and existing pairing data on updates.
 
 For shared UI-only edits, follow [the web checks](../web/AGENTS.md).
 For native code, resources, packaging or build configuration changes, run
-`./gradlew --offline :app:assembleDebug` in `android/` as a build check.
+`./gradlew --offline :app:assemblePlayDebug :app:compileFossDebugKotlin` in `android/` as a build check.
 
 ## Updating the user's phone or TV
 
-**Never install `app-debug.apk` directly or run `installDebug`.** Gradle uses
+**Never install `app-play-debug.apk` directly or run `installPlayDebug`.** Gradle uses
 the developer’s debug key. Both devices use the universal ARM64/ARMv7
-`com.trillplayer.android` APK signed with the Trill test key. The phone
+`com.trillplayer.android` APK signed with the Trill key. The phone
 bundles the web UI, so a server deploy alone cannot update that copy.
 
 For an authorised phone update, run this from the repository root. A
@@ -42,7 +43,7 @@ to its current address if needed. Run `android/scripts/push.sh --serial
 
 The script checks the installed package and pinned signing certificate
 before building offline. It signs a separate APK with
-`android/scripts/sign-debug.sh`, verifies the signer again and installs
+`android/scripts/sign.sh`, verifies the signer again and installs
 that file with `adb install -r`. It checks for ADB success and a changed
 update time. Keep shell tracing off. Never print, commit or copy the
 signing key into the repo. Leave UI testing to the user.

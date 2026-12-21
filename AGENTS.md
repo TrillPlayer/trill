@@ -20,7 +20,7 @@ Start with the smallest check that verifies the changed behaviour. Expand covera
 
 ## Android phone and TV updates
 
-**Never install Gradle’s raw APK on the user’s devices.** The phone and TV use the same Trill test signing key. Follow [the signed update procedure](android/AGENTS.md#updating-the-users-phone-or-tv) before any install, including shared web changes. Verify the installed certificate first. Never uninstall or clear data to fix a mismatch.
+**Never install Gradle’s raw APK on the user’s devices.** The phone and TV use the same Trill signing key. Follow [the signed update procedure](android/AGENTS.md#updating-the-users-phone-or-tv) before any install, including shared web changes. Verify the installed certificate first. Never uninstall or clear data to fix a mismatch.
 
 ## Shared checkout and deployment
 

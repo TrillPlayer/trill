@@ -224,9 +224,8 @@ cause was never found.
 
 ### Engineering
 
-* **Licence**: `Cargo.toml` says `GPL-3.0-or-later`, while `slimproto-player`
-  and the Android player say Apache-2.0. Neither was decided deliberately;
-  choose before distribution.
+* **Licence**: GPL-3.0-or-later, decided on 21 December 2026. A few parts have
+  other free licences. See [LICENSING.md](../LICENSING.md).
 * **Testing**: 42 unit tests, plus an end-to-end smoke test with squeezelite
   (34 checks, passing on 5 December). There are no tests for the web app,
   the Android apps, or Jive/Cometd behaviour against real clients.
@@ -244,4 +243,3 @@ cause was never found.
 1. Audiobook library redesign.
 2. Resume what was playing after a server restart.
 3. Make the idle switch-off configurable per player.
-4. Decide the licence.

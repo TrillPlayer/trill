@@ -1,5 +1,6 @@
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -10,17 +11,13 @@ val tv = rootProject.file("../android-tv")
 val branding = rootProject.file("../branding")
 val generated = layout.buildDirectory.dir("generated/trillTv")
 val tvArt = generated.map { it.dir("art") }
-val buildInfo = generated.map { it.dir("buildInfo") }
-val buildStamp = buildInfo.map { it.file("trill-build-time.txt") }
 val presets = generated.map { it.dir("presets") }
 val presetSource = providers.gradleProperty("trillPresets").orNull?.let { file(it) } ?: tv.resolve("presets")
 val nativeLibs = layout.buildDirectory.dir("generated/native")
 val notices = layout.buildDirectory.dir("generated/notices")
 val abis = listOf("armeabi-v7a", "arm64-v8a")
-val releaseVersion = rootProject.file("../Cargo.toml").readLines()
-    .first { it.startsWith("version = ") }.substringAfter('"').substringBefore('"')
-val (major, minor, patch) = releaseVersion.split(".").map(String::toInt)
-require(major in 0..2099 && minor in 0..999 && patch in 0..999)
+// Written by packaging/version.py. F-Droid reads the same file.
+val appVersion = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
 
 android {
     namespace = "com.trillplayer.android"
@@ -32,18 +29,31 @@ android {
         manifestPlaceholders["trillLabel"] = "Trill"
         minSdk = 28
         targetSdk = 36
-        versionCode = major * 1000000 + minor * 1000 + patch
-        versionName = releaseVersion
+        versionCode = appVersion.getProperty("versionCode").toInt()
+        versionName = appVersion.getProperty("versionName")
     }
+
+    // One app ID and signing key, so either version can update the other.
+    // play has Google Cast. foss leaves out that proprietary library.
+    flavorDimensions += "store"
+    productFlavors {
+        create("play") { isDefault = true }
+        create("foss")
+    }
+    // Google encrypts this block, so F-Droid refuses APKs that contain it.
+    dependenciesInfo.includeInApk = false
 
     // Generated directories go in as plain files (AGP 9 refuses providers
     // here); preBuild depends on the tasks that fill them.
     sourceSets.getByName("main").apply {
         kotlin.srcDir(tv.resolve("app/src/main/java"))
         res.srcDirs(tv.resolve("app/src/main/res"), tvArt.get().asFile)
-        assets.srcDirs(buildInfo.get().asFile, presets.get().asFile, notices.get().asFile)
+        assets.srcDirs(presets.get().asFile, notices.get().asFile)
         // Ignore stale binaries in the original source tree.
         jniLibs.setSrcDirs(listOf(nativeLibs.get().asFile))
+    }
+    for (store in listOf("play", "foss")) {
+        sourceSets.getByName(store).kotlin.srcDir(tv.resolve("app/src/$store/java"))
     }
     packaging {
         jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
@@ -66,8 +76,8 @@ kotlin {
 
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
-    implementation("com.google.android.gms:play-services-cast-tv:21.1.1")
-    implementation("com.google.android.gms:play-services-cast:23.0.0")
+    "playImplementation"("com.google.android.gms:play-services-cast-tv:21.1.1")
+    "playImplementation"("com.google.android.gms:play-services-cast:23.0.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
@@ -143,16 +153,6 @@ val syncTvArt by tasks.registering(Sync::class) {
         into("drawable-nodpi")
     }
 }
-val writeBuildStamp by tasks.registering {
-    outputs.file(buildStamp)
-    outputs.upToDateWhen { false }
-    doLast {
-        val stamp = buildStamp.get().asFile
-        stamp.parentFile.mkdirs()
-        stamp.writeText(Instant.now().truncatedTo(ChronoUnit.SECONDS).toString())
-    }
-}
-
 val buildNative = abis.map { abi ->
     tasks.register<Exec>("buildPlayer_" + abi) {
         val script = rootProject.file("scripts/build-rust-player.sh")
@@ -160,7 +160,7 @@ val buildNative = abis.map { abi ->
         commandLine(script, abi, dest.get().asFile)
         inputs.file(script)
         for (dir in listOf("rust-player","../slimproto-player")) {
-            inputs.files(rootProject.fileTree(dir) { include("Cargo.*", "src/**", "jni.c") })
+            inputs.files(rootProject.fileTree(dir) { include("Cargo.*", "rust-toolchain.toml", "src/**", "jni.c") })
         }
         inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
         outputs.file(dest)
@@ -222,23 +222,39 @@ val syncPresets by tasks.registering {
         })
     }
 }
-tasks.named("preBuild") { dependsOn(syncTvArt, writeBuildStamp, buildNative, buildMilkdrop, syncPresets, buildNotices) }
+tasks.named("preBuild") { dependsOn(syncTvArt, buildNative, buildMilkdrop, syncPresets, buildNotices) }
 
-// Include the selected runtime versions (including transitive dependencies)
-// alongside the licence and notice files retained by the Android packager.
-val androidLibraries = layout.buildDirectory.dir("generated/libraries")
-android.sourceSets.getByName("main").assets.srcDir(androidLibraries.get().asFile)
-val listLibraries by tasks.registering {
-    val runtime = configurations.named("debugRuntimeClasspath")
-    val inventory = androidLibraries.map { it.file("licenses/android-libraries.txt") }
-    outputs.file(inventory)
-    outputs.upToDateWhen { false }
-    doLast {
-        val components = runtime.get().incoming.resolutionResult.allComponents
-            .mapNotNull { it.moduleVersion?.toString() }.distinct().sorted()
-        val output = inventory.get().asFile
-        output.parentFile.mkdirs()
-        output.writeText(components.joinToString("\n", postfix = "\n"))
+// Per-build details: when it was built, and the selected runtime versions
+// (including transitive dependencies) alongside the licence and notice files
+// retained by the Android packager. Release builds use the commit's time, so
+// that anyone can rebuild the same APK.
+abstract class BuildDetails : DefaultTask() {
+    @get:Input abstract val stamp: Property<String>
+    @get:Input abstract val libraries: ListProperty<String>
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val out = output.get().asFile
+        out.resolve("licenses").mkdirs()
+        out.resolve("trill-build-time.txt").writeText(stamp.get())
+        out.resolve("licenses/android-libraries.txt").writeText(libraries.get().joinToString("\n", postfix = "\n"))
     }
 }
-tasks.named("preBuild") { dependsOn(listLibraries) }
+val commitTime = providers.exec { commandLine("git", "-C", rootDir.path, "log", "-1", "--format=%ct") }.standardOutput.asText
+androidComponents.onVariants { variant ->
+    val details = tasks.register<BuildDetails>("${variant.name}BuildDetails") {
+        stamp.set(
+            if (variant.buildType == "release") commitTime.map { Instant.ofEpochSecond(it.trim().toLong()).toString() }
+            else provider { Instant.now().truncatedTo(ChronoUnit.SECONDS).toString() },
+        )
+        libraries.set(provider {
+            variant.runtimeConfiguration.incoming.resolutionResult.allComponents
+                .mapNotNull { it.moduleVersion?.toString() }.distinct().sorted()
+        })
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(details, BuildDetails::output)
+}
+// Startup profiles can differ between machines, which would stop F-Droid
+// matching its build to ours.
+tasks.configureEach { if (name.contains("ArtProfile")) enabled = false }

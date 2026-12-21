@@ -14,16 +14,19 @@ tags start the release workflow. The top-level Cargo manifest supplies the
 version. Android versionCode is major × 1,000,000 + minor × 1,000 + patch.
 Player library and HAOS versions are independent.
 
-A release draft contains nine downloads. One universal Android debug APK,
+A release draft contains ten downloads. Two Android APKs (one with Google Cast, one without),
 three Debian packages per architecture and one Linux bundle per architecture.
 The bundle holds all three executables at its root, with notices and source
 materials under `doc/`. SHA-256 checksums appear in the release notes.
 
 The Android job signs the APK after Gradle completes. Only that step receives
 the repository Actions secret `TRILL_DEBUG_KEYSTORE_B64`. It contains a base64
-JKS with the standard Android debug alias and passwords. The signing script
-checks the pinned certificate fingerprint and fails if the key changes.
-Keep a protected backup. Never use this test key for Play distribution.
+JKS with the standard Android debug alias. If you change the keystore's
+password, set `TRILL_KEYSTORE_PASSWORD` too, as a secret here and in the
+environment for `push.sh`. The signing script checks the pinned certificate
+fingerprint and fails if the key changes. Every release uses this key, on
+GitHub, F-Droid and Google Play, so keep a protected backup.
+See [publishing the Android app](android/README.md#publishing).
 Local Gradle builds still use the developer's debug key. Before installing
 on a household phone or TV, follow the [signed update procedure](android/AGENTS.md#updating-olis-phone-or-tv).
 

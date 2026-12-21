@@ -14,21 +14,20 @@ The TV launcher opens the native D-pad interface.
 
 - Android 9 or newer on an ARM64 or ARMv7 phone or TV.
 - JDK 21, Android SDK platform 37 and Android NDK r27c.
-- Rust with both Android ARM targets and a Linux x86-64 build host.
+- Rust through rustup (`rust-player/rust-toolchain.toml` picks the version) and a Linux x86-64 build host.
 
 Set `JAVA_HOME`, `ANDROID_HOME` and `ANDROID_NDK_HOME` to the respective
 installations. The NDK can also live in `.tooling/android-ndk-r27c`.
 
 ```sh
-rustup target add aarch64-linux-android armv7-linux-androideabi
 ./scripts/prepare-projectm.sh
-./gradlew :app:assembleDebug
+./gradlew :app:assemblePlayDebug
 ```
 
 The app ID is `com.trillplayer.android`. Gradle signs
-`app/build/outputs/apk/debug/app-debug.apk` with your local debug key.
+`app/build/outputs/apk/play/debug/app-play-debug.apk` with your local debug key.
 Use that APK only for your own development installs signed with that key.
-Updating a Trill test release requires the matching Trill signature.
+Updating a Trill release requires the matching Trill signature.
 For household devices, follow the [signed update procedure](AGENTS.md#updating-the-users-phone-or-tv).
 Run `android/scripts/push.sh phone` from the repository root to discover
 the paired phone and install an update. Use `--check phone` to verify the
@@ -40,6 +39,18 @@ can read PINs, session cookies and pairing credentials. If your server supports
 HTTPS, enter its full `https://` address.
 Gradle packages the shared Trill browser UI, artwork, and playback engine
 alongside the Android-specific networking, media and downloads code.
+
+## The two versions
+
+| Version | Google Cast | Where it goes |
+| --- | --- | --- |
+| `play` | Chromecast can open the TV app | Google Play, GitHub |
+| `foss` | Left out, since Google's library is proprietary. Chromecast uses Trill's web receiver | F-Droid, GitHub |
+
+Everything else is shared. The Cast code is `TvCast.kt` in
+`android-tv/app/src/play`. If its functions change, change the stub in
+`android-tv/app/src/foss` to match. Both have the same app ID and signing
+key, so either can update the other.
 
 ## Listen and download
 
@@ -65,10 +76,25 @@ A VPN route to the server needs TCP 9000 for app requests and TCP 3483 for
 live playback. Trill also needs to allow the address it sees from the VPN.
 Discovery uses the LAN.
 
+## Publishing
+
+Pushing a version tag builds and signs both APKs and attaches them to the
+[GitHub release](../DEVELOPING.md).
+
+- **F-Droid** builds `foss` from the tag, using a recipe drafted in
+  [packaging/fdroid](../packaging/fdroid/com.trillplayer.android.yml). It
+  publishes our signed APK if its own build matches exactly. Release builds
+  therefore use the commit's time, a pinned Rust, and no local paths. Tag
+  only committed work, and never replace a release's APK.
+- **Google Play** takes an app bundle. Run `./gradlew :app:bundlePlayRelease`,
+  then sign it with `scripts/sign.sh`.
+- The store text is in [fastlane](../fastlane/metadata/android/en-US). For each
+  release you can add `changelogs/<versionCode>.txt` (500 characters at most).
+
 ## Development
 
 `scripts/test-server.py /path/to/trill` tests the server endpoints for
-downloads with a temporary audiobook library. Use `./gradlew :app:lintDebug`
+downloads with a temporary audiobook library. Use `./gradlew :app:lintPlayDebug`
 for Android lint.
 
 [Trill Server](../README.md) ·

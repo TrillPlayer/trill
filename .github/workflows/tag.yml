@@ -59,23 +59,25 @@ jobs:
           test -x "$sdkmanager"
           "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          rustup target add aarch64-linux-android armv7-linux-androideabi
-          cargo fetch --locked --manifest-path android/rust-player/Cargo.toml
+          (cd android/rust-player && rustup toolchain install && cargo fetch --locked)
           android/scripts/prepare-projectm.sh
-          echo "CMAKE_POLICY_VERSION_MINIMUM=3.5" >> "$GITHUB_ENV"
-      - name: Build the universal debug APK
-        run: android/gradlew -p android --no-daemon --max-workers=2 :app:assembleDebug
-      - name: Apply the stable test signature
+      - name: Build the Google Cast and F-Droid versions
+        run: android/gradlew -p android --no-daemon --max-workers=2 :app:assemblePlayRelease :app:assembleFossRelease
+      - name: Sign with the Trill key
         env:
           TRILL_DEBUG_KEYSTORE_B64: ${{ secrets.TRILL_DEBUG_KEYSTORE_B64 }}
-        run: android/scripts/sign-debug.sh android/app/build/outputs/apk/debug/app-debug.apk "trill-$TAG-android-debug.apk"
-      - name: Verify and attach the APK
+          TRILL_KEYSTORE_PASSWORD: ${{ secrets.TRILL_KEYSTORE_PASSWORD }}
+        run: |
+          out=android/app/build/outputs/apk
+          android/scripts/sign.sh $out/play/release/app-play-release-unsigned.apk "trill-$TAG-android.apk"
+          android/scripts/sign.sh $out/foss/release/app-foss-release-unsigned.apk "trill-$TAG-android-foss.apk"
+      - name: Verify and attach the APKs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk="trill-$TAG-android-debug.apk"
-          android/scripts/verify-apk.sh "$apk"
-          gh release upload "$TAG" --clobber "$apk"
+          android/scripts/verify-apk.sh "trill-$TAG-android.apk" play
+          android/scripts/verify-apk.sh "trill-$TAG-android-foss.apk" foss
+          gh release upload "$TAG" --clobber "trill-$TAG-android.apk" "trill-$TAG-android-foss.apk"
 
   linux:
     needs: prepare

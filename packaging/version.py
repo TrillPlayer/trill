@@ -19,7 +19,13 @@ if int(version.split(".")[0]) > 2099 or version == "0.0.0":
     parser.error("Version outside Android versionCode range")
 if args.check_tag and args.check_tag != "v" + version:
     parser.error(f"Expected v{version}")
-changes = {}
+major, minor, patch = map(int, version.split("."))
+changes = {root / "android/version.properties":
+           f"versionName={version}\nversionCode={major * 1000000 + minor * 1000 + patch}\n"}
+if not args.update:
+    for file, contents in changes.items():
+        if file.read_text() != contents:
+            parser.error(f"Out of sync: {file}")
 for folder in (root, root / "relay", root / "android/rust-player"):
     manifest = folder / "Cargo.toml"
     package = tomllib.loads(manifest.read_text())["package"]

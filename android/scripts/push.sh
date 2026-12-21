@@ -103,7 +103,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 key="${TRILL_DEBUG_KEYSTORE:-$HOME/.config/trill-android/ci-debug.jks}"
 [[ -r "$key" ]] || fail "Missing Trill signing key"
 signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-expected=$(sed -n 's/^expected=//p' android/scripts/sign-debug.sh)
+expected=$(sed -n 's/^expected=//p' android/scripts/sign.sh)
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "Invalid Trill signing pin"
 package=com.trillplayer.android
 work=$(mktemp -d)
@@ -123,10 +123,10 @@ before=$(installed_version)
 printf '%s\n' "$before"
 if (( check )); then exit 0; fi
 
-(cd android && ./gradlew --offline :app:assembleDebug)
+(cd android && ./gradlew --offline :app:assemblePlayDebug)
 TRILL_DEBUG_KEYSTORE_B64="$(base64 -w0 "$key")" \
-  bash android/scripts/sign-debug.sh \
-    android/app/build/outputs/apk/debug/app-debug.apk "$work/signed.apk"
+  bash android/scripts/sign.sh \
+    android/app/build/outputs/apk/play/debug/app-play-debug.apk "$work/signed.apk"
 if [[ $1 == phone ]]; then
   phone_matches "$serial" || fail "Phone disconnected or changed during the build"
 fi

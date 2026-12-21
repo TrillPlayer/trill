@@ -1,0 +1,5 @@
+# Pinned so that F-Droid can rebuild the release APK exactly.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+targets = ["aarch64-linux-android", "armv7-linux-androideabi"]

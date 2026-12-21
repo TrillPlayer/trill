@@ -1,8 +1,6 @@
 package com.trillplayer.tv
 
-import android.app.Application
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.session.MediaSession
 import android.support.v4.media.session.MediaSessionCompat
 import android.util.Log
@@ -21,14 +19,10 @@ import org.json.JSONObject
 private const val NAMESPACE = "urn:x-cast:com.trillplayer.slimproto"
 private const val TAG = "TrillCast"
 
-class TrillApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) && getProcessName() == packageName) {
-            runCatching { CastReceiverContext.initInstance(this) }
-                .onFailure { Log.w(TAG, "Cast Connect unavailable", it) }
-        }
-    }
+/** Called as the app starts, only on a TV. */
+internal fun initCast(context: Context) {
+    runCatching { CastReceiverContext.initInstance(context) }
+        .onFailure { Log.w(TAG, "Cast Connect unavailable", it) }
 }
 
 class TrillReceiverOptions : ReceiverOptionsProvider {

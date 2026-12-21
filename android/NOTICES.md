@@ -1,5 +1,9 @@
 # Trill for Android
 
+The Trill app is licensed under GPL-3.0-or-later, with an exception for
+Google Cast. See LICENSING.md and GPL-3.0. Its source is at
+https://github.com/TrillPlayer/trill.
+
 The Trill SlimProto engine (LGPL-2.1-only) and projectM 4.1.8 (LGPL 2.1)
 are free software provided without warranty. Trill modifies projectM's beat
 response. The Android Rust wrapper is Apache-2.0. The original Trill presets
@@ -23,5 +27,5 @@ In a copy of the APK replace the corresponding lib/ entries uncompressed
 (zip -0). Align with Android SDK zipalign -P 16 -f 4 and sign with apksigner
 using your own key. Install on a test device without a differently signed
 copy. No Trill signing key is needed. The Java and Kotlin application uses
-the native libraries through JNI. This does not grant rights to the Trill
-brand, third-party content or external preset collections.
+the native libraries through JNI. This does not grant trademark rights in
+the Trill name, or rights to third-party content or external preset collections.

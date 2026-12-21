@@ -9,7 +9,7 @@ if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) or not re.fullmatch('[a-f0-
     sys.exit("Invalid version or player revision")
 version = tag[1:]
 names = ['trill', 'trill-player', 'trill-relay']
-expected = {f'trill-{tag}-android-debug.apk'}
+expected = {f'trill-{tag}-android.apk', f'trill-{tag}-android-foss.apk'}
 for arch in ('amd64', 'arm64'):
     expected.add(f'trill-{version}-linux-{arch}.tar.gz')
     expected.update(f'{name}_{version}_{arch}.deb' for name in names)
@@ -33,7 +33,7 @@ print(section.group(1).strip().replace('\n### ', '\n## ').replace('### ', '## ',
 
 print(f"""Testing build for Android and Linux.
 
-- **Android** — one debug APK for phones and TVs on ARMv7 and ARM64. Builds through v0.1.3 used temporary keys. Switching keys requires a fresh install and clears local data.
+- **Android** — for phones and TVs on ARMv7 and ARM64. `trill-{tag}-android.apk` includes Google Cast. `trill-{tag}-android-foss.apk` leaves out that proprietary library and is the version F-Droid builds. Either one updates the other. Builds through v0.1.3 used temporary keys. Switching keys requires a fresh install and clears local data.
 - **Linux** — install individual Debian packages or download one tarball for your CPU with the server, player and relay.
 - **Docker** — pull the image for each service you use. Docker selects amd64 or arm64.
 
