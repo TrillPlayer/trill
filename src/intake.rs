@@ -525,8 +525,9 @@ async fn process(
             entry.status = "importing";
             server.intake.update(entry);
             let metadata = review.metadata.clone();
+            let classical = server.cfg.library.classical_dirs.first().cloned();
             match tokio::task::spawn_blocking(move || {
-                media::publish(&drop, inspected.tracks, &metadata)
+                media::publish(&drop, inspected.tracks, &metadata, classical.as_deref())
             })
             .await
             {

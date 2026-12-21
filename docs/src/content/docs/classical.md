@@ -32,6 +32,10 @@ works and movements, and everything looked up about them. When every album in
 an artist's folder moves, the artist folder goes whole, with its photo and
 notes. The same command is `classical move album_id:1,2,3` for admin scripts.
 
+New releases from the incoming folder (and the downloader) go straight to
+Classical when they look classical; see
+[Incoming music](../medic/#incoming-music) for the rule.
+
 If a library folder is missing or empty when Trill scans (an unmounted disk,
 say), Trill leaves its songs in the library until the folder is back rather
 than forgetting them.

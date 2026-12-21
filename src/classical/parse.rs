@@ -21,6 +21,46 @@ pub const FORMS: &[(&str, &[&str])] = &[
 ];
 
 /// Album titles that gather separate pieces, never one work.
+/// Genres that mark a song as classical, for sorting imports.
+const GENRES: &[&str] = &[
+    "classical", "classic", "modern classical", "contemporary classical", "classical crossover", "neoclassical", "neo classical",
+    "opera", "operetta", "orchestral", "orchestra", "symphony", "symphonic", "minimalism", "post minimalism", "minimal classical",
+    "baroque", "early music", "renaissance", "medieval", "classical period", "romantic", "romantic era", "impressionism", "impressionist",
+    "chamber music", "chamber", "choral", "choir", "sacred", "chant", "gregorian chant", "art song", "lieder", "lied", "ballet",
+    "oratorio", "cantata", "concerto", "sonata", "string quartet", "symphonic music", "avant garde classical", "serialism",
+];
+
+/// One song of a release being imported, as its tags have it.
+#[derive(Default)]
+pub struct ImportSong {
+    pub genres: Vec<String>,
+    pub composers: Vec<String>,
+    pub artists: Vec<String>,
+    pub title: String,
+}
+
+/// Whether a release being imported belongs in the Classical library: at
+/// least half its songs have a classical genre, and Trill knows the composer
+/// of at least a third (from a composer tag, the artist, the song title, or
+/// an album named after them: "Handel's Messiah", "Bach - Partitas"). A pop
+/// album tagged "Opera" has no composer Trill knows, so it stays in Music.
+pub fn import_is_classical(album: &str, songs: &[ImportSong]) -> bool {
+    if songs.is_empty() {
+        return false;
+    }
+    let n = songs.len();
+    let genre = songs.iter().filter(|s| s.genres.iter().any(|g| GENRES.contains(&fold(g).as_str()))).count();
+    let album_composer = album.split([':', '-', '(']).next().map(str::trim)
+        .map(|front| front.strip_suffix("'s").or_else(|| front.strip_suffix("’s")).unwrap_or(front))
+        .and_then(|front| find_composer(front, true))
+        .or_else(|| ["'s ", "’s "].iter().find_map(|sep| album.split_once(sep).and_then(|(who, _)| find_composer(who, true))));
+    let composer = songs.iter().filter(|s| album_composer.is_some()
+        || s.composers.iter().any(|c| find_composer(c, true).is_some())
+        || s.artists.iter().any(|a| find_composer(a, false).is_some())
+        || composer_in_title(&s.title).is_some()).count();
+    genre * 2 >= n && composer * 3 >= n
+}
+
 pub fn generic_album(album: &str) -> bool {
     let f = fold(album);
     ["greatest", "best of", "collection", "essential", "favourite", "favorite", "hits", "classics", "classical", "anthology", "selected",
@@ -712,4 +752,24 @@ mod tests {
         assert_eq!(performer("London Philharmonic Orchestra (orchestra)"), ("London Philharmonic Orchestra".into(), Some("orchestra".into())));
         assert_eq!(performer("Lang Lang"), ("Lang Lang".into(), None));
     }
+
+    #[test]
+    fn imports_sort_classical_from_pop() {
+        let song = |genre: &str, composer: Option<&str>, artist: &str, title: &str| ImportSong {
+            genres: vec![genre.into()], composers: composer.map(|c| vec![c.to_string()]).unwrap_or_default(),
+            artists: vec![artist.into()], title: title.into(),
+        };
+        // Composer tags, as on Benjamin Alard's Bach.
+        let bach: Vec<_> = (0..4).map(|_| song("Classical", Some("Johann Sebastian Bach"), "Benjamin Alard", "Toccata in D Minor, BWV 565")).collect();
+        assert!(import_is_classical("Bach - Complete Keyboard Edition, Vol. 5", &bach));
+        // No composer tags, but the album is named for him.
+        let messiah: Vec<_> = (0..4).map(|_| song("Classical", None, "London Philharmonic Orchestra", "I. Overture")).collect();
+        assert!(import_is_classical("Handel's Messiah Complete", &messiah));
+        // Texas tagged "Opera" throughout: no composer Trill knows.
+        let texas: Vec<_> = ["Say What You Want", "Summer Son", "Halo"].iter().map(|t| song("Opera", None, "Texas", t)).collect();
+        assert!(!import_is_classical("Greatest Hits", &texas));
+        // Queen credit a composer, but it isn't a classical genre.
+        assert!(!import_is_classical("A Night at the Opera", &[song("Rock", Some("Freddie Mercury"), "Queen", "Bohemian Rhapsody")]));
+    }
 }
+

@@ -742,6 +742,7 @@ pub(super) fn publish(
     drop: &Drop,
     tracks: Vec<Track>,
     metadata: &Metadata,
+    classical: Option<&Path>,
 ) -> Result<(), PublishError> {
     let artist = component(&metadata.artist);
     let title = component(&metadata.title);
@@ -758,7 +759,11 @@ pub(super) fn publish(
     if !unchanged(drop) {
         return Err(PublishError::Changed);
     }
-    let artist_dir = drop.root.join(&artist);
+    // Classical releases go to the Classical library, if there is one.
+    let root = classical
+        .filter(|_| drop.kind == Kind::Music && is_classical(&tracks, metadata))
+        .unwrap_or(&drop.root);
+    let artist_dir = root.join(&artist);
     let destination = artist_dir.join(&title);
     let archive = super::inbox_of(&drop.root).join(ARCHIVE);
     directory(&archive)?;
@@ -792,7 +797,7 @@ pub(super) fn publish(
             )));
         }
     } else {
-        let work = drop.root.join(WORK);
+        let work = root.join(WORK);
         directory(&work)?;
         let stage = work.join(&drop.id);
         // The single intake worker owns this staging tree. Its presence can only
@@ -909,6 +914,20 @@ pub(super) fn publish(
         )?;
     }
     Ok(())
+}
+
+fn is_classical(tracks: &[Track], metadata: &Metadata) -> bool {
+    let songs: Vec<_> = tracks.iter().map(|t| {
+        let tags = File::open(&t.source).and_then(|f| f.metadata())
+            .map(|m| read_file(&t.source, m.len(), 0)).unwrap_or_default();
+        crate::classical::parse::ImportSong {
+            genres: t.medic.genre.clone().map_or(tags.genres, |g| vec![g]),
+            composers: tags.composers,
+            artists: tags.artists,
+            title: t.medic.title.clone().unwrap_or(t.title.clone()),
+        }
+    }).collect();
+    crate::classical::parse::import_is_classical(&metadata.title, &songs)
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
