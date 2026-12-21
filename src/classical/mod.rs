@@ -362,13 +362,33 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
              UPDATE classical_composers SET artist_id = (SELECT a.id FROM artists a WHERE a.fold = classical_composers.fold
                OR a.name = classical_composers.name LIMIT 1);",
         )?;
+        // Composers the library spells another listed way ("Пётр Ильич
+        // Чайковский" for Tchaikovsky) still get their artist page.
+        let unlinked: Vec<(i64, usize)> = tx
+            .prepare("SELECT id, name FROM classical_composers WHERE artist_id IS NULL")?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(Result::ok)
+            .filter_map(|(id, name)| find_composer(&name, false).map(|k| (id, k)))
+            .collect();
+        if !unlinked.is_empty() {
+            let artists: Vec<(i64, String)> = tx
+                .prepare("SELECT id, name FROM artists WHERE (roles & 1) != 0")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .filter_map(Result::ok)
+                .collect();
+            for (cid, k) in unlinked {
+                if let Some((aid, _)) = artists.iter().find(|(_, n)| find_composer(n, false) == Some(k)) {
+                    tx.execute("UPDATE classical_composers SET artist_id = ?1 WHERE id = ?2", params![aid, cid])?;
+                }
+            }
+        }
         tx.commit()
     })?;
     Ok(total)
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "3";
+const VERSION: &str = "4";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
