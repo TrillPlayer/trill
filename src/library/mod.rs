@@ -414,6 +414,16 @@ impl Db {
                  INSERT INTO settings(key, value) VALUES('fts_apostrophes', '1');",
             ))?;
         }
+        // Songs are found by their composer too, not only title and artist.
+        if !w.prepare("SELECT 1 FROM settings WHERE key = 'fts_composers'")?.exists([])? {
+            w.execute_batch(&format!(
+                "UPDATE fts SET text = text || ' ' || (SELECT group_concat(a.name, ' ') FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                   WHERE ta.track_id = fts.ref AND ta.role = 1)
+                 WHERE kind = 't' AND ref IN (SELECT track_id FROM track_artists WHERE role = 1);
+                 UPDATE fts SET text = {FTS_STRIP_APOSTROPHES} WHERE kind = 't' AND text <> {FTS_STRIP_APOSTROPHES};
+                 INSERT INTO settings(key, value) VALUES('fts_composers', '1');",
+            ))?;
+        }
         let v: Option<i64> = w
             .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get::<_, String>(0))
             .optional()?

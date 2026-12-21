@@ -864,6 +864,9 @@ mod tests {
         lib.db.write(|c| c.execute("INSERT INTO classical_tags(track_id, mtime, work, credits) VALUES(?1, 1, ?2, '[]')",
             params![air, "Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air"])).unwrap();
         assert_eq!(rebuild(&lib).unwrap(), 12);
+        // Songs are found by composer as well as title and artist.
+        let by_composer: i64 = lib.db.read(|c| c.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'mercury' AND kind = 't'", [], |r| r.get(0))).unwrap();
+        assert_eq!(by_composer, 1);
         let home = home(&lib, None).unwrap();
         let names: Vec<&str> = home["periods"].as_array().unwrap().iter()
             .flat_map(|p| p["composers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap())).collect();

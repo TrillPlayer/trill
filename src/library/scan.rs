@@ -936,8 +936,10 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
                 let gid = ids.genre(g)?;
                 tx.prepare_cached("INSERT OR IGNORE INTO track_genres(track_id, genre_id) VALUES(?1, ?2)")?.execute(params![id, gid])?;
             }
-            // The full credit stays searchable ("Guetta Sia" finds the song).
-            let search_text = if credits.is_empty() { ttitle.clone() } else { format!("{ttitle} {}", credits.join(" ")) };
+            // The full credit stays searchable ("Guetta Sia" finds the song),
+            // and so does the composer ("Debussy" finds "Clair de lune").
+            let composers = r.composers.iter().map(|s| s.trim()).filter(|s| !s.is_empty() && !credits.iter().any(|c| fold(c) == fold(s)));
+            let search_text = std::iter::once(ttitle.as_str()).chain(credits.iter().map(String::as_str)).chain(composers).collect::<Vec<_>>().join(" ");
             tx.prepare_cached("INSERT INTO fts(rowid, text, kind, ref) VALUES(?2 * 4, ?1, 't', ?2)")?.execute(params![super::fts_text(&search_text), id])?;
         }
         let various = ids.artist("Various Artists")?;
