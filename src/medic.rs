@@ -105,6 +105,25 @@ pub fn prune(lib: &Library) -> usize {
     gone
 }
 
+/// Look at missing covers again after one has been saved, so the album
+/// leaves the report (and the Issues badge) now instead of at the next full
+/// check. Saving cover.jpg doesn't change the library, so nothing else would
+/// prompt one. Blocking (it reads artwork from disk).
+pub fn recheck_covers(lib: &Library) {
+    let Some(mut r) = report().0 else { return };
+    let Some(at) = r.findings.iter().position(|f| f.id == "missing_covers") else { return };
+    match missing_covers(lib) {
+        Some(f) => r.findings[at] = f,
+        None => {
+            r.findings.remove(at);
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&r) {
+        crate::toplists::keep_report("medic", &json);
+    }
+    *REPORT.lock() = Some(r);
+}
+
 /// Look the library over now (unless already doing so).
 pub fn check(server: Arc<Server>) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {

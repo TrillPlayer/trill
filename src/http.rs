@@ -948,6 +948,7 @@ fn save_cover(server: &Server, cache: &std::path::Path, id: u32, bytes: &[u8]) -
         }
     };
     clear_art_cache(cache, id);
+    crate::medic::recheck_covers(lib);
     Ok(how)
 }
 

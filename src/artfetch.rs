@@ -224,7 +224,9 @@ pub fn start(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) -> bool {
     }
     CANCEL.store(false, Ordering::SeqCst);
     tokio::spawn(async move {
-        run(lib, cache_dir, upgrade).await;
+        run(lib.clone(), cache_dir, upgrade).await;
+        // Albums that gained a cover leave the Medic's list now.
+        let _ = tokio::task::spawn_blocking(move || crate::medic::recheck_covers(&lib)).await;
         let mut st = STATUS.lock();
         st.running = false;
         st.current.clear();
