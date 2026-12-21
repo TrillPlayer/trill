@@ -2446,6 +2446,11 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .book-chapters > h2 { margin: 0 0 8px; }
 .cover-hero .hero-photo img { object-position: 50% 50%; -webkit-mask-image: linear-gradient(to right, transparent, #000 16%); mask-image: linear-gradient(to right, transparent, #000 16%); }
 .cover-hero .hero-blur { background-position: 50% 50%; }
+.hero-photo .hero-mosaic { height: 100%; aspect-ratio: 1; display: grid; grid-template: 1fr 1fr / 1fr 1fr;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16%); mask-image: linear-gradient(to right, transparent, #000 16%); }
+.hero-photo .hero-mosaic img { width: 100%; height: 100%; max-width: none; object-fit: cover; opacity: 1; -webkit-mask-image: none; mask-image: none; }
+/* A page with only a list under its header (a playlist). */
+.hero-body { padding: var(--view-padding); }
 /* Keep the words clear of the cover, and readable over a pale one. */
 .cover-hero .hero-text { padding-right: min(42%, 400px); }
 .cover-hero::before { background: linear-gradient(to right, rgba(8, 10, 16, .82), rgba(8, 10, 16, .55) 45%, rgba(8, 10, 16, 0) 75%),
@@ -2460,6 +2465,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .hero-photo img, .cover-hero .hero-photo img { width: 100%; max-width: none; -webkit-mask-image: none; mask-image: none; }
   .photo-hero::before { background: linear-gradient(to top, rgba(8, 10, 16, .85), rgba(8, 10, 16, .25) 60%, rgba(8, 10, 16, 0)); }
   .cover-hero .hero-text { padding-right: var(--view-gutter); }
+  .hero-photo .hero-mosaic { width: 100%; height: 100%; aspect-ratio: auto; -webkit-mask-image: none; mask-image: none; }
   .cover-hero::before { background: linear-gradient(to top, rgba(8, 10, 16, .9), rgba(8, 10, 16, .65) 50%, rgba(8, 10, 16, .1)); }
 }
 .composer-body { max-width: 1100px; }

@@ -3745,6 +3745,13 @@ function photoHero(cls, ...content) {
     };
     sharp.replaceChildren(img);
   };
+  // Four covers in a square, for something made of many albums.
+  el.setMosaic = (urls) => {
+    if (urls.length < 4) { el.setPhoto(urls[0]); return; }
+    sharp.replaceChildren(h("div", { class: "hero-mosaic" }, urls.slice(0, 4).map((src) => h("img", { alt: "", src }))));
+    blur.style.backgroundImage = `url("${urls[0].replace(/["\\]/g, encodeURIComponent)}")`;
+    el.classList.add("has-photo");
+  };
   return el;
 }
 // A composer's best-known works (which the library has, and ways to hear
@@ -3935,16 +3942,24 @@ function playlistActions(id, name, close) {
 async function playlistView(id) {
   const { name, items, missing } = await rpc(S.pid, ["savedplaylists", "items", `id:${id}`]);
   const params = [`playlist_id:${id}`];
-  return h("div", {}, h("div", { class: "head" },
-    h("div", {}, h("h1", {}, name), h("small", { class: "muted" },
-      `${items.length} ${items.length === 1 ? "track" : "tracks"}${missing ? ` · ${missing} unavailable` : ""}`)),
-    h("div", { class: "bar-row" }, playGroup(params), moreButton(name, close => [
-      queueActions(params, close), playlistActions(id, name, close)]))),
+  const minutes = Math.round(items.reduce((n, t) => n + (t.duration || 0), 0) / 60);
+  // The covers of its first four albums are the big art, as on an album page.
+  const hero = photoHero("cover-hero playlist-hero",
+    h("p", { class: "crumb" }, h("a", { href: "#/music/playlists" }, "Playlists")),
+    h("h1", {}, name),
+    h("p", { class: "hero-name" }, [`${items.length} ${items.length === 1 ? "track" : "tracks"}`, minutes ? `${minutes} min` : null,
+      missing ? `${missing} unavailable` : null].filter(Boolean).join(", ")),
+    h("div", { class: "bar-row hero-acts" }, playGroup(params), moreButton(name, close => [
+      queueActions(params, close), playlistActions(id, name, close)])));
+  const albums = new Map();
+  for (const t of items) if (t.album_id && !t.remote && !albums.has(t.album_id)) albums.set(t.album_id, t.id);
+  hero.setMosaic([...albums.values()].map((t) => cover(t, albums.size >= 4 ? 450 : 900)));
+  return h("div", { class: "hero-wrap" }, hero, h("div", { class: "hero-body" },
     trackList(items, (t, i) => t.book_id
       ? play([`album_id:${t.book_id}`, "book:1", `from_ms:${t.book_ms}`])
       : play([...params, `play_index:${i}`]), {
       numbers: false, meta: true, select: i => [...params, `only:${i}`],
-    }));
+    })));
 }
 
 function savePlaylistDialog(player, stamp) {
