@@ -61,7 +61,7 @@ fn default_order(kind: &str) -> &'static [&'static str] {
         "album_details" => &["discogs", "musicbrainz"],
         "artwork" => &["apple-catalogue", "musicbrainz"],
         "top_tracks" | "album_popularity" => &["deezer"],
-        "best_tracks" => &["openopus", "lastfm"],
+        "best_tracks" => &["openopus", "listenbrainz"],
         "related_artists" | "artist_albums" | "artist_search" => &["deezer"],
         "artist_bio" => &["wikipedia"],
         "artist_photo" | "album_info" | "series_info" | "work_info" => &["wikipedia"],
@@ -88,7 +88,7 @@ fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 7] {
         bundled!("deezer", "deezer.wasm"),
         bundled!("discogs", "discogs.wasm"),
         bundled!("openopus", "openopus.wasm"),
-        bundled!("lastfm", "lastfm.wasm"),
+        bundled!("listenbrainz", "listenbrainz.wasm"),
     ]
 }
 
@@ -139,6 +139,13 @@ pub struct Field {
     /// A key built into Trill (`build.rs`) used while the field is empty.
     #[serde(default, skip_serializing)]
     pub builtin: Option<String>,
+    /// Sent with every request when set, as this header ("Authorization:
+    /// Token {}"; `{}` is the value).
+    #[serde(default, skip_serializing)]
+    pub header: Option<String>,
+    /// Which of the plugin's hosts get that header (all when empty).
+    #[serde(default, skip_serializing)]
+    pub header_hosts: Vec<String>,
 }
 
 /// The value of a key built into Trill, if this build has it.
@@ -443,6 +450,19 @@ impl Plugin {
                 .or_else(|| f.builtin.as_deref().and_then(built_in_key).map(|k| json!(k)));
             (f.id.clone(), value.unwrap_or_else(|| f.default.clone()))
         }).collect())
+    }
+
+    /// Headers the plugin's fields ask to be sent ("Authorization: Token …").
+    fn auth_headers(&self, url: &reqwest::Url) -> Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)> {
+        let values = self.values();
+        let host = url.host_str().unwrap_or_default();
+        self.manifest.fields.iter().filter(|f| f.header_hosts.is_empty() || f.header_hosts.iter().any(|h| h == host)).filter_map(|f| {
+            let (name, value) = f.header.as_deref()?.split_once(':')?;
+            let given = values[&f.id].as_str().map(str::trim).filter(|v| !v.is_empty())?;
+            let mut value = reqwest::header::HeaderValue::from_str(&value.trim().replace("{}", given)).ok()?;
+            value.set_sensitive(true);
+            Some((reqwest::header::HeaderName::from_bytes(name.trim().as_bytes()).ok()?, value))
+        }).collect()
     }
 
     pub fn provides(&self, kind: &str) -> bool {

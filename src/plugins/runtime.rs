@@ -247,6 +247,7 @@ impl Runtime {
         hosts: &[String],
         cache_secs: u64,
         bbc_cookie: Option<reqwest::header::HeaderValue>,
+        headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
     ) -> Result<Reply, u16> {
         let cache_secs = if bbc_cookie.is_some() { 0 } else { cache_secs };
         let key = url.to_string();
@@ -273,6 +274,12 @@ impl Runtime {
             if hop == 0 && let Some(cookie) = &bbc_cookie {
                 request = request.header(reqwest::header::COOKIE, cookie.clone());
             }
+            // Credentials go to the first address only, not where it redirects.
+            if hop == 0 {
+                for (name, value) in &headers {
+                    request = request.header(name.clone(), value.clone());
+                }
+            }
             let mb=url.host_str()==Some("musicbrainz.org");
             if mb { crate::medic::provider::slot().await.map_err(|_|429u16)?; }
             let mut response = request.send()
@@ -295,7 +302,11 @@ impl Runtime {
             // A busy service (503) gets one more try after a pause.
             if response.status().as_u16() == 503 && hop == 0 {
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                response = self.client.get(url.clone()).send().await.map_err(|_| 502u16)?;
+                let mut again = self.client.get(url.clone());
+                for (name, value) in &headers {
+                    again = again.header(name.clone(), value.clone());
+                }
+                response = again.send().await.map_err(|_| 502u16)?;
             }
             if !response.status().is_success() {
                 return Err(response.status().as_u16());
@@ -398,7 +409,8 @@ fn http_get(
             _ = changes.changed() => Err(403u16),
             response = tokio::time::timeout(wait, async {
                 let bbc_cookie = ctx.plugin.bbc_cookie(&url).await;
-                runtime.fetch(url, hosts, cache_secs.max(0) as u64, bbc_cookie).await
+                let headers = ctx.plugin.auth_headers(&url);
+                runtime.fetch(url, hosts, cache_secs.max(0) as u64, bbc_cookie, headers).await
             }) => {
                 response.unwrap_or(Err(504u16))
             }

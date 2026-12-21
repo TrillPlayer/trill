@@ -1,5 +1,5 @@
 [package]
-name = "trill-plugin-lastfm"
+name = "trill-plugin-listenbrainz"
 version = "1.0.0"
 edition = "2024"
 publish = false

@@ -111,7 +111,10 @@ through `fields`. Keys are kept by Trill and never sent back to the browser.
 A field with `"builtin": "NAME"` uses an application key built into Trill
 while it's empty. Those come from a file outside the repository,
 `$TRILL_BUILD_KEYS` or `~/.config/trill/build-keys` (`NAME=value` lines), read
-by `build.rs`; without it the field just needs filling in.
+by `build.rs`; without it the field just needs filling in. A field with
+`"header": "Authorization: Token {}"` is sent as that header (`{}` is its
+value) on requests to the hosts in its `header_hosts` (every host when
+omitted), for services that want a token rather than a key in the URL.
 
 For each kind of data, **Settings → Library → Where Trill looks things up**
 sets which providers Trill asks, numbered in the order they're asked. A
@@ -157,14 +160,14 @@ requests to suit the service's rate limit.
 The bundled providers share `common/guest.rs`. Each builds with its own
 `build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
 catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Deezer](deezer/),
-[Discogs](discogs/), [Open Opus](openopus/) and [Last.fm](lastfm/).
+[Discogs](discogs/), [Open Opus](openopus/) and [ListenBrainz](listenbrainz/).
 
 An artist page's top tracks offer two charts. **Popular now** (`top_tracks`,
 Deezer) follows recent plays and is refreshed monthly (weekly for new artists). **Best known**
 (`best_tracks`) is shown first and kept for 90 days: Open Opus answers for
-composers with the works it marks popular or essential, and Last.fm answers
-for everyone else with all-time listener counts. Last.fm needs an API key,
-built in from `LASTFM_KEY` in the build keys or entered in the provider's
+composers with the works it marks popular or essential, and ListenBrainz
+answers for everyone else with all-time listen counts (the artist found on
+MusicBrainz). ListenBrainz needs a free user token, entered in the provider's
 settings. Without one, the page shows the Deezer chart alone.
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when

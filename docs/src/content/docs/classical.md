@@ -50,8 +50,9 @@ three tabs:
   every album they're on.
 * **Top tracks**, on every artist and composer page, open on **Best known**:
   the works [Open Opus](https://openopus.org) marks as popular or essential
-  for a composer, or the most-listened songs of all time on Last.fm for
-  anyone else. **Popular now** switches to this month's chart from Deezer,
+  for a composer, or the most-played songs of all time on
+  [ListenBrainz](https://listenbrainz.org) for anyone else (that needs a free
+  ListenBrainz token in **Settings → Plugins**). **Popular now** switches to this month's chart from Deezer,
   which favours whatever a film or advert has just made popular. A work on the
   chart that you have plays whole, every part in order, even when your copy
   names it differently ("Preludes, Op. 28" finds your Raindrop Prelude).
