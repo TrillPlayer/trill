@@ -854,6 +854,66 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             }
             Ok(crate::jive::trackinfo(&lib, id))
         }
+        // The Classical section: `classical home`, `classical composer
+        // composer_id:N`, `classical work work_id:N`, `classical notes
+        // track_id:N`, `classical intro work_id:N`, `classical about
+        // composer_id:N`, `classical album album_id:N` and (admins)
+        // `classical mark album_id:N classical:1|0|auto`.
+        "classical" => {
+            let num = |k: &str| a.tag(k).and_then(|x| x.parse::<i64>().ok()).ok_or_else(|| format!("missing {k}"));
+            let db = |e: rusqlite::Error| e.to_string();
+            match a.p(1) {
+                "count" => lib.db.read(|c| c.query_row("SELECT COUNT(DISTINCT album_id) FROM classical_tracks", [], |r| r.get::<_, i64>(0)))
+                    .map(|n| json!({"albums": n})).map_err(db),
+                "home" => crate::classical::home(&lib, v).map_err(db),
+                "composer" => crate::classical::composer(&lib, v, num("composer_id")?).map_err(db)?.ok_or_else(|| "No such composer".into()),
+                "work" => crate::classical::work(&lib, v, num("work_id")?).map_err(db)?.ok_or_else(|| "No such work".into()),
+                "notes" => Ok(crate::classical::notes(&lib, v, a.tag_u32("track_id").ok_or("missing track_id")?).map_err(db)?
+                    .unwrap_or_else(|| json!({"classical": false}))),
+                "album" => {
+                    let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+                    let mut state = crate::classical::album_state(&lib, id).map_err(db)?;
+                    state["tracks"] = crate::classical::album_tracks(&lib, id).map_err(db)?;
+                    Ok(state)
+                }
+                "intro" => {
+                    let id = num("work_id")?;
+                    let found: Option<(String, String)> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
+                        "SELECT c.name, w.title FROM classical_works w JOIN classical_composers c ON c.id = w.composer_id WHERE w.id = ?1",
+                        [id], |r| Ok((r.get(0)?, r.get(1)?))))).map_err(db)?;
+                    let Some((composer, title)) = found else { return err("No such work") };
+                    Ok(match crate::toplists::work_info(&composer, &title).await {
+                        Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
+                        None => json!({}),
+                    })
+                }
+                "about" => {
+                    let id = num("composer_id")?;
+                    let name: Option<String> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
+                        "SELECT name FROM classical_composers WHERE id = ?1", [id], |r| r.get(0)))).map_err(db)?;
+                    let Some(name) = name else { return err("No such composer") };
+                    let (info, _) = crate::toplists::outside_artist_info(lib.clone(), &name).await;
+                    Ok(json!({"text": info.bio, "url": info.bio_url, "source": info.bio_source, "image": info.image}))
+                }
+                "mark" => {
+                    if !caller.admin {
+                        return err("Only an admin can change the Classical section");
+                    }
+                    let id = a.tag_u32("album_id").ok_or("missing album_id")?;
+                    let on = match a.tag("classical") {
+                        Some("1") => Some(true),
+                        Some("0") => Some(false),
+                        Some("auto") => None,
+                        _ => return err("classical must be 1, 0 or auto"),
+                    };
+                    let l2 = lib.clone();
+                    tokio::task::spawn_blocking(move || crate::classical::mark(&l2, id, on)).await.map_err(|e| e.to_string())?.map_err(db)?;
+                    server.invalidate_views();
+                    crate::classical::album_state(&lib, id).map_err(db)
+                }
+                _ => err("unknown classical command"),
+            }
+        }
         // The long description of a recorded programme or podcast episode,
         // to read while it plays: `episodenotes url:<queue url>`.
         "episodenotes" => {

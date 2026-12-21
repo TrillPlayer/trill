@@ -48,6 +48,7 @@ pub const DATA_KINDS: &[(&str, &str)] = &[
     ("album_info", "Album introductions"),
     ("album_details", "Album facts and credits (label, release date, producers, players)"),
     ("series_info", "Book series introductions"),
+    ("work_info", "Classical work introductions"),
     ("catalogue", "Editions and age recommendations, for importing"),
 ];
 
@@ -61,7 +62,7 @@ fn default_order(kind: &str) -> &'static [&'static str] {
         "top_tracks" | "album_popularity" => &["deezer"],
         "related_artists" | "artist_albums" | "artist_search" => &["deezer"],
         "artist_bio" => &["wikipedia"],
-        "artist_photo" | "album_info" | "series_info" => &["wikipedia"],
+        "artist_photo" | "album_info" | "series_info" | "work_info" => &["wikipedia"],
         "catalogue" => &["apple-catalogue"],
         _ => &[],
     }

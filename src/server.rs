@@ -380,6 +380,7 @@ impl Server {
         if !crate::library::scan::refresh(&self.lib, &self.library_roots(), paths) {
             return;
         }
+        crate::classical::refresh(&self.lib);
         let moved = self.lib.relink_book_progress();
         let ratings = self.lib.relink_book_ratings();
         if ratings > 0 {
@@ -440,6 +441,9 @@ impl Server {
                 tracing::info!("kept your place in {moved} renamed audiobook(s)");
             }
             tracing::info!("scan: {}", res.stats);
+            if res.changed || crate::classical::stale(&s.lib) {
+                crate::classical::refresh(&s.lib);
+            }
             if res.changed {
                 s.invalidate_views();
                 // Shop ahead: look up lyrics for songs that just arrived.

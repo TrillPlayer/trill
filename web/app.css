@@ -2280,3 +2280,48 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .show-queue .keepq span, .show-queue .queue:not(.show-modes) .queue-footer { display: none; }
   .show-queue .queue-settings[aria-expanded="true"] { color: var(--phosphor); }
 }
+
+/* Classical: composers by period, works with their recordings, and
+   programme notes in Now Playing. */
+.classical-period { margin-bottom: 26px; }
+.classical-period > .head { display: flex; align-items: baseline; gap: 10px; margin: 12px 0 4px; }
+.classical-period > .head h2 { margin: 0; }
+.classical-unplaced { margin-top: 18px; }
+.composer-page .crumb, .work-page .crumb { margin: 0 0 4px; color: var(--ink-2); }
+.composer-page .crumb a, .work-page .crumb a { color: inherit; }
+.composer-page > .head h1, .work-page > .head h1 { margin-bottom: 2px; }
+.composer-life { margin: 0 0 12px; }
+.composer-page > h2, .work-page > h2 { margin: 26px 0 8px; }
+.classical-work { margin: 0 0 22px; max-width: 980px; }
+.classical-work > .head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 6px; }
+.classical-work > .head h3 { margin: 0; font-size: 18px; }
+.classical-work > .head h3 a { color: inherit; text-decoration: none; }
+.classical-work > .head h3 a:hover { text-decoration: underline; }
+.recording { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line-2); max-width: 980px; }
+.recording-art img { width: 64px; height: 64px; border-radius: var(--r-s); object-fit: cover; background: var(--line); }
+.recording-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.recording-head b { display: block; }
+.recording-who { margin: 0; }
+.recording-who a, .recording-head small a { color: inherit; }
+.recording-head .btn { flex: none; }
+.classical-movements { margin-top: 6px; }
+.music-track .classical-credit { display: block; color: var(--ink-2); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-about { margin-top: 24px; }
+.lyrics.programme-notes { max-width: 62ch; }
+.programme-notes .notes-head h2 { margin: 0 0 4px; font-size: 26px; line-height: 1.2; }
+.programme-notes .notes-head h2 a, .programme-notes .notes-composer a { color: var(--glass-ink); text-decoration: none; }
+.programme-notes .notes-head h2 a:hover, .programme-notes .notes-composer a:hover { text-decoration: underline; }
+.programme-notes .notes-composer { font-size: 18px; margin: 0 0 4px; color: var(--glass-ink); }
+.programme-notes .muted { color: var(--glass-muted); }
+.programme-notes .notes-movements { list-style: none; margin: 14px 0; padding: 0; counter-reset: none; }
+.programme-notes .notes-movements li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--glass-muted) 25%, transparent); color: var(--glass-ink-2); font-size: 17px; }
+.programme-notes .notes-movements li.current { color: var(--phosphor); font-weight: 650; }
+.programme-notes .notes-performers { font-size: 16px; }
+.programme-notes h3 { margin: 22px 0 6px; color: var(--glass-ink); }
+.programme-notes h4 { margin: 14px 0 4px; color: var(--glass-ink); }
+.programme-notes a { color: inherit; }
+@media (max-width: 860px) {
+  .recording { grid-template-columns: 48px minmax(0, 1fr); }
+  .recording-art img { width: 48px; height: 48px; }
+  .recording-head { flex-wrap: wrap; }
+}

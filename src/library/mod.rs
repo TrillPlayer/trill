@@ -309,6 +309,18 @@ CREATE TABLE IF NOT EXISTS book_age_ratings(album_key TEXT PRIMARY KEY, minimum_
 CREATE TABLE IF NOT EXISTS artist_aliases(artist_fold TEXT NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(artist_fold, key)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS artist_aliases_key ON artist_aliases(key);
+CREATE TABLE IF NOT EXISTS classical_composers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, fold TEXT NOT NULL UNIQUE, short TEXT NOT NULL,
+  sort TEXT NOT NULL, born INTEGER, died INTEGER, period TEXT, nation TEXT, artist_id INTEGER);
+CREATE TABLE IF NOT EXISTS classical_works(id INTEGER PRIMARY KEY, composer_id INTEGER NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+  catalogue TEXT, UNIQUE(composer_id, key));
+CREATE TABLE IF NOT EXISTS classical_tracks(track_id INTEGER PRIMARY KEY, album_id INTEGER NOT NULL, composer_id INTEGER, work_id INTEGER,
+  part TEXT, part_no INTEGER);
+CREATE INDEX IF NOT EXISTS classical_tracks_composer ON classical_tracks(composer_id);
+CREATE INDEX IF NOT EXISTS classical_tracks_work ON classical_tracks(work_id);
+CREATE INDEX IF NOT EXISTS classical_tracks_album ON classical_tracks(album_id);
+CREATE TABLE IF NOT EXISTS classical_tags(track_id INTEGER PRIMARY KEY, mtime INTEGER NOT NULL, work TEXT, movement TEXT, movement_no INTEGER,
+  credits TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS classical_album_marks(album_key TEXT PRIMARY KEY, classical INTEGER NOT NULL);
 "#;
 
 pub type DbResult<T> = rusqlite::Result<T>;

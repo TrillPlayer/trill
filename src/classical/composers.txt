@@ -1,0 +1,176 @@
+# Composers Trill recognises, for the Classical section.
+# name | surname | born | died | period | nationality | other spellings (;)
+# The surname alone also matches, unless two composers here share it.
+# Periods: Medieval, Renaissance, Baroque, Classical, Romantic, Modern, Contemporary.
+Hildegard von Bingen|Hildegard|1098|1179|Medieval|German|Hildegard of Bingen;Hildegard
+Pérotin|Pérotin|1160|1230|Medieval|French|Perotinus
+Guillaume de Machaut|Machaut|1300|1377|Medieval|French|
+Guillaume Du Fay|Du Fay|1397|1474|Renaissance|Franco-Flemish|Guillaume Dufay;Dufay
+Johannes Ockeghem|Ockeghem|1410|1497|Renaissance|Franco-Flemish|
+Josquin des Prez|Josquin|1450|1521|Renaissance|Franco-Flemish|Josquin Desprez;Josquin
+Thomas Tallis|Tallis|1505|1585|Renaissance|English|
+Giovanni Pierluigi da Palestrina|Palestrina|1525|1594|Renaissance|Italian|Palestrina
+Orlande de Lassus|Lassus|1532|1594|Renaissance|Franco-Flemish|Orlando di Lasso;Orlando Lasso
+William Byrd|Byrd|1540|1623|Renaissance|English|
+Tomás Luis de Victoria|Victoria|1548|1611|Renaissance|Spanish|Tomas Luis de Victoria
+Gregorio Allegri|Allegri|1582|1652|Renaissance|Italian|
+John Dowland|Dowland|1563|1626|Renaissance|English|
+Carlo Gesualdo|Gesualdo|1566|1613|Renaissance|Italian|
+Thomas Weelkes|Weelkes|1576|1623|Renaissance|English|
+Orlando Gibbons|Gibbons|1583|1625|Renaissance|English|
+Claudio Monteverdi|Monteverdi|1567|1643|Baroque|Italian|
+Heinrich Schütz|Schütz|1585|1672|Baroque|German|Heinrich Schutz
+Barbara Strozzi|Strozzi|1619|1677|Baroque|Italian|
+Jean-Baptiste Lully|Lully|1632|1687|Baroque|French|Giovanni Battista Lulli
+Dieterich Buxtehude|Buxtehude|1637|1707|Baroque|Danish-German|Dietrich Buxtehude
+Marc-Antoine Charpentier|Charpentier|1643|1704|Baroque|French|
+Heinrich Ignaz Franz Biber|Biber|1644|1704|Baroque|Bohemian-Austrian|Heinrich Biber
+Johann Pachelbel|Pachelbel|1653|1706|Baroque|German|
+Arcangelo Corelli|Corelli|1653|1713|Baroque|Italian|
+Henry Purcell|Purcell|1659|1695|Baroque|English|
+Alessandro Scarlatti|A. Scarlatti|1660|1725|Baroque|Italian|
+François Couperin|Couperin|1668|1733|Baroque|French|Francois Couperin
+Tomaso Albinoni|Albinoni|1671|1751|Baroque|Italian|Tommaso Albinoni
+Antonio Vivaldi|Vivaldi|1678|1741|Baroque|Italian|
+Georg Philipp Telemann|Telemann|1681|1767|Baroque|German|
+Jean-Philippe Rameau|Rameau|1683|1764|Baroque|French|
+Johann Sebastian Bach|Bach|1685|1750|Baroque|German|J S Bach;JS Bach;Bach
+George Frideric Handel|Handel|1685|1759|Baroque|German-British|Georg Friedrich Händel;Georg Friedrich Handel;Händel;Haendel;G F Handel;GF Handel
+Domenico Scarlatti|Scarlatti|1685|1757|Baroque|Italian|D Scarlatti;Scarlatti
+Benedetto Marcello|Marcello|1686|1739|Baroque|Italian|
+Giuseppe Tartini|Tartini|1692|1770|Baroque|Italian|
+Giovanni Battista Pergolesi|Pergolesi|1710|1736|Baroque|Italian|
+Carl Philipp Emanuel Bach|C.P.E. Bach|1714|1788|Classical|German|C P E Bach;CPE Bach
+Christoph Willibald Gluck|Gluck|1714|1787|Classical|German|
+Joseph Haydn|Haydn|1732|1809|Classical|Austrian|Franz Joseph Haydn;J Haydn
+Johann Christian Bach|J.C. Bach|1735|1782|Classical|German|J C Bach;JC Bach
+Luigi Boccherini|Boccherini|1743|1805|Classical|Italian|
+Antonio Salieri|Salieri|1750|1825|Classical|Italian|
+Muzio Clementi|Clementi|1752|1832|Classical|Italian-English|
+Wolfgang Amadeus Mozart|Mozart|1756|1791|Classical|Austrian|W A Mozart;WA Mozart;Mozart
+Franz Xaver Süssmayr|Süssmayr|1766|1803|Classical|Austrian|Franz Xaver Süßmayr;Süßmayr;Sussmayr
+Ludwig van Beethoven|Beethoven|1770|1827|Classical|German|L van Beethoven;L v Beethoven;Beethoven
+Johann Nepomuk Hummel|Hummel|1778|1837|Classical|Austrian|
+Niccolò Paganini|Paganini|1782|1840|Romantic|Italian|Niccolo Paganini
+John Field|Field|1782|1837|Romantic|Irish|
+Carl Maria von Weber|Weber|1786|1826|Romantic|German|
+Gioachino Rossini|Rossini|1792|1868|Romantic|Italian|Gioacchino Rossini
+Franz Schubert|Schubert|1797|1828|Romantic|Austrian|
+Gaetano Donizetti|Donizetti|1797|1848|Romantic|Italian|
+Vincenzo Bellini|Bellini|1801|1835|Romantic|Italian|
+Hector Berlioz|Berlioz|1803|1869|Romantic|French|
+Mikhail Glinka|Glinka|1804|1857|Romantic|Russian|
+Fanny Mendelssohn|Fanny Mendelssohn|1805|1847|Romantic|German|Fanny Hensel
+Felix Mendelssohn|Mendelssohn|1809|1847|Romantic|German|Felix Mendelssohn Bartholdy;Mendelssohn
+Frédéric Chopin|Chopin|1810|1849|Romantic|Polish|Frederic Chopin;Fryderyk Chopin
+Robert Schumann|Schumann|1810|1856|Romantic|German|Schumann
+Franz Liszt|Liszt|1811|1886|Romantic|Hungarian|
+Richard Wagner|Wagner|1813|1883|Romantic|German|
+Giuseppe Verdi|Verdi|1813|1901|Romantic|Italian|
+Charles Gounod|Gounod|1818|1893|Romantic|French|
+Clara Schumann|Clara Schumann|1819|1896|Romantic|German|Clara Wieck
+Jacques Offenbach|Offenbach|1819|1880|Romantic|German-French|
+César Franck|Franck|1822|1890|Romantic|Belgian-French|Cesar Franck
+Bedřich Smetana|Smetana|1824|1884|Romantic|Czech|Bedrich Smetana
+Anton Bruckner|Bruckner|1824|1896|Romantic|Austrian|
+Johann Strauss II|Strauss II|1825|1899|Romantic|Austrian|Johann Strauss;Johann Strauss Jr;Johann Strauss Jr.;Johann Strauss (Sohn);Johann Strauss Junior
+Johann Strauss I|Strauss I|1804|1849|Romantic|Austrian|Johann Strauss Sr;Johann Strauss Sr.;Johann Strauss (Vater);Johann Strauss Senior
+Alexander Borodin|Borodin|1833|1887|Romantic|Russian|
+Johannes Brahms|Brahms|1833|1897|Romantic|German|
+Camille Saint-Saëns|Saint-Saëns|1835|1921|Romantic|French|Camille Saint-Saens;Saint-Saens
+Léo Delibes|Delibes|1836|1891|Romantic|French|Leo Delibes
+Mily Balakirev|Balakirev|1837|1910|Romantic|Russian|
+Max Bruch|Bruch|1838|1920|Romantic|German|
+Georges Bizet|Bizet|1838|1875|Romantic|French|
+Modest Mussorgsky|Mussorgsky|1839|1881|Romantic|Russian|Modest Moussorgsky;Modest Musorgsky;Mussorgski
+Pyotr Ilyich Tchaikovsky|Tchaikovsky|1840|1893|Romantic|Russian|Peter Tchaikovsky;Piotr Ilyich Tchaikovsky;Pyotr Tchaikovsky;Peter Ilyich Tchaikovsky;P I Tchaikovsky;Tchaikowsky;Tschaikowsky;Tchaïkovsky
+Antonín Dvořák|Dvořák|1841|1904|Romantic|Czech|Antonin Dvorak;Dvorak
+Jules Massenet|Massenet|1842|1912|Romantic|French|
+Arthur Sullivan|Sullivan|1842|1900|Romantic|English|Sir Arthur Sullivan
+Edvard Grieg|Grieg|1843|1907|Romantic|Norwegian|
+Nikolai Rimsky-Korsakov|Rimsky-Korsakov|1844|1908|Romantic|Russian|Nikolay Rimsky-Korsakov;Rimsky Korsakov
+Gabriel Fauré|Fauré|1845|1924|Romantic|French|Gabriel Faure;Faure
+Engelbert Humperdinck|Humperdinck|1854|1921|Romantic|German|
+Leoš Janáček|Janáček|1854|1928|Modern|Czech|Leos Janacek;Janacek
+Edward Elgar|Elgar|1857|1934|Romantic|English|Sir Edward Elgar
+Ruggero Leoncavallo|Leoncavallo|1857|1919|Romantic|Italian|
+Giacomo Puccini|Puccini|1858|1924|Romantic|Italian|
+Gustav Mahler|Mahler|1860|1911|Romantic|Austrian|
+Isaac Albéniz|Albéniz|1860|1909|Romantic|Spanish|Isaac Albeniz
+Claude Debussy|Debussy|1862|1918|Modern|French|
+Frederick Delius|Delius|1862|1934|Modern|English|
+Pietro Mascagni|Mascagni|1863|1945|Romantic|Italian|
+Richard Strauss|R. Strauss|1864|1949|Modern|German|R Strauss
+Carl Nielsen|Nielsen|1865|1931|Modern|Danish|
+Jean Sibelius|Sibelius|1865|1957|Modern|Finnish|
+Erik Satie|Satie|1866|1925|Modern|French|
+Enrique Granados|Granados|1867|1916|Modern|Spanish|
+Ralph Vaughan Williams|Vaughan Williams|1872|1958|Modern|English|R Vaughan Williams
+Alexander Scriabin|Scriabin|1872|1915|Modern|Russian|Alexander Skryabin;Skryabin
+Sergei Rachmaninoff|Rachmaninoff|1873|1943|Modern|Russian|Sergei Rachmaninov;Sergey Rachmaninov;Serge Rachmaninoff;Rachmaninov
+Gustav Holst|Holst|1874|1934|Modern|English|
+Arnold Schoenberg|Schoenberg|1874|1951|Modern|Austrian-American|Arnold Schönberg;Schönberg
+Charles Ives|Ives|1874|1954|Modern|American|
+Maurice Ravel|Ravel|1875|1937|Modern|French|
+Samuel Coleridge-Taylor|Coleridge-Taylor|1875|1912|Romantic|English|
+Manuel de Falla|Falla|1876|1946|Modern|Spanish|De Falla
+Ottorino Respighi|Respighi|1879|1936|Modern|Italian|
+Béla Bartók|Bartók|1881|1945|Modern|Hungarian|Bela Bartok;Bartok
+Igor Stravinsky|Stravinsky|1882|1971|Modern|Russian|Igor Strawinsky;Stravinski
+Zoltán Kodály|Kodály|1882|1967|Modern|Hungarian|Zoltan Kodaly
+Anton Webern|Webern|1883|1945|Modern|Austrian|Anton von Webern
+Alban Berg|Berg|1885|1935|Modern|Austrian|
+Heitor Villa-Lobos|Villa-Lobos|1887|1959|Modern|Brazilian|
+Sergei Prokofiev|Prokofiev|1891|1953|Modern|Russian|Sergey Prokofiev;Serge Prokofieff;Prokofieff
+Arthur Honegger|Honegger|1892|1955|Modern|Swiss-French|
+Darius Milhaud|Milhaud|1892|1974|Modern|French|
+Lili Boulanger|Lili Boulanger|1893|1918|Modern|French|
+Carl Orff|Orff|1895|1982|Modern|German|
+Paul Hindemith|Hindemith|1895|1963|Modern|German|
+George Gershwin|Gershwin|1898|1937|Modern|American|
+Francis Poulenc|Poulenc|1899|1963|Modern|French|
+Aaron Copland|Copland|1900|1990|Modern|American|
+Kurt Weill|Weill|1900|1950|Modern|German-American|
+Joaquín Rodrigo|Rodrigo|1901|1999|Modern|Spanish|Joaquin Rodrigo
+William Walton|Walton|1902|1983|Modern|English|Sir William Walton
+Aram Khachaturian|Khachaturian|1903|1978|Modern|Armenian|
+Dmitri Shostakovich|Shostakovich|1906|1975|Modern|Russian|Dmitry Shostakovich;Schostakowitsch
+Olivier Messiaen|Messiaen|1908|1992|Modern|French|
+Samuel Barber|Barber|1910|1981|Modern|American|
+John Cage|Cage|1912|1992|Modern|American|
+Benjamin Britten|Britten|1913|1976|Modern|English|
+Witold Lutosławski|Lutosławski|1913|1994|Modern|Polish|Witold Lutoslawski
+Remo Giazotto|Giazotto|1910|1998|Modern|Italian|
+Leonard Bernstein|Bernstein|1918|1990|Modern|American|
+Astor Piazzolla|Piazzolla|1921|1992|Modern|Argentine|
+Malcolm Arnold|Arnold|1921|2006|Modern|English|
+György Ligeti|Ligeti|1923|2006|Modern|Hungarian|Gyorgy Ligeti
+Pierre Boulez|Boulez|1925|2016|Modern|French|
+Karlheinz Stockhausen|Stockhausen|1928|2007|Modern|German|
+Henryk Górecki|Górecki|1933|2010|Contemporary|Polish|Henryk Gorecki;Henryk Mikołaj Górecki
+Krzysztof Penderecki|Penderecki|1933|2020|Contemporary|Polish|
+Alfred Schnittke|Schnittke|1934|1998|Contemporary|Russian|
+Arvo Pärt|Pärt|1935||Contemporary|Estonian|Arvo Part
+Terry Riley|Riley|1935||Contemporary|American|
+Steve Reich|Reich|1936||Contemporary|American|
+Philip Glass|Glass|1937||Contemporary|American|
+John Tavener|Tavener|1944|2013|Contemporary|English|Sir John Tavener
+John Rutter|Rutter|1945||Contemporary|English|
+Michael Nyman|Nyman|1944||Contemporary|English|
+John Adams|John Adams|1947||Contemporary|American|
+Gavin Bryars|Bryars|1943||Contemporary|English|
+Karl Jenkins|Jenkins|1944||Contemporary|Welsh|Sir Karl Jenkins
+Howard Goodall|Goodall|1958||Contemporary|English|
+James MacMillan|MacMillan|1959||Contemporary|Scottish|Sir James MacMillan
+Eric Whitacre|Whitacre|1970||Contemporary|American|
+Thomas Adès|Adès|1971||Contemporary|English|Thomas Ades
+Max Richter|Richter|1966||Contemporary|German-British|
+Jóhann Jóhannsson|Jóhannsson|1969|2018|Contemporary|Icelandic|Johann Johannsson
+Ludovico Einaudi|Einaudi|1955||Contemporary|Italian|
+Ólafur Arnalds|Arnalds|1986||Contemporary|Icelandic|Olafur Arnalds
+Nils Frahm|Frahm|1982||Contemporary|German|
+Caroline Shaw|Caroline Shaw|1982||Contemporary|American|
+Anna Clyne|Clyne|1980||Contemporary|English|
+Hildur Guðnadóttir|Guðnadóttir|1982||Contemporary|Icelandic|Hildur Gudnadottir
+Ennio Morricone|Morricone|1928|2020|Modern|Italian|
+John Williams|John Williams|1932||Contemporary|American|

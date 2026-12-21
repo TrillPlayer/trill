@@ -1,5 +1,5 @@
-//! Wikipedia for Trill: introductions to artists, authors, albums and book
-//! series, and artists' photos, from the English Wikipedia.
+//! Wikipedia for Trill: introductions to artists, authors, albums, book
+//! series and classical works, and artists' photos, from the English Wikipedia.
 
 use serde_json::{Value, json};
 
@@ -11,6 +11,44 @@ const WRITERS: &[&str] = &["author", "novelist", "writer", "poet", "journalist",
     "comedian", "broadcaster", "illustrator", "biographer", "essayist", "columnist", "actor", "actress", "presenter"];
 const SERIES: &[&str] = &["series", "novels", "books", "franchise", "sitcom", "comedy", "trilogy", "saga"];
 const ALBUMS: &[&str] = &["album", "ep", "soundtrack", "compilation", "mixtape", "recording"];
+const WORKS: &[&str] = &["composition", "compositions", "symphony", "concerto", "opera", "sonata", "suite", "piece", "pieces", "ballet",
+    "oratorio", "mass", "requiem", "cantata", "song", "songs", "cycle", "quartet", "overture", "nocturne", "prelude", "preludes", "work",
+    "works", "waltz", "waltzes", "fugue", "variations", "etude", "etudes", "rhapsody", "march", "serenade", "anthem", "motet", "operetta"];
+
+/// "Ludwig van Beethoven" -> "beethoven"; "Johann Strauss II" -> "strauss".
+fn surname(composer: &str) -> String {
+    fold(composer).split(' ').rev().find(|w| !matches!(*w, "i" | "ii" | "iii" | "jr" | "sr")).unwrap_or_default().to_string()
+}
+
+/// The article about a classical work: "Symphony No. 5 (Beethoven)",
+/// "Gymnopédies", "Orchestral suites (Bach)". The search must find a page
+/// that names the composer (in its title or short description) and
+/// shares a word with the work's title.
+fn work_page(composer: &str, work: &str) -> Result<Option<String>, String> {
+    let who = surname(composer);
+    if who.is_empty() || work.trim().is_empty() {
+        return Ok(None);
+    }
+    // "Symphony No. 3 in E flat major, Op. 55" searches better without the key.
+    let plain = work.split(" in ").next().unwrap_or(work).split(" - ").next().unwrap_or(work).trim();
+    let words: Vec<String> = fold(plain).split(' ').filter(|w| w.len() > 2 && !matches!(*w, "the" | "and" | "for")).map(str::to_string).collect();
+    for q in [format!("{plain} {who}"), format!("{work} {composer}")] {
+        let Some(r) = get_json(&format!("https://en.wikipedia.org/w/rest.php/v1/search/page?q={}&limit=6", enc(&q)), 300)? else { continue };
+        let hit = r["pages"].as_array().into_iter().flatten().find(|p| {
+            let title = fold(p["title"].as_str().unwrap_or(""));
+            let desc = p["description"].as_str().unwrap_or("");
+            let about = format!("{title} {}", fold(desc));
+            about.split(' ').any(|w| w == who)
+                && title.split(' ').any(|w| words.iter().any(|x| x == w || (x.len() > 4 && w.starts_with(&x[..x.len() - 1]))))
+                && (has_word(desc, WORKS) || has_word(&title, WORKS) || title.contains(&format!("({who})")))
+                && !has_word(desc, &["album", "film", "band", "song by"])
+        });
+        if let Some(p) = hit {
+            return Ok(p["key"].as_str().map(str::to_string));
+        }
+    }
+    Ok(None)
+}
 
 fn has_word(text: &str, words: &[&str]) -> bool {
     let lower = text.to_lowercase();
@@ -114,6 +152,13 @@ fn run(input: Value) -> Result<Value, String> {
                 None => Value::Null,
             }
         }
+        "work_info" => match work_page(&input_text(&input, "composer"), &input_text(&input, "work"))? {
+            Some(key) => match article(&key)? {
+                Some((text, url)) => json!({"text": text, "url": url}),
+                None => Value::Null,
+            },
+            None => Value::Null,
+        },
         "series_info" => {
             // "Harry Potter (Full-Cast Edition)" is about "Harry Potter";
             // "Classic Goosebumps" about "Goosebumps".

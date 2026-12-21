@@ -22,6 +22,7 @@ mod casting;
 mod webplayer;
 mod plugins;
 mod outbound;
+mod classical;
 mod cli;
 mod cometd;
 mod commands;

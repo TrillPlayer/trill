@@ -1,0 +1,512 @@
+//! Reading classical structure out of messy tags: which composer a name or
+//! title means, and which work and movement a track title names.
+
+use crate::library::fold;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// A composer from Trill's built-in list (`composers.txt`).
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub name: &'static str,
+    pub short: &'static str,
+    pub born: Option<u16>,
+    pub died: Option<u16>,
+    pub period: &'static str,
+    pub nation: &'static str,
+}
+
+pub const PERIODS: &[(&str, &str)] = &[
+    ("Medieval", "Before 1400"),
+    ("Renaissance", "1400 to 1600"),
+    ("Baroque", "1600 to 1750"),
+    ("Classical", "1750 to 1820"),
+    ("Romantic", "1820 to 1900"),
+    ("Modern", "1900 to 1975"),
+    ("Contemporary", "Since 1975"),
+];
+
+struct Composers {
+    list: Vec<Known>,
+    /// Full names and listed spellings, folded with initials joined.
+    full: HashMap<String, usize>,
+    /// Surnames that only one composer has (or that one claims).
+    surname: HashMap<String, usize>,
+}
+
+/// "J. S. Bach" and "JS Bach" both become "js bach".
+pub fn name_key(s: &str) -> String {
+    let s = match s.split_once(", ") {
+        // "Bach, Johann Sebastian"
+        Some((last, first)) if !first.trim().is_empty() && !last.contains(' ') && !first.contains(',') => format!("{first} {last}"),
+        _ => s.to_string(),
+    };
+    // Runs of single letters are initials: "j s bach" -> "js bach".
+    let mut out: Vec<String> = Vec::new();
+    let mut initials = false;
+    for w in fold(&s).split(' ').filter(|w| !w.is_empty()) {
+        match out.last_mut() {
+            Some(prev) if w.len() == 1 && initials => prev.push_str(w),
+            _ => {
+                initials = w.len() == 1;
+                out.push(w.to_string());
+            }
+        }
+    }
+    out.join(" ")
+}
+
+fn composers() -> &'static Composers {
+    static C: OnceLock<Composers> = OnceLock::new();
+    C.get_or_init(|| {
+        let mut list = Vec::new();
+        let mut full = HashMap::new();
+        let mut claimed: HashMap<String, usize> = HashMap::new();
+        let mut surnames: HashMap<String, Vec<usize>> = HashMap::new();
+        for line in include_str!("composers.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let f: Vec<&'static str> = line.split('|').collect();
+            if f.len() != 7 {
+                continue;
+            }
+            let i = list.len();
+            list.push(Known { name: f[0], short: f[1], born: f[2].parse().ok(), died: f[3].parse().ok(), period: f[4], nation: f[5] });
+            full.insert(name_key(f[0]), i);
+            for alt in f[6].split(';').map(str::trim).filter(|a| !a.is_empty()) {
+                let k = name_key(alt);
+                if k.contains(' ') {
+                    full.insert(k, i);
+                } else {
+                    claimed.insert(k, i);
+                }
+            }
+            if let Some(last) = name_key(f[0]).split(' ').rev().find(|w| !matches!(*w, "i" | "ii" | "iii" | "jr" | "sr")) {
+                surnames.entry(last.to_string()).or_default().push(i);
+            }
+            let short = name_key(f[1]);
+            if !short.contains(' ') {
+                surnames.entry(short).or_default().push(i);
+            } else {
+                full.entry(short).or_insert(i);
+            }
+        }
+        let mut surname: HashMap<String, usize> = surnames.into_iter()
+            .filter_map(|(k, v)| { let mut v = v; v.dedup(); (v.len() == 1).then(|| (k, v[0])) }).collect();
+        surname.extend(claimed);
+        Composers { list, full, surname }
+    })
+}
+
+pub fn known(i: usize) -> &'static Known {
+    &composers().list[i]
+}
+
+/// The listed composer a credit names. `loose` also accepts a bare surname
+/// ("Satie"), which is safe in a title or a composer tag but not as an
+/// artist (a band called "Glass").
+pub fn find_composer(name: &str, loose: bool) -> Option<usize> {
+    let c = composers();
+    let k = name_key(name.trim());
+    if k.is_empty() {
+        return None;
+    }
+    if let Some(i) = c.full.get(&k) {
+        return Some(*i);
+    }
+    if !loose {
+        return None;
+    }
+    if let Some(i) = c.surname.get(&k) {
+        return Some(*i);
+    }
+    // "J. Strauss II", "F. Chopin": initials and a surname.
+    let words: Vec<&str> = k.split(' ').collect();
+    if words.len() == 2 && words[0].len() <= 3 {
+        let hit = c.full.iter().filter(|(full, _)| full.ends_with(&format!(" {}", words[1])) && full.starts_with(&words[0][..1])).map(|(_, i)| *i).collect::<Vec<_>>();
+        if let Some(first) = hit.first()
+            && hit.iter().all(|i| i == first)
+        {
+            return Some(*first);
+        }
+        return c.surname.get(words[1]).copied().filter(|i| c.list[*i].name.to_lowercase().starts_with(&words[0][..1]));
+    }
+    None
+}
+
+/// Rips often turn ":" and "/" into "_": "Clementi_ Sonatina No. 1".
+fn unrip(s: &str) -> String {
+    s.replace(" _ ", " / ").replace("_ ", ": ").replace('_', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A title with a composer named at its front ("Satie: Gymnopédie No. 1",
+/// "Chopin_ Nocturne", "Work _ Composer_ Work - Movement"): the composer
+/// and the rest.
+pub fn composer_in_title(title: &str) -> Option<(usize, String)> {
+    // "Gymnopédie No. 1 _ Satie_ Gymnopédie No. 1 - Lent et douloureux"
+    for (i, _) in title.match_indices(" _ ") {
+        let rest = &title[i + 3..];
+        if let Some((who, after)) = rest.split_once("_ ")
+            && who.len() < 40
+            && let Some(c) = find_composer(who, true)
+        {
+            return Some((c, unrip(after)));
+        }
+    }
+    for sep in ["_ ", ": "] {
+        if let Some((who, after)) = title.split_once(sep)
+            && who.len() < 40
+            && !after.trim().is_empty()
+            && let Some(c) = find_composer(who, true)
+        {
+            return Some((c, unrip(after)));
+        }
+    }
+    None
+}
+
+const ROMAN: &[&str] = &["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"];
+
+fn roman(w: &str) -> Option<u16> {
+    let l = w.to_ascii_lowercase();
+    ROMAN.iter().position(|r| *r == l).map(|i| i as u16 + 1)
+}
+
+/// The number a movement starts with: "II. Andante", "3. Allegro",
+/// "No. 4 Ständchen", "II: Molto vivace". `None` when it doesn't start so.
+pub fn movement_number(part: &str) -> Option<u16> {
+    let p = part.trim_start();
+    let (head, tail) = p.split_at(p.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(p.len()));
+    let marked = tail.starts_with('.') || tail.starts_with(':') || tail.starts_with(')') || tail.is_empty();
+    if let Ok(n) = head.parse::<u16>() {
+        return (marked || tail.starts_with(' ')).then_some(n).filter(|n| *n > 0 && *n < 200);
+    }
+    if let Some(n) = roman(head) {
+        // "I am" is not a movement; "I. Allegro" and "II: Presto" are.
+        return (tail.starts_with('.') || tail.starts_with(':') || (tail.is_empty() && head.len() > 1)).then_some(n);
+    }
+    if matches!(head.to_ascii_lowercase().as_str(), "no" | "nr" | "nos") {
+        let rest = tail.trim_start_matches(['.', ' ']);
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    None
+}
+
+/// Whether a title reads as part of something bigger rather than a piece
+/// on its own: a numbered movement, an act or scene, a tempo marking.
+pub fn looks_like_part(part: &str) -> bool {
+    if movement_number(part).is_some() {
+        return true;
+    }
+    let f = fold(part);
+    let first = f.split(' ').next().unwrap_or("");
+    matches!(first, "act" | "scene" | "akt" | "part" | "teil" | "movement" | "mvt" | "prelude" | "overture" | "finale" | "interlude"
+        | "allegro" | "adagio" | "andante" | "largo" | "presto" | "lento" | "vivace" | "moderato" | "allegretto" | "andantino"
+        | "larghetto" | "grave" | "scherzo" | "menuetto" | "minuet" | "menuet" | "rondo" | "tempo" | "molto" | "poco" | "maestoso" | "prestissimo"
+        | "variation" | "var" | "aria" | "recitative" | "recitativo" | "chorus" | "coro")
+        || f.starts_with("knee play")
+}
+
+/// Catalogue marks: "Op. 55", "BWV 1068", "K. 525", "D. 780".
+const CATALOGUES: &[&str] = &["op", "opus", "bwv", "k", "kv", "d", "hob", "rv", "hwv", "s", "l", "woo", "sz", "bb", "twv", "wq", "h", "m", "b", "fs", "jw", "trv", "z", "g", "bvw", "cff", "sv"];
+
+/// The catalogue mark in a title, tidied ("Op.55" -> "Op. 55").
+pub fn catalogue(title: &str) -> Option<String> {
+    let words: Vec<&str> = title.split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')' || c == ';').filter(|w| !w.is_empty()).collect();
+    for (i, w) in words.iter().enumerate() {
+        let (mark, num) = match w.find(|c: char| c.is_ascii_digit()) {
+            Some(at) if at > 0 => (w[..at].trim_end_matches('.'), w[at..].to_string()),
+            _ => (w.trim_end_matches('.'), words.get(i + 1).map(|s| s.to_string()).unwrap_or_default()),
+        };
+        let lower = mark.to_ascii_lowercase();
+        if !CATALOGUES.contains(&lower.as_str()) {
+            continue;
+        }
+        // Single letters are only marks when written "K. 525" or "K525",
+        // and only "Op." means opus for sure.
+        let num = num.trim_end_matches(['.', ':']);
+        if !num.chars().next().is_some_and(|c| c.is_ascii_digit()) || (lower == "op" && !w.contains('.') && !w.chars().any(|c| c.is_ascii_digit()) && *w != "Op") {
+            if lower == "op" && num.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                // "Op 55"
+            } else {
+                continue;
+            }
+        }
+        if lower.len() == 1 && !w.ends_with('.') && !w.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let label = match lower.as_str() {
+            "op" | "opus" => "Op.".to_string(),
+            "bwv" | "bvw" => "BWV".to_string(),
+            "hwv" | "rv" | "twv" | "woo" | "trv" | "jw" | "fs" | "sz" | "bb" | "sv" | "cff" => mark.to_ascii_uppercase(),
+            "hob" => "Hob.".to_string(),
+            "kv" => "K.".to_string(),
+            _ => format!("{}.", mark.to_ascii_uppercase()),
+        };
+        return Some(format!("{label} {num}"));
+    }
+    None
+}
+
+/// What separates a work from its movement in a title.
+fn split_work(title: &str) -> Option<(String, String)> {
+    // "Symphony No.3 In E Flat Major, Op.55: Allegro con brio"
+    if let Some((w, p)) = title.split_once(": ")
+        && w.trim().chars().count() >= 3
+        && !looks_like_part(w)
+        && !p.trim().is_empty()
+    {
+        return Some((w.trim().to_string(), p.trim().to_string()));
+    }
+    // "Symphony 1- II. Andante", "Sonatina, Op. 36 - II. Andante",
+    // "16 Waltzes, Op. 39 - For Piano Duet - 15. In A Major".
+    let mut best = None;
+    for (i, m) in title.match_indices('-') {
+        let (w, rest) = (&title[..i], &title[i + m.len()..]);
+        if !rest.starts_with(' ') || w.trim().len() < 3 {
+            continue;
+        }
+        let p = rest.trim();
+        let named = has_number_or_catalogue(w);
+        if movement_number(p).is_some() || (named && !p.is_empty()) {
+            best = Some((w.trim().to_string(), p.to_string()));
+            if movement_number(p).is_some() {
+                break;
+            }
+        }
+    }
+    best
+}
+
+fn has_number_or_catalogue(w: &str) -> bool {
+    catalogue(w).is_some() || {
+        let f = fold(w);
+        f.split(' ').collect::<Vec<_>>().windows(2).any(|p| matches!(p[0], "no" | "nr" | "nos") && p[1].chars().all(|c| c.is_ascii_digit()))
+    }
+}
+
+/// A track's title read as (work, movement). The work is `None` when the
+/// title doesn't name one ("II. Andante", "Act I, Scene 2: Trial").
+pub fn work_and_part(title: &str) -> (Option<String>, Option<String>) {
+    let t = unrip(title);
+    match split_work(&t) {
+        Some((w, p)) => (Some(tidy_title(&w)), Some(p)),
+        None if looks_like_part(&t) => (None, Some(t)),
+        None => (Some(tidy_title(&t)), None),
+    }
+}
+
+/// "Symphony No.3 In E Flat Major, Op.55" -> "Symphony No. 3 in E flat major, Op. 55".
+pub fn tidy_title(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let words: Vec<&str> = s.split_whitespace().collect();
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let lower = w.to_ascii_lowercase();
+        let next = words.get(i + 1).map(|n| n.to_ascii_lowercase()).unwrap_or_default();
+        let key_next = next.len() == 1 && "abcdefg".contains(&next) || next.starts_with(|c: char| "abcdefg".contains(c)) && (next.ends_with("-flat") || next.ends_with("-sharp") || next.ends_with("-dur") || next.ends_with("-moll"));
+        let mut done = false;
+        for (from, to) in [("no.", "No. "), ("op.", "Op. "), ("nr.", "Nr. ")] {
+            if let Some(rest) = lower.strip_prefix(from)
+                && !rest.is_empty()
+                && rest.starts_with(|c: char| c.is_ascii_digit())
+            {
+                out.push_str(to);
+                out.push_str(&w[from.len()..]);
+                done = true;
+                break;
+            }
+        }
+        if done {
+            continue;
+        }
+        if matches!(lower.as_str(), "no." | "op." | "nr.") && next.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push_str(&format!("{}{}", lower[..1].to_ascii_uppercase(), &lower[1..]));
+        } else if lower == "in" && i > 0 && key_next {
+            out.push_str("in");
+        } else if matches!(lower.as_str(), "major" | "minor" | "major," | "minor," | "flat" | "sharp") && i > 1 {
+            out.push_str(&lower);
+        } else {
+            out.push_str(w);
+        }
+    }
+    out
+}
+
+/// What makes two spellings of a work the same work: "Symphony No.3 In E
+/// Flat Major, Op.55 \"Eroica\"" and "Symphony 3" both give "symphony 3".
+pub fn work_key(title: &str) -> String {
+    let no_brackets: String = {
+        let mut depth = 0;
+        let mut quote = false;
+        title.chars().filter(|c| {
+            match c {
+                '(' | '[' => { depth += 1; false }
+                ')' | ']' => { depth = (depth - 1i32).max(0); false }
+                '"' | '“' | '”' | '«' | '»' => { quote = !quote; false }
+                _ => depth == 0 && !quote,
+            }
+        }).collect()
+    };
+    let f = fold(&no_brackets);
+    let words: Vec<&str> = f.split(' ').filter(|w| !w.is_empty()).collect();
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        // Keys: "in e flat major", "in c sharp minor", "in d".
+        if w == "in" && words.get(i + 1).is_some_and(|n| n.len() == 1 && "abcdefgh".contains(*n)) {
+            i += 2;
+            while words.get(i).is_some_and(|n| matches!(*n, "flat" | "sharp" | "major" | "minor" | "dur" | "moll" | "b" | "is")) {
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(w, "no" | "nr" | "nos" | "number") {
+            i += 1;
+            continue;
+        }
+        if CATALOGUES.contains(&w) && words.get(i + 1).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && (w.len() > 1 || matches!(w, "k" | "d" | "s" | "l")) {
+            i += 2;
+            continue;
+        }
+        if w.len() > 2 && CATALOGUES.iter().any(|c| w.strip_prefix(c).is_some_and(|n| !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())) && c.len() > 1) {
+            i += 1;
+            continue;
+        }
+        out.push(w);
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// An album title as a work's name: "Symphony No.9 In D Minor - Norrington"
+/// -> "Symphony No. 9 in D minor"; "Beethoven: Symphony 7" -> "Symphony 7".
+pub fn album_as_work(album: &str) -> String {
+    let mut t = unrip(album);
+    if let Some((_, rest)) = composer_in_title(&t) {
+        t = rest;
+    }
+    if let Some((w, _)) = t.split_once(" - ")
+        && w.len() >= 3
+    {
+        t = w.to_string();
+    }
+    tidy_title(t.trim())
+}
+
+/// "London Philharmonic Orchestra (orchestra)" -> (name, role).
+pub fn performer(credit: &str) -> (String, Option<String>) {
+    let c = credit.trim();
+    if let Some(open) = c.rfind(" (")
+        && c.ends_with(')')
+    {
+        return (c[..open].trim().to_string(), Some(c[open + 2..c.len() - 1].trim().to_string()));
+    }
+    (c.to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(i: Option<usize>) -> &'static str {
+        i.map(|i| known(i).name).unwrap_or("-")
+    }
+
+    #[test]
+    fn composers_by_any_spelling() {
+        assert_eq!(name(find_composer("J.S. Bach", false)), "Johann Sebastian Bach");
+        assert_eq!(name(find_composer("Bach, Johann Sebastian", false)), "Johann Sebastian Bach");
+        assert_eq!(name(find_composer("Bach", true)), "Johann Sebastian Bach");
+        assert_eq!(name(find_composer("Bach", false)), "-");
+        assert_eq!(name(find_composer("Ludwig van Beethoven", false)), "Ludwig van Beethoven");
+        assert_eq!(name(find_composer("Antonin Dvorak", false)), "Antonín Dvořák");
+        assert_eq!(name(find_composer("Dvořák", true)), "Antonín Dvořák");
+        assert_eq!(name(find_composer("Satie", true)), "Erik Satie");
+        assert_eq!(name(find_composer("Franz Xaver Süßmayr", false)), "Franz Xaver Süssmayr");
+        assert_eq!(name(find_composer("Johann Strauss", false)), "Johann Strauss II");
+        assert_eq!(name(find_composer("Strauss", true)), "-");
+        assert_eq!(name(find_composer("Scarlatti", true)), "Domenico Scarlatti");
+        assert_eq!(name(find_composer("Glass", false)), "-");
+        assert_eq!(name(find_composer("Philip Glass", false)), "Philip Glass");
+        assert_eq!(name(find_composer("Tchaikovsky", true)), "Pyotr Ilyich Tchaikovsky");
+        assert_eq!(name(find_composer("Schumann", true)), "Robert Schumann");
+        assert_eq!(name(find_composer("Williams", true)), "-");
+        assert_eq!(name(find_composer("F. Chopin", true)), "Frédéric Chopin");
+        assert_eq!(name(find_composer("David Bowie", true)), "-");
+    }
+
+    #[test]
+    fn ripped_titles() {
+        let (c, rest) = composer_in_title("Sonatina No. 1 in C Major, Op. 36 _ Clementi_ Sonatina No. 1 in C Major, Op. 36 - II. Andante").unwrap();
+        assert_eq!(known(c).name, "Muzio Clementi");
+        assert_eq!(work_and_part(&rest), (Some("Sonatina No. 1 in C major, Op. 36".into()), Some("II. Andante".into())));
+        let (c, rest) = composer_in_title("Chopin_ Nocturne No. 20 in C-Sharp Minor, Op. posth").unwrap();
+        assert_eq!(known(c).name, "Frédéric Chopin");
+        assert_eq!(work_and_part(&rest).0.unwrap(), "Nocturne No. 20 in C-Sharp minor, Op. posth");
+        let (_, rest) = composer_in_title("16 Waltzes, Op. 39 - For Piano Duet _ Brahms_ 16 Waltzes, Op. 39 - For Piano Duet - 15. In A Major").unwrap();
+        assert_eq!(work_and_part(&rest), (Some("16 Waltzes, Op. 39 - For Piano Duet".into()), Some("15. In A Major".into())));
+        let (c, rest) = composer_in_title("Préludes _ Book 1, L.117 _ Debussy_ Préludes _ Book 1, L.117 - 8. La fille aux cheveux de lin").unwrap();
+        assert_eq!(known(c).name, "Claude Debussy");
+        assert_eq!(work_and_part(&rest), (Some("Préludes / Book 1, L.117".into()), Some("8. La fille aux cheveux de lin".into())));
+        let (_, rest) = composer_in_title("Gymnopédie No. 1 _ Satie_ Gymnopédie No. 1 - Lent et douloureux").unwrap();
+        assert_eq!(work_and_part(&rest), (Some("Gymnopédie No. 1".into()), Some("Lent et douloureux".into())));
+        let (_, rest) = composer_in_title("6 Moments musicaux, Op. 94, D. 780 _ Schubert_ 6 Moments musicaux, Op. 94, D. 780 - No. 3 in F Minor (Allegro moderato)").unwrap();
+        assert_eq!(work_and_part(&rest).1.unwrap(), "No. 3 in F Minor (Allegro moderato)");
+        assert!(composer_in_title("Winter Ferry RW").is_none());
+        assert!(composer_in_title("Silver Bells - J. Livingston/R. Evans").is_none());
+    }
+
+    #[test]
+    fn works_and_movements() {
+        assert_eq!(work_and_part("Symphony No.3 In E Flat Major, Op.55: Scherzo. Allegro vivace"),
+            (Some("Symphony No. 3 in E flat major, Op. 55".into()), Some("Scherzo. Allegro vivace".into())));
+        assert_eq!(work_and_part("Symphony 1- II. Andante cantibile con moto"), (Some("Symphony 1".into()), Some("II. Andante cantibile con moto".into())));
+        assert_eq!(work_and_part("II: Molto Vivace - Presto - Molto Vivace - Presto"), (None, Some("II: Molto Vivace - Presto - Molto Vivace - Presto".into())));
+        assert_eq!(work_and_part("Act I, Scene 2: Trial"), (None, Some("Act I, Scene 2: Trial".into())));
+        assert_eq!(work_and_part("Akhnaten: Act I, Scene 1. \"Funeral of Amenhotep III\"").0.unwrap(), "Akhnaten");
+        assert_eq!(work_and_part("Orchestral Suite no. 3: Air"), (Some("Orchestral Suite No. 3".into()), Some("Air".into())));
+        assert_eq!(work_and_part("Prometheus Overture, Op.43"), (Some("Prometheus Overture, Op. 43".into()), None));
+        assert_eq!(work_and_part("Silver Bells - J. Livingston/R. Evans"), (Some("Silver Bells - J. Livingston/R. Evans".into()), None));
+        assert_eq!(work_and_part("I Am the Walrus").1, None);
+        assert_eq!(movement_number("IV. Finale"), Some(4));
+        assert_eq!(movement_number("No. 4 Ständchen"), Some(4));
+        assert_eq!(movement_number("I am"), None);
+    }
+
+    #[test]
+    fn same_work_different_spellings() {
+        assert_eq!(work_key("Symphony No.3 In E Flat Major, Op.55"), "symphony 3");
+        assert_eq!(work_key("Symphony 3"), "symphony 3");
+        assert_eq!(work_key("Symphony No. 3 in E-flat major, Op. 55 \"Eroica\""), "symphony 3");
+        assert_eq!(work_key("Symphony No.9 In D Minor"), "symphony 9");
+        assert_eq!(work_key("Orchestral Suite No. 3 in D major, BWV 1068"), "orchestral suite 3");
+        assert_eq!(work_key("Eine kleine Nachtmusik, K. 525"), "eine kleine nachtmusik");
+        assert_ne!(work_key("Symphony No. 5"), work_key("Symphony No. 6"));
+    }
+
+    #[test]
+    fn catalogue_marks() {
+        assert_eq!(catalogue("Symphony No.3 In E Flat Major, Op.55").as_deref(), Some("Op. 55"));
+        assert_eq!(catalogue("Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air").as_deref(), Some("BWV 1068"));
+        assert_eq!(catalogue("Eine kleine Nachtmusik, K. 525").as_deref(), Some("K. 525"));
+        assert_eq!(catalogue("6 Moments musicaux, Op. 94, D. 780").as_deref(), Some("Op. 94"));
+        assert_eq!(catalogue("Préludes / Book 1, L.117").as_deref(), Some("L. 117"));
+        assert_eq!(catalogue("Symphony No. 5"), None);
+        assert_eq!(catalogue("Plan B 2"), None);
+    }
+
+    #[test]
+    fn albums_as_works() {
+        assert_eq!(album_as_work("Symphony No.9 In D Minor - Norrington"), "Symphony No. 9 in D minor");
+        assert_eq!(album_as_work("Akhnaten"), "Akhnaten");
+    }
+
+    #[test]
+    fn performer_roles() {
+        assert_eq!(performer("London Philharmonic Orchestra (orchestra)"), ("London Philharmonic Orchestra".into(), Some("orchestra".into())));
+        assert_eq!(performer("Lang Lang"), ("Lang Lang".into(), None));
+    }
+}

@@ -105,6 +105,12 @@ Beyond the LMS compatibility layer described in the README:
 * The expanded sidebar has a button at the right of Music that opens the random
   album grid (also on the Music page, by Random picks).
 * A Christmas page from 1 December to 6 January, with a mix and a "best of".
+* A Classical section (shown once the library has classical albums): composers
+  by period, a page per composer and per work with every recording and a
+  "Play work" button, and programme notes in Now Playing instead of lyrics
+  (composer, work, movements, performers, Wikipedia introductions). Albums
+  count as classical when half their songs have a classical genre; admins can
+  add or remove albums. See docs/src/content/docs/classical.md.
 * Top tracks for artists (Deezer), with albums for tracks the library lacks.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).

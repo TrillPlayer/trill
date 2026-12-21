@@ -790,6 +790,25 @@ pub async fn series_info(name: &str) -> Option<(String, String, String)> {
     Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str()?.to_string()))
 }
 
+/// An introduction to a classical work ("Symphony No. 5 in C minor" by
+/// Beethoven), cached for six months (a fortnight if not found).
+pub async fn work_info(composer: &str, work: &str) -> Option<(String, String, String)> {
+    let key = format!("work:{}:{}", fold(composer), fold(work));
+    if let Some((v, stale)) = cached("artist_info", "artist_fold", &key)
+        && !stale
+    {
+        return Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str().unwrap_or("Wikipedia").to_string()));
+    }
+    let _busy = crate::activity::begin("lookup", "Looking up a piece of music", work);
+    let found = crate::plugins::ask("work_info", json!({"composer": composer, "work": work})).await;
+    let v = match &found {
+        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
+        None => json!({}),
+    };
+    keep("artist_info", "artist_fold", &key, &v, if found.is_some() { 180 } else { 14 });
+    Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str()?.to_string()))
+}
+
 /// A book's description from the catalogue, for books whose files have
 /// none (cached; misses are retried after a month).
 pub async fn book_synopsis(lib: std::sync::Arc<Library>, album: u32) -> Option<String> {
