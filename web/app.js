@@ -4623,7 +4623,7 @@ async function albumView(id, onlyArtist, showAll) {
       h("code", { title: `${(f.size / 1048576).toFixed(1)} MB` }, f.path)))));
   });
   // The cover is the big art: the title, artist and buttons go over it, full width.
-  const hero = photoHero("album-hero", h("h1", {}, a.album),
+  const hero = photoHero("cover-hero album-hero", h("h1", {}, a.album),
         h("p", { class: "hero-name" }, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
         h("div", { class: "bar-row hero-acts" },
@@ -5228,7 +5228,9 @@ async function radioView(providerId, arg, detail) {
       tabs.map((p) => h("a", { href: providerPath(p.id), "aria-current": p === provider ? "page" : null }, p.navigation.label))));
   if (!providerId) return h("div", {}, head, await radioOverview(providers, radio));
   if (provider === INTERNET_RADIO) return h("div", {}, head, await internetRadioView(radio));
-  if (provider === PODCASTS) return h("div", {}, head, arg ? await podcastShowView(arg) : await subscribedPodcastsView());
+  // A show's page is edge to edge under its big art, like an album's.
+  if (provider === PODCASTS && arg) return podcastShowView(arg);
+  if (provider === PODCASTS) return h("div", {}, head, await subscribedPodcastsView());
   if (!provider) return h("div", {}, head, empty(providerId ? "Provider unavailable" : "No radio providers",
     S.admin ? "Enable a provider in Settings → Plugins." : ""));
   const { id, navigation } = provider;
@@ -5946,21 +5948,27 @@ async function podcastShowView(id) {
   if (sh.key && sh.key !== id) history.replaceState(null, "", podcastPath(sh.key));
   id = sh.key || id;
   const latest = r.episodes?.[0];
-  return h("div", {},
-    h("div", { class: "hero" }, h("img", { src: sh.image || "/imageproxy/none", alt: "" }),
-      h("div", {}, h("h1", {}, sh.title), h("p", {}, sh.author),
-        sh.explicit ? h("p", { class: "show-flag" }, explicitMark(), " This show is marked explicit by its publisher.") : null,
-        sh.description ? showDescription(sh.description) : null,
-        h("div", { class: "bar-row hero-acts" },
-          latest ? h("button", { class: "btn", onclick: () => epPlay(latest) }, svgIcon("play"), h("span", {}, latest.position_ms && !latest.finished ? "Continue latest" : "Play latest")) : null,
-          favouriteToggle("show", [`id:${id}`], sh.title, { class: "btn quiet favourite-toggle", text: true,
-            saved: saved?.has(`podcast:show:${id}`) ?? null }),
-          h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
-            onclick: act(async () => {
-              await rpc(P, [PODCASTS.id, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
-              toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
-            }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))))),
-    r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved, art: true, onShow: true }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player."));
+  // The show's artwork is the big art, as on an album page: the title, author
+  // and buttons over it, the episodes beside the description where there's room.
+  const hero = photoHero("cover-hero podcast-hero",
+    h("p", { class: "crumb" }, h("a", { href: "#/radio" }, "Radio"), " · ", h("a", { href: providerPath(PODCASTS.id) }, "Podcasts")),
+    h("h1", {}, sh.title),
+    h("p", { class: "hero-name" }, [sh.author, r.count ? `${r.count} episode${r.count === 1 ? "" : "s"}` : null].filter(Boolean).join(", ")),
+    h("div", { class: "bar-row hero-acts" },
+      latest ? h("button", { class: "btn", onclick: () => epPlay(latest) }, svgIcon("play"), h("span", {}, latest.position_ms && !latest.finished ? "Continue latest" : "Play latest")) : null,
+      favouriteToggle("show", [`id:${id}`], sh.title, { class: "btn quiet favourite-toggle", text: true,
+        saved: saved?.has(`podcast:show:${id}`) ?? null }),
+      h("button", { class: `btn keep-label ${sh.subscribed ? "quiet" : ""}`, "aria-pressed": String(sh.subscribed), title: sh.subscribed ? "Unsubscribe" : "Subscribe",
+        onclick: act(async () => {
+          await rpc(P, [PODCASTS.id, sh.subscribed ? "unsubscribe" : "subscribe", `id:${id}`]);
+          toast(`${sh.subscribed ? "Unsubscribed from" : "Subscribed to"} ${sh.title}`); route();
+        }) }, svgIcon(sh.subscribed ? "check" : "add"), h("span", {}, sh.subscribed ? "Subscribed" : "Subscribe"))));
+  hero.setPhoto(sh.image);
+  const episodes = r.count ? h("ol", { class: "list eps" }, r.episodes.map((e) => episodeRow(e, { showExplicit: sh.explicit, saved, art: true, onShow: true }))) : empty("No episodes", "This feed has no episodes yet, or none allowed on this player.");
+  return h("div", { class: "hero-wrap" }, hero, splitPage("podcast-page", [
+    sh.explicit ? h("p", { class: "show-flag" }, explicitMark(), " This show is marked explicit by its publisher.") : null,
+    sh.description ? showDescription(sh.description) : null,
+  ].filter(Boolean), h("section", { class: "split-side podcast-episodes" }, episodes)));
 }
 
 // ---------------------------------------------------------------- favourites

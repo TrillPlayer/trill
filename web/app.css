@@ -2437,19 +2437,19 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .hero-name { margin: 8px 0 14px; font-size: clamp(15px, 1.6vw, 19px); color: rgba(255, 255, 255, .85); }
 .photo-hero .btn.quiet, .photo-hero .plugin-acts .btn { background: rgba(255, 255, 255, .14); color: #fff; border-color: rgba(255, 255, 255, .3); backdrop-filter: blur(6px); }
 .photo-hero .muted { color: rgba(255, 255, 255, .75); }
-/* An album: its cover square on the right, fading into a blurred copy. */
-.album-hero h1 { max-width: 22ch; font-size: clamp(30px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.015em; text-wrap: balance; }
+/* An album or podcast: its cover square on the right, fading into a blurred copy. */
+.cover-hero h1 { max-width: 22ch; font-size: clamp(30px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.015em; text-wrap: balance; }
 .album-hero .hero-name a { color: #fff; font-weight: 700; }
-.album-hero .hero-photo img { object-position: 50% 50%; -webkit-mask-image: linear-gradient(to right, transparent, #000 16%); mask-image: linear-gradient(to right, transparent, #000 16%); }
-.album-hero .hero-blur { background-position: 50% 50%; }
+.cover-hero .hero-photo img { object-position: 50% 50%; -webkit-mask-image: linear-gradient(to right, transparent, #000 16%); mask-image: linear-gradient(to right, transparent, #000 16%); }
+.cover-hero .hero-blur { background-position: 50% 50%; }
 .hero-cover-edit { position: absolute; top: 12px; right: 12px; z-index: 1; opacity: 0; transition: opacity .15s; }
-.album-hero:hover .hero-cover-edit, .hero-cover-edit:focus-visible { opacity: 1; }
+.cover-hero:hover .hero-cover-edit, .hero-cover-edit:focus-visible { opacity: 1; }
 @media (hover: none) { .hero-cover-edit { opacity: 1; } }
 @media (max-width: 700px) {
   .photo-hero { height: auto; min-height: 400px; }
   /* On a phone the whole cover shows, the title over its foot. */
-  .album-hero { min-height: min(100vw, 560px); }
-  .hero-photo img, .album-hero .hero-photo img { width: 100%; max-width: none; -webkit-mask-image: none; mask-image: none; }
+  .cover-hero { min-height: min(100vw, 560px); }
+  .hero-photo img, .cover-hero .hero-photo img { width: 100%; max-width: none; -webkit-mask-image: none; mask-image: none; }
   .photo-hero::before { background: linear-gradient(to top, rgba(8, 10, 16, .85), rgba(8, 10, 16, .25) 60%, rgba(8, 10, 16, 0)); }
 }
 .composer-body { max-width: 1100px; }
