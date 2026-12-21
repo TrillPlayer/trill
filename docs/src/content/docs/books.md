@@ -51,8 +51,9 @@ view.
 
 ## Covers
 
-An admin can change a book's or album's cover from its page: select the
-cover, then upload an image or pick one found online. Trill saves it as
+An admin can change a book's cover from its page by selecting the cover. On
+an album page the cover fills the header: select **Change cover** at its top
+right. Then upload an image or pick one found online. Trill saves it as
 `cover.jpg` in the folder and keeps the one it replaced as
 `cover.previous.jpg`, so you can put it back. When a folder has several
 images with the same name, such as `cover.jpg` and `cover.png`, the newest

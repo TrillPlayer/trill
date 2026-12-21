@@ -4543,13 +4543,6 @@ async function albumView(id, onlyArtist, showAll) {
   const filtered = mineIds.size && mineIds.size < all.length && !showAll;
   const tracks = all;
   const total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
-  // Admins change the cover by clicking it.
-  const heroImg = h("img", { src: cover(a.artwork_track_id, 440), alt: "" });
-  const heroCover = S.admin && !a.singletons ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
-    const d = await api("GET", `/api/albums/${id}/details`);
-    if (d.error) throw new Error(d.error);
-    coverDialog(id, d.album, () => { S.coverBust = Date.now(); heroImg.src = cover(a.artwork_track_id, 440); });
-  }) }, heroImg, h("span", {}, "Change cover")) : heroImg;
   const songs = trackList(tracks, (t, i) => play([`album_id:${id}`, `play_index:${i}`, "restart:1"]), { numbers: !a.singletons, meta: tracks.some((t) => t.artist && t.artist !== a.artist), only: filtered ? mineIds : null, mark: mineIds.size < all.length ? mineIds : null });
   if (!a.singletons) rpc(P, ["albumpopularity", `album_id:${id}`]).then((r) => popularityBars(songs, r?.tracks)).catch(() => {});
   if (S.classical && !a.singletons) annotateClassicalAlbum(songs, id);
@@ -4605,10 +4598,9 @@ async function albumView(id, onlyArtist, showAll) {
       h("span", { class: "muted" }, f.track ? `${discs ? `${f.disc}-` : ""}${f.track}. ` : ""), f.title,
       h("code", { title: `${(f.size / 1048576).toFixed(1)} MB` }, f.path)))));
   });
-  return splitPage("album-page", [
-    h("div", { class: "hero" }, heroCover,
-      h("div", {}, h("h1", {}, a.album),
-        h("p", {}, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
+  // The cover is the big art: the title, artist and buttons go over it, full width.
+  const hero = photoHero("album-hero", h("h1", {}, a.album),
+        h("p", { class: "hero-name" }, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
         h("div", { class: "bar-row hero-acts" },
           playGroup([`album_id:${id}`]),
@@ -4639,11 +4631,20 @@ async function albumView(id, onlyArtist, showAll) {
               }
               toast(`Moved ${a.album} out of the library`);
             }) }, "Remove album…", h("small", {}, "Moves its files to the removed-albums folder"))] : null,
-          ])))),
+          ])));
+  const showCover = () => { if (a.artwork_track_id != null) hero.setPhoto(cover(a.artwork_track_id, 900)); };
+  showCover();
+  // Admins change the cover from the header.
+  if (S.admin && !a.singletons) hero.append(h("button", { type: "button", class: "btn quiet hero-cover-edit", onclick: act(async () => {
+    const d = await api("GET", `/api/albums/${id}/details`);
+    if (d.error) throw new Error(d.error);
+    coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
+  }) }, "Change cover"));
+  return h("div", { class: "hero-wrap" }, hero, splitPage("album-page", [
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits, files].filter(Boolean));
+  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits, files].filter(Boolean)));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.
@@ -4741,7 +4742,7 @@ async function artistView(id, label) {
   // Artists: name, bio and similar artists, then albums, with the top tracks
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
-  if (someone) return h("div", { class: "artist-wrap" }, heroBox, splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums));
+  if (someone) return h("div", { class: "hero-wrap" }, heroBox, splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums));
   return h("div", {}, head, ...albums.flat());
 }
 // Edit the other names an artist goes by.
@@ -4891,7 +4892,7 @@ async function outsideArtistView(name) {
   if (!info.image) return splitPage("artist-page", [head, h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]);
   const hero = photoHero("artist-hero", head);
   hero.setPhoto(info.image);
-  return h("div", { class: "artist-wrap" }, hero, splitPage("artist-page", [h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]));
+  return h("div", { class: "hero-wrap" }, hero, splitPage("artist-page", [h("div", { class: "about" }, bio, relBox)], topBox, [recordsBox]));
 }
 // A similar artist: ours link to their page, others to what they've made.
 function relatedChip(x) {
