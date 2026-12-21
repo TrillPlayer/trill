@@ -134,6 +134,8 @@ class TvActivity : ComponentActivity() {
     private val albumPopularity = LruCache<Long, Map<String, Int>>(24)
     private val browseStack = ArrayList<BrowseLevel>()
     private var djControl: Button? = null
+    private var babyControl: Button? = null
+    private var babyModeJob: Job? = null
     private var backThirty: Button? = null
     private var forwardThirty: Button? = null
     private val queueArtCache = LruCache<String, Bitmap>(48)
@@ -819,7 +821,7 @@ class TvActivity : ComponentActivity() {
         if (nowCardArtist?.text?.contentEquals(cardCredits) != true) nowCardArtist?.text = cardCredits
         val yearLabel = if (year.isEmpty() || cardCredits.isEmpty()) year else " · $year"
         if (nowYear.text != yearLabel) nowYear.text = yearLabel
-        paintDj()
+        paintQueueModes()
         val playing = status?.optString("mode") == "play"
         toggle?.setImageResource(if (playing) R.drawable.trill_tv_pause else R.drawable.trill_tv_play)
         toggle?.contentDescription = if (playing) "Pause" else "Play"
@@ -1042,7 +1044,8 @@ class TvActivity : ComponentActivity() {
                 .map { menuItem(it, node) }
                 .filterNot { it.search }
         }
-        val music = node("sqMusic")
+        // Older Trill servers published the music menu under sqMusic.
+        val music = node("myMusic").ifEmpty { node("sqMusic") }
         // Tours sit with the music, just after Random.
         val items = toursItem()?.let { tours ->
             val at = music.indexOfFirst { it.label.contains("Random", ignoreCase = true) } + 1
@@ -1515,8 +1518,18 @@ class TvActivity : ComponentActivity() {
         }.apply { id = View.generateViewId() }
         djControl = dj
         tools.addView(dj, LinearLayout.LayoutParams(-2, dp(48)))
+        val baby = button("Baby mode Off", compact = true) {
+            val enabled = status?.opt("baby_mode") as? Boolean ?: return@button
+            if (babyModeJob?.isActive == true) return@button
+            babyModeJob = act {
+                playerPrefs(JSONObject().put("baby_mode", !enabled))
+                updateStatus()
+            }
+        }.apply { id = View.generateViewId() }
+        babyControl = baby
+        tools.addView(baby, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(9) })
         pane.addView(tools, LinearLayout.LayoutParams(-1, -2))
-        paintDj()
+        paintQueueModes()
         queueResults = list(pane)
         loadQueuePane()
     }
@@ -1543,7 +1556,8 @@ class TvActivity : ComponentActivity() {
             val focused = queueRows.entries.firstOrNull { it.value.row.hasFocus() }?.key
             queueArtJob?.cancel()
             scroller.setOnScrollChangeListener(null as View.OnScrollChangeListener?)
-            holdFocus()
+            // A mode change can remove tracks. Keep focus on the switch.
+            if (results.hasFocus()) holdFocus()
             results.removeAllViews()
             queueStamp = queue.optString("playlist_timestamp")
             queueCurrent = -1
@@ -1572,6 +1586,7 @@ class TvActivity : ComponentActivity() {
                         focused?.let { index -> (queueRows[index]?.row ?: initial).requestFocus() }
                         initial.id = View.generateViewId()
                         dj.nextFocusDownId = initial.id
+                        babyControl?.nextFocusDownId = initial.id
                         loadQueueArt(scroller, queueRows.values)
                     }
                 }
@@ -1579,16 +1594,25 @@ class TvActivity : ComponentActivity() {
         }
     }
 
-    private fun paintDj() {
-        val control = djControl ?: return
-        val mode = status?.optString("playlist mode").orEmpty()
-        val enabled = mode == "on"
+    private fun paintQueueModes() {
+        val current = status
+        val mode = current?.optString("playlist mode")
+        djControl?.showMode("DJ", when (mode) {
+            "on" -> true
+            "off" -> false
+            else -> null
+        })
+        babyControl?.showMode("Baby mode", current?.opt("baby_mode") as? Boolean)
+    }
+
+    private fun Button.showMode(name: String, enabled: Boolean?) {
+        visibility = if (enabled == null) View.GONE else View.VISIBLE
+        if (enabled == null) return
         // Setting the same text again still lays the screen out again, which
         // restarts the title's marquee.
-        val label = if (enabled) "DJ On" else "DJ Off"
-        if (!control.text.contentEquals(label)) control.text = label
-        control.contentDescription = if (enabled) "DJ mode on. Turn off" else "DJ mode off. Turn on"
-        control.isEnabled = mode == "on" || mode == "off"
+        val label = if (enabled) "$name On" else "$name Off"
+        if (!text.contentEquals(label)) text = label
+        contentDescription = if (enabled) "$name on. Turn off" else "$name off. Turn on"
     }
 
     private fun clearQueuePane() {
@@ -1598,6 +1622,7 @@ class TvActivity : ComponentActivity() {
         queueResults = null
         queueStamp = null
         djControl = null
+        babyControl = null
         queueRows = emptyMap()
         queueCurrent = -1
     }
@@ -1877,16 +1902,21 @@ class TvActivity : ComponentActivity() {
         act { showDelay(speakerDelay()) }
     }
 
-    private suspend fun speakerDelay(ms: Int? = null): Int = withContext(Dispatchers.IO) {
+    private suspend fun speakerDelay(ms: Int? = null): Int {
+        val data = playerPrefs(ms?.let { JSONObject().put("sync_delay_ms", it) })
+        return ms ?: data.getInt("sync_delay_ms")
+    }
+
+    private suspend fun playerPrefs(changes: JSONObject?): JSONObject = withContext(Dispatchers.IO) {
         val account = requireNotNull(connection.account)
         val path = "/api/players/${connection.playerId}/prefs"
-        val request = ms?.let {
-            JSONObject().put("sync_delay_ms", it).toString().toRequestBody("application/json".toMediaType())
-        }
+        val request = changes?.toString()?.toRequestBody("application/json".toMediaType())
         connection.webRequest(account.server, path, if (request == null) "GET" else "PUT", request).use { response ->
-            val data = JSONObject(response.body?.string().orEmpty())
-            check(response.isSuccessful) { data.optString("error", "Couldn't load speaker delay") }
-            ms ?: data.optInt("sync_delay_ms")
+            val data = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+            check(response.isSuccessful && (changes == null || data.optBoolean("ok"))) {
+                data.optString("error", "Couldn't access player settings")
+            }
+            data
         }
     }
 
