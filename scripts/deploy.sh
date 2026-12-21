@@ -2,8 +2,7 @@
 # Build and deploy the live Trill server from the shared working copy.
 #
 #   scripts/deploy.sh                      build, back up the source state, restart
-#   scripts/deploy.sh --wait-idle          wait while bedtime players play (a bedtime or sleep
-#                                          timer, a profile such as Kids, or TRILL_BEDTIME_PLAYERS)
+#   scripts/deploy.sh --wait-idle          wait for active bedtime stories before build and restart
 #   scripts/deploy.sh --skip-playback-check  deploy without querying players
 #   scripts/deploy.sh --force "reason"     deploy even though the last deploy came from elsewhere
 #
@@ -18,7 +17,6 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 # Optional, ignored host settings. The previous deployment also pins the checkout.
 if [[ -f "$root/.env.deploy" ]]; then source "$root/.env.deploy"; fi
-export TRILL_BEDTIME_PLAYERS=${TRILL_BEDTIME_PLAYERS:-}
 REPO=${TRILL_DEPLOY_ROOT:-$root}
 DEPLOYS="$HOME/.local/share/trill/deploys"
 RPC=http://127.0.0.1:9000/jsonrpc.js
