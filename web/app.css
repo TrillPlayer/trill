@@ -147,8 +147,9 @@ svg { flex: none; }
 /* A slim strip across the full width of the view, cancelling its padding. */
 .bedtime-banner { display: flex; align-items: center; gap: 10px; margin: -16px calc(-1 * var(--view-gutter)) 16px; padding: 6px var(--view-gutter); background: var(--glass); color: var(--glass-ink); font-size: 14px; }
 .bedtime-banner > svg { flex: none; width: 18px; height: 18px; fill: var(--phosphor); }
-.bedtime-copy { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bedtime-copy small { margin-left: 8px; font-size: 13px; color: var(--glass-ink-2); }
+.bedtime-copy { flex: 1; min-width: 0; line-height: 1.3; }
+.bedtime-copy > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bedtime-copy small { font-size: 13px; color: var(--glass-ink-2); }
 .bedtime-banner .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; background: var(--phosphor); color: var(--brand-night); }
 .bedtime-banner .btn svg { width: 14px; height: 14px; fill: currentColor; }
 .head { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -1601,9 +1602,6 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
   .rules-dlg .field { grid-template-columns: minmax(0, 1fr); }
   .list li { grid-template-columns: 2em minmax(0, 1fr) auto; }
   .list .d { display: none; }
-}
-@media (max-width: 500px) {
-  .bedtime-banner:has(.btn) .bedtime-copy small { display: none; }
 }
 @media (max-width: 860px) and (orientation: portrait) {
   .picker {
