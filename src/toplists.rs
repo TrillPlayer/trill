@@ -553,6 +553,22 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
         })
         .unwrap_or_default();
     let keys: Vec<(TitleKeys, String)> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
+    // A composer's music on albums credited to an ensemble of theirs ("Philip
+    // Glass Ensemble") and untagged as theirs: whole works can be whole albums.
+    let others: Vec<Mine> = if mine.iter().any(|m| m.work.is_some()) && artist.chars().count() >= 4 {
+        let have: std::collections::HashSet<TrackId> = mine.iter().map(|m| m.id).collect();
+        lib.db.read(|c| {
+            let mut st = c.prepare(
+                "SELECT t.id, t.title, al.id, al.title, al.year, t.duration_ms / 1000.0, t.disc * 1000 + t.track_no
+                 FROM tracks t JOIN albums al ON al.id = t.album_id JOIN artists ar ON ar.id = al.artist_id
+                 WHERE t.kind = 0 AND instr(lower(ar.name), lower(?1)) > 0",
+            )?;
+            st.query_map([&artist], |r| Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: true, year: r.get::<_, i64>(4)? as u32,
+                duration: r.get(5)?, work: None, catalogue: None, part: None, part_no: None, work_id: None, order: r.get(6)? }))?.collect::<Result<Vec<Mine>, _>>()
+        }).unwrap_or_default().into_iter().filter(|m: &Mine| !have.contains(&m.id)).collect()
+    } else {
+        Vec::new()
+    };
     let mut used = std::collections::HashSet::new();
     let mut matched = std::collections::HashSet::new();
     list.into_iter()
@@ -560,16 +576,18 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
         .filter_map(|t| {
             let (best, whole) = match pick(&artist, &t, &mine, &keys) {
                 Some(i) => (Some(&mine[i]), false),
-                None => match whole_work(&t, &mine) {
-                    Some(i) => (Some(&mine[i]), true),
+                None => match whole_work(&t, &mine, &others) {
+                    Some(i) => (Some(if i < mine.len() { &mine[i] } else { &others[i - mine.len()] }), true),
                     None => (None, false),
                 },
             };
             // Every part of the work on that album, in order (the album, when
-            // the work is the album: Glassworks).
+            // the work is the album: Glassworks), one copy of each.
             let parts: Vec<&Mine> = best.filter(|_| whole).map(|b| {
-                let mut p: Vec<&Mine> = mine.iter().filter(|m| m.album_id == b.album_id && (b.work_id.is_none() || m.work_id == b.work_id)).collect();
+                let mut p: Vec<&Mine> = mine.iter().chain(&others).filter(|m| m.album_id == b.album_id && (b.work_id.is_none() || m.work_id == b.work_id)).collect();
                 p.sort_by_key(|m| m.order);
+                let mut seen = std::collections::HashSet::new();
+                p.retain(|m| seen.insert(if m.work_id.is_some() { (m.part_no, m.part.clone().unwrap_or_default()) } else { (None, norm_title(&m.title)) }));
                 p
             }).unwrap_or_default();
             // Two of the provider's names for one song ("Glassworks: Opening"
@@ -711,7 +729,7 @@ fn classical_pick(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
 /// "Peer Gynt Suite No. 1, Op. 46", "Glassworks"), by catalogue number,
 /// by name (allowing a slip of spelling: "Koyaanisquatsi"), or by an album
 /// of that name. Returns its first part; the caller gathers the rest.
-fn whole_work(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
+fn whole_work(top: &TopTrack, mine: &[Mine], others: &[Mine]) -> Option<usize> {
     use crate::classical::parse;
     if !mine.iter().any(|m| m.work.is_some()) {
         return None;
@@ -721,7 +739,10 @@ fn whole_work(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
     if part.is_some() {
         return None;
     }
-    let key = parse::work_key(work.as_deref().unwrap_or(&title));
+    let named = work.as_deref().unwrap_or(&title);
+    let key = parse::work_key(named);
+    // Without a subtitle: "Koyaanisqatsi, film score".
+    let short = parse::work_key(named.split(", ").next().unwrap_or(named));
     let cat = parse::catalogue(&title);
     let rank = |i: &usize| (mine[*i].lesser, mine[*i].order, if mine[*i].year == 0 { 9999 } else { mine[*i].year });
     let best = |ok: &dyn Fn(&Mine) -> bool| (0..mine.len()).filter(|&i| ok(&mine[i])).min_by_key(rank);
@@ -731,15 +752,28 @@ fn whole_work(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
         let theirs = m.catalogue.clone().or_else(|| parse::catalogue(&m.title));
         cat.as_deref().zip(theirs.as_deref()).is_some_and(|(a, b)| a == b || b.strip_prefix(a).is_some_and(|r| r.starts_with(" No")))
     };
+    // Catalogue numbers that disagree are different works ("Ballade No. 2,
+    // Op. 38" isn't "Ballade No. 1, Op. 23").
+    let differs = |m: &Mine| {
+        let theirs = m.catalogue.clone().or_else(|| parse::catalogue(&m.title));
+        cat.as_deref().zip(theirs.as_deref()).is_some_and(|(a, b)| a != b && !b.strip_prefix(a).is_some_and(|r| r.starts_with(" No")))
+    };
+    let named_like = |k: &str| [&key, &short].iter().any(|w| w.len() >= 4 && near(k, w));
     best(&|m| m.work.is_some() && by_number(m))
-        .or_else(|| (key.len() >= 4).then(|| best(&|m| m.work.as_deref().is_some_and(|w| near(w, &key)))).flatten())
-        .or_else(|| (key.len() >= 4).then(|| best(&|m| near(&parse::work_key(&m.album), &key))).flatten())
+        .or_else(|| best(&|m| !differs(m) && m.work.as_deref().is_some_and(named_like)))
+        .or_else(|| best(&|m| !differs(m) && named_like(&parse::work_key(&m.album))))
+        .or_else(|| (0..others.len()).filter(|&i| named_like(&parse::work_key(&others[i].album))).min_by_key(|&i| others[i].order).map(|i| mine.len() + i))
 }
 
 /// The same name, give or take a letter in every eight.
 fn near(a: &str, b: &str) -> bool {
     if a == b {
         return true;
+    }
+    // Numbers must agree: "Ballade 1" isn't "Ballade 2".
+    let digits = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter(|d| !d.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    if digits(a) != digits(b) {
+        return false;
     }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let allow = a.len().min(b.len()) / 8;
@@ -1359,7 +1393,7 @@ mod tests {
                 work: work.as_deref().map(parse::work_key).or_else(|| Some(parse::work_key(t))), catalogue: parse::catalogue(t),
                 part_no: part.as_deref().and_then(parse::movement_number), part: part.as_deref().map(part_key), work_id: Some(i as i64), order: i as i64 }
         }).collect();
-        let w = |t: &str| whole_work(&TopTrack { rank: 1, title: t.into(), plays: None, album: None, explicit: None }, &mine).map(|i| lib[i].0);
+        let w = |t: &str| whole_work(&TopTrack { rank: 1, title: t.into(), plays: None, album: None, explicit: None }, &mine, &[]).map(|i| lib[i].0);
         assert_eq!(w("Nocturnes, op. 9"), Some(lib[0].0));
         assert_eq!(w("Preludes, op. 28"), Some(lib[1].0));
         assert_eq!(w("Peer Gynt Suite no. 1, op. 46"), Some(lib[2].0));
@@ -1367,6 +1401,8 @@ mod tests {
         assert_eq!(w("Koyaanisquatsi"), Some(lib[6].0));
         assert_eq!(w("Akhnaten"), None);
         assert_eq!(w("Nocturnes, op. 27"), None);
+        assert_eq!(w("Koyaanisquatsi, film score"), Some(lib[6].0));
+        assert!(!near("ballade 1", "ballade 2"));
     }
 
     #[test]
