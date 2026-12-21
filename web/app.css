@@ -2282,6 +2282,59 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .classical-period > .head { display: flex; align-items: baseline; gap: 10px; margin: 12px 0 4px; }
 .classical-period > .head h2 { margin: 0; }
 .classical-unplaced { margin-top: 18px; }
+.classical-discover > section { margin: 22px 0; }
+.classical-discover > section > .head { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.classical-discover > section > .head h2 { margin: 0; }
+.classical-discover .bar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.classical-page .btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; vertical-align: -3px; margin-inline-end: 6px; }
+.classical-page .btn.small { padding: 5px 12px; font-size: 13px; }
+/* The composer timeline: one bar per composer across their lifetime. */
+.timeline-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--panel); }
+.timeline { position: relative; }
+.timeline .era { position: absolute; top: 0; bottom: 0; border-inline-start: 1px solid var(--line-2); }
+.timeline .era.alt { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.timeline .era small { position: absolute; top: 4px; left: 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); white-space: nowrap; }
+.timeline .tick { position: absolute; bottom: 4px; transform: translateX(-50%); font-size: 10px; color: var(--ink-2); opacity: .8; }
+.timeline .life { position: absolute; height: 24px; min-width: 4px; border-radius: 5px; text-decoration: none; color: var(--ink); background: color-mix(in srgb, var(--signal) 22%, transparent); }
+.timeline .life.mid { background: color-mix(in srgb, var(--signal) 42%, transparent); }
+.timeline .life.high { background: var(--signal); color: var(--signal-ink); }
+.timeline .life span { position: absolute; left: 6px; top: 0; line-height: 24px; font-size: 13px; font-weight: 650; white-space: nowrap; }
+.timeline .life:hover, .timeline .life:focus-visible { box-shadow: 0 0 0 2px var(--signal); z-index: 1; }
+.undated { margin: 8px 0 0; }
+.undated a { color: inherit; }
+/* Works to try: small cards, many to a row. */
+.work-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.work-card { position: relative; display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--card); }
+.work-card:hover { border-color: var(--signal); }
+.work-card > a { flex: 1; min-width: 0; padding: 9px 4px 9px 12px; color: inherit; text-decoration: none; display: grid; gap: 1px; }
+.work-card b { font-size: 14px; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.work-composer { font-size: 11px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; color: var(--signal); }
+.work-card .muted { font-size: 12px; }
+.work-play.ico { flex: none; align-self: center; width: 34px; height: 34px; margin: 0 6px; color: var(--ink-2); }
+.work-play.ico svg { width: 16px; height: 16px; }
+.work-play.ico:hover { background: var(--signal); color: var(--signal-ink); }
+.form-chips { margin: 4px 0 10px; }
+.form-chips .chip { color: var(--ink); text-decoration: none; }
+.form-chips .chip small { color: var(--ink-2); }
+.form-chips .chip:hover { border-color: var(--signal); }
+.form-chips .chip[aria-current="page"] { background: var(--signal); border-color: var(--signal); color: var(--signal-ink); }
+.form-chips .chip[aria-current="page"] small { color: inherit; opacity: .8; }
+/* Works: dense columns grouped by composer. */
+.works-list { columns: 320px; column-gap: 28px; margin-top: 6px; }
+.works-group { break-inside: avoid; margin: 0 0 16px; }
+.works-group h3 { margin: 0 0 2px; font-size: 13px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.works-group h3 a { color: var(--signal); text-decoration: none; }
+.works-group ul { list-style: none; margin: 0; padding: 0; }
+.work-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 32px; border-bottom: 1px solid var(--line-2); }
+.work-row .work-play.ico { width: 28px; height: 28px; margin: 0; }
+.work-row .work-play.ico svg { width: 14px; height: 14px; }
+.work-row a { color: inherit; text-decoration: none; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-row a:hover { text-decoration: underline; }
+.work-row small { font-size: 12px; white-space: nowrap; }
+@media (max-width: 700px) {
+  .work-cards { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .works-list { columns: 1; }
+}
 .composer-page .crumb, .work-page .crumb { margin: 0 0 4px; color: var(--ink-2); }
 .composer-page .crumb a, .work-page .crumb a { color: inherit; }
 .composer-page > .head h1, .work-page > .head h1 { margin-bottom: 2px; }

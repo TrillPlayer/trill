@@ -651,6 +651,59 @@ pub fn work(lib: &Library, v: Option<&View>, id: i64) -> DbResult<Option<Value>>
     Ok(Some(json!({"id": id, "title": title, "catalogue": cat, "composer": composer, "recordings": recordings(lib, tracks, &name)?})))
 }
 
+/// Every work the view may hear, for browsing and discovery: its composer,
+/// form, how many recordings, and how often it's been played. Each carries
+/// its first recording's songs, to play at once.
+pub fn works(lib: &Library, v: Option<&View>) -> DbResult<Value> {
+    struct Row {
+        work: i64,
+        album: AlbumId,
+        track: TrackId,
+        duration: u32,
+        plays: i64,
+    }
+    let rows: Vec<Row> = lib.db.read(|c| {
+        let mut st = c.prepare(
+            "SELECT ct.work_id, ct.album_id, ct.track_id, t.duration_ms, COALESCE(s.plays, 0) FROM classical_tracks ct
+             JOIN tracks t ON t.id = ct.track_id JOIN dirs d ON d.id = t.dir_id LEFT JOIN stats s ON s.path = d.path || '/' || t.file
+             WHERE ct.work_id IS NOT NULL ORDER BY ct.album_id, t.disc, t.track_no, t.file")?;
+        st.query_map([], |r| Ok(Row { work: r.get(0)?, album: r.get(1)?, track: r.get(2)?, duration: r.get(3)?, plays: r.get(4)? }))?.collect()
+    })?;
+    #[derive(Default)]
+    struct Agg {
+        albums: Vec<AlbumId>,
+        first: Vec<TrackId>,
+        duration: u64,
+        plays: i64,
+    }
+    let mut agg: HashMap<i64, Agg> = HashMap::new();
+    for r in rows.into_iter().filter(|r| visible(v, r.track)) {
+        let a = agg.entry(r.work).or_default();
+        if !a.albums.contains(&r.album) {
+            a.albums.push(r.album);
+        }
+        if a.albums[0] == r.album {
+            a.first.push(r.track);
+            a.duration += r.duration as u64;
+        }
+        a.plays += r.plays;
+    }
+    let list: Vec<Value> = lib.db.read(|c| {
+        let mut st = c.prepare(
+            "SELECT w.id, w.title, w.catalogue, c.id, c.short, c.name, c.born, c.period FROM classical_works w
+             JOIN classical_composers c ON c.id = w.composer_id ORDER BY c.born IS NULL, c.born, c.sort, w.title")?;
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<u16>>(6)?, r.get::<_, Option<String>>(7)?)))?
+            .collect::<DbResult<Vec<_>>>()
+    })?.into_iter().filter_map(|(id, title, cat, cid, short, name, born, period)| {
+        let a = agg.get(&id)?;
+        let form = parse::form(&title);
+        Some(json!({"id": id, "title": title, "catalogue": cat, "composer_id": cid, "short": short, "composer": name, "born": born,
+            "period": period, "form": form, "recordings": a.albums.len(), "duration_ms": a.duration, "plays": a.plays, "tracks": a.first}))
+    }).collect();
+    Ok(json!({"works": list, "forms": parse::FORMS.iter().map(|(n, _)| *n).collect::<Vec<_>>()}))
+}
+
 /// What the Now Playing page shows instead of lyrics for a classical song.
 /// `None` when the song isn't in the Classical section.
 pub fn notes(lib: &Library, v: Option<&View>, track: TrackId) -> DbResult<Option<Value>> {

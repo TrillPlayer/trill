@@ -1528,7 +1528,7 @@ async function routeNow() {
       case "album": content = await albumView(arg, b); break;
       case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || "")) : await artistView(arg, b); break;
       case "search": content = await searchView(arg || ""); break;
-      case "classical": content = await classicalView(arg || "composers"); break;
+      case "classical": content = await classicalView(arg || "discover", b); break;
       case "composer": content = await composerView(arg); break;
       case "work": content = await workView(arg); break;
       case "books": content = await booksView(/^\d+$/.test(arg) ? arg : null); break;
@@ -3416,7 +3416,7 @@ async function refreshClassical() {
   S.classical = r?.albums || 0;
   document.querySelectorAll('a[href="#/classical"]').forEach((a) => (a.hidden = !S.classical));
 }
-const CLASSICAL_TABS = [["composers", "Composers"], ["albums", "Albums"]];
+const CLASSICAL_TABS = [["discover", "Discover"], ["works", "Works"], ["albums", "Albums"]];
 // Paragraphs of a whole article, its "## Heading" lines as headings.
 function articleText(text) {
   return text.split(/\n{2,}/).map((para) => {
@@ -3425,26 +3425,84 @@ function articleText(text) {
   });
 }
 const composerLife = (c) => [c.life, c.nation].filter(Boolean).join(" · ");
-function composerCard(c) {
-  const art = (c.art || []).slice(0, 3);
-  const sub = [c.life, c.works ? catalogueCount(c.works, "work") : catalogueCount(c.tracks, "piece")].filter(Boolean).join(" · ");
-  return h("div", { class: "catalogue-artist composer-card" },
-    h("a", { href: `#/composer/${c.id}`, title: c.name },
-      h("span", { class: "catalogue-stack", "aria-hidden": "true" }, art.length ? art.map((t) => h("img", { loading: "lazy", src: cover(t, 150), alt: "" })) : c.short.slice(0, 1)),
-      h("b", {}, c.name), h("small", {}, sub)));
-}
 function performerLine(list) {
   if (!list?.length) return null;
   return list.map((p, i) => [i ? ", " : "", p.artist_id ? h("a", { href: `#/artist/${p.artist_id}` }, p.name) : p.name,
     p.role && !/^(orchestra|ensemble)$/i.test(p.role) ? h("span", { class: "muted" }, ` (${p.role})`) : null]);
 }
-async function classicalView(tab) {
-  if (!CLASSICAL_TABS.some(([k]) => k === tab)) tab = "composers";
-  const r = await rpc(S.pid, ["classical", "home"]);
+// Composers as lifespans on a timeline, by surname, packed into as few rows
+// as fit; the bar is stronger the more of their music the library has.
+const CLASSICAL_ERAS = [["Medieval", 0, 1400], ["Renaissance", 1400, 1600], ["Baroque", 1600, 1750], ["Classical", 1750, 1820],
+  ["Romantic", 1820, 1900], ["Modern", 1900, 1975], ["Contemporary", 1975, 9999]];
+function composerTimeline(composers) {
+  const now = new Date().getFullYear();
+  const dated = composers.filter((c) => c.born).sort((a, b) => a.born - b.born);
+  if (!dated.length) return null;
+  const start = Math.floor((dated[0].born - 15) / 50) * 50, end = now + 8, span = end - start;
+  const PX = 2.2; // pixels per year at the narrowest the timeline gets
+  const lanes = [];
+  const bars = dated.map((c) => {
+    const died = c.died || now;
+    const reach = Math.max(died, c.born + (c.short.length * 7.4 + 18) / PX) + 3;
+    let lane = lanes.findIndex((last) => last <= c.born);
+    if (lane < 0) { lane = lanes.length; lanes.push(0); }
+    lanes[lane] = reach;
+    const weight = c.tracks >= 20 ? "high" : c.tracks >= 5 ? "mid" : "low";
+    const pct = (y) => `${((y - start) / span * 100).toFixed(3)}%`;
+    return h("a", { class: `life ${weight}`, href: `#/composer/${c.id}`, title: `${c.name}, ${c.life || ""} · ${catalogueCount(c.works || c.tracks, c.works ? "work" : "piece")}`,
+      style: `left:${pct(c.born)};width:${((died - c.born) / span * 100).toFixed(3)}%;top:${lane * 30 + 26}px` },
+      h("span", {}, c.short));
+  });
+  const eras = CLASSICAL_ERAS.filter(([, a, b]) => b > start && a < end).map(([name, a, b], i) => {
+    const from = Math.max(a, start), to = Math.min(b, end);
+    return h("div", { class: `era${i % 2 ? " alt" : ""}`, style: `left:${((from - start) / span * 100).toFixed(3)}%;width:${((to - from) / span * 100).toFixed(3)}%` },
+      h("small", {}, name));
+  });
+  const ticks = [];
+  for (let y = Math.ceil((start + 12) / 50) * 50; y < end - 12; y += 50) ticks.push(h("small", { class: "tick", style: `left:${((y - start) / span * 100).toFixed(3)}%` }, String(y)));
+  const box = h("div", { class: "timeline-scroll" },
+    h("div", { class: "timeline", style: `min-width:${span * PX}px;height:${lanes.length * 30 + 54}px` }, eras, ticks, bars));
+  // Where it scrolls, open on the composer the library has most of.
+  const most = dated.reduce((a, b) => (b.tracks > a.tracks ? b : a));
+  let tries = 0;
+  const centre = () => {
+    if (!box.isConnected) return void (++tries < 120 && requestAnimationFrame(centre));
+    const at = ((most.born + (most.died || now)) / 2 - start) / span * box.scrollWidth;
+    box.scrollLeft = Math.max(0, at - box.clientWidth / 2);
+  };
+  requestAnimationFrame(centre);
+  return box;
+}
+// A work as a compact card: whose, what, how long, and play.
+function workCard(w) {
+  const params = [`track_id:${w.tracks.join(",")}`, `source:${w.short} · ${w.title}`];
+  return h("div", { class: "work-card" },
+    h("a", { href: `#/work/${w.id}` }, h("small", { class: "work-composer" }, w.short), h("b", {}, w.title),
+      h("small", { class: "muted" }, [fmtMs(w.duration_ms), w.recordings > 1 ? `${w.recordings} recordings` : null, w.plays ? null : "Unplayed"].filter(Boolean).join(" · "))),
+    h("button", { class: "ico work-play", type: "button", title: `Play ${w.title}`, "aria-label": `Play ${w.title}`,
+      onclick: () => play(params, "load", `Playing ${w.short}: ${w.title}`) }, svgIcon("play")));
+}
+// Works not played yet first, in a different order each time.
+function worksToTry(works, n = 12) {
+  const shuffled = [...works].sort(() => Math.random() - 0.5);
+  return [...shuffled.filter((w) => !w.plays), ...shuffled.filter((w) => w.plays)].slice(0, n);
+}
+function formChips(works, forms, current) {
+  const counts = new Map(forms.map((f) => [f, works.filter((w) => w.form === f).length]));
+  return h("nav", { class: "chips form-chips", "aria-label": "Forms" },
+    h("a", { class: "chip", href: "#/classical/works", "aria-current": current ? null : "page" }, `All ${works.length}`),
+    forms.filter((f) => counts.get(f)).map((f) => h("a", { class: "chip", href: `#/classical/works/${enc(f)}`, "aria-current": f === current ? "page" : null },
+      f, h("small", {}, ` ${counts.get(f)}`))));
+}
+async function classicalView(tab, arg) {
+  if (!CLASSICAL_TABS.some(([k]) => k === tab)) tab = "discover";
+  const P = S.pid;
+  const [r, w] = await Promise.all([rpc(P, ["classical", "home"]), tab === "albums" ? null : rpc(P, ["classical", "works"])]);
+  const works = w?.works || [];
   const head = h("div", { class: "head music-head" }, h("h1", {}, "Classical"),
     h("nav", { class: "seg", "aria-label": "Classical" }, CLASSICAL_TABS.map(([k, l]) => h("a", { href: `#/classical/${k}`, "aria-current": k === tab ? "page" : null }, l))));
   if (!r.tracks) return h("div", { class: "classical-page" }, head, empty("No classical music yet",
-    "Albums show here when most of their songs have a classical genre (Classical, Opera, Baroque, Choral and so on). An admin can also add an album from its ⋯ menu."));
+    "Albums show here when most of their songs have a classical genre and a composer Trill knows. An admin can also add an album from its ⋯ menu."));
   let body;
   if (tab === "albums") {
     body = grid(r.albums, (a) => albumCollection(a, h("div", { class: "tile" },
@@ -3452,14 +3510,55 @@ async function classicalView(tab) {
         h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(a.artwork_track_id), srcset: coverSrcset(a.artwork_track_id), sizes: TILE_SIZES })),
         h("b", {}, a.album)),
       h("small", {}, a.composer_count > 3 ? `${a.composers} and others` : a.composers || a.artist))), ["No albums", ""]);
+  } else if (tab === "works") {
+    const form = arg && decodeURIComponent(arg);
+    const shown = form ? works.filter((x) => x.form === form) : works;
+    const query = h("input", { class: "inp", type: "search", placeholder: "Filter works", "aria-label": "Filter works", value: history.state?.workFilter || "" });
+    const groups = [...catalogueGroups(shown, (x) => x.composer_id).values()].map((list) => {
+      const c = list[0];
+      const rows = list.map((x) => {
+        const params = [`track_id:${x.tracks.join(",")}`, `source:${x.short} · ${x.title}`];
+        const row = h("li", { class: "work-row", "data-text": `${x.composer} ${x.title} ${x.catalogue || ""}`.toLowerCase() },
+          h("button", { class: "ico work-play", type: "button", title: `Play ${x.title}`, "aria-label": `Play ${x.title}`, onclick: () => play(params, "load", `Playing ${x.short}: ${x.title}`) }, svgIcon("play")),
+          h("a", { href: `#/work/${x.id}` }, x.title),
+          h("small", { class: "muted" }, [x.recordings > 1 ? `${x.recordings} recordings` : null, fmtMs(x.duration_ms)].filter(Boolean).join(" · ")));
+        return row;
+      });
+      return h("section", { class: "works-group" },
+        h("h3", {}, h("a", { href: `#/composer/${c.composer_id}` }, c.short), c.born ? h("small", { class: "muted" }, ` ${c.born}`) : null),
+        h("ul", {}, rows));
+    });
+    const filter = () => {
+      const t = query.value.trim().toLowerCase();
+      history.replaceState({ ...history.state, workFilter: query.value }, "");
+      for (const g of groups) {
+        let any = false;
+        for (const li of g.querySelectorAll("li")) { li.hidden = !!t && !li.dataset.text.includes(t); any ||= !li.hidden; }
+        g.hidden = !any;
+      }
+    };
+    query.oninput = filter;
+    filter();
+    body = h("div", {}, h("div", { class: "catalogue-tools" }, h("small", {}, catalogueCount(shown.length, "work")), query),
+      formChips(works, w.forms, form), h("div", { class: "works-list" }, groups));
   } else {
-    body = h("div", { class: "classical-periods" }, r.periods.map((p) => h("section", { class: "classical-period" },
-      h("div", { class: "head" }, h("h2", {}, p.period), p.span ? h("small", { class: "muted" }, p.span) : null),
-      h("div", { class: "catalogue-artists" }, p.composers.map(composerCard)))));
+    const composers = r.periods.flatMap((p) => p.composers);
+    const undated = composers.filter((c) => !c.born);
+    const shelf = h("div", { class: "work-cards" }, worksToTry(works).map(workCard));
+    const surprise = () => {
+      const pick = worksToTry(works, 1)[0];
+      if (pick) play([`track_id:${pick.tracks.join(",")}`, `source:${pick.short} · ${pick.title}`], "load", `Playing ${pick.short}: ${pick.title}`);
+    };
+    body = h("div", { class: "classical-discover" },
+      h("div", { class: "bar-row" }, h("button", { class: "btn", type: "button", onclick: surprise }, svgIcon("shuffle"), "Play something new"),
+        h("small", { class: "muted" }, `${catalogueCount(composers.length, "composer")}, ${catalogueCount(works.length, "work")}, ${catalogueCount(r.albums.length, "album")}`)),
+      h("section", {}, h("div", { class: "head" }, h("h2", {}, "Composers")), composerTimeline(composers),
+        undated.length ? h("p", { class: "muted undated" }, "Also: ", undated.map((c, i) => [i ? ", " : "", h("a", { href: `#/composer/${c.id}` }, c.short)])) : null),
+      h("section", {}, h("div", { class: "head" }, h("h2", {}, "Works to try"),
+        h("button", { class: "btn quiet small", type: "button", onclick: () => shelf.replaceChildren(...worksToTry(works).map(workCard)) }, svgIcon("shuffle"), "Others")), shelf),
+      h("section", {}, h("div", { class: "head" }, h("h2", {}, "By form")), formChips(works, w.forms, null)));
   }
-  const note = r.unplaced && tab === "composers" ? h("p", { class: "muted classical-unplaced" },
-    `${catalogueCount(r.unplaced, "piece")} on these albums ${r.unplaced === 1 ? "has" : "have"} no composer Trill could find. They're under Albums.`) : null;
-  return h("div", { class: "classical-page" }, head, body, note);
+  return h("div", { class: "classical-page" }, head, body);
 }
 // A recording of a work: its album, performers and movements, playable as one.
 function recordingBlock(rec, { showWork, composerName } = {}) {

@@ -5,6 +5,29 @@ use crate::library::fold;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// The kind of piece a work's title names, for browsing by form.
+pub const FORMS: &[(&str, &[&str])] = &[
+    ("Symphonies", &["symphony", "symphonie", "sinfonie", "sinfonia"]),
+    ("Concertos", &["concerto", "konzert", "concertos", "concerti"]),
+    ("Sonatas", &["sonata", "sonate", "sonatina", "sonatas"]),
+    ("Opera", &["opera", "act", "akt", "aria", "scene", "overture", "ouverture", "intermezzo", "libretto"]),
+    ("Choral", &["mass", "messe", "requiem", "missa", "magnificat", "gloria", "cantata", "kantate", "oratorio", "motet", "hymn", "chant", "psalm", "ave", "stabat", "miserere", "te deum"]),
+    ("Chamber", &["quartet", "quartett", "quintet", "trio", "duo", "octet", "septet", "sextet", "serenade", "divertimento"]),
+    ("Keyboard", &["nocturne", "prelude", "preludes", "étude", "etude", "etudes", "fugue", "waltz", "waltzes", "valse", "mazurka", "polonaise", "impromptu", "ballade", "bagatelle", "bagatelles", "gymnopedie", "gymnopédie", "gnossienne", "clavier", "klavier", "metamorphosis", "piano", "organ", "invention", "partita", "moments"]),
+    ("Dances & suites", &["suite", "suites", "dance", "dances", "march", "marche", "polka", "minuet", "menuet", "gavotte", "bourree", "tarantella", "rhapsody", "variations"]),
+    ("Songs", &["song", "songs", "lied", "lieder", "cycle"]),
+];
+
+/// The form a work's title names (the first that matches), if any.
+pub fn form(title: &str) -> Option<&'static str> {
+    let f = fold(title);
+    let words: Vec<&str> = f.split(' ').collect();
+    FORMS.iter().find(|(_, keys)| keys.iter().any(|k| {
+        let k = fold(k);
+        if k.contains(' ') { f.contains(&k) } else { words.iter().any(|w| *w == k) }
+    })).map(|(name, _)| *name)
+}
+
 /// A composer from Trill's built-in list (`composers.txt`).
 #[derive(Clone, Debug)]
 pub struct Known {
@@ -548,6 +571,15 @@ mod tests {
     fn albums_as_works() {
         assert_eq!(album_as_work("Symphony No.9 In D Minor - Norrington"), "Symphony No. 9 in D minor");
         assert_eq!(album_as_work("Akhnaten"), "Akhnaten");
+    }
+
+    #[test]
+    fn forms() {
+        assert_eq!(form("Symphony No. 3 in E flat major, Op. 55"), Some("Symphonies"));
+        assert_eq!(form("Nocturne No. 20 in C-Sharp minor"), Some("Keyboard"));
+        assert_eq!(form("Suite No. 3 in D major, BWV 1068"), Some("Dances & suites"));
+        assert_eq!(form("Akhnaten"), None);
+        assert_eq!(form("Requiem in D minor, K. 626"), Some("Choral"));
     }
 
     #[test]

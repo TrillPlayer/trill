@@ -866,6 +866,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 "count" => lib.db.read(|c| c.query_row("SELECT COUNT(DISTINCT album_id) FROM classical_tracks", [], |r| r.get::<_, i64>(0)))
                     .map(|n| json!({"albums": n})).map_err(db),
                 "home" => crate::classical::home(&lib, v).map_err(db),
+                "works" => crate::classical::works(&lib, v).map_err(db),
                 "composer" => crate::classical::composer(&lib, v, num("composer_id")?).map_err(db)?.ok_or_else(|| "No such composer".into()),
                 "work" => crate::classical::work(&lib, v, num("work_id")?).map_err(db)?.ok_or_else(|| "No such work".into()),
                 "notes" => Ok(crate::classical::notes(&lib, v, a.tag_u32("track_id").ok_or("missing track_id")?).map_err(db)?

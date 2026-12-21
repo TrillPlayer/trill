@@ -21,11 +21,23 @@ Admins can override this from an album's **⋯** menu: **Add to Classical**,
 
 ## Composers, works and recordings
 
-The section leads with the composer rather than the performer, as classical
-apps such as Roon, Apple Music Classical and Lyrion do:
+The section leads with the composer and the work rather than the performer,
+as classical apps such as Roon, Apple Music Classical and Lyrion do. It has
+three tabs:
 
-* **Composers**, grouped by period (Baroque, Classical, Romantic and so on),
-  with their dates.
+* **Discover** opens with **Play something new**, which plays a work you
+  haven't played yet. Below it, **Composers** shows every composer as a bar
+  across their lifetime, labelled by surname, over the Baroque, Classical,
+  Romantic, Modern and Contemporary eras, so you can see who lived alongside
+  whom. The darker the bar, the more of their music the library has; choose a
+  bar to open the composer. **Works to try** offers a dozen works, ones you
+  haven't played first, each playable in one tap; **Others** deals another
+  set. **By form** jumps to the symphonies, concertos, sonatas, opera, choral,
+  chamber, keyboard, dances and suites, or songs.
+* **Works** lists every work in compact columns, grouped by composer in date
+  order, with a filter box and the same form choices.
+* **Albums** shows the classical albums with their covers.
+
 * A **composer's page** lists their works. Each work shows every recording in
   the library, with its performers, its movements in order and a button
   that plays the whole work. Excerpts on best-of compilations appear here
