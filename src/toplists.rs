@@ -4,10 +4,15 @@
 //!
 //! Introductions go in Kodi-style `artist.nfo` / `album.nfo` files next to
 //! the music when Trill can tell which folder is the artist's (and any NFO
-//! already there is read first). Everything else — popularity lists that
-//! change weekly, and lookups that found nothing — is cached in
-//! `metadata.db`, apart from the music database. A stale entry is shown at
-//! once and refreshed in the background.
+//! already there is read first). Every answer — from a provider or an NFO,
+//! and lookups that found nothing — is also kept in `metadata.db`, apart
+//! from the music database, so a page seen before never waits on the disk
+//! or the network: whatever is kept is shown at once, however old, and a
+//! stale entry is refreshed in the background (one refresh per entry at a
+//! time). Kept introductions are checked against their NFO in the
+//! background at most every ten minutes, so edits to an NFO still show.
+//! Found articles and credits are kept a year before a refresh, misses a
+//! week to a month, popularity lists a week or a month.
 //!
 //! Top tracks are matched to the library by title, ignoring edition notes
 //! ("Remastered", "Live", "feat. …"), then more loosely: spacing and
@@ -36,11 +41,12 @@ CREATE TABLE IF NOT EXISTS album_article(album_key TEXT PRIMARY KEY, fetched INT
 CREATE TABLE IF NOT EXISTS album_details(album_key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_checks(path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ape_bad INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(name TEXT PRIMARY KEY, at INTEGER NOT NULL, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS intros(key TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 "#;
 
 /// The last saved copy of a report (such as the Medic's), as JSON.
 pub fn report(name: &str) -> Option<String> {
-    with(|c| c.query_row("SELECT json FROM reports WHERE name = ?1", [name], |r| r.get(0)).optional()).flatten()
+    read(|c| c.query_row("SELECT json FROM reports WHERE name = ?1", [name], |r| r.get(0)).optional()).flatten()
 }
 
 pub fn keep_report(name: &str, json: &str) {
@@ -50,6 +56,8 @@ pub fn keep_report(name: &str, json: &str) {
 // ------------------------------------------------------------------ metadata.db
 
 static STORE: OnceLock<parking_lot::Mutex<Connection>> = OnceLock::new();
+/// A second connection for lookups, so they never queue behind a long write.
+static READER: OnceLock<parking_lot::Mutex<Connection>> = OnceLock::new();
 
 /// Open `metadata.db` (once, at startup), moving over what the music
 /// database used to cache.
@@ -84,7 +92,59 @@ pub fn open(path: &Path, music: &crate::library::Db) -> Result<(), String> {
         music.write(|m| m.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))).map_err(|e| e.to_string())?;
     }
     let _ = STORE.set(parking_lot::Mutex::new(c));
+    let r = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| e.to_string())?;
+    r.execute_batch("PRAGMA busy_timeout=10000;").map_err(|e| e.to_string())?;
+    let _ = READER.set(parking_lot::Mutex::new(r));
     Ok(())
+}
+
+/// Read from `metadata.db` without waiting for writes (WAL).
+pub(crate) fn read<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+    let Some(reader) = READER.get() else { return with(f) };
+    match f(&reader.lock()) {
+        Ok(v) => Some(v),
+        Err(error) => {
+            tracing::warn!("metadata.db: {error}");
+            None
+        }
+    }
+}
+
+/// Keys being refreshed in the background.
+static REFRESHING: OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+/// Run `work` in the background unless a refresh of `key` is already running.
+fn refresh(key: String, work: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
+    struct Done(String);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            REFRESHING.get_or_init(Default::default).lock().remove(&self.0);
+        }
+    }
+    if !REFRESHING.get_or_init(Default::default).lock().insert(key.clone()) {
+        return false;
+    }
+    let done = Done(key);
+    tokio::spawn(async move {
+        let _done = done;
+        work.await;
+    });
+    true
+}
+
+/// When each kept introduction was last checked against its NFO.
+static CHECKED: OnceLock<parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>> = OnceLock::new();
+
+/// Check a kept introduction again in the background, at most every ten minutes.
+fn recheck(key: String, work: impl std::future::Future<Output = ()> + Send + 'static) {
+    {
+        let mut checked = CHECKED.get_or_init(Default::default).lock();
+        if checked.get(&key).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(600)) {
+            return;
+        }
+        checked.insert(key.clone(), std::time::Instant::now());
+    }
+    refresh(key, work);
 }
 
 pub(crate) fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
@@ -104,7 +164,7 @@ fn now() -> i64 {
 
 /// A cached JSON entry and whether it is due a refresh.
 fn cached(table: &str, key_col: &str, key: &str) -> Option<(Value, bool)> {
-    with(|c| {
+    read(|c| {
         c.query_row(&format!("SELECT info, refresh_after FROM {table} WHERE {key_col} = ?1"), [key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).optional()
     })
     .flatten()
@@ -122,7 +182,7 @@ fn keep(table: &str, key_col: &str, key: &str, value: &Value, days: i64) {
 /// A genre lookup's result for an album: `Some(None)` when it found nothing
 /// (in the last month), `None` when it hasn't been looked up.
 pub fn suggestion(album_key: &str) -> Option<Option<Value>> {
-    let (checked, info): (i64, Option<String>) = with(|c| c.query_row(
+    let (checked, info): (i64, Option<String>) = read(|c| c.query_row(
         "SELECT checked, info FROM genre_suggestions WHERE album_key = ?1", [album_key], |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional()).flatten()?;
     match info {
@@ -403,7 +463,7 @@ pub async fn top_tracks_named(name: &str) -> Option<(String, Vec<Item>)> {
 
 /// The cached list (refreshed in the background when stale), else fetched now.
 async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
-    let row = with(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [&who.key], |r| {
+    let row = read(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [&who.key], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
     }).optional()).flatten().and_then(|(src, j, after)| {
         let list = serde_json::from_str::<Vec<TopTrack>>(&j).ok()?;
@@ -415,7 +475,7 @@ async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
         Some((src, list, stale)) => {
             if stale {
                 let w2 = who.clone();
-                tokio::spawn(async move { refresh_top(&w2, recent).await; });
+                refresh(format!("top:{}", who.key), async move { refresh_top(&w2, recent).await; });
             }
             (src, list)
         }
@@ -630,48 +690,67 @@ fn save_bio(dir: Option<&Path>, name: &str, info: &Info) {
     }
 }
 
+/// An introduction kept in `intros` as (text, source, url).
+fn intro_of(v: &Value) -> Option<(String, String, Option<String>)> {
+    Some((v["text"].as_str()?.to_string(), v["source"].as_str().unwrap_or_default().to_string(), v["url"].as_str().map(str::to_string)))
+}
+
 /// An artist's introduction and similar artists (similar artists we have
-/// are linked). The artist's NFO wins; other details are cached for a month.
+/// are linked). The artist's NFO wins (kept, and checked again in the
+/// background); other details are cached for a month.
 pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: bool) -> Option<(Info, Vec<Related>)> {
     let l2 = lib.clone();
     let who = tokio::task::spawn_blocking(move || Who::artist(&l2, artist_id)).await.ok()??;
-    let name = who.name.clone();
     // Authors are cached separately ("Stephen Fry" the writer vs the narrator's credits).
-    let cache_name = if author { fold(&format!("author:{name}")) } else { who.key.clone() };
-    let l2 = lib.clone();
-    let dir = tokio::task::spawn_blocking(move || artist_dir(&l2, artist_id)).await.ok().flatten();
-    let from_nfo = nfo_bio(dir.as_deref());
+    let cache_name = if author { fold(&format!("author:{}", who.name)) } else { who.key.clone() };
+    let nfo_key = format!("artist:{cache_name}");
+    let look = {
+        let (lib, key) = (lib.clone(), nfo_key.clone());
+        move || {
+            let v = nfo_bio(artist_dir(&lib, artist_id).as_deref()).map(|(text, from, url)| json!({"text": text, "source": from, "url": url})).unwrap_or_else(|| json!({}));
+            keep("intros", "key", &key, &v, 0);
+            v
+        }
+    };
+    let from_nfo = match cached("intros", "key", &nfo_key) {
+        Some((v, _)) => {
+            let look = look.clone();
+            recheck(nfo_key, async move { let _ = tokio::task::spawn_blocking(look).await; });
+            v
+        }
+        None => tokio::task::spawn_blocking(look).await.unwrap_or_default(),
+    };
+    let from_nfo = intro_of(&from_nfo);
+    let fetch = {
+        let (lib, who, key) = (lib.clone(), who.clone(), cache_name.clone());
+        move |need_bio: bool| async move {
+            let mut fresh = fetch_info(&who, author, need_bio).await;
+            fresh.v = INFO_VERSION;
+            keep("artist_info", "artist_fold", &key, &json!(fresh), 30);
+            if fresh.bio.is_some() {
+                let (name, f2) = (who.name.clone(), fresh.clone());
+                let _ = tokio::task::spawn_blocking(move || save_bio(artist_dir(&lib, artist_id).as_deref(), &name, &f2)).await;
+            }
+            fresh
+        }
+    };
     let cached = cached("artist_info", "artist_fold", &cache_name)
         .and_then(|(v, stale)| Some((serde_json::from_value::<Info>(v).ok()?, stale)))
         .filter(|(i, _)| i.v >= 2);
     let mut info = match cached {
         Some((info, stale)) => {
             if stale || info.v < INFO_VERSION {
-                let (w2, c2, need) = (who.clone(), cache_name.clone(), from_nfo.is_none());
-                tokio::spawn(async move {
-                    let mut fresh = fetch_info(&w2, author, need).await;
-                    fresh.v = INFO_VERSION;
-                    keep("artist_info", "artist_fold", &c2, &json!(fresh), 30);
-                });
+                let need = from_nfo.is_none();
+                refresh(format!("artistinfo:{cache_name}"), async move { fetch(need).await; });
             }
             info
         }
-        None => {
-            let fresh = fetch_info(&who, author, from_nfo.is_none()).await;
-            keep("artist_info", "artist_fold", &cache_name, &json!(fresh), 30);
-            fresh
-        }
+        None => fetch(from_nfo.is_none()).await,
     };
-    match from_nfo {
-        Some((text, from, url)) => {
-            info.bio = Some(text);
-            info.bio_source = Some(from);
-            info.bio_url = url;
-        }
-        None => {
-            let (d2, n2, i2) = (dir.clone(), name.clone(), info.clone());
-            let _ = tokio::task::spawn_blocking(move || save_bio(d2.as_deref(), &n2, &i2)).await;
-        }
+    if let Some((text, from, url)) = from_nfo {
+        info.bio = Some(text);
+        info.bio_source = Some(from);
+        info.bio_url = url;
     }
     let names = info.related.clone();
     let source = info.related_source.clone().unwrap_or_else(|| "a data provider".into());
@@ -692,7 +771,7 @@ pub async fn outside_artist_info(lib: std::sync::Arc<Library>, name: &str) -> (I
         Some((info, stale)) => {
             if stale || info.v < INFO_VERSION {
                 let (n2, k2) = (name.to_string(), key.clone());
-                tokio::spawn(async move {
+                refresh(format!("artistinfo:{key}"), async move {
                     let fresh = fetch_info(&Who::named(&n2), false, true).await;
                     keep("artist_info", "artist_fold", &k2, &json!(fresh), 30);
                 });
@@ -752,7 +831,7 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
         Some((v, stale)) => {
             if stale {
                 let (w2, k2) = (who.clone(), key.clone());
-                tokio::spawn(async move { fetch(w2, k2).await; });
+                refresh(format!("albums:{key}"), async move { fetch(w2, k2).await; });
             }
             v
         }
@@ -793,47 +872,77 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
 }
 
 /// An album's introduction: its NFO's review, else a provider's (saved into
-/// a Trill `album.nfo` when the album has its own folder).
+/// a Trill `album.nfo` when the album has its own folder). The answer is
+/// kept, shown at once next time and worked out again in the background.
 pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<(String, String, Option<String>)> {
     let al = lib.album(album)?;
     if al.kind != Kind::Music {
         return None;
     }
+    let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
+    let intro_key = format!("album:{key}");
+    match cached("intros", "key", &intro_key) {
+        Some((v, _)) => {
+            recheck(intro_key, async move { album_intro(lib, album, key).await; });
+            intro_of(&v)
+        }
+        None => intro_of(&album_intro(lib, album, key).await),
+    }
+}
+
+/// Work out an album's introduction and keep it.
+async fn album_intro(lib: std::sync::Arc<Library>, album: AlbumId, key: String) -> Value {
+    let Some(al) = lib.album(album) else { return json!({}) };
     let l2 = lib.clone();
-    let dir = tokio::task::spawn_blocking(move || album_dir(&l2, album)).await.ok().flatten();
+    let (dir, doc) = tokio::task::spawn_blocking(move || {
+        let dir = album_dir(&l2, album);
+        let doc = dir.as_ref().and_then(|d| nfo::Nfo::read(&d.join(nfo::ALBUM)));
+        (dir, doc)
+    }).await.unwrap_or_default();
     // Trill's own Wikipedia introductions from before it saved whole
     // articles are replaced by the article.
-    let doc = dir.as_ref().and_then(|d| nfo::Nfo::read(&d.join(nfo::ALBUM)));
     let summary_only = doc.as_ref().and_then(|d| d.source("review")).is_some_and(|s| s.from == "Wikipedia" && s.fetched.as_str() < WHOLE_ARTICLES);
-    if let Some(doc) = doc.filter(|_| !summary_only)
+    let intro_key = format!("album:{key}");
+    let v = if let Some(doc) = doc.filter(|_| !summary_only)
         && let Some(review) = doc.get("review")
     {
         let source = doc.source("review");
-        return Some((review.to_string(), source.map(|s| s.from.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "album.nfo".into()),
-            source.map(|s| s.url.clone()).filter(|u| !u.is_empty())));
-    }
-    let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
-    let from_cache = |v: &Value| v["text"].as_str().map(|t| (t.to_string(), v["source"].as_str().unwrap_or_default().to_string(), v["url"].as_str().map(str::to_string)));
-    if let Some((v, stale)) = cached("album_article", "album_key", &key)
-        && !stale
-    {
-        return from_cache(&v);
-    }
-    let _busy = crate::activity::begin("lookup", "Looking up an album", al.title.clone());
-    let found = crate::plugins::ask("album_info", json!({"artist": al.artist, "album": al.title})).await;
-    let v = match &found {
-        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
-        None => json!({}),
+        json!({"text": review, "source": source.map(|s| s.from.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "album.nfo".into()),
+            "url": source.map(|s| s.url.clone()).filter(|u| !u.is_empty())})
+    } else {
+        let fetch = {
+            let (key, intro_key) = (key.clone(), intro_key.clone());
+            move || async move {
+                let _busy = crate::activity::begin("lookup", "Looking up an album", al.title.clone());
+                let found = crate::plugins::ask("album_info", json!({"artist": al.artist, "album": al.title})).await;
+                let v = match &found {
+                    Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
+                    None => json!({}),
+                };
+                keep("album_article", "album_key", &key, &v, if found.is_some() { 365 } else { 30 });
+                keep("intros", "key", &intro_key, &v, 0);
+                if let (Some(dir), Some(text)) = (dir, v["text"].as_str()) {
+                    let source = nfo::Source { field: "review".into(), from: v["source"].as_str().unwrap_or_default().into(), url: v["url"].as_str().unwrap_or_default().into(), fetched: nfo::now() };
+                    let (text, title, artist) = (text.to_string(), al.title.clone(), al.artist.clone());
+                    let _ = tokio::task::spawn_blocking(move || {
+                        nfo_fill(&dir.join(nfo::ALBUM), "album", &[("title", &title), ("artist", &artist)], "review", &[text], source, !summary_only)
+                    }).await;
+                }
+                v
+            }
+        };
+        match cached("album_article", "album_key", &key) {
+            Some((v, stale)) => {
+                if stale {
+                    refresh(format!("article:{key}"), async move { fetch().await; });
+                }
+                v
+            }
+            None => fetch().await,
+        }
     };
-    keep("album_article", "album_key", &key, &v, if found.is_some() { 180 } else { 30 });
-    if let (Some(dir), Some(text)) = (dir, v["text"].as_str()) {
-        let source = nfo::Source { field: "review".into(), from: v["source"].as_str().unwrap_or_default().into(), url: v["url"].as_str().unwrap_or_default().into(), fetched: nfo::now() };
-        let (text, title, artist) = (text.to_string(), al.title.clone(), al.artist.clone());
-        let _ = tokio::task::spawn_blocking(move || {
-            nfo_fill(&dir.join(nfo::ALBUM), "album", &[("title", &title), ("artist", &artist)], "review", &[text], source, !summary_only)
-        }).await;
-    }
-    from_cache(&v)
+    keep("intros", "key", &intro_key, &v, 0);
+    v
 }
 
 /// When Wikipedia introductions became whole articles (RFC 3339, compared as text).
@@ -841,7 +950,7 @@ const WHOLE_ARTICLES: &str = "2026-12-08T12";
 
 /// Facts and credits for an album (release date, label, format, producers,
 /// players, styles), put together from every provider of `album_details` in
-/// the chosen order. Cached for six months, misses for a week; a stale
+/// the chosen order. Cached for a year, misses for a week; a stale
 /// answer is used at once and refreshed in the background.
 pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<Value> {
     let al = lib.album(album).filter(|al| al.kind == Kind::Music)?;
@@ -852,13 +961,13 @@ pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Opti
             let _busy = crate::activity::begin("lookup", "Looking up an album's credits", title.clone());
             let found = crate::plugins::ask_merged("album_details", json!({"artist": artist, "album": title})).await;
             let v = found.unwrap_or_else(|| json!({}));
-            keep("album_details", "album_key", &key, &v, if v.as_object().is_some_and(|o| !o.is_empty()) { 180 } else { 7 });
+            keep("album_details", "album_key", &key, &v, if v.as_object().is_some_and(|o| !o.is_empty()) { 365 } else { 7 });
             v
         }
     };
     let v = match cached("album_details", "album_key", &key) {
         Some((v, stale)) => {
-            if stale { tokio::spawn(fetch()); }
+            if stale { refresh(format!("details:{key}"), async move { fetch().await; }); }
             v
         }
         None => fetch().await,
@@ -883,7 +992,7 @@ pub async fn album_popularity(lib: std::sync::Arc<Library>, album: AlbumId) -> V
     };
     let v = match cached("album_pop", "album_key", &key) {
         Some((v, stale)) => {
-            if stale { tokio::spawn(fetch()); }
+            if stale { refresh(format!("pop:{key}"), async move { fetch().await; }); }
             v
         }
         None => fetch().await,
@@ -905,70 +1014,111 @@ pub async fn album_popularity(lib: std::sync::Arc<Library>, album: AlbumId) -> V
     }).collect()
 }
 
-/// A few paragraphs about a book series, cached for a month (a week if not found).
-pub async fn series_info(name: &str) -> Option<(String, String, String)> {
-    let key = format!("series:{}", fold(name));
-    if let Some((v, stale)) = cached("artist_info", "artist_fold", &key)
-        && !stale
-    {
-        return Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str().unwrap_or("Wikipedia").to_string()));
-    }
-    let _busy = crate::activity::begin("lookup", "Looking up a series", name);
-    let found = crate::plugins::ask("series_info", json!({"name": name})).await;
-    let v = match &found {
-        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
-        None => json!({}),
+/// Text about something by name, kept in `artist_info` under `key`: shown
+/// at once if ever found (a stale copy is refreshed in the background),
+/// else asked for now. `days`: how long a find and a miss are kept.
+async fn about(key: String, kind: &'static str, input: Value, busy: (&'static str, String), days: (i64, i64)) -> Option<(String, String, String)> {
+    let fetch = {
+        let key = key.clone();
+        move || async move {
+            let _busy = crate::activity::begin("lookup", busy.0, busy.1);
+            let found = crate::plugins::ask(kind, input).await;
+            let v = match &found {
+                Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
+                None => json!({}),
+            };
+            keep("artist_info", "artist_fold", &key, &v, if found.is_some() { days.0 } else { days.1 });
+            v
+        }
     };
-    keep("artist_info", "artist_fold", &key, &v, if found.is_some() { 30 } else { 7 });
-    Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str()?.to_string()))
+    let v = match cached("artist_info", "artist_fold", &key) {
+        Some((v, stale)) => {
+            if stale {
+                refresh(key, async move { fetch().await; });
+            }
+            v
+        }
+        None => fetch().await,
+    };
+    Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str().unwrap_or("Wikipedia").to_string()))
+}
+
+/// A few paragraphs about a book series, cached for six months (a week if not found).
+pub async fn series_info(name: &str) -> Option<(String, String, String)> {
+    about(format!("series:{}", fold(name)), "series_info", json!({"name": name}), ("Looking up a series", name.to_string()), (180, 7)).await
 }
 
 /// An introduction to a classical work ("Symphony No. 5 in C minor" by
-/// Beethoven), cached for six months (a fortnight if not found).
+/// Beethoven), cached for a year (a fortnight if not found).
 pub async fn work_info(composer: &str, work: &str, catalogue: Option<&str>) -> Option<(String, String, String)> {
-    let key = format!("work3:{}:{}", fold(composer), fold(work));
-    if let Some((v, stale)) = cached("artist_info", "artist_fold", &key)
-        && !stale
-    {
-        return Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str().unwrap_or("Wikipedia").to_string()));
-    }
-    let _busy = crate::activity::begin("lookup", "Looking up a piece of music", work);
-    let found = crate::plugins::ask("work_info", json!({"composer": composer, "work": work, "catalogue": catalogue.unwrap_or_default()})).await;
-    let v = match &found {
-        Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
-        None => json!({}),
-    };
-    keep("artist_info", "artist_fold", &key, &v, if found.is_some() { 180 } else { 14 });
-    Some((v["text"].as_str()?.to_string(), v["url"].as_str()?.to_string(), v["source"].as_str()?.to_string()))
+    about(format!("work3:{}:{}", fold(composer), fold(work)), "work_info", json!({"composer": composer, "work": work, "catalogue": catalogue.unwrap_or_default()}),
+        ("Looking up a piece of music", work.to_string()), (365, 14)).await
 }
 
 /// A book's description from the catalogue, for books whose files have
-/// none (cached; misses are retried after a month).
+/// none (cached; a miss is shown as none and asked again in the background
+/// after a month).
 pub async fn book_synopsis(lib: std::sync::Arc<Library>, album: u32) -> Option<String> {
     let al = lib.album(album)?;
     let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
-    let row: Option<(Option<String>, i64)> = with(|c| c.query_row("SELECT synopsis, fetched FROM book_extra WHERE album_key = ?1", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional()).flatten();
-    if let Some((syn, fetched)) = row
-        && (syn.is_some() || now() - fetched < 30 * 86400)
-    {
-        return syn;
+    let row: Option<(Option<String>, i64)> = read(|c| c.query_row("SELECT synopsis, fetched FROM book_extra WHERE album_key = ?1", [&key], |r| Ok((r.get(0)?, r.get(1)?))).optional()).flatten();
+    let fetch = {
+        let key = key.clone();
+        move || async move {
+            let _busy = crate::activity::begin("lookup", "Looking up a book", al.title.clone());
+            let want = crate::artfetch_norm(&al.title);
+            let found = crate::plugins::ask("catalogue", json!({"media": "audiobook", "term": format!("{} {}", al.artist, al.title)})).await;
+            let syn = found.as_ref().and_then(|(_, v)| {
+                v["editions"].as_array()?.iter().find(|e| crate::artfetch_norm(e["title"].as_str().unwrap_or("")) == want).and_then(|e| e["description"].as_str()).map(|d| {
+                    strip_tags(&d.replace("<br />", "\n").replace("<br>", "\n").replace("</p>", "\n"))
+                })
+            }).filter(|s| !s.is_empty());
+            let source = found.map(|(s, _)| s).unwrap_or_default();
+            with(|c| c.execute("INSERT OR REPLACE INTO book_extra(album_key, synopsis, source, fetched) VALUES(?1, ?2, ?3, ?4)", rusqlite::params![key, syn, source, now()]));
+            syn
+        }
+    };
+    match row {
+        Some((syn, fetched)) => {
+            if syn.is_none() && now() - fetched >= 30 * 86400 {
+                refresh(format!("book:{key}"), async move { fetch().await; });
+            }
+            syn
+        }
+        None => fetch().await,
     }
-    let _busy = crate::activity::begin("lookup", "Looking up a book", al.title.clone());
-    let want = crate::artfetch_norm(&al.title);
-    let found = crate::plugins::ask("catalogue", json!({"media": "audiobook", "term": format!("{} {}", al.artist, al.title)})).await;
-    let syn = found.as_ref().and_then(|(_, v)| {
-        v["editions"].as_array()?.iter().find(|e| crate::artfetch_norm(e["title"].as_str().unwrap_or("")) == want).and_then(|e| e["description"].as_str()).map(|d| {
-            strip_tags(&d.replace("<br />", "\n").replace("<br>", "\n").replace("</p>", "\n"))
-        })
-    }).filter(|s| !s.is_empty());
-    let source = found.map(|(s, _)| s).unwrap_or_default();
-    with(|c| c.execute("INSERT OR REPLACE INTO book_extra(album_key, synopsis, source, fetched) VALUES(?1, ?2, ?3, ?4)", rusqlite::params![key, syn, source, now()]));
-    syn
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_background_refresh_per_key() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        assert!(refresh("test:one".into(), async move { let _ = rx.await; }));
+        assert!(!refresh("test:one".into(), async {}), "a second refresh waits for the first");
+        assert!(refresh("test:other".into(), async {}));
+        tx.send(()).unwrap();
+        for _ in 0..200 {
+            if !REFRESHING.get_or_init(Default::default).lock().contains("test:one") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(refresh("test:one".into(), async {}), "free again once done");
+    }
+
+    #[tokio::test]
+    async fn kept_intros_rechecked_at_most_every_ten_minutes() {
+        let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for _ in 0..3 {
+            let r = runs.clone();
+            recheck("test:recheck".into(), async move { r.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
     #[test]
     fn titles() {
         assert_eq!(norm_title("Dreams - 2004 Remaster"), "dreams");

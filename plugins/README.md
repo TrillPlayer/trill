@@ -157,8 +157,14 @@ Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is
 read first, and an NFO Trill didn't write is never changed. Trill's own are
 marked with a `<trill>` element, which also records where each piece came from
-and how the album was imported (each file's original name). Other lookups are
-cached in `metadata.db` in the data folder.
+and how the album was imported (each file's original name). Every answer,
+including introductions read from NFOs and lookups that found nothing, is also
+kept in `metadata.db` in the data folder. A page seen before shows what's kept
+at once, however old, and stale entries are refreshed in the background. Found
+album articles and credits are refreshed after a year, misses after a week to a
+month. Trill checks kept introductions against their NFOs in the background, so
+an edited NFO shows on the next visit. When several providers answer one
+lookup (album credits, cover art), Trill asks them all at once.
 
 A `lyrics` operation receives `artist`, `title`, `album`, `duration_ms` and
 `loose` (a song outside the library, such as on the radio). It returns

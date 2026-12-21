@@ -91,4 +91,4 @@ would go:
   composer
 
 The introductions come from the Wikipedia data provider (**Settings →
-Plugins**, "Classical work introductions") and are cached for six months.
+Plugins**, "Classical work introductions") and are kept for a year (shown at once, then refreshed in the background).

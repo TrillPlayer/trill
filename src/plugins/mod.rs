@@ -1047,16 +1047,21 @@ impl Catalogue {
         if !data.online {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        for id in data.order.get(kind).into_iter().flatten() {
-            let Some(plugin) = self.get(id).filter(|p| p.active()) else { continue };
-            match plugin.provide(kind, input.clone()).await {
-                Ok(Some(value)) => out.push((plugin.manifest.name.clone(), value)),
-                Ok(None) => {}
-                Err(error) => tracing::debug!("{id}: no {kind}: {error}"),
+        // Asked all at once; answers keep the chosen order.
+        let asks = data.order.get(kind).into_iter().flatten().filter_map(|id| self.get(id).filter(|p| p.active()).map(|p| (id, p))).map(|(id, plugin)| {
+            let input = input.clone();
+            async move {
+                match plugin.provide(kind, input).await {
+                    Ok(Some(value)) => Some((plugin.manifest.name.clone(), value)),
+                    Ok(None) => None,
+                    Err(error) => {
+                        tracing::debug!("{id}: no {kind}: {error}");
+                        None
+                    }
+                }
             }
-        }
-        out
+        });
+        futures_util::future::join_all(asks).await.into_iter().flatten().collect()
     }
 
     /// Whether some data provider is allowed to have Trill download from this URL.
