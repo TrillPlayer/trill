@@ -261,6 +261,7 @@ fn write_inner(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analys
     if !differs(&before, tag) {
         return Ok(false);
     }
+    fit_id3v1(&mut tf);
     if staged {
         return tf.save_to_path(path,WriteOptions::default()).map(|_|true).map_err(|e|e.to_string());
     }
@@ -377,7 +378,22 @@ pub fn embed_cover(path: &Path, jpeg: &[u8]) -> Result<bool, String> {
     if !differs(&before, tag) {
         return Ok(false);
     }
+    fit_id3v1(&mut tf);
     save(&tf, path).map(|()| true)
+}
+
+/// Cut an ID3v1 tag's text to the bytes its fields hold, at a character
+/// boundary. lofty 0.22 cuts them at a byte count itself and panics inside
+/// an accent: a Latin-1 title read back as UTF-8 grows past 30 bytes.
+fn fit_id3v1(tf: &mut lofty::file::TaggedFile) {
+    use lofty::tag::{ItemValue, TagType};
+    let Some(tag) = tf.tag_mut(TagType::Id3v1) else { return };
+    for (key, max) in [(ItemKey::TrackTitle, 30), (ItemKey::TrackArtist, 30), (ItemKey::AlbumTitle, 30), (ItemKey::Year, 4), (ItemKey::Comment, 28)] {
+        if let Some(v) = tag.get_string(&key).filter(|v| v.len() > max) {
+            let cut = v[..v.floor_char_boundary(max)].to_string();
+            tag.insert_unchecked(lofty::tag::TagItem::new(key, ItemValue::Text(cut)));
+        }
+    }
 }
 
 /// An image as JPEG (covers are saved as JPEG whatever was uploaded).
@@ -461,6 +477,32 @@ mod tests {
         // Something else changing the file makes it not ours any more.
         std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, b"x")).unwrap();
         assert!(!is_own_write(&path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An MP3 with an ID3v1 tag whose Latin-1 title fills all 30 bytes and
+    /// has accents, so read back as UTF-8 it is longer than 30 bytes.
+    #[test]
+    fn writes_mp3s_with_accented_id3v1_titles() {
+        let dir = std::env::temp_dir().join(format!("trill-tagedit-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("3-09 Etude.mp3");
+        let mut b = Vec::new();
+        for _ in 0..4 {
+            // MPEG-1 layer III, 128 kbit/s, 44.1 kHz: 417-byte frames.
+            b.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+            b.extend_from_slice(&[0; 413]);
+        }
+        let title: Vec<u8> = "Étude pour les Notes Répétées, L. 136".chars().map(|c| c as u8).take(30).collect();
+        let mut v1 = b"TAG".to_vec();
+        v1.extend_from_slice(&title);
+        v1.extend_from_slice(&[0; 30 + 30 + 4 + 30]);
+        v1.push(255);
+        b.extend_from_slice(&v1);
+        std::fs::write(&path, &b).unwrap();
+        let change = TagChanges { genre: Some("Classical".into()), ..Default::default() };
+        assert_eq!(write_tags(&path, &change), Ok(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
