@@ -4789,7 +4789,19 @@ async function artistView(id, label) {
   // down the right (their heading level with the name). Stacked, the top
   // tracks come before the albums, as before.
   if (someone) return h("div", { class: "hero-wrap" }, heroBox, splitPage("artist-page", [head, akaBox, h("div", { class: "about" }, bioBox, relBox)], topBox, albums));
-  return h("div", {}, head, ...albums.flat());
+  // A genre, a year or Various Artists: four of its covers as the big art,
+  // the name and buttons over them, the albums underneath.
+  const arts = r.albums_loop.filter((a) => a.artwork_track_id != null).map((a) => a.artwork_track_id);
+  if (!arts.length) return h("div", {}, head, ...albums.flat());
+  const crumb = id.startsWith("genre:") ? ["#/music/genres", "Genres"] : id.startsWith("year:") ? ["#/music/years", "Years"] : null;
+  const hero = photoHero("cover-hero collection-hero",
+    crumb ? h("p", { class: "crumb" }, h("a", { href: crumb[0] }, crumb[1])) : null, head,
+    h("p", { class: "hero-name" }, catalogueCount(r.albums_loop.length, "album")));
+  hero.text.append(head.lastChild);
+  // Spread across the list, so the art isn't just the first row of tiles again.
+  const picks = arts.length >= 4 ? [0, 1, 2, 3].map((i) => arts[Math.floor((arts.length * (2 * i + 1)) / 8)]) : arts;
+  hero.setMosaic(picks.map((t) => cover(t, picks.length >= 4 ? 450 : 900)));
+  return h("div", { class: "hero-wrap" }, hero, h("div", { class: "hero-body" }, ...albums.flat().filter(Boolean)));
 }
 // Edit the other names an artist goes by.
 function aliasDialog(id, name, list, onSaved) {
