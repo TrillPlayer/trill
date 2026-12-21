@@ -26,19 +26,23 @@ as classical apps such as Roon, Apple Music Classical and Lyrion do. It has
 three tabs:
 
 * **Discover** opens with **Play something new**, which plays a work you
-  haven't played yet. Below it, **Composers** shows every composer as a bar
-  across their lifetime, labelled by surname, over the Baroque, Classical,
-  Romantic, Modern and Contemporary eras, so you can see who lived alongside
-  whom. The darker the bar, the more of their music the library has; choose a
-  bar to open the composer. **Works to try** offers a dozen works, ones you
-  haven't played first, each playable in one tap; **Others** deals another
-  set. **By form** jumps to the symphonies, concertos, sonatas, opera, choral,
-  chamber, keyboard, dances and suites, or songs.
+  haven't played yet. **From your library** lists eight works to play next,
+  best-known ones you haven't played first (**Others** deals another set).
+  **Not in your library yet** suggests best-known works you don't have:
+  first by composers you already have, then by others from the eras you
+  listen to most. Where a plugin can find music you don't own, its buttons
+  appear beside each one. **Composers** lists everyone by surname in columns
+  by era, the ones you have most of in bold; choose an era to see its works.
+  **By form** jumps to the symphonies, concertos, sonatas, opera, choral,
+  chamber, orchestral, keyboard, dances and suites, songs or film music.
 * **Works** lists every work in compact columns, grouped by composer in date
-  order, with a filter box and the same form choices.
+  order, with a filter box and choices of era and form. A star marks a
+  composer's best-known works.
 * **Albums** shows the classical albums with their covers.
 
-* A **composer's page** lists their works. Each work shows every recording in
+* A **composer's page** starts with their **best-known works**, ticking the
+  ones you have and offering ways to hear the rest. Below them come their
+  works in the library. Each work shows every recording in
   the library, with its performers, its movements in order and a button
   that plays the whole work. Excerpts on best-of compilations appear here
   too, under the right composer.

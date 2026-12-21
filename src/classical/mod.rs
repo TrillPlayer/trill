@@ -19,6 +19,7 @@
 //! that changes something. Composers and works keep their ids from one
 //! rebuild to the next, so links to them last.
 
+pub mod essentials;
 pub mod parse;
 
 use crate::library::query::View;
@@ -159,7 +160,7 @@ fn place(t: &TrackInfo, x: &Extra, album_artist: Option<&str>) -> Placed {
         p.work = x.work.as_deref().map(|w| {
             let w = parse::composer_in_title(w).map(|(_, r)| r).unwrap_or_else(|| w.to_string());
             parse::work_and_part(&w).0.unwrap_or(w)
-        }).or_else(|| Some(parse::album_as_work(&t.album)).filter(|w| !w.is_empty()));
+        }).or_else(|| Some(parse::album_as_work(&t.album)).filter(|w| !w.is_empty() && !parse::generic_album(&t.album)));
     }
     p.part_no = x.movement_no.or_else(|| p.part.as_deref().and_then(parse::movement_number));
     p
@@ -261,11 +262,7 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
         // the work and its songs the parts ("Glassworks": "Opening",
         // "Floe"...). Not for collections of separate pieces.
         let (first, _) = &placed[idx[0]];
-        let collection = first.compilation || {
-            let f = fold(&first.album);
-            ["greatest", "best of", "collection", "essential", "favourite", "favorite", "hits", "classics", "anthology", "selected"]
-                .iter().any(|w| f.contains(w))
-        };
+        let collection = first.compilation || parse::generic_album(&first.album);
         if idx.len() >= 3 && !collection && idx.iter().all(|i| placed[*i].1.whole && placed[*i].1.catalogue.is_none()) {
             let work = parse::album_as_work(&first.album);
             if !work.is_empty() {
@@ -371,7 +368,7 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "2";
+const VERSION: &str = "3";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
@@ -629,6 +626,14 @@ pub fn composer(lib: &Library, v: Option<&View>, id: i64) -> DbResult<Option<Val
         list.push((natural_key(&title), json!({"id": wid, "title": title, "catalogue": cat, "recordings": recs})));
     }
     list.sort_by(|a, b| a.0.cmp(&b.0));
+    // Their essential works, with the library's copy where it has one.
+    if let Some(k) = find_composer(&name, false) {
+        let ess: Vec<Value> = essentials::list().iter().filter(|e| e.composer == k).map(|e| {
+            let work = list.iter().find(|(_, w)| e.matches(w["title"].as_str().unwrap_or_default(), w["catalogue"].as_str())).map(|(_, w)| w["id"].clone());
+            json!({"title": e.title, "catalogue": e.catalogue, "form": e.form, "work_id": work})
+        }).collect();
+        c["essentials"] = json!(ess);
+    }
     c["works"] = json!(list.into_iter().map(|(_, w)| w).collect::<Vec<_>>());
     c["other"] = json!(recordings(lib, by_work.remove(&None).unwrap_or_default(), &name)?);
     c["albums"] = json!(album_list(lib, &albums)?);
@@ -688,6 +693,8 @@ pub fn works(lib: &Library, v: Option<&View>) -> DbResult<Value> {
         }
         a.plays += r.plays;
     }
+    let mut composers: HashMap<usize, (i64, usize)> = HashMap::new();
+    let mut have: HashSet<usize> = HashSet::new();
     let list: Vec<Value> = lib.db.read(|c| {
         let mut st = c.prepare(
             "SELECT w.id, w.title, w.catalogue, c.id, c.short, c.name, c.born, c.period FROM classical_works w
@@ -697,11 +704,36 @@ pub fn works(lib: &Library, v: Option<&View>) -> DbResult<Value> {
             .collect::<DbResult<Vec<_>>>()
     })?.into_iter().filter_map(|(id, title, cat, cid, short, name, born, period)| {
         let a = agg.get(&id)?;
-        let form = parse::form(&title);
+        let known = find_composer(&name, false);
+        let essential = known.and_then(|k| essentials::find(k, &title, cat.as_deref()));
+        let form = essential.and_then(|e| essentials::list()[e].form).or_else(|| parse::form(&title));
+        if let Some(k) = known {
+            composers.entry(k).or_insert((cid, 0)).1 += a.first.len();
+        }
+        if let Some(e) = essential {
+            have.insert(e);
+        }
         Some(json!({"id": id, "title": title, "catalogue": cat, "composer_id": cid, "short": short, "composer": name, "born": born,
-            "period": period, "form": form, "recordings": a.albums.len(), "duration_ms": a.duration, "plays": a.plays, "tracks": a.first}))
+            "period": period, "form": form, "recordings": a.albums.len(), "duration_ms": a.duration, "plays": a.plays, "tracks": a.first,
+            "essential": essential.is_some()}))
     }).collect();
-    Ok(json!({"works": list, "forms": parse::FORMS.iter().map(|(n, _)| *n).collect::<Vec<_>>()}))
+    // Essential works the library lacks: by its composers first, the ones
+    // it has most of leading, then by composers it doesn't have yet.
+    let mut by_period: HashMap<&str, usize> = HashMap::new();
+    for (k, (_, n)) in &composers {
+        *by_period.entry(known(*k).period).or_default() += n;
+    }
+    let mut missing: Vec<(bool, usize, Value)> = essentials::list().iter().enumerate().filter(|(i, _)| !have.contains(i)).map(|(_, e)| {
+        let k = known(e.composer);
+        // Composers the library lacks rank by how much it has from their era.
+        let (cid, n) = composers.get(&e.composer).copied()
+            .map_or((None, by_period.get(k.period).copied().unwrap_or(0)), |(c, n)| (Some(c), n));
+        (cid.is_none(), usize::MAX - n, json!({"title": e.title, "catalogue": e.catalogue, "composer_id": cid, "composer": k.name,
+            "short": k.short, "born": k.born, "period": k.period, "form": e.form}))
+    }).collect();
+    missing.sort_by_key(|(absent, n, _)| (*absent, *n));
+    Ok(json!({"works": list, "missing": missing.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+        "forms": parse::FORMS.iter().map(|(n, _)| *n).collect::<Vec<_>>()}))
 }
 
 /// What the Now Playing page shows instead of lyrics for a classical song.

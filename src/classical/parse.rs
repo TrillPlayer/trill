@@ -7,16 +7,26 @@ use std::sync::OnceLock;
 
 /// The kind of piece a work's title names, for browsing by form.
 pub const FORMS: &[(&str, &[&str])] = &[
-    ("Symphonies", &["symphony", "symphonie", "sinfonie", "sinfonia"]),
-    ("Concertos", &["concerto", "konzert", "concertos", "concerti"]),
+    ("Symphonies", &["symphony", "symphonie", "sinfonie", "sinfonia", "symphonies"]),
+    ("Concertos", &["concerto", "konzert", "concertos", "concerti", "concierto", "concertino"]),
     ("Sonatas", &["sonata", "sonate", "sonatina", "sonatas"]),
-    ("Opera", &["opera", "act", "akt", "aria", "scene", "overture", "ouverture", "intermezzo", "libretto"]),
-    ("Choral", &["mass", "messe", "requiem", "missa", "magnificat", "gloria", "cantata", "kantate", "oratorio", "motet", "hymn", "chant", "psalm", "ave", "stabat", "miserere", "te deum"]),
-    ("Chamber", &["quartet", "quartett", "quintet", "trio", "duo", "octet", "septet", "sextet", "serenade", "divertimento"]),
-    ("Keyboard", &["nocturne", "prelude", "preludes", "étude", "etude", "etudes", "fugue", "waltz", "waltzes", "valse", "mazurka", "polonaise", "impromptu", "ballade", "bagatelle", "bagatelles", "gymnopedie", "gymnopédie", "gnossienne", "clavier", "klavier", "metamorphosis", "piano", "organ", "invention", "partita", "moments"]),
-    ("Dances & suites", &["suite", "suites", "dance", "dances", "march", "marche", "polka", "minuet", "menuet", "gavotte", "bourree", "tarantella", "rhapsody", "variations"]),
+    ("Opera", &["opera", "act", "akt", "aria", "libretto", "operetta"]),
+    ("Choral", &["mass", "messe", "requiem", "missa", "magnificat", "gloria", "cantata", "kantate", "oratorio", "motet", "hymn", "chant", "psalm", "psalms", "ave", "stabat", "miserere", "te deum", "vespers", "passion", "anthem", "choir", "chorus"]),
+    ("Chamber", &["quartet", "quartett", "quintet", "trio", "duo", "octet", "septet", "sextet", "serenade", "divertimento", "string quartet"]),
+    ("Orchestral", &["overture", "ouverture", "tone poem", "symphonic poem", "orchestra", "orchestral", "strings", "intermezzo", "ballet", "fantasia", "fanfare", "romance", "romanze", "adagio for", "poem"]),
+    ("Keyboard", &["nocturne", "nocturnes", "prelude", "preludes", "étude", "etude", "etudes", "études", "fugue", "waltz", "waltzes", "valse", "mazurka", "polonaise", "impromptu", "impromptus", "ballade", "ballades", "bagatelle", "bagatelles", "gymnopedie", "gymnopédie", "gymnopedies", "gnossienne", "gnossiennes", "clavier", "klavier", "metamorphosis", "piano", "organ", "invention", "partita", "moments", "variations", "arabesque", "arabesques", "toccata"]),
+    ("Dances & suites", &["suite", "suites", "dance", "dances", "march", "marche", "polka", "minuet", "menuet", "gavotte", "bourree", "tarantella", "rhapsody"]),
     ("Songs", &["song", "songs", "lied", "lieder", "cycle"]),
+    ("Film", &["soundtrack", "film", "motion picture", "original score"]),
 ];
+
+/// Album titles that gather separate pieces, never one work.
+pub fn generic_album(album: &str) -> bool {
+    let f = fold(album);
+    ["greatest", "best of", "collection", "essential", "favourite", "favorite", "hits", "classics", "classical", "anthology", "selected",
+        "beautiful", "relaxing", "music for", "moods", "masterpieces", "most famous", "the very best"]
+        .iter().any(|w| f.contains(w))
+}
 
 /// The form a work's title names (the first that matches), if any.
 pub fn form(title: &str) -> Option<&'static str> {
@@ -348,8 +358,24 @@ pub fn work_and_part(title: &str) -> (Option<String>, Option<String>) {
     match split_work(&t) {
         Some((w, p)) => (Some(tidy_title(&w)), Some(p)),
         None if looks_like_part(&t) => (None, Some(t)),
+        None if let Some((w, p)) = split_numbered_part(&t) => (Some(tidy_title(&w)), Some(p)),
         None => (Some(tidy_title(&t)), None),
     }
+}
+
+/// "Spring Passes, Pt. 1" -> ("Spring Passes", "Part 1").
+fn split_numbered_part(t: &str) -> Option<(String, String)> {
+    let trimmed = t.trim_end_matches(')');
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let [.., mark, num] = words.as_slice() else { return None };
+    let mark = mark.trim_start_matches('(').trim_end_matches('.').to_ascii_lowercase();
+    let roman = !num.is_empty() && num.chars().all(|c| matches!(c, 'I' | 'V' | 'X'));
+    if !matches!(mark.as_str(), "pt" | "part") || !(num.chars().all(|c| c.is_ascii_digit()) || roman) || words.len() < 3 {
+        return None;
+    }
+    let work = words[..words.len() - 2].join(" ");
+    let work = work.trim_end_matches([',', '-', ':', '(', ' ']).trim();
+    (work.chars().count() >= 3).then(|| (work.to_string(), format!("Part {num}")))
 }
 
 /// "Symphony No.3 In E Flat Major, Op.55" -> "Symphony No. 3 in E flat major, Op. 55".
@@ -426,6 +452,10 @@ pub fn work_key(title: &str) -> String {
         }
         if CATALOGUES.contains(&w) && words.get(i + 1).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) && (w.len() > 1 || matches!(w, "k" | "d" | "s" | "l")) {
             i += 2;
+            // "Op. 9 No. 2": the number within the opus goes too.
+            if words.get(i).is_some_and(|n| matches!(*n, "no" | "nr")) && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) {
+                i += 2;
+            }
             continue;
         }
         if w.len() > 2 && CATALOGUES.iter().any(|c| w.strip_prefix(c).is_some_and(|n| !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())) && c.len() > 1) {
@@ -532,6 +562,8 @@ mod tests {
         assert_eq!(work_and_part("Symphony 1- II. Andante cantibile con moto"), (Some("Symphony 1".into()), Some("II. Andante cantibile con moto".into())));
         assert_eq!(work_and_part("II: Molto Vivace - Presto - Molto Vivace - Presto"), (None, Some("II: Molto Vivace - Presto - Molto Vivace - Presto".into())));
         assert_eq!(work_and_part("Act I, Scene 2: Trial"), (None, Some("Act I, Scene 2: Trial".into())));
+        assert_eq!(work_and_part("Spring Passes, Pt. 2"), (Some("Spring Passes".into()), Some("Part 2".into())));
+        assert_eq!(work_key("Nocturne No. 2 in E-Flat major, Op. 9 No. 2"), work_key("Nocturne No. 2"));
         assert_eq!(work_and_part("Akhnaten: Act I, Scene 1. \"Funeral of Amenhotep III\"").0.unwrap(), "Akhnaten");
         assert_eq!(work_and_part("Orchestral Suite no. 3: Air"), (Some("Orchestral Suite No. 3".into()), Some("Air".into())));
         assert_eq!(work_and_part("Prometheus Overture, Op.43"), (Some("Prometheus Overture, Op. 43".into()), None));
@@ -579,6 +611,10 @@ mod tests {
         assert_eq!(form("Nocturne No. 20 in C-Sharp minor"), Some("Keyboard"));
         assert_eq!(form("Suite No. 3 in D major, BWV 1068"), Some("Dances & suites"));
         assert_eq!(form("Akhnaten"), None);
+        assert_eq!(form("Coriolan Overture, Op. 62"), Some("Orchestral"));
+        assert_eq!(form("Adagio for Strings and Organ in G minor"), Some("Orchestral"));
+        assert_eq!(form("24 Variations on \"Venni Amore\""), Some("Keyboard"));
+        assert_eq!(form("String Quartet No. 8"), Some("Chamber"));
         assert_eq!(form("Requiem in D minor, K. 626"), Some("Choral"));
     }
 

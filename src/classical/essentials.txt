@@ -1,0 +1,308 @@
+# Essential works, for recommending what to hear next in the Classical
+# section, whether or not the library has them.
+# composer (as in composers.txt) | work | catalogue | other titles it goes by (;) | form,
+# where the title doesn't say it
+# A catalogue number that names one work ties it to the library's copy;
+# otherwise the title (or another title) must match.
+Hildegard von Bingen|Ordo Virtutum|||Opera
+Hildegard von Bingen|Symphonia armonie celestium revelationum||A Feather on the Breath of God|Choral
+Guillaume de Machaut|Messe de Nostre Dame|||
+Josquin des Prez|Missa Pange lingua|||
+Thomas Tallis|Spem in alium|||Choral
+Thomas Tallis|If ye love me|||Choral
+Giovanni Pierluigi da Palestrina|Missa Papae Marcelli||Pope Marcellus Mass|
+William Byrd|Mass for Four Voices|||
+Tomás Luis de Victoria|Requiem (Officium defunctorum)||Officium defunctorum|
+Gregorio Allegri|Miserere||Miserere mei, Deus|
+John Dowland|Lachrimae, or Seaven Teares||Lachrimae;Flow my tears|Chamber
+Claudio Monteverdi|L'Orfeo|SV 318|Orfeo|Opera
+Claudio Monteverdi|Vespro della Beata Vergine|SV 206|Vespers of 1610;Vespers|Choral
+Henry Purcell|Dido and Aeneas|Z. 626||Opera
+Henry Purcell|Music for the Funeral of Queen Mary|Z. 860||Choral
+Johann Pachelbel|Canon and Gigue in D major|P. 37|Canon in D;Canon|Orchestral
+Arcangelo Corelli|Concerto grosso in G minor "Christmas Concerto"|Op. 6 No. 8|Christmas Concerto|
+Tomaso Albinoni|Adagio in G minor||Adagio|Orchestral
+Antonio Vivaldi|The Four Seasons|RV 269|Le quattro stagioni;Four Seasons;Spring;La primavera|Concertos
+Antonio Vivaldi|Gloria in D major|RV 589|Gloria|
+Antonio Vivaldi|L'estro armonico|Op. 3||Concertos
+Antonio Vivaldi|Stabat Mater|RV 621||
+Antonio Vivaldi|Concerto for Two Trumpets in C major|RV 537||
+Georg Philipp Telemann|Tafelmusik|TWV 55||Orchestral
+Georg Philipp Telemann|Viola Concerto in G major|TWV 51:G9||
+Jean-Philippe Rameau|Les Indes galantes|||Opera
+Jean-Philippe Rameau|Pièces de clavecin|||Keyboard
+Johann Sebastian Bach|Brandenburg Concertos|BWV 1046-1051|Brandenburg Concerto|
+Johann Sebastian Bach|Goldberg Variations|BWV 988|Aria with Diverse Variations|
+Johann Sebastian Bach|Cello Suites|BWV 1007-1012|Cello Suite;Suite for Solo Cello|
+Johann Sebastian Bach|Mass in B minor|BWV 232|Messe in h-moll|
+Johann Sebastian Bach|St Matthew Passion|BWV 244|Matthäus-Passion;Matthew Passion|
+Johann Sebastian Bach|The Well-Tempered Clavier|BWV 846-893|Das wohltemperierte Klavier;Well-Tempered Clavier|
+Johann Sebastian Bach|Orchestral Suite No. 3 in D major|BWV 1068|Air on the G String;Air|
+Johann Sebastian Bach|Toccata and Fugue in D minor|BWV 565||
+Johann Sebastian Bach|Sonatas and Partitas for Solo Violin|BWV 1001-1006|Partita for Solo Violin;Chaconne|
+Johann Sebastian Bach|Concerto for Two Violins in D minor|BWV 1043|Double Violin Concerto|
+Johann Sebastian Bach|Christmas Oratorio|BWV 248|Weihnachts-Oratorium|
+Johann Sebastian Bach|Jesu, Joy of Man's Desiring|BWV 147|Herz und Mund und Tat und Leben;Jesus bleibet meine Freude|Choral
+George Frideric Handel|Messiah|HWV 56|Hallelujah|Choral
+George Frideric Handel|Water Music|HWV 348-350||Orchestral
+George Frideric Handel|Music for the Royal Fireworks|HWV 351|Royal Fireworks|Orchestral
+George Frideric Handel|Zadok the Priest|HWV 258|Coronation Anthems|Choral
+George Frideric Handel|Xerxes|HWV 40|Serse;Ombra mai fu|Opera
+George Frideric Handel|Rinaldo|HWV 7|Lascia ch'io pianga|Opera
+George Frideric Handel|Arrival of the Queen of Sheba||Solomon|Orchestral
+Domenico Scarlatti|Keyboard Sonatas||Sonata|
+Giovanni Battista Pergolesi|Stabat Mater|||
+Christoph Willibald Gluck|Orfeo ed Euridice||Dance of the Blessed Spirits|Opera
+Joseph Haydn|The Creation|Hob. XXI:2|Die Schöpfung|Choral
+Joseph Haydn|Symphony No. 94 in G major "Surprise"||Surprise Symphony|
+Joseph Haydn|Symphony No. 104 in D major "London"||London Symphony|
+Joseph Haydn|Trumpet Concerto in E-flat major|Hob. VIIe:1||
+Joseph Haydn|String Quartet in C major "Emperor"|Op. 76 No. 3|Emperor Quartet|
+Joseph Haydn|Cello Concerto No. 1 in C major|Hob. VIIb:1||
+Luigi Boccherini|String Quintet in E major|Op. 11 No. 5|Minuet|
+Wolfgang Amadeus Mozart|Requiem in D minor|K. 626|Requiem;Lacrimosa|
+Wolfgang Amadeus Mozart|Eine kleine Nachtmusik|K. 525|Serenade No. 13|Chamber
+Wolfgang Amadeus Mozart|The Marriage of Figaro|K. 492|Le nozze di Figaro|Opera
+Wolfgang Amadeus Mozart|The Magic Flute|K. 620|Die Zauberflöte;Queen of the Night|Opera
+Wolfgang Amadeus Mozart|Don Giovanni|K. 527||Opera
+Wolfgang Amadeus Mozart|Symphony No. 40 in G minor|K. 550||
+Wolfgang Amadeus Mozart|Symphony No. 41 in C major "Jupiter"|K. 551|Jupiter Symphony|
+Wolfgang Amadeus Mozart|Piano Concerto No. 21 in C major|K. 467|Elvira Madigan|
+Wolfgang Amadeus Mozart|Piano Concerto No. 20 in D minor|K. 466||
+Wolfgang Amadeus Mozart|Clarinet Concerto in A major|K. 622||
+Wolfgang Amadeus Mozart|Piano Sonata No. 11 in A major|K. 331|Rondo alla Turca;Turkish March|
+Wolfgang Amadeus Mozart|Ave verum corpus|K. 618||
+Wolfgang Amadeus Mozart|Exsultate, jubilate|K. 165||Choral
+Ludwig van Beethoven|Symphony No. 3 in E-flat major "Eroica"|Op. 55|Eroica|
+Ludwig van Beethoven|Symphony No. 5 in C minor|Op. 67||
+Ludwig van Beethoven|Symphony No. 6 in F major "Pastoral"|Op. 68|Pastoral Symphony|
+Ludwig van Beethoven|Symphony No. 7 in A major|Op. 92||
+Ludwig van Beethoven|Symphony No. 9 in D minor "Choral"|Op. 125|Ode to Joy;Choral Symphony|
+Ludwig van Beethoven|Piano Sonata No. 14 in C-sharp minor "Moonlight"|Op. 27 No. 2|Moonlight Sonata|
+Ludwig van Beethoven|Piano Sonata No. 8 in C minor "Pathétique"|Op. 13|Pathétique;Pathetique|
+Ludwig van Beethoven|Piano Sonata No. 23 in F minor "Appassionata"|Op. 57|Appassionata|
+Ludwig van Beethoven|Piano Concerto No. 5 in E-flat major "Emperor"|Op. 73|Emperor Concerto|
+Ludwig van Beethoven|Violin Concerto in D major|Op. 61||
+Ludwig van Beethoven|Für Elise|WoO 59|Bagatelle No. 25|Keyboard
+Ludwig van Beethoven|String Quartet No. 14 in C-sharp minor|Op. 131||
+Ludwig van Beethoven|Missa solemnis|Op. 123||
+Ludwig van Beethoven|Fidelio|Op. 72||Opera
+Niccolò Paganini|24 Caprices for Solo Violin|Op. 1|Caprice No. 24;Caprices|Chamber
+Gioachino Rossini|The Barber of Seville||Il barbiere di Siviglia|Opera
+Gioachino Rossini|William Tell Overture||Guillaume Tell;William Tell|
+Franz Schubert|Symphony No. 8 in B minor "Unfinished"|D. 759|Unfinished Symphony|
+Franz Schubert|Symphony No. 9 in C major "Great"|D. 944|The Great|
+Franz Schubert|Winterreise|D. 911||Songs
+Franz Schubert|Piano Quintet in A major "Trout"|D. 667|Trout Quintet;Forellenquintett|
+Franz Schubert|String Quintet in C major|D. 956||
+Franz Schubert|Impromptus|D. 899|Impromptu|
+Franz Schubert|Ave Maria|D. 839|Ellens dritter Gesang|
+Franz Schubert|Piano Sonata No. 21 in B-flat major|D. 960||
+Gaetano Donizetti|L'elisir d'amore||Una furtiva lagrima|Opera
+Vincenzo Bellini|Norma||Casta diva|Opera
+Hector Berlioz|Symphonie fantastique|Op. 14||
+Felix Mendelssohn|Violin Concerto in E minor|Op. 64||
+Felix Mendelssohn|A Midsummer Night's Dream|Op. 61|Wedding March;Ein Sommernachtstraum|Orchestral
+Felix Mendelssohn|Symphony No. 4 in A major "Italian"|Op. 90|Italian Symphony|
+Felix Mendelssohn|The Hebrides|Op. 26|Fingal's Cave|Orchestral
+Frédéric Chopin|Nocturnes||Nocturne|
+Frédéric Chopin|Ballades||Ballade|
+Frédéric Chopin|Preludes|Op. 28|Prelude;Raindrop|
+Frédéric Chopin|Études|Op. 10|Etude;Étude;Revolutionary|
+Frédéric Chopin|Piano Concerto No. 1 in E minor|Op. 11||
+Frédéric Chopin|Piano Sonata No. 2 in B-flat minor|Op. 35|Funeral March|
+Frédéric Chopin|Polonaise in A-flat major "Heroic"|Op. 53|Heroic Polonaise|
+Frédéric Chopin|Waltzes||Waltz;Minute Waltz|
+Robert Schumann|Kinderszenen|Op. 15|Scenes from Childhood;Träumerei|Keyboard
+Robert Schumann|Piano Concerto in A minor|Op. 54||
+Robert Schumann|Dichterliebe|Op. 48||Songs
+Robert Schumann|Carnaval|Op. 9||Keyboard
+Franz Liszt|Hungarian Rhapsody No. 2|S. 244/2|Hungarian Rhapsody|
+Franz Liszt|Liebesträume|S. 541|Liebestraum|Keyboard
+Franz Liszt|Piano Sonata in B minor|S. 178||
+Franz Liszt|La campanella|||Keyboard
+Richard Wagner|Tristan und Isolde|WWV 90|Tristan and Isolde|Opera
+Richard Wagner|Die Walküre|WWV 86B|Ride of the Valkyries|Opera
+Richard Wagner|Tannhäuser|WWV 70||Opera
+Richard Wagner|Lohengrin|WWV 75|Bridal Chorus|Opera
+Giuseppe Verdi|La traviata|||Opera
+Giuseppe Verdi|Rigoletto||La donna è mobile|Opera
+Giuseppe Verdi|Aida||Triumphal March|Opera
+Giuseppe Verdi|Messa da Requiem||Requiem;Dies irae|
+Giuseppe Verdi|Nabucco||Chorus of the Hebrew Slaves;Va, pensiero|Opera
+César Franck|Violin Sonata in A major|||
+César Franck|Panis angelicus|||Choral
+Bedřich Smetana|Má vlast||Vltava;The Moldau|Orchestral
+Anton Bruckner|Symphony No. 7 in E major|||
+Anton Bruckner|Symphony No. 4 in E-flat major "Romantic"|||
+Johann Strauss II|The Blue Danube|Op. 314|An der schönen blauen Donau;Blue Danube|Orchestral
+Johann Strauss II|Die Fledermaus|||Opera
+Johann Strauss I|Radetzky March|Op. 228||
+Alexander Borodin|Polovtsian Dances||Prince Igor|
+Johannes Brahms|Symphony No. 1 in C minor|Op. 68||
+Johannes Brahms|Symphony No. 4 in E minor|Op. 98||
+Johannes Brahms|A German Requiem|Op. 45|Ein deutsches Requiem|
+Johannes Brahms|Violin Concerto in D major|Op. 77||
+Johannes Brahms|Piano Concerto No. 2 in B-flat major|Op. 83||
+Johannes Brahms|Hungarian Dances|WoO 1|Hungarian Dance|
+Johannes Brahms|Clarinet Quintet in B minor|Op. 115||
+Johannes Brahms|Wiegenlied|Op. 49 No. 4|Lullaby;Brahms' Lullaby|Songs
+Camille Saint-Saëns|The Carnival of the Animals||Le carnaval des animaux;The Swan;Le cygne|Orchestral
+Camille Saint-Saëns|Symphony No. 3 in C minor "Organ"|Op. 78|Organ Symphony|
+Camille Saint-Saëns|Danse macabre|Op. 40||Orchestral
+Léo Delibes|Lakmé||Flower Duet|Opera
+Max Bruch|Violin Concerto No. 1 in G minor|Op. 26||
+Georges Bizet|Carmen||Habanera;Toreador|Opera
+Georges Bizet|L'Arlésienne Suites||L'Arlésienne|
+Modest Mussorgsky|Pictures at an Exhibition|||Orchestral
+Modest Mussorgsky|Night on Bald Mountain|||Orchestral
+Pyotr Ilyich Tchaikovsky|Swan Lake|Op. 20||Orchestral
+Pyotr Ilyich Tchaikovsky|The Nutcracker|Op. 71|Nutcracker Suite;Dance of the Sugar Plum Fairy|Orchestral
+Pyotr Ilyich Tchaikovsky|Symphony No. 6 in B minor "Pathétique"|Op. 74|Pathétique Symphony|
+Pyotr Ilyich Tchaikovsky|Piano Concerto No. 1 in B-flat minor|Op. 23||
+Pyotr Ilyich Tchaikovsky|Violin Concerto in D major|Op. 35||
+Pyotr Ilyich Tchaikovsky|1812 Overture|Op. 49||
+Pyotr Ilyich Tchaikovsky|Romeo and Juliet Fantasy Overture||Romeo and Juliet|
+Pyotr Ilyich Tchaikovsky|The Sleeping Beauty|Op. 66||Orchestral
+Antonín Dvořák|Symphony No. 9 in E minor "From the New World"|Op. 95|New World Symphony;From the New World|
+Antonín Dvořák|Cello Concerto in B minor|Op. 104||
+Antonín Dvořák|Slavonic Dances|Op. 46|Slavonic Dance|
+Antonín Dvořák|String Quartet No. 12 in F major "American"|Op. 96|American Quartet|
+Antonín Dvořák|Rusalka|Op. 114|Song to the Moon|Opera
+Jules Massenet|Thaïs||Méditation|Opera
+Edvard Grieg|Peer Gynt Suites||Peer Gynt;In the Hall of the Mountain King;Morning Mood|
+Edvard Grieg|Piano Concerto in A minor|Op. 16||
+Edvard Grieg|Holberg Suite|Op. 40||
+Edvard Grieg|Lyric Pieces||Lyric Piece|Keyboard
+Nikolai Rimsky-Korsakov|Scheherazade|Op. 35||Orchestral
+Nikolai Rimsky-Korsakov|Flight of the Bumblebee|||Orchestral
+Gabriel Fauré|Requiem|Op. 48|Pie Jesu|
+Gabriel Fauré|Pavane|Op. 50||Orchestral
+Gabriel Fauré|Élégie|Op. 24||Chamber
+Edward Elgar|Enigma Variations|Op. 36|Nimrod;Variations on an Original Theme|
+Edward Elgar|Cello Concerto in E minor|Op. 85||
+Edward Elgar|Pomp and Circumstance Marches|Op. 39|Land of Hope and Glory|Orchestral
+Edward Elgar|Salut d'amour|Op. 12||Chamber
+Giacomo Puccini|La bohème|||Opera
+Giacomo Puccini|Tosca|||Opera
+Giacomo Puccini|Madama Butterfly||Un bel dì|Opera
+Giacomo Puccini|Turandot||Nessun dorma|Opera
+Giacomo Puccini|Gianni Schicchi||O mio babbino caro|Opera
+Gustav Mahler|Symphony No. 5 in C-sharp minor||Adagietto|
+Gustav Mahler|Symphony No. 2 in C minor "Resurrection"||Resurrection Symphony|
+Gustav Mahler|Das Lied von der Erde|||
+Gustav Mahler|Symphony No. 9 in D major|||
+Claude Debussy|Clair de lune||Suite bergamasque|Keyboard
+Claude Debussy|Prélude à l'après-midi d'un faune||Prelude to the Afternoon of a Faun|
+Claude Debussy|La mer|||Orchestral
+Claude Debussy|Préludes||Prelude;La fille aux cheveux de lin|
+Claude Debussy|Arabesques||Arabesque|
+Pietro Mascagni|Cavalleria rusticana||Intermezzo|Opera
+Richard Strauss|Also sprach Zarathustra|Op. 30|Thus Spoke Zarathustra|Orchestral
+Richard Strauss|Four Last Songs||Vier letzte Lieder|
+Richard Strauss|Der Rosenkavalier|Op. 59||Opera
+Jean Sibelius|Finlandia|Op. 26||Orchestral
+Jean Sibelius|Violin Concerto in D minor|Op. 47||
+Jean Sibelius|Symphony No. 2 in D major|Op. 43||
+Jean Sibelius|Symphony No. 5 in E-flat major|Op. 82||
+Erik Satie|Gymnopédies||Gymnopédie;Gymnopedie|
+Erik Satie|Gnossiennes||Gnossienne|
+Ralph Vaughan Williams|The Lark Ascending|||Orchestral
+Ralph Vaughan Williams|Fantasia on a Theme by Thomas Tallis||Tallis Fantasia|
+Ralph Vaughan Williams|Fantasia on Greensleeves||Greensleeves|
+Sergei Rachmaninoff|Piano Concerto No. 2 in C minor|Op. 18||
+Sergei Rachmaninoff|Piano Concerto No. 3 in D minor|Op. 30||
+Sergei Rachmaninoff|Rhapsody on a Theme of Paganini|Op. 43||
+Sergei Rachmaninoff|Vespers|Op. 37|All-Night Vigil|
+Sergei Rachmaninoff|Vocalise|Op. 34 No. 14||Songs
+Gustav Holst|The Planets|Op. 32|Mars;Jupiter;Venus|Orchestral
+Arnold Schoenberg|Verklärte Nacht|Op. 4|Transfigured Night|Orchestral
+Maurice Ravel|Boléro||Bolero|Orchestral
+Maurice Ravel|Daphnis et Chloé|||Orchestral
+Maurice Ravel|Pavane pour une infante défunte||Pavane|Keyboard
+Maurice Ravel|Piano Concerto in G major|||
+Maurice Ravel|Gaspard de la nuit|||Keyboard
+Manuel de Falla|El amor brujo||Ritual Fire Dance|Orchestral
+Béla Bartók|Concerto for Orchestra|Sz. 116||
+Béla Bartók|Music for Strings, Percussion and Celesta|Sz. 106||
+Igor Stravinsky|The Rite of Spring||Le sacre du printemps|Orchestral
+Igor Stravinsky|The Firebird||L'oiseau de feu|Orchestral
+Igor Stravinsky|Petrushka|||Orchestral
+Sergei Prokofiev|Romeo and Juliet|Op. 64|Dance of the Knights;Montagues and Capulets|Orchestral
+Sergei Prokofiev|Peter and the Wolf|Op. 67||Orchestral
+Sergei Prokofiev|Symphony No. 1 in D major "Classical"|Op. 25|Classical Symphony|
+Carl Orff|Carmina Burana||O Fortuna|Choral
+George Gershwin|Rhapsody in Blue|||
+George Gershwin|An American in Paris|||Orchestral
+George Gershwin|Porgy and Bess||Summertime|Opera
+Aaron Copland|Appalachian Spring|||Orchestral
+Aaron Copland|Fanfare for the Common Man|||
+Joaquín Rodrigo|Concierto de Aranjuez|||
+Aram Khachaturian|Spartacus||Adagio of Spartacus and Phrygia|Orchestral
+Aram Khachaturian|Gayane||Sabre Dance|Orchestral
+Dmitri Shostakovich|Symphony No. 5 in D minor|Op. 47||
+Dmitri Shostakovich|String Quartet No. 8 in C minor|Op. 110||
+Dmitri Shostakovich|Jazz Suite No. 2||Waltz No. 2;Suite for Variety Orchestra|
+Dmitri Shostakovich|Piano Concerto No. 2 in F major|Op. 102||
+Olivier Messiaen|Quartet for the End of Time||Quatuor pour la fin du temps|
+Samuel Barber|Adagio for Strings|Op. 11||
+John Cage|In a Landscape|||Keyboard
+John Cage|Sonatas and Interludes|||
+Benjamin Britten|War Requiem|Op. 66||
+Benjamin Britten|The Young Person's Guide to the Orchestra|Op. 34||
+Benjamin Britten|Peter Grimes|Op. 33|Four Sea Interludes;Sea Interludes|Opera
+Leonard Bernstein|West Side Story||Symphonic Dances from West Side Story|Opera
+Leonard Bernstein|Chichester Psalms|||
+Astor Piazzolla|Libertango|||Chamber
+Astor Piazzolla|Oblivion|||Chamber
+György Ligeti|Lux aeterna|||Choral
+György Ligeti|Atmosphères|||Orchestral
+Henryk Górecki|Symphony No. 3 "Symphony of Sorrowful Songs"|Op. 36|Symphony of Sorrowful Songs|
+Krzysztof Penderecki|Threnody to the Victims of Hiroshima|||Orchestral
+Arvo Pärt|Spiegel im Spiegel|||Chamber
+Arvo Pärt|Für Alina|||Keyboard
+Arvo Pärt|Fratres|||Orchestral
+Arvo Pärt|Tabula rasa|||Orchestral
+Arvo Pärt|Cantus in Memoriam Benjamin Britten|||Orchestral
+Terry Riley|In C|||Chamber
+Steve Reich|Music for 18 Musicians|||Chamber
+Steve Reich|Different Trains|||Chamber
+Steve Reich|Electric Counterpoint|||Chamber
+Philip Glass|Glassworks||Opening;Floe;Islands;Rubric;Façades;Closing|Chamber
+Philip Glass|Einstein on the Beach||Knee Play|Opera
+Philip Glass|Koyaanisqatsi|||Film
+Philip Glass|Metamorphosis||Metamorphosis One;Metamorphosis Two|
+Philip Glass|Mad Rush|||Keyboard
+Philip Glass|Akhnaten|||Opera
+Philip Glass|Satyagraha|||Opera
+Philip Glass|Violin Concerto No. 1|||
+Philip Glass|Music in Twelve Parts|||Chamber
+Philip Glass|String Quartet No. 3 "Mishima"||Mishima|
+Philip Glass|The Hours|||Film
+Philip Glass|Symphony No. 4 "Heroes"||Heroes Symphony|
+Philip Glass|Études for Piano||Etude;Étude|
+John Tavener|The Protecting Veil|||Orchestral
+John Tavener|Song for Athene|||
+John Rutter|Requiem|||
+Michael Nyman|The Piano||The Heart Asks Pleasure First|
+John Adams|Short Ride in a Fast Machine|||Orchestral
+John Adams|Shaker Loops|||Chamber
+John Adams|Nixon in China|||Opera
+Gavin Bryars|The Sinking of the Titanic|||Chamber
+Gavin Bryars|Jesus' Blood Never Failed Me Yet|||Chamber
+Karl Jenkins|The Armed Man: A Mass for Peace||The Armed Man;Benedictus|
+Karl Jenkins|Palladio|||Orchestral
+Eric Whitacre|Lux Aurumque|||Choral
+Max Richter|On the Nature of Daylight|||Chamber
+Max Richter|Recomposed: Vivaldi – The Four Seasons||Recomposed|Orchestral
+Max Richter|Sleep|||Chamber
+Jóhann Jóhannsson|Orphée|||Film
+Ludovico Einaudi|Nuvole bianche|||Keyboard
+Ludovico Einaudi|Divenire|||Keyboard
+Ólafur Arnalds|Saman|||Chamber
+Nils Frahm|Says|||Keyboard
+Caroline Shaw|Partita for 8 Voices|||
+Ennio Morricone|The Mission||Gabriel's Oboe|Film
+Ennio Morricone|Cinema Paradiso|||Film
+John Williams|Star Wars|||Film
+John Williams|Schindler's List|||Film
