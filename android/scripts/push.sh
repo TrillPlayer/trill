@@ -9,8 +9,10 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 check=0
 if [[ ${1:-} == --check ]]; then check=1; shift; fi
 
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/trill/phone-adb"
+
 # Only use Android's connect service. Its pairing port cannot install updates.
-phone_addresses() {
+mdns_addresses() {
   local prefix="adb-$TRILL_PHONE_SERIAL-"
   if command -v avahi-browse >/dev/null; then
     timeout 6 avahi-browse -rtp _adb-tls-connect._tcp |
@@ -22,24 +24,65 @@ phone_addresses() {
   adb mdns services | awk -v prefix="$prefix" 'index($1, prefix) == 1 && $2 ~ /^_adb-tls-connect\._tcp\.?$/ {print $3}'
 }
 
+# Without multicast, scan the phone's wireless debugging port range. Every
+# candidate must still report the configured serial before it is used.
+scan_addresses() {
+  local ip=${TRILL_PHONE_IP:-}
+  [[ -n $ip || ! -r $cache ]] || ip=$(sed -n 's/^\([0-9.]*\):[0-9]*$/\1/p' "$cache")
+  ip=${ip:-10.10.0.200}
+  [[ $ip =~ ^[0-9.]+$ ]] || return 0
+  printf 'Scanning %s for wireless debugging ports\n' "$ip" >&2
+  if command -v nmap >/dev/null; then
+    timeout 60 nmap -Pn -T4 --open -p 30000-49999 -oG - "$ip" 2>/dev/null |
+      grep -o '[0-9]*/open/tcp' | cut -d/ -f1 | sed "s/^/$ip:/" || true
+  else
+    local port
+    for port in $(seq 30000 49999); do
+      timeout 0.2 bash -c "exec 3<>/dev/tcp/$ip/$port" 2>/dev/null && printf '%s:%s\n' "$ip" "$port"
+    done
+  fi
+}
+
 phone_matches() {
   local id
   id=$(timeout 5 adb -s "$1" shell getprop ro.serialno 2>/dev/null | tr -d '\r') || return 1
   [[ "$id" == "$TRILL_PHONE_SERIAL" ]]
 }
 
-find_phone() {
-  local address
+try_addresses() {
+  local method=$1 address tried=()
   while read -r address; do
     [[ $address =~ ^([0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]{1,5}$ ]] || continue
+    tried+=("$address")
     timeout 8 adb connect "$address" >&2 || continue
-    if phone_matches "$address"; then printf '%s\n' "$address"; return; fi
-  done < <(phone_addresses | awk '!seen[$0]++')
-  # USB or an already connected ADB transport also works without multicast.
+    if phone_matches "$address"; then
+      printf 'Phone found at %s (%s)\n' "$address" "$method" >&2
+      mkdir -p "${cache%/*}" && printf '%s\n' "$address" >"$cache"
+      # Drop transports left behind by ports that were not the phone.
+      local other
+      for other in "${tried[@]}"; do
+        [[ $other == "$address" ]] || adb disconnect "$other" >/dev/null 2>&1 || true
+      done
+      printf '%s\n' "$address"
+      return 0
+    fi
+  done < <(awk '!seen[$0]++')
+  return 1
+}
+
+find_phone() {
+  local address
+  # USB or an already connected ADB transport needs no discovery.
   while read -r address; do
-    if phone_matches "$address"; then printf '%s\n' "$address"; return; fi
+    if phone_matches "$address"; then
+      printf 'Phone already connected as %s\n' "$address" >&2
+      printf '%s\n' "$address"; return
+    fi
   done < <(adb devices -l | awk '$2 == "device" {print $1}')
-  fail "Cannot find the configured phone. Check Wireless debugging and Wi-Fi, or connect it by USB."
+  if [[ -r $cache ]]; then try_addresses "last good address" <"$cache" && return; fi
+  mdns_addresses | try_addresses mDNS && return
+  scan_addresses | try_addresses "port scan" && return
+  fail "Cannot find the phone. Turn on Wireless debugging on the phone (Settings > System > Developer options), keep it on the same Wi-Fi, or plug it in by USB."
 }
 
 if [[ $# == 1 && $1 == phone ]]; then
