@@ -218,8 +218,6 @@ svg[viewBox] {
   .play-pick span, .play-for-me span { display: none; }
   .play-for-me { padding: 6px; }
 }
-.featured-favourites .bar-row { gap: 6px; }
-.featured-favourites .bar-row .btn { max-width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; border-radius: 999px; }
 @container (max-width: 470px) {
   .shelf-head { gap: 1px; }
   .pick-caption { visibility: hidden; }

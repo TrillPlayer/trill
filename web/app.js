@@ -1314,6 +1314,7 @@ const christmasLink = $('.side-music a[href="#/christmas"]');
 let currentSection = "";
 function setSection(sec) {
   currentSection = sec;
+  $('.side-music a[href="#/favourites"]').hidden = !S.pid && !S.me;
   const subpage = (/^#\/(?:tour|guide)\//.test(location.hash) || location.hash === "#/tours") ? "#/guides" : location.hash;
   const active = sec === "music" && !$(".app").classList.contains("sidebar-collapsed")
     && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === subpage);
@@ -3201,10 +3202,9 @@ async function featuredBody() {
   if (history.state?.pickSeed == null) history.replaceState({ ...history.state, pickSeed: seed }, "");
   const albums = (sort, start = 0, tags = []) => rpc(P, ["albums", start, RAIL_BATCH, "tags:lyjaSEkD", `sort:${sort}`, ...tags]);
   const similarTags = [catalogueShuffle()];
-  const [listening, fresh, favs, similar, random, recent, suggestions] = await Promise.all([
+  const [listening, fresh, similar, random, recent, suggestions] = await Promise.all([
     listeningPage(P, "music").catch(() => ({})),
     albums("new"),
-    rpc(P, ["favorites", "items", 0, 12]).catch(() => ({})),
     albums("similar", 0, similarTags).catch(() => ({})),
     randomAlbums(P, seed).catch(() => ({})),
     albums("recentlyplayed").catch(() => ({})),
@@ -3222,11 +3222,7 @@ async function featuredBody() {
       shelf("Recently added", fresh, "new"),
       shelf("Recently played", recent, "recentlyplayed"),
       shelf(similarTitle, similar, "similar", similarTags))
-      : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."),
-    P || S.me ? h("section", { class: "featured-favourites" },
-      h("div", { class: "shelf-head" }, h("h2", {}, "Favourites"),
-        h("a", { class: "shelf-action", href: "#/favourites" }, favs.loop_loop?.length ? "Edit" : "Add favourites")),
-      favs.loop_loop?.length ? h("div", { class: "bar-row" }, favs.loop_loop.map((f) => favouriteItem(f, P, "btn quiet small", f.name))) : null) : null);
+      : empty("Your library is empty", "Add music to your music folder and it will be picked up automatically."));
 }
 
 // ---------------------------------------------------------------- music
