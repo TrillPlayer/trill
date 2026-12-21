@@ -4,8 +4,8 @@ description: Browse classical albums by composer, work and recording, with progr
 ---
 
 Classical albums stay in **Music**, and they also get a **Classical** section
-of their own. It appears in the sidebar (and as a button on the Music page)
-once the library has any classical albums.
+of their own. It appears in the sidebar, and in the tab bar on phones, once
+the library has any classical albums.
 
 ## What counts as classical
 

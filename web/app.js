@@ -3319,8 +3319,7 @@ async function musicView(tab) {
     h("div", { class: "head music-head" }, h("h1", {}, "Music"),
       tab === "featured" ? h("div", { class: "music-shortcuts" },
         h("a", { class: "btn quiet small", href: "#/guides", hidden: !S.toursOn }, svgIcon("tours"), "Guides"),
-        !christmasLink.hidden ? h("a", { class: "btn quiet small", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null,
-        h("a", { class: "btn quiet small classical-shortcut", href: "#/classical", hidden: !S.classical }, svgIcon("classical"), "Classical")) : null,
+        !christmasLink.hidden ? h("a", { class: "btn quiet small", href: christmasLink.hash }, svgIcon("christmas"), "Christmas") : null) : null,
       h("nav", { class: "seg", "aria-label": "Music" }, MUSIC_TABS.map(([k, l]) => h("a", { href: `#/music/${k}`, "aria-current": k === tab ? "page" : null }, l))),
       tools),
     body);
