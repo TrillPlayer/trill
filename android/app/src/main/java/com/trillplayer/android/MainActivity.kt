@@ -154,12 +154,22 @@ class MainActivity : ComponentActivity() {
             if (active?.isConnected == true && active.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE &&
                 active.isCommandAvailable(Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS)) {
                 routedVolumeKey = keyCode
-                when (keyCode) {
-                    KeyEvent.KEYCODE_VOLUME_UP -> active.increaseDeviceVolume(C.VOLUME_FLAG_SHOW_UI)
-                    KeyEvent.KEYCODE_VOLUME_DOWN -> active.decreaseDeviceVolume(C.VOLUME_FLAG_SHOW_UI)
-                    KeyEvent.KEYCODE_VOLUME_MUTE -> if (event.repeatCount == 0) {
-                        active.setDeviceMuted(!active.isDeviceMuted, C.VOLUME_FLAG_SHOW_UI)
+                val step = when (keyCode) {
+                    KeyEvent.KEYCODE_VOLUME_UP -> 1
+                    KeyEvent.KEYCODE_VOLUME_DOWN -> -1
+                    else -> 0
+                }
+                if (step != 0) {
+                    // Android shows no volume panel for a key the app takes, so the web
+                    // UI steps the player and shows its own; if it can't, step it here.
+                    web.evaluateJavascript("window.TrillAndroid?.volumeKey($step) === true") { shown ->
+                        if (shown != "true" && active.isConnected) {
+                            if (step > 0) active.increaseDeviceVolume(C.VOLUME_FLAG_SHOW_UI)
+                            else active.decreaseDeviceVolume(C.VOLUME_FLAG_SHOW_UI)
+                        }
                     }
+                } else if (event.repeatCount == 0) {
+                    active.setDeviceMuted(!active.isDeviceMuted, C.VOLUME_FLAG_SHOW_UI)
                 }
                 return true
             }
@@ -170,6 +180,7 @@ class MainActivity : ComponentActivity() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (routedVolumeKey == keyCode) {
             routedVolumeKey = null
+            web.evaluateJavascript("window.TrillAndroid?.volumeKeyUp()", null)
             return true
         }
         return super.onKeyUp(keyCode, event)

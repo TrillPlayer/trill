@@ -1269,13 +1269,37 @@ function stepPopupVolume(direction) {
 }
 $("#pv-down").addEventListener("click", () => stepPopupVolume(-1));
 $("#pv-up").addEventListener("click", () => stepPopupVolume(1));
+// The Android app's volume keys, when they move a home player rather than the
+// phone: step the volume and show the pill while the key is held, as Android's
+// own volume panel would. It closes itself unless someone has touched it.
+let volumeKeyClose = null;
+function volumeKey(direction) {
+  if (!volumeAvailable()) return false;
+  const popup = $("#volpop");
+  clearTimeout(volumeKeyClose);
+  if (!popup.matches(":popover-open")) {
+    volumeTrigger = [...document.querySelectorAll('.view.now [popovertarget="volpop"], #b-volbtn')]
+      .find((button) => button.offsetParent) || $("#bar");
+    popup.showPopover();
+    volumeKeyClose = 0;
+  }
+  if (volumeTrigger?.volumeControl) stepPopupVolume(direction);
+  else setVol(Number($("#pv-range").value) + direction * 5);
+  return true;
+}
+function volumeKeyUp() {
+  if (!volumeTrigger?.volumeControl && S.volDrag) setVol(Number($("#pv-range").value), true);
+  if (volumeKeyClose === null) return;
+  volumeKeyClose = setTimeout(() => { volumeKeyClose = null; $("#volpop").hidePopover(); }, 1500);
+}
+$("#volpop").addEventListener("pointerdown", () => { clearTimeout(volumeKeyClose); volumeKeyClose = null; });
 document.addEventListener("click", (e) => {
   const trigger = e.target.closest('[popovertarget="volpop"]');
   if (trigger) volumeTrigger = trigger;
 }, true);
 // Keep the shared vertical popover next to the button that opened it.
 $("#volpop").addEventListener("beforetoggle", (e) => {
-  if (e.newState !== "open") { volumeTrigger = null; return; }
+  if (e.newState !== "open") { volumeTrigger = null; clearTimeout(volumeKeyClose); volumeKeyClose = null; return; }
   const popup = e.currentTarget;
   const trigger = e.source || volumeTrigger || $(".view.now .vol-btn, .view.now .book-volume") || $("#b-volbtn");
   volumeTrigger = trigger;

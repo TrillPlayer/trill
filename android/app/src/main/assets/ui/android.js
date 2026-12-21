@@ -409,5 +409,6 @@ window.TrillAndroid = (() => {
     },
     shareFile: (path, name, title) => call("shareFile", { path, name, title }),
     reconnect: () => { if (load) checkContext().catch(() => {}); },
+    volumeKey: (direction) => volumeKey(direction), volumeKeyUp: () => volumeKeyUp(),
     offlineSearch, offlinePicker, downloadButton, paintBar, control, back };
 })();

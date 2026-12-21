@@ -11,6 +11,8 @@ Open **Trill** on the same Wi-Fi as the server. Choose the discovered server
 or enter its address, for example `192.168.1.10:9000`. Select the phone in the
 player picker to hear music locally. Selecting the kitchen instead turns the
 phone into a remote for that room.
+While Trill is open, the phone's volume buttons change that
+room's volume and briefly show Trill's volume slider.
 
 ![Phone showing track progress, artwork and transport controls](../../assets/phone.webp)
 
