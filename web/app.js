@@ -3834,7 +3834,8 @@ async function loadProgrammeNotes(box, cur) {
     const about = S.lyrics.about?.text ? h("section", { class: "notes-intro" }, h("h3", {}, `About ${c.name}`), clampText(S.lyrics.about.text,
       S.lyrics.about.url ? h("a", { href: S.lyrics.about.url, target: "_blank", rel: "noopener noreferrer" }, `Read more on ${S.lyrics.about.source}`) : null)) : null;
     box.className = "lyrics plain notes programme-notes";
-    box.replaceChildren(
+    // replaceChildren() would print a null as "null", so leave the gaps out.
+    box.replaceChildren(...[
       h("header", { class: "notes-head" },
         c ? h("p", { class: "notes-composer" }, h("a", { href: `#/composer/${c.id}` }, c.name), c.life ? h("span", { class: "muted" }, ` ${c.life}`) : null) : null,
         n.work ? h("h2", {}, h("a", { href: `#/work/${n.work.id}` }, n.work.title)) : null,
@@ -3844,7 +3845,7 @@ async function loadProgrammeNotes(box, cur) {
       n.performers?.length ? h("p", { class: "notes-performers" }, h("b", {}, "Performed by "), performerLine(n.performers),
         n.year ? h("span", { class: "muted" }, ` · ${n.year}`) : null) : null,
       n.work?.recordings > 1 ? h("p", {}, h("a", { href: `#/work/${n.work.id}` }, `${n.work.recordings} recordings in your library`)) : null,
-      intro, about);
+      intro, about].filter(Boolean));
     S.lyrics.drawn = box;
   };
   draw();
