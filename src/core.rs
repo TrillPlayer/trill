@@ -1966,7 +1966,8 @@ impl Core {
         let ids: Vec<String> = self.players.keys().cloned().collect();
         let now32 = server_ms32(&self.server, now);
         for id in &ids {
-            if self.casting(id) && !self.can_cast(id) {
+            if let Some(input) = self.players[id].cur.as_ref().and_then(|c| c.input.as_ref())
+                && !self.input_allowed(id, input.signed_in) {
                 self.stop_group(id);
                 continue;
             }
@@ -2567,8 +2568,11 @@ impl Core {
             }
         }
         if let Some(cur) = &mp.cur && cur.input.is_some() && let Item::Url { title, url } = &cur.item {
+            r.insert("live_input".into(), json!(title));
+            r.insert("suspended_tracks".into(), json!(mp.queue.len()));
             let name = mp.remote_title.as_ref().unwrap_or(title);
-            let meta = json!({"id":url, "title":name, "artist":title, "url":url, "remote":1, "playlist index":0});
+            let artist = if url == "trill-input:phone" { "Shared from Android" } else { title };
+            let meta = json!({"id":url, "title":name, "artist":artist, "url":url, "remote":1, "playlist index":0});
             r.insert("current_title".into(), json!(name));
             r.insert("playlist_tracks".into(), json!(1));
             r.insert("playlist_cur_index".into(), json!("0"));

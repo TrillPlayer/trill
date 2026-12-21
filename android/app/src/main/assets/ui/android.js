@@ -62,6 +62,11 @@ window.TrillAndroid = (() => {
         returnTo = null;
       }
       context = next;
+      const share = $("#share-phone-audio");
+      if (share) {
+        share.hidden = !next.sharingAudio && !(next.canShareAudio && next.online);
+        share.textContent = next.sharingAudio ? `Stop sharing with ${next.sharingAudio}` : "Share phone audio";
+      }
       root.classList.toggle("android-offline", !next.online);
       if (changed) {
         // Another server means someone else may be signed in there; the same
@@ -146,10 +151,18 @@ window.TrillAndroid = (() => {
       title: "Downloads", "aria-label": "Downloads" }, icon(), h("span", {}, "Downloads"));
     $(".side > .grow").before(downloads);
     $(".tabs").append(downloads.cloneNode(true));
-    // The web players list has no foot of its own any more: the app adds one
-    // for Downloads and Change server.
     const foot = h("div", { class: "foot android-foot" });
     $("#picker").append(foot);
+    foot.append(h("button", { type: "button", id: "share-phone-audio", class: "linkish", hidden: true,
+      onclick: act(async () => {
+        closePicker();
+        if (context.sharingAudio) {
+          await call("stopSharing");
+          await checkContext();
+        } else {
+          await call("shareAudio");
+        }
+      }) }));
     foot.append(h("a", { href: "#/downloads", onclick: closePicker }, icon(), "Downloads"));
     foot.append(h("button", { type: "button", class: "linkish android-change-server", onclick: () => {
       closePicker();

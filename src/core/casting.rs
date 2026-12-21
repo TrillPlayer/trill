@@ -6,12 +6,14 @@ impl Core {
         self.players.get(id).and_then(|p| p.cur.as_ref()).is_some_and(|c| c.input.is_some())
     }
 
-    pub(super) fn can_cast(&self, m: &str) -> bool {
+    pub(crate) fn input_allowed(&self, m: &str, signed_in: bool) -> bool {
         !self.baby_mode(m)
             && self.group(m).iter().all(|id| {
                 self.players
                     .get(id)
-                    .is_some_and(|p| p.prefs.casting == Some(true) && !p.prefs.baby_mode && p.bedtime_end.is_none())
+                    // Public receivers require opt-in. A signed-in household
+                    // adult can also use unadvertised rooms unless opted out.
+                    .is_some_and(|p| p.prefs.casting.unwrap_or(signed_in) && !p.prefs.baby_mode && p.bedtime_end.is_none())
                     && self.server.profile_for_player(id).is_none()
                     && self.player_time_check(id).is_ok()
             })
@@ -34,8 +36,23 @@ impl Core {
         rate: u32,
         tee: Arc<crate::shared::Tee>,
     ) -> Option<(String, u32)> {
+        self.begin_input(id, source, rate, tee, false)
+    }
+
+    pub(crate) fn start_phone_input(&mut self, id: &str, rate: u32, tee: Arc<crate::shared::Tee>) -> Option<(String, u32)> {
+        self.begin_input(id, "Phone audio", rate, tee, true)
+    }
+
+    fn begin_input(
+        &mut self,
+        id: &str,
+        source: &'static str,
+        rate: u32,
+        tee: Arc<crate::shared::Tee>,
+        signed_in: bool,
+    ) -> Option<(String, u32)> {
         let m = self.master_of(id);
-        if rate > self.input_rate(id) || !self.connected(id) || self.casting(&m) || !self.can_cast(&m) {
+        if rate > self.input_rate(id) || !self.connected(id) || self.casting(&m) || !self.input_allowed(&m, signed_in) {
             return None;
         }
         self.cmd_power(id, true).ok()?;
@@ -45,9 +62,10 @@ impl Core {
             p.cur.as_ref().and_then(|cur| (cur.duration_ms > 0).then(|| (cur.item.clone(), self.elapsed_ms(&m))));
         self.stop_group(&m);
         self.set_adult_in_charge(&m, None);
-        let item = Item::Url { url: format!("trill-input:{source}"), title: source.into() };
+        let key = if signed_in { "phone" } else { source };
+        let item = Item::Url { url: format!("trill-input:{key}"), title: source.into() };
         let mut cur = self.make_playing(&m, pos, item, 0);
-        cur.input = Some(Arc::new(crate::casting::Input { tee, rate, token: crate::security::random_hex(16) }));
+        cur.input = Some(Arc::new(crate::casting::Input { tee, rate, token: crate::security::random_hex(16), signed_in }));
         let p = self.players.get_mut(&m)?;
         if resume.is_some() {
             p.interrupted = resume;

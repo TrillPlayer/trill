@@ -372,6 +372,38 @@ internal class TrillConnection(private val context: Context) {
         return request(server, path, profile?.let(::cookie), method, requestBody = body)
     }
 
+    // Capture stays on the direct home connection, even if a relay is paired.
+    // The WebView never receives the session cookie or chooses a socket URL.
+    private fun shareRequest(account: Account, path: String, room: JSONObject? = null): Request {
+        val session = cookie(account) ?: throw IOException("Sign in as a household adult to share audio")
+        val url = account.server.toHttpUrl().newBuilder().encodedPath("/api/audio-share/$path")
+            .addQueryParameter("from", playerId)
+        if (room != null) {
+            url.addQueryParameter("id", room.getString("id"))
+            url.addQueryParameter("group", room.getString("group"))
+        }
+        return Request.Builder().url(url.build()).header("Cookie", session)
+            .header("User-Agent", "Trill Android").header("Cache-Control", "no-store").build()
+    }
+
+    fun shareTargets(account: Account): JSONArray {
+        val request = shareRequest(account, "targets")
+        return clientFor(homeNetwork()).newCall(request).execute().use {
+            when (it.code) {
+                401 -> throw IOException("Sign in as a household adult to share audio")
+                403 -> throw IOException("Connect to your home network to share audio")
+                404 -> throw IOException("Update your Trill server to share audio")
+            }
+            responseJson(it).getJSONArray("rooms")
+        }
+    }
+
+    fun shareSocket(account: Account, room: JSONObject, listener: okhttp3.WebSocketListener): okhttp3.WebSocket {
+        val request = shareRequest(account, "stream", room)
+        return clientFor(homeNetwork()).newBuilder().pingInterval(5, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false).build().newWebSocket(request, listener)
+    }
+
     fun login(server: String, id: Long, pin: String): Account {
         val body = JSONObject().put("user_id", id).put("pin", pin)
         return request(server, "/api/login", method = "POST", body = body).use {

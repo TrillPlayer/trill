@@ -40,6 +40,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/board/{player}/lyrics", get(board_lyrics))
         .route("/board/{player}/cover", get(board_cover))
         .route("/api/state", get(api_state))
+        .route("/api/audio-share/targets", get(crate::casting::phone::targets))
+        .route("/api/audio-share/stream", get(crate::casting::phone::stream))
         .route("/api/internet-radio", get(api_internet_radio).put(api_edit_internet_radio))
         .route("/api/profiles/{name}", put(api_put_profile).delete(api_delete_profile))
         .route("/api/players/remembered", get(api_remembered_players))

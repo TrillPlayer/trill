@@ -38,6 +38,25 @@ come back without its restrictions. A forgotten player that reconnects starts
 with fresh settings; its audiobook places are kept. Change the periods in the
 `[players]` section of `trill.toml`.
 
+## Share Android phone audio
+
+On Android 10 or later, sign in to Trill as a household adult on your home
+network. Open the player picker, tap **Share phone audio** and choose a room
+or group. Approve Android's audio recording and screen sharing prompts.
+Trill sends playback audio only. It doesn't capture the screen or microphone.
+
+Start playing in another app within 45 seconds. Some apps block capture.
+The room keeps playing its current selection until it receives audio.
+The phone may also play sound locally.
+
+Use **Stop sharing** in the notification or player picker, or press Stop
+in the receiving room. Sharing also ends after a minute of silence. Press
+Play in the room to return to its previous queue.
+
+This works without advertising a public receiver. Trill excludes groups
+that include the sending phone, rooms where casting was explicitly turned
+off, and rooms blocked by listening rules, baby mode or bedtime stories.
+
 ## AirPlay, AriaCast and Chromecast
 
 An admin can manage casting under **Settings → Devices**. Trill discovers
@@ -45,7 +64,7 @@ Chromecast speakers by default. AirPlay and AriaCast are experimental
 and off by default. The player table shows which players allow incoming
 audio.
 
-### Play phone audio in a room
+### Play phone audio through AirPlay or AriaCast
 
 1. Select the player’s name and turn on **Enable casting**. Trill advertises
    the connected player under its existing name on AirPlay and AriaCast.

@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
     private var gridCutout: Insets? = null
     private lateinit var api: TrillConnection
     private lateinit var downloads: Downloads
+    private val audioShare = AudioShareLauncher(this)
     private val controllerConnection = lazy {
         MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
     }
@@ -325,6 +326,7 @@ class MainActivity : ComponentActivity() {
             val address = api.verifyServer(data.getString("address"))
             withContext(Dispatchers.IO) { api.people(address) }
             if (api.account?.server?.let { it != address } == true) {
+                audioShare.stop()
                 send(PlaybackService.SELECT_REMOTE)
                 send(PlaybackService.STOP_HOME)
                 withContext(Dispatchers.IO) { api.logout() }
@@ -335,6 +337,8 @@ class MainActivity : ComponentActivity() {
         "request" -> request(data)
         "gridFullscreen" -> { setGridFullscreen(data.getBoolean("enabled")); true }
         "shareFile" -> shareFile(data)
+        "shareAudio" -> { audioShare.choose(api, requireAccount()); true }
+        "stopSharing" -> { audioShare.stop(); true }
         "startPhone" -> send(PlaybackService.START_HOME)
         "selectMediaPlayer" -> send(PlaybackService.SELECT_REMOTE, Bundle().apply {
             if (!data.isNull("player")) putString("player", data.getString("player"))
@@ -406,6 +410,8 @@ class MainActivity : ComponentActivity() {
         if (online && account != null) withContext(Dispatchers.IO) { runCatching { api.ensureRemote(account) } }
         if (!online) refreshedAccount = null
         return JSONObject().put("online", online).put("address", server ?: JSONObject.NULL)
+            .put("canShareAudio", android.os.Build.VERSION.SDK_INT >= 29 && account?.guest == false)
+            .put("sharingAudio", AudioShareService.room ?: JSONObject.NULL)
             .put("phoneId", api.playerId).put("signedIn", account != null)
             .put("phoneName", phonePlayerName(this))
     }
@@ -442,6 +448,7 @@ class MainActivity : ComponentActivity() {
         require(method in setOf("GET", "POST", "PUT", "DELETE")) { "Unsupported Trill request" }
         val body = data.optString("body")
         if (path == "/api/logout" && method == "POST") {
+            audioShare.stop()
             send(PlaybackService.SELECT_REMOTE)
             send(PlaybackService.STOP_HOME)
             withContext(Dispatchers.IO) { api.logout() }

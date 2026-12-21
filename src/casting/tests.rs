@@ -274,3 +274,93 @@ async fn bridge_routes_live_input_to_an_aria_player() {
     bridge.abort();
     serve.abort();
 }
+
+#[tokio::test]
+async fn phone_input_keeps_public_receivers_opt_in_and_honours_room_rules() {
+    let f = Fixture::new();
+    f.0.call(|c| {
+        c.players.get_mut(ROOM).unwrap().prefs.casting = None;
+        assert!(c.start_input(ROOM, "AirPlay", RATE, Tee::new()).is_none());
+        let (_, seq) = c.start_phone_input(ROOM, RATE, Tee::new()).unwrap();
+        assert!(c.input_active(ROOM, seq));
+        assert!(c.start_phone_input(ROOM, RATE, Tee::new()).is_none());
+        c.stop_group(ROOM);
+        let p = c.players.get_mut(ROOM).unwrap();
+        p.prefs.casting = Some(false);
+        assert!(c.start_phone_input(ROOM, RATE, Tee::new()).is_none());
+        let p = c.players.get_mut(ROOM).unwrap();
+        p.prefs.casting = None;
+        p.prefs.baby_mode = true;
+        assert!(c.start_phone_input(ROOM, RATE, Tee::new()).is_none());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "requires loopback sockets"]
+async fn phone_stream_admission_audio_and_teardown() {
+    use crate::users;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::{Message, client::IntoClientRequest}};
+
+    let mut f = Fixture::new();
+    let db = &f.0.lib.db;
+    let session = |input| {
+        let id = users::save(db, None, &serde_json::from_value(input).unwrap()).unwrap();
+        let user = users::get(db, id).unwrap();
+        let token = users::new_session(db, &user, "Phone", None).unwrap();
+        format!("{}={token}", users::SESSION_COOKIE)
+    };
+    let cookie = session(serde_json::json!({"name":"Listener","role":"admin","pin":"2431"}));
+    let child = session(serde_json::json!({"name":"Child","role":"child","profile":"Kids"}));
+    let saved = Item::Url { title: "Original".into(), url: "https://example.org/radio".into() };
+    let item = saved.clone();
+    f.0.call(move |c| c.players.get_mut(ROOM).unwrap().queue.append(vec![item])).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = crate::http::router(f.0.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+    });
+    let http = crate::http_client().no_proxy().build().unwrap();
+    let targets = format!("http://{addr}/api/audio-share/targets?from=phone");
+    assert_eq!(http.get(&targets).send().await.unwrap().status(), 401);
+    assert!(!http.get(&targets).header("cookie", child).send().await.unwrap().status().is_success());
+    let rooms = http.get(&targets).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(rooms.status(), 200);
+    let rooms: serde_json::Value = serde_json::from_slice(&rooms.bytes().await.unwrap()).unwrap();
+    assert_eq!(rooms["rooms"][0]["id"], ROOM);
+    let request = |from: &str, group: &str| {
+        let url = format!("ws://{addr}/api/audio-share/stream?from={from}&id={ROOM}&group={group}");
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut().insert("cookie", cookie.parse().unwrap());
+        req
+    };
+    assert!(connect_async(request(ROOM, ROOM)).await.is_err());
+    assert!(connect_async(request("phone", "stale")).await.is_err());
+    let mut cross_site = request("phone", ROOM);
+    cross_site.headers_mut().insert("origin", "https://example.org".parse().unwrap());
+    assert!(connect_async(cross_site).await.is_err());
+    let (mut ws, _) = connect_async(request("phone", ROOM)).await.unwrap();
+    let hello = ws.next().await.unwrap().unwrap();
+    let format: serde_json::Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+    let size = format["bytes"].as_u64().unwrap() as usize;
+    assert!(matches!(size, 3528 | 3840));
+    ws.send(Message::Binary(vec![0; size].into())).await.unwrap();
+    ws.send(Message::Ping(Bytes::new())).await.unwrap();
+    assert!(matches!(ws.next().await, Some(Ok(Message::Pong(_)))));
+    assert!(!f.0.call(|c| c.casting(ROOM)).await);
+    ws.send(Message::Binary(vec![42; size].into())).await.unwrap();
+    assert_eq!(ws.next().await.unwrap().unwrap().to_text().unwrap(), "playing");
+    assert_eq!(f.audio().await, vec![42; size]);
+    let status = f.0.call(|c| c.status(ROOM, None, 1, "", true)).await;
+    assert_eq!(status["live_input"], "Phone audio");
+    assert_eq!(status["suspended_tracks"], 1);
+    ws.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while f.0.call(|c| c.casting(ROOM)).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(f.0.call(|c| c.players[ROOM].queue.get(0).cloned()).await, Some(saved));
+    task.abort();
+}

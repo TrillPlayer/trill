@@ -870,23 +870,22 @@ function renderBar() {
   if ($("#bar-art").getAttribute("src") !== art) $("#bar-art").src = art;
   const playing = st?.mode === "play";
   const spoken = !!(st?.audiobook || podcastOf(st));
-  $("#b-prev").hidden = $("#b-next").hidden = spoken;
+  $("#b-prev").hidden = $("#b-next").hidden = spoken || !!st?.live_input;
   for (const button of barSkipButtons) {
     button.hidden = !spoken;
     button.disabled = !st?.audiobook && !st?.can_seek;
   }
-  $("#b-play").setAttribute("aria-label", playing ? "Pause" : "Play");
-  $("#i-play").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>';
+  const label = st?.live_input ? "Stop sharing" : playing ? "Pause" : "Play";
+  const icon = st?.live_input ? ICONS.stop : playing ? ICONS.pausePlayback : ICONS.play;
+  for (const button of [$("#b-play"), $("[data-bind=play]")]) if (button) {
+    button.setAttribute("aria-label", label);
+    button.querySelector("svg").innerHTML = icon;
+  }
   paintProgress();
   if (!S.volDrag) {
     const v = selectedVolume();
     $("#b-vol").value = v;
     if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
-  }
-  const pb = $("[data-bind=play]");
-  if (pb) {
-    pb.setAttribute("aria-label", playing ? "Pause" : "Play");
-    pb.querySelector("svg").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>';
   }
   const notice = st?.parental_message || (st?.parental_stop_in != null ? `Stops in ${mins(st.parental_stop_in)}` : "");
   $("#b-notice").hidden = !notice; $("#b-notice").textContent = notice;
@@ -911,14 +910,15 @@ function paintSkips() {
   const i = Number(st?.playlist_cur_index ?? -1), n = Number(st?.playlist_tracks || 0);
   const loops = Number(st?.["playlist repeat"] || 0) === 2;
   // (Previous on the first track restarts it, if it can be restarted.)
-  const prev = !local && (!st || n === 0 || (i <= 0 && !loops && !st.can_seek));
-  const next = !local && (!st || n === 0 || (i + 1 >= n && !loops && st["playlist mode"] !== "on"));
+  const prev = !local && (!st || !!st.live_input || n === 0 || (i <= 0 && !loops && !st.can_seek));
+  const next = !local && (!st || !!st.live_input || n === 0 || (i + 1 >= n && !loops && st["playlist mode"] !== "on"));
   for (const b of [$("#b-prev"), $("#now-ctl [data-bind=prev]")]) if (b) b.disabled = !S.pid || prev;
   for (const b of [$("#b-next"), $("#now-ctl [data-bind=next]")]) if (b) b.disabled = !S.pid || next;
 }
 // Play/pause: show the new state at once; the server confirms a moment later.
 function togglePlay() {
   if (mobile?.local) return act(() => mobile.control("toggle"))();
+  if (S.status?.live_input) return cmd(["stop"]);
   const playing = S.status?.mode === "play";
   if (S.status) {
     const time = liveTime();
@@ -943,6 +943,7 @@ $("#b-next").onclick = () => mobile?.local ? act(() => mobile.control("next"))()
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 function progressInfo() {
   const st = S.status; if (!st || st.mode === "stop" && !st.playlist_loop) return null;
+  if (st.live_input) return { live: true, pos: 0, dur: 0 };
   const cur = st.playlist_loop?.[0];
   const prog = st.programme || cur?.programme;
   const dur = st.duration || 0;
@@ -1144,7 +1145,7 @@ function resetBar() {
 $("#bar").addEventListener("touchstart", (e) => {
   const t = e.touches[0];
   barTouch = e.touches.length === 1 && phone() && !barSkipped ? { id: t.identifier, x: t.clientX, y: t.clientY, mode: null,
-    canSkip: !e.target.closest(".bar-track, input") && !(S.status?.audiobook || podcastOf(S.status)) } : null;
+    canSkip: !e.target.closest(".bar-track, input") && !(S.status?.live_input || S.status?.audiobook || podcastOf(S.status)) } : null;
 }, { passive: true });
 $("#bar").addEventListener("touchmove", (e) => {
   const b = barTouch; if (!b || S.seeking) return;
@@ -6368,6 +6369,18 @@ function syncQueue() {
     return;
   }
   if (queuePanel.hidden) return;
+  // The single live status item sits outside the saved queue. Don't offer
+  // edits against its synthetic index (which would edit the first real song).
+  if (S.status.live_input) {
+    queueState = null;
+    queuePanel.request = null;
+    const count = S.status.suspended_tracks;
+    const label = count ? `After sharing, press Play to resume your queue (${count} ${count === 1 ? "item" : "items"}).` : "Your queue is empty.";
+    if (queuePanel.lastElementChild?.textContent !== label) {
+      fill(queuePanel, h("h2", {}, "Queue"), h("p", { class: "queue-empty" }, label));
+    }
+    return;
+  }
   if (detached || queueState?.player !== S.pid || queueState.revision !== S.status.queue_revision) {
     loadQueue(S.status);
   } else {
@@ -6668,6 +6681,10 @@ async function loadQueue(status) {
 }
 async function loadLyrics(cur) {
   const box = $("#lyrics"); if (!box || !cur) return;
+  if (S.status?.live_input) {
+    fill(box, h("p", { class: "none" }, "Control playback on the sending device."));
+    return;
+  }
   const tour = await tourNow(cur);
   if (!$("#lyrics") || S.status?.playlist_loop?.[0]?.id !== cur.id) return;
   if (tour?.stop) { S.lyrics.id = `tour\n${S.tourNow.key}`; renderTourStop(box, tour); return; }

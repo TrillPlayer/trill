@@ -2,6 +2,7 @@
 mod airplay;
 mod aria;
 mod output;
+pub(crate) mod phone;
 mod send;
 
 use crate::{
@@ -38,6 +39,7 @@ pub(crate) struct Input {
     pub tee: Arc<Tee>,
     pub rate: u32,
     pub token: String,
+    pub signed_in: bool,
 }
 impl std::fmt::Debug for Input {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
