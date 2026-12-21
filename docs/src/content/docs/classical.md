@@ -17,6 +17,10 @@ mixes leave classical out. The DJ works in both, but stays on the side it
 started: a classical seed only leads to more classical, and music only to
 music. **More like this** works the same way.
 
+**Christmas** is the exception: in season it gathers Christmas music from
+both libraries, so a classical Christmas album shows with the rest, and its
+mixes can play carols from either.
+
 An artist's page and search still cover both, so a composer who also made
 pop records, or a performer heard in both, keeps one page with everything.
 

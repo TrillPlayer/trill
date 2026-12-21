@@ -860,7 +860,7 @@ impl Library {
             "SELECT t.id, t.album_id, t.title, COALESCE(s.plays, 0), COALESCE(al.compilation, 0)
              FROM tracks t JOIN dirs d ON d.id = t.dir_id LEFT JOIN albums al ON al.id = t.album_id
              LEFT JOIN stats s ON s.path = d.path || '/' || t.file
-             WHERE t.kind = 0 AND (t.flags & ?1) = 0 AND (
+             WHERE t.kind IN (0, 2) AND (t.flags & ?1) = 0 AND (
                EXISTS(SELECT 1 FROM track_genres tg JOIN genres g ON g.id = tg.genre_id WHERE tg.track_id = t.id
                       AND (lower(g.name) LIKE '%christmas%' OR lower(g.name) LIKE '%holiday%' OR lower(g.name) LIKE '%xmas%'))
                OR lower(al.title) LIKE '%christmas%' OR lower(al.title) LIKE '%xmas%' OR {words})
