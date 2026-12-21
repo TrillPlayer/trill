@@ -2055,7 +2055,7 @@ class TvActivity : ComponentActivity() {
         notice.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
     }
 
-    private fun font(weight: Int): Typeface = Typeface.Builder(assets, "Nunito.ttf")
+    private fun font(weight: Int): Typeface = Typeface.Builder(assets, "ui/Nunito.ttf")
         .setFontVariationSettings("'wght' $weight").build() ?: Typeface.DEFAULT
 
     private fun text(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
