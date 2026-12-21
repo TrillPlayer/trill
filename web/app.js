@@ -5260,7 +5260,8 @@ async function radioView(providerId, arg, detail) {
   if (navigation.rss) {
     content = await podcastsView(arg, detail);
   } else if (arg?.startsWith("show:")) {
-    content = await sourceShowView(provider, arg.slice(5));
+    // A programme's page is edge to edge under its picture.
+    return sourceShowView(provider, arg.slice(5));
   } else if (arg?.startsWith("schedule:")) {
     content = await sourceScheduleView(provider, arg.slice(9));
   } else {
@@ -5680,16 +5681,12 @@ function bbcEpisodeRows(provider, episodes, onShow = false) {
 async function sourceShowView(provider, pid) {
   const player = S.pid;
   const rules = (command, offset = 0) => rpc(player, [provider.id, command, offset, `pid:${pid}`]);
-  const cover = h("img", { class: "programme-art", alt: "", hidden: true, onload: (event) => {
-    event.currentTarget.hidden = false;
-  } });
   const [initial, info] = await Promise.all([
     rules("archive").catch(() => ({})),
     rules("programme_info").then(({ programme }) => programme).catch(() => null),
   ]);
   if (initial.blocked) return empty(initial.blocked, "");
   const r = initial.count ? initial : await rules("episodes").catch(() => initial);
-  if (info?.image || r.episodes_loop?.[0]?.image) cover.src = programmeArt(info?.image || r.episodes_loop[0].image);
   const title = info?.title || r.title || provider.navigation.label;
   const rows = h("ol", { class: "list eps" }, bbcEpisodeRows(provider, r.episodes_loop || [], true));
   let offset = 30;
@@ -5714,13 +5711,20 @@ async function sourceShowView(provider, pid) {
     toggle.textContent = subscribed ? "Subscribed" : "Subscribe";
     toggle.setAttribute("aria-pressed", String(subscribed));
   }) }, subscribed ? "Subscribed" : "Subscribe");
-  return h("div", {},
-    h("div", { class: "head programme-head" }, cover, h("h1", {}, title), player || S.me ? toggle : null),
-    // "Sounds" is the BBC's network for Sounds-only shows: nothing new on a Sounds page.
-    info?.network && !/^(bbc )?sounds$/i.test(info.network) && info.network !== provider.navigation.label ? h("p", { class: "muted" }, info.network) : null,
+  // The programme's picture is the big art, at its own shape, as on an
+  // artist page: title, network and Subscribe over it, episodes underneath.
+  // "Sounds" is the BBC's network for Sounds-only shows: nothing new to say.
+  const network = info?.network && !/^(bbc )?sounds$/i.test(info.network) && info.network !== provider.navigation.label ? info.network : null;
+  const hero = photoHero("programme-hero",
+    h("p", { class: "crumb" }, h("a", { href: "#/radio" }, "Radio"), " · ", h("a", { href: providerPath(provider.id) }, provider.navigation.label)),
+    h("h1", {}, title),
+    network ? h("p", { class: "hero-name" }, network) : null,
+    player || S.me ? h("div", { class: "bar-row hero-acts" }, toggle) : null);
+  const image = info?.image || r.episodes_loop?.[0]?.image;
+  if (image) hero.setPhoto(programmeArt(image, 1280));
+  return h("div", { class: "hero-wrap" }, hero, h("div", { class: "hero-body" },
     info?.description || info?.synopsis ? showDescription(info.description || info.synopsis) : null,
-    h("p", {}, h("a", { href: providerPath(provider.id) }, `Back to ${provider.navigation.label}`)),
-    r.count || r.more ? h("div", { class: "programme-episodes" }, rows, more) : empty("No episodes available", ""));
+    r.count || r.more ? h("div", { class: "programme-episodes" }, rows, more) : empty("No episodes available", "")));
 }
 async function sourceScheduleView(provider, station) {
   const dates = Array.from({ length: 30 }, (_, i) => {

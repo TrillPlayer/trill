@@ -918,9 +918,6 @@ a.chip { text-decoration: none; }
 .station { display: grid; grid-template-columns: var(--station-art) minmax(0, 1fr); gap: var(--station-gap); align-items: start; text-align: left; border: 0; background: none; padding: 0 72px 0 0; color: var(--ink); }
 .station:hover .st-prog { color: var(--signal); }
 .station-actions { position: absolute; inset: 5px 5px auto auto; display: flex; }
-.programme-head { align-items: flex-start; flex-wrap: nowrap; gap: 12px; }
-.programme-head > h1 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.programme-art { width: clamp(60px, 12vw, 96px); aspect-ratio: 1; flex: none; object-fit: cover; border-radius: var(--r-s); }
 .programme-episodes:has(> .episode-more:not([hidden])) > .list { border-end-start-radius: 0; border-end-end-radius: 0; }
 .episode-more { display: flex; justify-content: center; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--r-l) var(--r-l); color: var(--ink-2); background: var(--panel); font-size: 14px; font-weight: 600; }
 .episode-more:hover:enabled { color: var(--signal); background: var(--alloy); }
@@ -2433,12 +2430,12 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .composer-hero h1 { font-size: clamp(44px, 8vw, 96px); line-height: .95; letter-spacing: -.02em; }
 .artist-hero h1 { font-size: clamp(36px, 6vw, 72px); line-height: 1; letter-spacing: -.015em; }
 .artist-hero .head { margin: 0; min-height: 0; }
-.artist-hero .bar-row { margin-top: 12px; }
+.artist-hero .bar-row, .programme-hero .bar-row { margin-top: 14px; }
 .hero-name { margin: 8px 0 14px; font-size: clamp(15px, 1.6vw, 19px); color: rgba(255, 255, 255, .85); }
 .photo-hero .btn.quiet, .photo-hero .plugin-acts .btn { background: rgba(255, 255, 255, .14); color: #fff; border-color: rgba(255, 255, 255, .3); backdrop-filter: blur(6px); }
 .photo-hero .muted { color: rgba(255, 255, 255, .75); }
 /* An album or podcast: its cover square on the right, fading into a blurred copy. */
-.cover-hero h1 { max-width: 22ch; font-size: clamp(30px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.015em; text-wrap: balance; }
+.cover-hero h1, .programme-hero h1 { max-width: 22ch; font-size: clamp(30px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.015em; text-wrap: balance; }
 .cover-hero .hero-name a { color: #fff; font-weight: 700; }
 .book-hero .read-by { margin: -6px 0 10px !important; color: rgba(255, 255, 255, .8); }
 .book-hero .meter-big { color: rgba(255, 255, 255, .85); }
@@ -2520,7 +2517,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
    and the small station-logo badges stay round; cards and buttons keep
    their own rounding. This comes last so it wins over the earlier rules. */
 .tile img, .tile .no-art, .tile .art, .series-tile .art, .tile .art.mosaic, .art-meter,
-.radio-art, .st-art img, .programme-art, .listening-play, .listening-play img,
+.radio-art, .st-art img, .listening-play, .listening-play img,
 .featured-album img, .subsonic-playing img, .ed-cover img, .ed-cover-btn, .cover-opt img, .cv-preview,
 .eps li.ep > img, .pod-row img, .track-thumbnail, .hero img, .hero-cover-btn, .sonic-id img, .sonic-icon,
 .category-art img, .now-art img, .book-cover, .listening-pane .book-cover, .queue li img, .bar .np img,
