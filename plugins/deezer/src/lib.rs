@@ -40,6 +40,21 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
             return Ok(best);
         }
     }
+    // Deezer files some composers under the surname alone ("Grieg" for
+    // "Edvard Grieg", whose full name finds Schubert first): search by it and
+    // take only a hit named exactly that, or exactly one of the names.
+    let surname = name.split_whitespace().last().map(loose).unwrap_or_default();
+    if surname.chars().count() >= 4 && !wanted.contains(&surname) {
+        if let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=10", enc(&surname)))? {
+            let best = found["data"].as_array().into_iter().flatten()
+                .filter(|a| a["name"].as_str().map(loose).is_some_and(|n| n == surname || wanted.contains(&n)))
+                .max_by_key(|a| a["nb_fan"].as_u64().unwrap_or(0))
+                .and_then(|a| a["id"].as_i64());
+            if best.is_some() {
+                return Ok(best);
+            }
+        }
+    }
     Ok(first)
 }
 
