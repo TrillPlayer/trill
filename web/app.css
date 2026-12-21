@@ -2427,10 +2427,13 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .photo-hero .crumb a { color: inherit; text-decoration: none; }
 .photo-hero .crumb a:hover { text-decoration: underline; }
 .photo-hero h1 { margin: 0; color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, .35); overflow-wrap: anywhere; }
-.composer-hero h1 { font-size: clamp(44px, 8vw, 96px); line-height: .95; letter-spacing: -.02em; }
+.composer-hero:not(.work-hero) h1 { font-size: clamp(44px, 8vw, 96px); line-height: .95; letter-spacing: -.02em; }
 .artist-hero h1 { font-size: clamp(36px, 6vw, 72px); line-height: 1; letter-spacing: -.015em; }
 .artist-hero .head { margin: 0; min-height: 0; }
 .artist-hero .bar-row, .programme-hero .bar-row { margin-top: 14px; }
+.work-hero h1 { max-width: 24ch; font-size: clamp(30px, 4.6vw, 60px); line-height: 1.02; letter-spacing: -.015em; text-wrap: balance; }
+.work-page .split-main > h2:first-child { margin-top: 0; }
+@media (min-width: 701px) { .work-hero .hero-text { padding-right: min(35%, 380px); } }
 .hero-name { margin: 8px 0 14px; font-size: clamp(15px, 1.6vw, 19px); color: rgba(255, 255, 255, .85); }
 .photo-hero .btn.quiet, .photo-hero .plugin-acts .btn { background: rgba(255, 255, 255, .14); color: #fff; border-color: rgba(255, 255, 255, .3); backdrop-filter: blur(6px); }
 .photo-hero .muted { color: rgba(255, 255, 255, .75); }

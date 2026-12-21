@@ -3800,7 +3800,7 @@ async function composerView(id) {
   // A composer who is also an artist in the library has this page only (their
   // artist links lead here), so it carries what their artist page would:
   // popular tracks, similar artists, and every album they're on.
-  const topBox = h("section", { class: "top-tracks composer-section" });
+  const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related composer-section" });
   const albumsBox = h("div", {}, c.albums.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])) : null);
   if (c.artist_id) {
@@ -3822,11 +3822,14 @@ async function composerView(id) {
         guest.length ? h("section", { class: "composer-section" }, h("h2", {}, "Appears on"), grid(guest, (a) => albumTile(a, `#/album/${a.id}/${aid}`), ["", ""])) : null);
     }).catch(() => {});
   }
-  return h("div", { class: "composer-page" }, hero, h("div", { class: "composer-body" }, bio, essentials, works, topBox, other, albumsBox, relBox));
+  // As on an artist page: the photo header above, their popular tracks down
+  // the right where there's room.
+  return h("div", { class: "hero-wrap" }, hero, splitPage("artist-page composer-page",
+    [h("div", { class: "composer-body" }, bio, essentials, works, other)], topBox, [albumsBox, relBox]));
 }
 async function workView(id) {
   const w = await rpc(S.pid, ["classical", "work", `work_id:${id}`]);
-  const intro = h("div", { class: "album-about work-about" });
+  const intro = h("section", { class: "split-side album-about work-about" });
   rpc(S.pid, ["classical", "intro", `work_id:${id}`]).then((r) => {
     if (!r?.text) return;
     intro.replaceChildren(h("h2", {}, "About this work"), ...articleText(r.text),
@@ -3834,17 +3837,21 @@ async function workView(id) {
   }).catch(() => {});
   const c = w.composer;
   const first = w.recordings[0];
-  return h("div", { class: "work-page" },
-    h("div", { class: "head" },
-      h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), " · ", h("a", { href: `#/composer/${c.id}` }, c.name)),
-      h("h1", {}, w.title),
-      h("p", { class: "muted" }, [c.name, c.life && `(${c.life})`, w.catalogue].filter(Boolean).join(" ")),
-      first ? h("div", { class: "bar-row" }, h("button", { class: "btn", type: "button", onclick: () =>
-        play([`track_id:${first.tracks.map((t) => t.id).join(",")}`, `source:${c.short} · ${w.title}`], "load", `Playing ${w.title}`) },
-        svgIcon("play"), w.recordings.length > 1 ? "Play first recording" : "Play")) : null),
+  // The composer's photo is the big art, as on their page; the recordings
+  // follow, with the notes on the work down the right where there's room.
+  const era = CLASSICAL_ERAS.includes(c.period) ? c.period.toLowerCase() : "other";
+  const hero = photoHero(`composer-hero work-hero era-${era}`,
+    h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), " · ", h("a", { href: `#/composer/${c.id}` }, c.name)),
+    h("h1", {}, w.title),
+    h("p", { class: "hero-name" }, [c.name, c.life && `(${c.life})`, w.catalogue].filter(Boolean).join(" ")),
+    first ? h("div", { class: "bar-row hero-acts" }, h("button", { class: "btn", type: "button", onclick: () =>
+      play([`track_id:${first.tracks.map((t) => t.id).join(",")}`, `source:${c.short} · ${w.title}`], "load", `Playing ${w.title}`) },
+      svgIcon("play"), w.recordings.length > 1 ? "Play first recording" : "Play")) : null);
+  rpc(S.pid, ["classical", "about", `composer_id:${c.id}`]).then((info) => hero.setPhoto(info?.image)).catch(() => {});
+  return h("div", { class: "hero-wrap" }, hero, splitPage("work-page", [
     h("h2", {}, w.recordings.length === 1 ? "Recording" : `${w.recordings.length} recordings`),
     w.recordings.map((rec) => recordingBlock({ ...rec, work_title: w.title }, { composerName: c.short })),
-    intro);
+  ], intro));
 }
 // Programme notes: what Now Playing shows for a classical piece, where
 // lyrics would be.
