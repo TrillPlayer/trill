@@ -1653,56 +1653,22 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- shared pieces
-const repeatArrows = '<path d="M3 13V9a4 4 0 0 1 4-4h13m-3-3 3 3-3 3M21 11v4a4 4 0 0 1-4 4H4m3-3-3 3 3 3"/>';
-const ICONS = {
-  chevron: '<path d="m9 5 7 7-7 7"/>',
-  previous: '<path d="M6 5h2v14H6zM20 5v14L9 12z"/>',
-  nextTrack: '<path d="M16 5h2v14h-2zM4 5v14l11-7z"/>',
-  skip30: '<path d="M20.5 4v5h-5M20.2 8.8a9 9 0 1 0 .5 6.1"/><text x="12" y="15.5" text-anchor="middle">30</text>',
-  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/>',
-  volume: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
-  queue: '<path d="M4 6h16M4 11h16M4 16h8m4-2v6l4-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
-  favourite: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/>',
-  play: '<path d="M8 5v14l11-7z"/>',
-  pause: '<path d="M9 6v12m6-12v12"/>',
-  pausePlayback: '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>',
-  power: '<path d="M12 3v8m5.7-4.7a8 8 0 1 1-11.4 0"/>',
-  idle: '<circle cx="12" cy="12" r="3"/>',
-  moon: '<path d="M20.4 15.5A8 8 0 0 1 8.5 3.6a8.5 8.5 0 1 0 11.9 11.9Z"/>',
-  hourglass: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
-  playList: '<path d="M3 4h18v2H3zm0 6h10v2H3zm0 6h8v2H3zm12-6v11l8-5.5z"/>',
-  shuffle: '<path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-2 4-3m4-6c1-1 2-3 4-3h3m-3-3 3 3-3 3"/>',
-  next: '<path d="M4 6h10M4 11h10M4 16h6M16 13v8M12 17h8"/>',
-  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
-  clear: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
-  close: '<path d="M6 6l12 12M18 6L6 18"/>',
-  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
-  shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
-  add: '<path d="M12 5v14M5 12h14"/>',
-  grid: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
-  albumList: '<path d="M3 5h2M9 5h12M3 12h2M9 12h12M3 19h2M9 19h12"/>',
-  albumShelves: '<circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 14a6 6 0 0 1 4 5v1"/>',
-  filter: '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
-  // Random picks (the random album grid).
-  dice: '<g style="fill:currentColor;stroke:none"><path fill-rule="evenodd" transform="rotate(-12 8 15)" d="M4.5 9.5h7a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 19v-7a2.5 2.5 0 0 1 2.5-2.5zM5.3 12a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.7 17.1a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM8 14.5a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z"/><path fill-rule="evenodd" transform="rotate(14 16 8)" d="M13 2.5h6a2.3 2.3 0 0 1 2.3 2.3v6a2.3 2.3 0 0 1-2.3 2.3h-6a2.3 2.3 0 0 1-2.3-2.3v-6A2.3 2.3 0 0 1 13 2.5zM14 4.6a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zM18 8.7a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/></g>',
-  link: '<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>',
-  move: '<path d="M4 12h11M11 7l5 5-5 5M20 5v14"/>',
-  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
-  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
-  repeat: repeatArrows,
-  repeatOne: repeatArrows + '<path d="M10 10l2.5-2v8M10 16h5" stroke-width="2.2"/>',
-  baby: '<path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/>',
-  save: '<path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/>',
-  radio: '<use href="#nav-radio"/>',
-  christmas: '<use href="#nav-christmas"/>',
-  classical: '<use href="#nav-classical"/>',
-  tours: '<use href="#nav-tours"/>',
-  speaker: '<use href="#nav-players"/>',
-  settings: '<use href="#nav-settings"/>',
-  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
-};
-const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
+// Navigation, transport and action buttons all use the same 24-unit sprite
+// in index.html. Only reference symbols from the bundled set.
+const ICONS = Object.fromEntries(Array.from(document.querySelectorAll("#icons symbol"), ({ id }) =>
+  [id.slice("icon-".length), `<use href="#${id}"/>`]));
+ICONS.pause = ICONS.pausePlayback;
+ICONS.playList = ICONS.queue;
+// The back button mirrors the arrow independently of its readable label.
+ICONS.skip30 = '<path d="M20.5 4v5h-5M20.2 8.8a9 9 0 1 0 .5 6.1"/><text x="12" y="15.5" text-anchor="middle">30</text>';
+function svgIcon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", `i-${name}`);
+  svg.innerHTML = ICONS[name];
+  return svg;
+}
 // Random albums: the sidebar (the drawer on phones) and the DJ panel's footer.
 $("#side-random").addEventListener("click", () => openRandomGrid({ player: S.pid }));
 
@@ -1786,9 +1752,9 @@ function openDjPanel() {
 
     const chip = (g, kind) => h("span", { class: `dj-chip ${kind}` }, kind === "prefer" ? "+ " : "", g.name,
       kind === "from"
-        ? [h("button", { type: "button", title: `More ${g.name}`, "aria-label": `More ${g.name}`, disabled: !editable, onclick: act(() => steer("prefer", `genre_id:${g.id}`)) }, "+"),
-           h("button", { type: "button", title: `Keep ${g.name} out`, "aria-label": `Keep ${g.name} out`, disabled: !editable, onclick: act(() => steer("avoid", `genre_id:${g.id}`)) }, "✕")]
-        : h("button", { type: "button", title: "Undo", "aria-label": `Stop steering ${kind === "prefer" ? "towards" : "away from"} ${g.name}`, disabled: !editable, onclick: act(() => steer("unsteer", `genre_id:${g.id}`)) }, "↺"));
+        ? [h("button", { type: "button", title: `More ${g.name}`, "aria-label": `More ${g.name}`, disabled: !editable, onclick: act(() => steer("prefer", `genre_id:${g.id}`)) }, svgIcon("add")),
+           h("button", { type: "button", title: `Keep ${g.name} out`, "aria-label": `Keep ${g.name} out`, disabled: !editable, onclick: act(() => steer("avoid", `genre_id:${g.id}`)) }, svgIcon("close"))]
+        : h("button", { type: "button", title: "Undo", "aria-label": `Stop steering ${kind === "prefer" ? "towards" : "away from"} ${g.name}`, disabled: !editable, onclick: act(() => steer("unsteer", `genre_id:${g.id}`)) }, svgIcon("undo")));
     const listId = `dj-genres-${Math.random().toString(36).slice(2)}`;
     const input = h("input", { type: "text", list: listId, placeholder: "Add a genre", "aria-label": "Genre", disabled: !editable });
     const pick = (kind) => act(async () => {
@@ -3608,7 +3574,7 @@ function workRow(w, { composer = true } = {}) {
   return h("li", { class: "work-row", "data-text": `${w.composer} ${w.title} ${w.catalogue || ""}`.toLowerCase() },
     h("button", { class: "ico work-play", type: "button", title: `Play ${w.title}`, "aria-label": `Play ${w.title}`, onclick: () => playWork(w) }, svgIcon("play")),
     h("a", { href: `#/work/${w.id}` }, composer ? h("b", { class: "work-composer" }, w.short) : null, w.title,
-      w.essential ? h("span", { class: "essential", title: "One of the composer's best-known works" }, " ★") : null),
+      w.essential ? h("span", { class: "essential", title: "One of the composer's best-known works" }, svgIcon("favourite")) : null),
     h("small", { class: "muted" }, [w.recordings > 1 && !composer ? `${w.recordings} recordings` : null, w.form, fmtMs(w.duration_ms)].filter(Boolean).join(" · ")));
 }
 // A well-known work the library doesn't have, with ways to hear it.
@@ -3772,7 +3738,7 @@ function composerWorks(c) {
   const essentials = ess.length ? h("section", { class: "composer-section" }, h("h2", {}, "Best-known works"),
     h("p", { class: "muted rec-note" }, owned === ess.length ? `You have all ${ess.length}.` : `You have ${owned} of ${ess.length}.`),
     h("ul", { class: "rec-list essentials-list" }, ess.map((e) => e.work_id
-      ? h("li", { class: "work-row have-work" }, h("span", { class: "have-mark", "aria-label": "In your library" }, "✓"),
+      ? h("li", { class: "work-row have-work" }, h("span", { class: "have-mark", "aria-label": "In your library" }, svgIcon("check")),
         h("a", { href: `#/work/${e.work_id}` }, e.title, e.catalogue ? h("small", { class: "muted" }, ` ${e.catalogue}`) : null), h("small", { class: "muted" }, e.form || ""))
       : missingRow({ ...e, short: "", composer: c.name, composer_id: null })))) : null;
   // Their works in the library, by form, one line each; recordings are on
@@ -4003,7 +3969,7 @@ function moreButton(title, items) {
       const close = () => $("#moremenu")?.hidePopover();
       const content = (await items(close)).flat(Infinity).filter(Boolean);
       openMoreMenu(anchor, () => content);
-    } }, "⋯");
+    } }, svgIcon("more"));
 }
 // A main button with a ▾ menu of related actions (a popover, so it closes
 // on outside clicks and Escape).
@@ -4014,7 +3980,7 @@ function splitButton(label, main, items) {
     const r = caret.getBoundingClientRect();
     menu.style.top = `${r.bottom + 6}px`; menu.style.left = `${Math.max(8, Math.min(r.left - 180, window.innerWidth - 300))}px`;
     menu.togglePopover();
-  } }, "▾");
+  } }, svgIcon("down"));
   return h("span", { class: "split" }, h("button", { class: "btn", onclick: main }, svgIcon("play"), h("span", {}, label)), caret, menu);
 }
 
@@ -5848,7 +5814,7 @@ function showTile(f) {
   const sub = (e) => { e.preventDefault(); e.stopPropagation(); act(async () => {
     if (!S.pid && !S.me) throw new Error("Sign in or choose a player first");
     await rpc(S.pid, [APPLE_PODCASTS, "subscribe", `url:${f.feed_url}`, `explicit:${f.explicit ? 1 : 0}`, ...appleId]);
-    toast(`Subscribed to ${f.title}`); e.target.closest("button").replaceWith(h("span", { class: "ta done", title: "Subscribed" }, "✓"));
+    toast(`Subscribed to ${f.title}`); e.target.closest("button").replaceWith(h("span", { class: "ta done", title: "Subscribed" }, svgIcon("check")));
   })(); };
   return h("div", { class: "tile" },
     h("a", { class: "tile-link", href: "#", onclick: (e) => { e.preventDefault(); open(); } },
@@ -6534,7 +6500,7 @@ async function loadQueue(status) {
         title: movable(i) ? "Drag to move" : null, onpointerdown: e => startDrag(e, i, li) }),
       h("div", { class: "qt" }, h("button", { class: "q", onclick: () => jump(i, it.title) }, h("b", {}, it.explicit == 1 ? [explicitMark(), " "] : null, it.title)),
         h("small", {}, it.artist_id && Number(it.id) >= 0 && !chapter ? h("a", { href: `#/artist/${it.artist_id}` }, it.artist) : it.artist || "")),
-      more, !chapter && h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(() => edit("delete", i)) }, "×"));
+      more, !chapter && h("button", { class: "x", "aria-label": `Remove ${it.title}`, onclick: act(() => edit("delete", i)) }, svgIcon("close")));
     return more ? itemGestures(li, more, menu) : li;
   };
   // The book: its cover, title and how far through it is. Tapping the book
@@ -6741,7 +6707,7 @@ function rowOptions(title, label, content) {
   return h("button", { class: "row-options", type: "button", title: label,
     "aria-label": `Options for ${title}`, "aria-expanded": "false",
     onclick: (event) => openMoreMenu(event.currentTarget, content),
-  }, "⋯");
+  }, svgIcon("more"));
 }
 function openMoreMenu(anchor, content) {
   let menu = $("#moremenu");
@@ -9268,9 +9234,9 @@ function profileEditor(house, name) {
     const box = h("div", { class: "chips rule-list" });
     const draw = () => box.replaceChildren(
       ...draft[artistsKey].map((a) => h("span", { class: "chip mixed" }, a, h("small", {}, "artist"),
-        h("button", { type: "button", "aria-label": `Remove ${a}`, onclick: () => { draft[artistsKey] = draft[artistsKey].filter((x) => x !== a); draw(); } }, "×"))),
+        h("button", { type: "button", "aria-label": `Remove ${a}`, onclick: () => { draft[artistsKey] = draft[artistsKey].filter((x) => x !== a); draw(); } }, svgIcon("close")))),
       ...draft[tagsKey].map((g) => h("span", { class: "chip mixed tag" }, g, h("small", {}, "tag"),
-        h("button", { type: "button", "aria-label": `Remove ${g}`, onclick: () => { draft[tagsKey] = draft[tagsKey].filter((x) => x !== g); draw(); } }, "×"))),
+        h("button", { type: "button", "aria-label": `Remove ${g}`, onclick: () => { draft[tagsKey] = draft[tagsKey].filter((x) => x !== g); draw(); } }, svgIcon("close")))),
       !draft[artistsKey].length && !draft[tagsKey].length ? h("span", { class: "muted" }, emptyText) : "",
       h("button", { type: "button", class: "mini", onclick: async () => {
         try {

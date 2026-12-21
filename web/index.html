@@ -12,17 +12,63 @@
 <link rel="apple-touch-icon" href="/ui/trill-icon-192.png?v=4">
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="nav-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
-  <symbol id="nav-books" viewBox="0 0 24 24"><path d="M4 5h6a2 2 0 012 2v13a2 2 0 00-2-2H4zM20 5h-6a2 2 0 00-2 2v13a2 2 0 012-2h6z"/></symbol>
-  <symbol id="nav-classical" viewBox="0 0 24 24"><path d="M12.6 21.2c.2 1.3-.7 2.1-1.8 2-1-.1-1.6-1-1.2-1.8.4-.7 1.5-.7 1.8.2"/><path d="M12.8 21.6 10.6 4.2c-.3-2 1.9-2.8 2.7-1 .9 2-.6 4.3-3 6.3-2.5 2-3.4 3.9-3 5.8.5 2.3 2.9 3.4 5.2 2.9 2.1-.5 3.1-2.4 2.5-4.1-.7-1.8-2.9-2.3-4.3-1.2-1.3 1-1 2.9.4 3.3"/></symbol>
-  <symbol id="nav-radio" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M7 8l10-5"/><circle cx="16" cy="14" r="2.5"/></symbol>
-  <symbol id="nav-podcasts" viewBox="0 0 24 24"><circle cx="12" cy="10" r="3"/><path d="M7.5 15.5a6.5 6.5 0 119 0M12 13v8"/></symbol>
-  <symbol id="nav-tours" viewBox="0 0 24 24"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z"/><path d="M9 4v13.5M15 6.5V20"/></symbol>
-  <symbol id="nav-christmas" viewBox="0 0 24 24"><path d="M12 3l5 7h-3l4 6h-4l3 4H7l3-4H6l4-6H7z"/><path d="M12 20v2"/></symbol>
-  <symbol id="nav-players" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3"/></symbol>
-  <symbol id="nav-medic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="3"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M12 10v7M8.5 13.5h7"/></symbol>
-  <symbol id="nav-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-1.7.9-2.4-.7-2 3.4 1.8 1.8v2.4l-1.8 1.8 2 3.4 2.4-.7 1.7.9.6 2.4h4l.6-2.4 1.7-.9 2.4.7 2-3.4-1.8-1.8v-2.4l1.8-1.8-2-3.4-2.4.7-1.7-.9L14 3z"/></symbol>
+<svg id="icons" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="icon-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="18" cy="16" rx="3" ry="2.5"/></symbol>
+  <symbol id="icon-classical" viewBox="0 0 24 24"><g stroke-width="1.65">
+    <path d="M9.5 20.8c.5 2.8 5.2 2.1 4.6-.9L10.5 6c-.5-2 .6-3.8 2.5-4.7C18.8 7 6.3 8.8 6.3 14.1c0 6.2 11.2 6.1 11.2.2 0-4.9-7.9-5.1-7.6-.4.1 1 .6 1.6 1.4 2"/>
+    <circle cx="9.5" cy="20.8" r="1.3" stroke="none" fill="currentColor"/>
+  </g></symbol>
+  <symbol id="icon-books" viewBox="0 0 24 24"><path d="M12 6c-2-1.5-5-2-9.5-1.5v14C7 18 10 18.5 12 20c2-1.5 5-2 9.5-1.5v-14C17 4 14 4.5 12 6v14"/></symbol>
+  <symbol id="icon-radio" viewBox="0 0 24 24"><rect x="2.5" y="8" width="19" height="13" rx="3"/><path d="m5 8 13-5M6 12.5h4M6 16h2"/><circle cx="16" cy="14.5" r="2.5"/></symbol>
+  <symbol id="icon-podcasts" viewBox="0 0 24 24"><circle cx="12" cy="10" r="2" fill="currentColor" stroke="none"/><path d="M5 16a9 9 0 1 1 14 0M8 13.5a5.5 5.5 0 1 1 8 0M10 16a2 2 0 0 1 4 0l-.5 4a1.5 1.5 0 0 1-3 0z"/></symbol>
+  <symbol id="icon-tours" viewBox="0 0 24 24"><path d="m3 6 6-2.5 6 2.5 6-2.5V18l-6 2.5L9 18l-6 2.5zM9 3.5V18m6-12v14.5"/></symbol>
+  <symbol id="icon-christmas" viewBox="0 0 24 24"><path d="m12 2 5 6h-2.5l4.5 5h-3l4 5H4l4-5H5l4.5-5H7zM12 18v4"/></symbol>
+  <symbol id="icon-speaker" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="3"/><circle cx="12" cy="14.5" r="3.5"/><path d="M12 6.7h.01" stroke-width="2.6"/></symbol>
+  <symbol id="icon-medic" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="14" rx="3"/><path d="M8.5 6V4.5A1.5 1.5 0 0 1 10 3h4a1.5 1.5 0 0 1 1.5 1.5V6M12 10v7m-3.5-3.5h7"/></symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10 2.5h4l.7 2.5 2 1.2 2.5-.7 2 3.5-1.8 1.8v2.4l1.8 1.8-2 3.5-2.5-.7-2 1.2-.7 2.5h-4L9.3 19l-2-1.2-2.5.7-2-3.5 1.8-1.8v-2.4L2.8 9l2-3.5 2.5.7 2-1.2z"/></symbol>
+  <symbol id="icon-sidebar" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16m7.5-11-3 3 3 3"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="icon-dj" viewBox="0 0 24 24"><path d="M2.5 15v-2.5a9.5 9.5 0 0 1 19 0V15"/><rect x="2.5" y="12" width="4" height="8.5" rx="2"/><rect x="17.5" y="12" width="4" height="8.5" rx="2"/><path d="M9.5 13v3m2.5-6v9m2.5-6v3" stroke-width="1.6"/></symbol>
+  <symbol id="icon-ask" viewBox="0 0 24 24"><path d="M6 4h12a3.5 3.5 0 0 1 3.5 3.5v7A3.5 3.5 0 0 1 18 18H9l-5.5 3v-4A3.5 3.5 0 0 1 2.5 14.5v-7A3.5 3.5 0 0 1 6 4Z"/><path d="M8 11h.01M12 11h.01M16 11h.01" stroke-width="2.5"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 5.5 6.5 6.5L9 18.5"/></symbol>
+  <symbol id="icon-down" viewBox="0 0 24 24"><path d="m5.5 9 6.5 6.5L18.5 9"/></symbol>
+  <symbol id="icon-more" viewBox="0 0 24 24"><path d="M4.5 12h.01M12 12h.01M19.5 12h.01" stroke-width="3.6"/></symbol>
+  <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+  <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="m5.5 5.5 13 13m0-13-13 13"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="m3.5 12.5 5.5 5.5L20.5 6.5"/></symbol>
+  <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10l3-3a8 8 0 1 1-1 10"/></symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6.5 5.1a1.4 1.4 0 0 1 2.1-1.2l11 6.9a1.4 1.4 0 0 1 0 2.4l-11 6.9a1.4 1.4 0 0 1-2.1-1.2z"/></symbol>
+  <symbol id="icon-pausePlayback" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5.5" y="4" width="4.5" height="16" rx="1.25"/><rect x="14" y="4" width="4.5" height="16" rx="1.25"/></symbol>
+  <symbol id="icon-previous" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="4" y="4.5" width="3" height="15" rx="1"/><path d="M19.5 5.9a1.2 1.2 0 0 0-1.9-1L7 12l10.6 7.1a1.2 1.2 0 0 0 1.9-1z"/></symbol>
+  <symbol id="icon-nextTrack" viewBox="0 0 24 24"><use href="#icon-previous" transform="translate(24 0) scale(-1 1)"/></symbol>
+  <symbol id="icon-stop" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+  <symbol id="icon-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4.5v15L7 15H3zM16 9a4.5 4.5 0 0 1 0 6m2.8-9a8.5 8.5 0 0 1 0 12"/></symbol>
+  <symbol id="icon-queue" viewBox="0 0 24 24"><path d="M3 5h18M3 12h9M3 19h9"/><path d="m16 10 6 4.5-6 4.5z" fill="currentColor" stroke-width="1.4"/></symbol>
+  <symbol id="icon-next" viewBox="0 0 24 24"><path d="M3 5h18M3 12h8M3 19h8m6.5-8v9M13 15.5h9"/></symbol>
+  <symbol id="icon-shuffle" viewBox="0 0 24 24"><path d="M3 6h2.5c6 0 7 12 13 12H21m-3-3 3 3-3 3M3 18h2.5c2 0 3.4-1.3 4.5-3m4-6c1.1-1.7 2.5-3 4.5-3H21m-3-3 3 3-3 3"/></symbol>
+  <symbol id="icon-repeat" viewBox="0 0 24 24"><path d="M3 12V9a4 4 0 0 1 4-4h13m-3-3 3 3-3 3M21 12v3a4 4 0 0 1-4 4H4m3-3-3 3 3 3"/></symbol>
+  <symbol id="icon-repeatOne" viewBox="0 0 24 24"><use href="#icon-repeat"/><path d="m10.5 10 2-1.5v7"/></symbol>
+  <symbol id="icon-dice" viewBox="0 0 24 24"><g transform="rotate(-12 12 12)"><rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M8.5 8.5h.01m6.99 0h.01M12 12h.01M8.5 15.5h.01m6.99 0h.01" stroke-width="2.7"/></g></symbol>
+  <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="icon-albumList" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12"/><path d="M4 5h.01M4 12h.01M4 19h.01" stroke-width="3"/></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 16v2a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-2"/></symbol>
+  <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m3 21 1-5L16.5 3.5a2.8 2.8 0 0 1 4 4L8 20zM14 6l4 4"/></symbol>
+  <symbol id="icon-clear" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5.5 6l.9 13a2 2 0 0 0 2 2h7.2a2 2 0 0 0 2-2l.9-13M10 10v7m4-7v7"/></symbol>
+  <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18"/></symbol>
+  <symbol id="icon-favourite" viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/></symbol>
+  <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 3v8m5.7-4.7a8 8 0 1 1-11.4 0"/></symbol>
+  <symbol id="icon-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.4 15.5A8 8 0 0 1 8.5 3.6a8.5 8.5 0 1 0 11.9 11.9Z"/></symbol>
+  <symbol id="icon-hourglass" viewBox="0 0 24 24"><path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/></symbol>
+  <symbol id="icon-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/></symbol>
+  <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="icon-albumShelves" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3 3 0 0 1 0 6M18 14a6 6 0 0 1 4 5v1"/></symbol>
+  <symbol id="icon-filter" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+  <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+  <symbol id="icon-move" viewBox="0 0 24 24"><path d="M4 12h11M11 7l5 5-5 5M20 5v14"/></symbol>
+  <symbol id="icon-baby" viewBox="0 0 24 24"><path d="M4.2 11a8 8 0 0 1 15.6 0 2.3 2.3 0 0 1 0 4.5 8 8 0 0 1-15.6 0 2.3 2.3 0 0 1 0-4.5ZM13.5 5c.7 1.3-.2 2.8-1.5 2.8-1.5 0-2.1-1.6-1.5-2.5M8.7 12.6h.1m6.4 0h.1M10 16c1.1 1 2.9 1 4 0"/></symbol>
+  <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 4h12l3 3v13H4V4h1m3 0v6h8V4M8 20v-6h8v6"/></symbol>
 </svg>
 <div class="app">
   <nav class="side" id="sections" aria-label="Sections">
@@ -32,23 +78,23 @@
         <span id="server-name">Trill</span>
       </a>
       <button class="side-toggle" id="side-toggle" type="button" aria-controls="sections" aria-label="Collapse sidebar" title="Collapse sidebar">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m7-11-3 3 3 3"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sidebar"/></svg>
       </button>
     </div>
-    <a href="#/music" data-sec="music" title="Music" aria-label="Music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-music"/></svg><span>Music</span></a>
+    <a href="#/music" data-sec="music" title="Music" aria-label="Music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
     <div class="side-music" role="group" aria-label="Music">
       <a href="#/music/new">New</a>
       <button type="button" id="side-random" aria-haspopup="dialog">Random</button>
       <a href="#/guides" hidden>Guides</a>
       <a href="#/christmas" hidden>Christmas</a>
     </div>
-    <a href="#/classical" data-sec="classical" title="Classical" aria-label="Classical" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-classical"/></svg><span>Classical</span></a>
-    <a href="#/books" data-sec="books" title="Audiobooks" aria-label="Audiobooks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-books"/></svg><span>Audiobooks</span></a>
-    <a href="#/radio" data-sec="radio" title="Radio" aria-label="Radio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-radio"/></svg><span>Radio</span></a>
+    <a href="#/classical" data-sec="classical" title="Classical" aria-label="Classical" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-classical"/></svg><span>Classical</span></a>
+    <a href="#/books" data-sec="books" title="Audiobooks" aria-label="Audiobooks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-books"/></svg><span>Audiobooks</span></a>
+    <a href="#/radio" data-sec="radio" title="Radio" aria-label="Radio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-radio"/></svg><span>Radio</span></a>
     <span class="grow"></span>
     <section class="activity" id="activity" hidden aria-label="What the server is doing" aria-live="polite"></section>
-    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-medic"/></svg><b class="medic-count" hidden></b></i><span>Medic</span></a>
-    <a href="#/settings" data-sec="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg><span>Settings</span></a>
+    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-medic"/></svg><b class="medic-count" hidden></b></i><span>Medic</span></a>
+    <a href="#/settings" data-sec="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"/></svg><span>Settings</span></a>
   </nav>
   <dialog class="side-drawer" id="side-drawer" aria-label="Navigation"></dialog>
 
@@ -56,21 +102,21 @@
     <div class="device-bar">
       <button class="mobile-logo" type="button" aria-label="Open navigation" aria-controls="side-drawer" aria-haspopup="dialog"></button>
       <label class="search">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"/></svg>
         <input type="search" id="search" placeholder="Search music, books and radio" aria-label="Search">
       </label>
       <button class="dj-btn" id="dj-btn" type="button" title="DJ: what steers the music next" aria-label="DJ" aria-pressed="false" aria-haspopup="dialog" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="13" r="7.5"/><circle cx="10" cy="13" r="2"/><path d="M20 3v9.5l-3.2 3.2"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-dj"/></svg>
         <span>DJ</span>
       </button>
       <button class="ask-btn" id="ask-btn" type="button" hidden aria-controls="ask" title="Ask Trill to play, DJ, explore or tidy the library">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-ask"/></svg>
         <span>Ask</span>
       </button>
       <button class="player-chip" id="player-chip" type="button" aria-controls="picker" aria-haspopup="dialog">
-        <span class="dot"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-players"/></svg></span>
+        <span class="dot"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-speaker"/></svg></span>
         <span class="label"><small>Playing on</small><b id="chip-name">No players</b></span>
-        <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-down"/></svg>
       </button>
     </div>
     <dialog class="picker" id="picker" aria-label="Choose a player">
@@ -94,32 +140,32 @@
     </a>
     <div class="transport">
       <div class="buttons">
-        <button class="ico" id="b-prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
-        <button class="ico main" id="b-play" aria-label="Play"><svg viewBox="0 0 24 24" id="i-play"><path d="M7 4v16l13-8z"/></svg></button>
-        <button class="ico" id="b-next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
-        <button class="ico vol-btn" id="b-volbtn" aria-label="Volume" popovertarget="volpop"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 010 6M18.5 6.5a7.5 7.5 0 010 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <button class="ico" id="b-prev" aria-label="Previous"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-previous"/></svg></button>
+        <button class="ico main" id="b-play" aria-label="Play"><svg viewBox="0 0 24 24" id="i-play" aria-hidden="true"><use href="#icon-play"/></svg></button>
+        <button class="ico" id="b-next" aria-label="Next"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-nextTrack"/></svg></button>
+        <button class="ico vol-btn" id="b-volbtn" aria-label="Volume" popovertarget="volpop"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-volume"/></svg></button>
       </div>
       <div class="progress" id="b-prog" role="slider" tabindex="0" aria-label="Position"><span class="t" id="b-time">0:00</span><span class="sep">/</span><span class="t" id="b-dur">0:00</span></div>
     </div>
     <div class="extras">
       <span class="notice" id="b-notice" hidden></span>
-      <label class="vol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/></svg><input type="range" id="b-vol" min="0" max="100" aria-label="Volume"></label>
+      <label class="vol"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-volume"/></svg><input type="range" id="b-vol" min="0" max="100" aria-label="Volume"></label>
     </div>
   </footer>
   <div class="volpop" id="volpop" popover aria-label="Volume">
     <output id="pv-num">0</output>
-    <button class="ico" id="pv-up" aria-label="Louder"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg></button>
+    <button class="ico" id="pv-up" aria-label="Louder"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-add"/></svg></button>
     <input type="range" id="pv-range" min="0" max="100" aria-label="Volume">
-    <button class="ico" id="pv-down" aria-label="Quieter"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></button>
+    <button class="ico" id="pv-down" aria-label="Quieter"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-minus"/></svg></button>
   </div>
 
   <nav class="tabs" aria-label="Sections">
-    <a href="#/music" data-sec="music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-music"/></svg>Music</a>
-    <a href="#/classical" data-sec="classical" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-classical"/></svg>Classical</a>
-    <a href="#/books" data-sec="books"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-books"/></svg>Books</a>
-    <a href="#/radio" data-sec="radio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-radio"/></svg>Radio</a>
-    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-medic"/></svg><b class="medic-count" hidden></b></i>Medic</a>
-    <a href="#/settings" data-sec="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg>Settings</a>
+    <a href="#/music" data-sec="music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-music"/></svg>Music</a>
+    <a href="#/classical" data-sec="classical" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-classical"/></svg>Classical</a>
+    <a href="#/books" data-sec="books"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-books"/></svg>Books</a>
+    <a href="#/radio" data-sec="radio"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-radio"/></svg>Radio</a>
+    <a href="#/medic" data-sec="medic" hidden title="Medic" aria-label="Medic"><i><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-medic"/></svg><b class="medic-count" hidden></b></i>Medic</a>
+    <a href="#/settings" data-sec="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"/></svg>Settings</a>
   </nav>
 </div>
 <div class="toast" id="toast" role="status" popover="manual"></div>
