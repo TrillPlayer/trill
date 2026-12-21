@@ -17,6 +17,12 @@ or at the end of the song or chapter, even with your phone closed. The next
 evening, resume the book and replay the end of the previous chapter if you
 need a reminder.
 
+A book's page spreads its cover across the top, with the title, author,
+narrators, how far you've got and **Play** or **Continue** over it. The ▾
+beside that button holds the bedtime story, **Start over** and **Forget
+progress**. The synopsis and earlier listening sessions sit beside the
+chapters on a wide screen, and above them on a phone.
+
 Now Playing shows the cover, the chapter you're in, the book and author, and
 how long is left in the book. **Chapters** and **Queue** open beside it when
 you want them; on a phone the cover shrinks beside the title to make room. A
@@ -51,9 +57,9 @@ view.
 
 ## Covers
 
-An admin can change a book's cover from its page by selecting the cover. On
-an album page the cover fills the header: select **Change cover** at its top
-right. Then upload an image or pick one found online. Trill saves it as
+An admin can change a book's or album's cover from its page: the cover
+fills the header, so select **Change cover** at its top right. Then upload
+an image or pick one found online. Trill saves it as
 `cover.jpg` in the folder and keeps the one it replaced as
 `cover.previous.jpg`, so you can put it back. When a folder has several
 images with the same name, such as `cover.jpg` and `cover.png`, the newest

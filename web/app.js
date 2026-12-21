@@ -4806,7 +4806,10 @@ function aliasDialog(id, name, list, onSaved) {
 // recognised works) by default, with "Popular now" (this month's plays) a
 // tap away. Either one alone shows without the switch.
 async function loadTopTracks(topBox, who, title) {
-  const get = (best) => rpc(S.pid, ["toptracks", who, ...(best ? ["chart:best"] : [])]).catch(() => ({ items: [] }));
+  // Both charts are asked for at once; "Popular now" is often ready first.
+  const asks = {};
+  const get = (best) => asks[best] ??= rpc(S.pid, ["toptracks", who, ...(best ? ["chart:best"] : [])]).catch(() => ({ items: [] }));
+  get(false);
   const charts = {};
   const show = async (best) => {
     charts[best] ??= await get(best);
@@ -5156,43 +5159,47 @@ async function bookView(id) {
       }).catch(() => {});
     }
   };
-  // Admins change the cover by clicking it, as on an album.
-  const coverImg = h("img", { src: cover(b.artwork_track_id, 440), alt: "" });
-  const bookCover = S.admin ? h("button", { type: "button", class: "hero-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: act(async () => {
+  if (!b.synopsis) rpc(P, ["bookextra", `album_id:${id}`]).then((x) => { if (x.synopsis) synopsisBox.replaceChildren(clampText(x.synopsis)); }).catch(() => {});
+  // The cover is the big art, as on an album: title, author, progress and
+  // the ways to play over it; the synopsis and earlier listening beside the
+  // chapters where there's room.
+  const hero = photoHero("cover-hero book-hero",
+    h("p", { class: "crumb" }, h("a", { href: "#/books" }, "Audiobooks"),
+      b.series ? [" · ", h("a", { href: `#/series/${enc(b.series.name)}` }, b.series.part ? `${b.series.name}, book ${b.series.part}` : b.series.name)] : null),
+    h("h1", {}, b.title),
+    h("p", { class: "hero-name" }, b.author_id ? h("a", { href: `#/books/${b.author_id}` }, b.author) : b.author, `, ${fmtMs(b.duration_ms)}`),
+    b.narrators?.length ? h("p", { class: "read-by" }, `Read by ${b.narrators.length > 4 ? `${b.narrators.slice(0, 4).join(", ")} and ${b.narrators.length - 4} more` : b.narrators.join(", ")}`) : null,
+    b.age_rating?.minimum_age != null || b.current_bedtime_book ? h("p", { class: "read-by" },
+      b.age_rating?.minimum_age != null ? [bookAgeLabel({ ...b.age_rating, age_band: b.age_band }),
+        b.age_band && b.age_band !== "18+" ? ` · Minimum age ${b.age_rating.minimum_age}` : ""] : null,
+      b.current_bedtime_book ? [b.age_rating?.minimum_age != null ? " · " : "", "Current bedtime book"] : null) : null,
+    h("div", { class: "meter-big" }, h("span", { class: "track" }, fillBar), place),
+    // One way in (Continue / Play); the other ways to start live under ▾.
+    h("div", { class: "bar-row hero-acts" },
+      splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`, "book:1"]), [
+        b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
+          : { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
+        b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
+          await rpc(P, ["bedtime", "select", `album_id:${id}`]);
+          toast(`Set ${b.title} as your bedtime book`);
+          route();
+        }) },
+        pos ? { label: "Start over", run: () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning") } : null,
+        pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
+        S.me ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
+      ]),
+      mobile?.downloadButton("album", id, b.title),
+      pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
+      !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))));
+  const showCover = () => { if (b.artwork_track_id != null) hero.setPhoto(cover(b.artwork_track_id, 900)); };
+  showCover();
+  // Admins change the cover from the header, as on an album.
+  if (S.admin) hero.append(h("button", { type: "button", class: "btn quiet hero-cover-edit", onclick: act(async () => {
     const d = await api("GET", `/api/albums/${id}/details`);
     if (d.error) throw new Error(d.error);
-    coverDialog(id, d.album, () => { S.coverBust = Date.now(); coverImg.src = cover(b.artwork_track_id, 440); });
-  }) }, coverImg, h("span", {}, "Change cover")) : coverImg;
-  if (!b.synopsis) rpc(P, ["bookextra", `album_id:${id}`]).then((x) => { if (x.synopsis) synopsisBox.replaceChildren(clampText(x.synopsis)); }).catch(() => {});
-  return h("div", {},
-    h("div", { class: "hero book-hero" }, bookCover,
-      h("div", {}, h("h1", {}, b.title),
-        h("p", {}, b.author_id ? h("a", { href: `#/books/${b.author_id}` }, b.author) : b.author, `, ${fmtMs(b.duration_ms)}`),
-        b.age_rating?.minimum_age != null ? h("p", { class: "read-by" },
-          bookAgeLabel({ ...b.age_rating, age_band: b.age_band }),
-          b.age_band && b.age_band !== "18+" ? ` · Minimum age ${b.age_rating.minimum_age}` : "") : null,
-        b.series ? h("p", { class: "read-by" }, b.series.part ? `Book ${b.series.part} of ` : "Part of ", h("a", { href: `#/series/${enc(b.series.name)}` }, b.series.name)) : null,
-        b.current_bedtime_book ? h("p", { class: "read-by" }, "Current bedtime book") : null,
-        b.narrators?.length ? h("p", { class: "read-by" }, `Read by ${b.narrators.length > 4 ? `${b.narrators.slice(0, 4).join(", ")} and ${b.narrators.length - 4} more` : b.narrators.join(", ")}`) : null,
-        synopsisBox,
-        h("div", { class: "meter-big" }, h("span", { class: "track" }, fillBar), place),
-        // One way in (Continue / Play); the other ways to start live under ▾.
-        h("div", { class: "bar-row hero-acts" },
-          splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`, "book:1"]), [
-            b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
-              : { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
-            b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
-              await rpc(P, ["bedtime", "select", `album_id:${id}`]);
-              toast(`Set ${b.title} as your bedtime book`);
-              route();
-            }) },
-            pos ? { label: "Start over", run: () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning") } : null,
-            pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
-            S.me ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
-          ]),
-          mobile?.downloadButton("album", id, b.title),
-          pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
-          !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))))),
+    coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
+  }) }, "Change cover"));
+  return h("div", { class: "hero-wrap" }, hero, splitPage("book-page", [synopsisBox,
     b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Earlier listening"),
       h("p", { class: "muted" }, "Pick up from where an earlier session ended."),
       h("ol", { class: "list nights" }, b.nights.map((n) => h("li", {},
@@ -5201,8 +5208,8 @@ async function bookView(id) {
         h("span", { class: "bar-row" },
           h("button", { class: "mini", onclick: () => play([`album_id:${id}`, "book:1", `from_ms:${n.end_ms}`], "load", `Playing from ${fmtMs(n.end_ms)}`) }, "Play from here"),
           h("button", { class: "mini", title: `Bedtime story from ${fmtMs(n.end_ms)}`, onclick: () => bedtime(n.end_ms) }, "Bedtime")))))) : null,
-    h("h2", {}, "Chapters"),
-    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, "book:1", `play_index:${i}`, "restart:1"]), { chapters: true }));
+  ].filter(Boolean), h("section", { class: "split-side book-chapters" }, h("h2", {}, "Chapters"),
+    trackList(b.parts.map((p, i) => ({ id: p.track_id, title: p.title, duration: p.duration_ms / 1000, tracknum: String(i + 1) })), (t, i) => play([`album_id:${id}`, "book:1", `play_index:${i}`, "restart:1"]), { chapters: true }))));
 }
 
 // ---------------------------------------------------------------- media providers
