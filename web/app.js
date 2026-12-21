@@ -3752,22 +3752,10 @@ function photoHero(cls, ...content) {
   };
   return el;
 }
-async function composerView(id) {
-  const c = await rpc(S.pid, ["classical", "composer", `composer_id:${id}`]);
-  const everything = [...c.works.flatMap((w) => w.recordings), ...c.other].flatMap((r) => r.tracks.map((t) => t.id));
-  const selection = [`track_id:${everything.join(",")}`, `source:${c.name}`];
-  const era = CLASSICAL_ERAS.includes(c.period) ? c.period.toLowerCase() : "other";
-  const hero = photoHero(`composer-hero era-${era}`,
-      h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", h("a", { href: `#/classical/works/era:${enc(c.period)}` }, `${c.period} era`)] : null),
-      h("h1", {}, c.short),
-      h("p", { class: "hero-name" }, [c.name !== c.short ? c.name : null, c.life, c.nation].filter(Boolean).join(" · ")),
-      h("div", { class: "bar-row" }, playGroup(selection),
-        c.artist_id ? h("a", { class: "btn quiet", href: `#/artist/${c.artist_id}` }, "Artist page") : null));
-  const bio = h("div", { class: "artist-bio composer-bio" });
-  rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
-    hero.setPhoto(info?.image);
-    if (info?.text) bio.replaceChildren(clampText(info.text, info.url ? h("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, `Read more on ${info.source}`) : null));
-  }).catch(() => {});
+// A composer's best-known works (which the library has, and ways to hear
+// the rest) and their works in the library, by form, one line each; the
+// recordings are on each work's page.
+function composerWorks(c) {
   // Their best-known works: which the library has, and ways to hear the rest.
   const ess = c.essentials || [];
   const starred = new Set(ess.map((e) => e.work_id).filter(Boolean));
@@ -3786,6 +3774,25 @@ async function composerView(id) {
   const works = h("section", { class: "composer-section" }, h("h2", {}, c.works.length === 1 ? "In your library" : `${c.works.length} works in your library`),
     h("div", { class: "works-list" }, forms.map((f) => h("section", { class: "works-group" }, h("h3", {}, f === "Other" && forms.length === 1 ? "Works" : f),
       h("ul", {}, rows.filter((w) => (w.form || "Other") === f).map((w) => workRow({ ...w, form: null }, { composer: false })))))));
+  return { essentials, works };
+}
+async function composerView(id) {
+  const c = await rpc(S.pid, ["classical", "composer", `composer_id:${id}`]);
+  const everything = [...c.works.flatMap((w) => w.recordings), ...c.other].flatMap((r) => r.tracks.map((t) => t.id));
+  const selection = [`track_id:${everything.join(",")}`, `source:${c.name}`];
+  const era = CLASSICAL_ERAS.includes(c.period) ? c.period.toLowerCase() : "other";
+  const hero = photoHero(`composer-hero era-${era}`,
+      h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", h("a", { href: `#/classical/works/era:${enc(c.period)}` }, `${c.period} era`)] : null),
+      h("h1", {}, c.short),
+      h("p", { class: "hero-name" }, [c.name !== c.short ? c.name : null, c.life, c.nation].filter(Boolean).join(" · ")),
+      h("div", { class: "bar-row" }, playGroup(selection),
+        c.artist_id ? h("a", { class: "btn quiet", href: `#/artist/${c.artist_id}` }, "Artist page") : null));
+  const bio = h("div", { class: "artist-bio composer-bio" });
+  rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
+    hero.setPhoto(info?.image);
+    if (info?.text) bio.replaceChildren(clampText(info.text, info.url ? h("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, `Read more on ${info.source}`) : null));
+  }).catch(() => {});
+  const { essentials, works } = composerWorks(c);
   const other = c.other.length ? h("section", { class: "composer-section" }, h("h2", {}, "Other pieces"),
     c.other.map((rec) => recordingBlock(rec, { composerName: c.short }))) : null;
   return h("div", { class: "composer-page" }, hero, h("div", { class: "composer-body" }, bio, essentials, works, other,
@@ -4682,6 +4689,7 @@ async function artistView(id, label) {
   // page shows straight away and these fill in when they arrive.
   const bioBox = h("div", { class: "artist-bio" });
   const heroBox = h("div", { class: "hero-slot" });
+  const worksBox = h("div", { class: "artist-works" });
   const topBox = h("section", { class: "top-tracks split-side" });
   const relBox = h("section", { class: "related" });
   const missingBox = h("div", { class: "records-missing" });
@@ -4711,6 +4719,14 @@ async function artistView(id, label) {
         elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
           h("div", { class: "chips" }, elsewhere.map(relatedChip))] : null);
     }).catch(() => {});
+    // A composer too: their works, as on their Classical page, above the albums.
+    rpc(P, ["classical", "for_artist", `artist_id:${id}`]).then((c) => {
+      if (!c?.works?.length) return;
+      const { essentials, works } = composerWorks(c);
+      fill(worksBox, works, essentials,
+        h("p", { class: "muted" }, h("a", { href: `#/composer/${c.id}` }, `${c.short} in Classical`),
+          c.other?.length ? `, with ${catalogueCount(c.other.reduce((n, r) => n + r.tracks.length, 0), "other piece")}` : null));
+    }).catch(() => {});
     rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => fillTopTracks(topBox, t, title)).catch(() => {});
     rpc(P, ["artistalbums", `artist_id:${id}`]).then((r) => fill(missingBox, ...recordsSection(r, title, true))).catch(() => {});
   }
@@ -4725,6 +4741,7 @@ async function artistView(id, label) {
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
         isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
   const albums = [
+    someone ? worksBox : null,
     isArtist && own.length ? h("h2", {}, "Albums") : null,
     own.length || !guest.length ? grid(own, tile, ["No albums", "Nothing here is playable on this player."]) : null,
     guest.length ? [h("h2", {}, "Appears on"), grid(guest, tile, ["", ""])] : null,

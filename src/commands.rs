@@ -868,6 +868,16 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 "home" => crate::classical::home(&lib, v).map_err(db),
                 "works" => crate::classical::works(&lib, v).map_err(db),
                 "composer" => crate::classical::composer(&lib, v, num("composer_id")?).map_err(db)?.ok_or_else(|| "No such composer".into()),
+                // The composer an artist is, for their works on the artist page.
+                "for_artist" => {
+                    let artist = num("artist_id")?;
+                    let id: Option<i64> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
+                        "SELECT id FROM classical_composers WHERE artist_id = ?1", [artist], |r| r.get(0)))).map_err(db)?;
+                    Ok(match id {
+                        Some(id) => crate::classical::composer(&lib, v, id).map_err(db)?.unwrap_or_else(|| json!({})),
+                        None => json!({}),
+                    })
+                }
                 "work" => crate::classical::work(&lib, v, num("work_id")?).map_err(db)?.ok_or_else(|| "No such work".into()),
                 "notes" => Ok(crate::classical::notes(&lib, v, a.tag_u32("track_id").ok_or("missing track_id")?).map_err(db)?
                     .unwrap_or_else(|| json!({"classical": false}))),
