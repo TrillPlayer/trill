@@ -3,23 +3,66 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
-## Unreleased
+## v0.1.7
 
-- **See and steer the DJ.** The header's dice button is now a **DJ**
-  button, lit while DJ mode is on. It opens a panel of what steers the next
-  songs: the songs it follows, genres, energy, removed suggestions and its
-  fixed rules. Stop following a song, pin a suggestion, lean towards or keep
-  out a genre, or nudge it calmer or livelier. **Random** albums are in the
-  sidebar under Music and in the DJ panel.
+### One work, every recording
 
-- **Search for an exact phrase.** Library search forgives typos. Put words
-  in "double quotes" to match that phrase exactly, with no spelling
-  correction.
-- **Top tracks find more of your songs.** An artist's most-played list now
-  matches titles that differ only in punctuation or spacing, a dropped "g"
-  or a leading "The", classical movements named with their work and
-  composer ("Glass: Glassworks: Opening"), and songs with a second name in
-  brackets. A song listed twice under different names shows once.
+How many recordings of Beethoven’s Third Symphony do you have? Open
+**Classical → Works** and search for Beethoven. Trill brings the recordings
+together, even when one album calls it *Symphony No. 3* and another uses
+*Symphony 3*. Pick a performance to play all its movements in order.
+**Now Playing** shows programme notes and highlights the
+current movement.
+
+- **Discover** can pick a work you’ve never played, show you composers by
+  era or suggest well-known works missing from your collection.
+- Browse by form, from concertos to film music. A composer’s page brings
+  their works, recordings and artist credits together.
+- Classical appears when your library has classical albums. They stay in
+  **Music** too. Use an album’s **⋯** menu to correct Trill’s choices.
+
+### Give the DJ a steer
+
+Want to hear one song without spending the rest of the evening listening to
+songs like it? Open **DJ** beside search and choose **Don’t follow**. The
+song stays in the queue. You can also pin a suggestion, favour or exclude a
+genre, or nudge the energy up or down if you’ve analysed your music.
+Your choices apply to this queue. **Random albums** is still a tap away
+in the DJ panel and under **Random** in the sidebar.
+
+### Find something to play
+
+- **Listen now** puts personalised mixes alongside albums you’ve started.
+  You can pick up unfinished albums and audiobooks where you left off.
+- **Listening Guides** now support whole albums as well as individual
+  tracks. Read along as you listen and follow the credits straight to the
+  artists and albums in your library.
+- Search by composer or put a phrase in **"double quotes"** to skip spelling
+  correction. An artist’s top tracks now find more of your songs, even
+  when titles differ in punctuation, spacing or subtitles.
+- The player and queue stay in reach as you browse. Look for **Favourites**
+  in the navigation menu. DJ and Classical have new icons.
+
+### On your phone and TV
+
+- **Share phone audio** sends sound from other Android apps to a room or
+  group. Sign in as a household adult on your home network and open the
+  player picker on Android 10 or later. Some apps block audio sharing.
+- A phone playing on its own uses its downloaded copy, so the track keeps
+  playing if the connection drops. In a group it streams to stay in sync.
+- Android TV’s **Browse** menu once again shows your library alongside
+  Tours. **Baby mode** sits beside DJ in **Queue**. Turning it on removes
+  explicit tracks and keeps new ones out. The TV also loads Nunito again.
+
+### Server updates and fixes
+
+- The optional [Linux streamer](https://github.com/TrillPlayer/trill/blob/v0.1.7/docs/src/content/docs/server.md#keep-playing-through-restarts)
+  keeps local music playing through a Trill restart. Radio, casting and
+  remote playback still pause.
+- Artist and album pages show saved information while Trill refreshes it
+  in the background.
+- Fixed a crash when writing accented titles to ID3v1 tags. Saving a cover
+  now removes the album from the Medic’s **No cover** list straight away.
 
 ## v0.1.6
 

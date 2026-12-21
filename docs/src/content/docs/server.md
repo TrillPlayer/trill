@@ -9,15 +9,15 @@ Run Trill on the machine that can read your music. One server can serve all your
 
 Download the server package from [Trill releases](https://github.com/TrillPlayer/trill/releases).
 Choose **amd64** for a typical Intel or AMD PC, or **arm64** for a 64-bit ARM machine.
-The examples below use Ubuntu 24.04 and Trill 0.1.6.
+The examples below use Ubuntu 24.04 and Trill 0.1.7.
 
 ```sh
-sudo apt install ./trill_0.1.6_$(dpkg --print-architecture).deb
+sudo apt install ./trill_0.1.7_$(dpkg --print-architecture).deb
 trill --music "$HOME/Music"
 ```
 
 Run the second command as yourself. The package leaves startup and library selection to you.
-To try the archive instead, unpack the matching `trill-0.1.6-linux-*.tar.gz`
+To try the archive instead, unpack the matching `trill-0.1.7-linux-*.tar.gz`
 into an empty directory and run `./trill --music "$HOME/Music"`.
 Each archive includes the server, player and relay.
 For an isolated library mount see [Containers](/docs/containers/).
