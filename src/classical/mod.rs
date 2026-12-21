@@ -238,6 +238,26 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
         for i in idx {
             placed[*i].1.composer.get_or_insert_with(|| only.clone());
         }
+        // An album named after one of the composer's works ("Handel's
+        // Messiah Complete") whose songs name no work of their own: that
+        // work, with the songs as its parts in album order.
+        if let ComposerKey::Known(c) = only
+            && idx.len() >= 3
+            && idx.iter().all(|i| placed[*i].1.catalogue.is_none() && extras[&placed[*i].0.id].work.is_none())
+            && let Some(e) = essentials::named_in_album(c, &placed[idx[0]].0.album)
+        {
+            let e = &essentials::list()[e];
+            for (n, i) in idx.iter().enumerate() {
+                let (t, p) = &mut placed[*i];
+                let title = parse::composer_in_title(&t.title).map_or_else(|| t.title.clone(), |(_, rest)| rest);
+                p.work = Some(e.title.to_string());
+                p.catalogue = e.catalogue.map(str::to_string);
+                p.part = Some(parse::tidy_title(&title));
+                p.part_no = Some(n as u16 + 1);
+                p.whole = false;
+            }
+            continue;
+        }
         // One composer, and no song names a work or movement: the album is
         // the work and its songs the parts ("Glassworks": "Opening",
         // "Floe"...). Not for collections of separate pieces.
@@ -381,7 +401,7 @@ pub fn introduction(composer: &str, work: Option<&str>) -> Option<Value> {
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "8";
+const VERSION: &str = "9";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
@@ -873,6 +893,10 @@ mod tests {
             song("Glassworks", "Philip Glass", 1, "Opening", "Philip Glass", None, "Classical"),
             song("Glassworks", "Philip Glass", 2, "Floe", "Philip Glass", None, "Classical"),
             song("Glassworks", "Philip Glass", 3, "Islands", "Philip Glass", None, "Classical"),
+            // Named after the work, songs as numbered parts.
+            song("Handel's Messiah Complete", "London Philharmonic Orchestra", 1, "I. Overture", "London Philharmonic Orchestra", Some("George Frideric Handel"), "Classical"),
+            song("Handel's Messiah Complete", "London Philharmonic Orchestra", 2, "XXXVII. Hallelujah", "London Philharmonic Orchestra", Some("George Frideric Handel"), "Classical"),
+            song("Handel's Messiah Complete", "London Philharmonic Orchestra", 3, "XIII. Pastoral Symphony", "London Philharmonic Orchestra", Some("George Frideric Handel"), "Classical"),
             // The same suite under two names, tied by its BWV number.
             song("Beautiful Classical Music", "", 4, "Suite No. 3 In D Major, BWV 1068 _ J.S. Bach_ Suite No. 3 In D Major, BWV 1068 - 2. Air", "Academy", None, "Classical"),
         ];
@@ -890,16 +914,24 @@ mod tests {
         let air = lib.find_track_by_path(std::path::Path::new("/classical/50 Greatest/02.flac")).unwrap();
         lib.db.write(|c| c.execute("INSERT INTO classical_tags(track_id, mtime, work, credits) VALUES(?1, 1, ?2, '[]')",
             params![air, "Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air"])).unwrap();
-        assert_eq!(rebuild(&lib).unwrap(), 14);
+        assert_eq!(rebuild(&lib).unwrap(), 17);
         // Songs are found by composer as well as title and artist.
         let by_composer: i64 = lib.db.read(|c| c.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'mercury' AND kind = 't'", [], |r| r.get(0))).unwrap();
         assert_eq!(by_composer, 1);
         let home = home(&lib, None).unwrap();
         let names: Vec<&str> = home["periods"].as_array().unwrap().iter()
             .flat_map(|p| p["composers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap())).collect();
-        assert_eq!(names, ["Johann Sebastian Bach", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie", "Philip Glass", "Ivan Božičević", "Sonja Lončar & Andrija Pavlović"]);
+        assert_eq!(names, ["Johann Sebastian Bach", "George Frideric Handel", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie", "Philip Glass", "Ivan Božičević", "Sonja Lončar & Andrija Pavlović"]);
         assert_eq!(home["unplaced"], 0);
-        assert_eq!(home["albums"].as_array().unwrap().len(), 6);
+        assert_eq!(home["albums"].as_array().unwrap().len(), 7);
+        // The Messiah album is the Messiah, its songs the parts in order.
+        let handel = composer(&lib, None, home["periods"][0]["composers"][1]["id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!(handel["works"].as_array().unwrap().len(), 1);
+        assert_eq!(handel["works"][0]["title"], "Messiah");
+        let parts = &handel["works"][0]["recordings"][0]["tracks"];
+        assert_eq!(parts.as_array().unwrap().len(), 3);
+        assert_eq!(parts[1]["title"], "XXXVII. Hallelujah");
+        assert_eq!(parts[2]["part_no"], 3);
         let bach = composer(&lib, None, home["periods"][0]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
         assert_eq!(bach["works"].as_array().unwrap().len(), 1);
         assert_eq!(bach["works"][0]["title"], "Suite No. 3 in D major, BWV 1068");

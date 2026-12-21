@@ -71,6 +71,14 @@ impl Essential {
     }
 }
 
+/// The essential work an album is named after: "Handel's Messiah
+/// Complete" is Handel's Messiah. The work's name must stand as whole words.
+pub fn named_in_album(composer: usize, album: &str) -> Option<usize> {
+    let album = format!(" {} ", parse::work_key(album));
+    list().iter().position(|e| e.composer == composer
+        && e.keys.iter().any(|k| k.len() >= 4 && album.contains(&format!(" {k} "))))
+}
+
 /// The essential work a library work is, if any.
 pub fn find(composer: usize, title: &str, catalogue: Option<&str>) -> Option<usize> {
     list().iter().position(|e| e.composer == composer && e.matches(title, catalogue))
