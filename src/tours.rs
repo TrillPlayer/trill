@@ -486,6 +486,30 @@ fn image_view(tour: &Tour, image: &Image) -> Value {
     })
 }
 
+/// A credit split into the artists the library has, for links: the whole
+/// name when it is one artist, else each part of "A & B", "A, B" or "A feat.
+/// B". Parts are `{"name"}` with an `"id"` when found; separators are plain.
+fn artist_links(lib: &Library, credit: &str) -> Vec<Value> {
+    use crate::library::aliases::artist_named;
+    if let Some(id) = artist_named(lib, credit, None) {
+        return vec![json!({"name": credit, "id": id})];
+    }
+    const SEPARATORS: [&str; 7] = [" & ", ", ", " and ", " feat. ", " featuring ", " ft. ", " x "];
+    let mut parts = Vec::new();
+    let mut rest = credit;
+    while let Some((at, sep)) = SEPARATORS.iter().filter_map(|s| rest.find(s).map(|at| (at, *s))).min() {
+        parts.push(&rest[..at]);
+        parts.push(&rest[at..at + sep.len()]);
+        rest = &rest[at + sep.len()..];
+    }
+    parts.push(rest);
+    if parts.len() == 1 { return vec![json!({"name": credit})]; }
+    parts.into_iter().enumerate().map(|(n, part)| match (n % 2 == 0).then(|| artist_named(lib, part, None)).flatten() {
+        Some(id) => json!({"name": part, "id": id}),
+        None => json!({"name": part}),
+    }).collect()
+}
+
 fn stop_view(tour: &Tour, i: usize, found: Option<&Found>) -> Value {
     let stop = &tour.doc.stops[i];
     json!({
@@ -599,7 +623,11 @@ async fn api_tour(State(server): S, Path(id): Path<String>) -> Response {
         v["outro"] = json!(tour.doc.outro);
         v["sources"] = json!(tour.doc.sources);
         v["licence"] = json!(tour.doc.licence);
-        v["stops"] = json!((0..tour.doc.stops.len()).map(|i| stop_view(&tour, i, found[i].as_ref())).collect::<Vec<_>>());
+        v["stops"] = json!((0..tour.doc.stops.len()).map(|i| {
+            let mut stop = stop_view(&tour, i, found[i].as_ref());
+            stop["artists"] = json!(artist_links(&lib, &tour.doc.stops[i].item.recording().artist));
+            stop
+        }).collect::<Vec<_>>());
         v
     }).await.unwrap_or_default();
     axum::Json(view).into_response()
@@ -885,6 +913,10 @@ mod tests {
             VALUES(2,'The A Band','a band','the a band',1)", [])).unwrap();
         assert_eq!(find_album(&lib, &Recording { artist: "The A Band".into(), title: "One".into(),
             album: String::new() }).unwrap().album_id, 11);
+        let ids = |credit: &str| artist_links(&lib, credit).iter().map(|p| p["id"].as_u64()).collect::<Vec<_>>();
+        assert_eq!(ids("A Band"), [Some(1)]);
+        assert_eq!(ids("A Band & Nobody"), [Some(1), None, None]);
+        assert_eq!(ids("Nobody"), [None]);
         drop(lib);
         std::fs::remove_dir_all(root).unwrap();
     }

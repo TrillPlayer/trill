@@ -1915,7 +1915,9 @@ function tourFigure(im, cls = "tour-fig") {
       im.credit || im.licence ? h("small", {}, im.link ? h("a", { href: im.link, target: "_blank", rel: "noopener" }, ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""])
         : ["Photo: ", im.credit, im.licence ? `, ${im.licence}` : ""]) : null));
 }
-const songLine = (st) => `${st.song.title} · ${st.song.artist}`;
+// A matched song shows the library's title, so tags written as "the cure" stay that way.
+const songTitle = (st) => (st.kind !== "album" && st.track?.title) || st.song.title;
+const songLine = (st) => `${songTitle(st)} · ${st.song.artist}`;
 async function refreshTourNavigation() {
   const r = await api("GET", "/api/tours").catch(() => null);
   S.toursOn = !!r?.enabled;
@@ -2003,9 +2005,12 @@ function guideArticle(t, st) {
       svgIcon("playList"), "Play from here")]
     : isAlbum ? pluginActions("album.missing", { artist, album: title, year: st.subtitle?.match(/\b\d{4}\b/)?.[0] || "" }, true)
       : pluginActions("top_track.missing", { artist, title, album: album || "" }, true);
-  const label = st.title || title;
+  const label = st.title || songTitle(st);
   const art = st.images[0] || (st.track ? { url: cover(st.track.id, 600), caption: "" } : null);
-  const credit = [st.detour && "Detour", st.title ? songLine(st) : artist, st.subtitle].filter(Boolean).join(" · ");
+  const artists = (st.artists || [{ name: artist }]).map(p => p.id != null ? h("a", { href: `#/artist/${p.id}` }, p.name) : p.name);
+  const from = !isAlbum && st.track?.album ? [" - ", h("a", { href: `#/album/${st.track.album_id}` }, st.track.album)] : null;
+  const credit = [st.detour && "Detour", st.title && songTitle(st), [artists, from], st.subtitle].filter(Boolean)
+    .flatMap((part, i) => i ? [" · ", part] : [part]);
   return h("article", { class: "guide-entry" },
     art ? tourFigure(art, "guide-art") : null,
     h("header", { class: "guide-title" },
@@ -2028,7 +2033,7 @@ function guideResults(stops, query, filter) {
   const matches = stops.filter(st => {
     if (filter !== "all" && filter !== (st.track ? "have" : "missing") && filter !== st.kind) return false;
     if (!words.length) return true;
-    const key = `${songLine(st)} ${st.title} ${st.rank ?? ""} ${st.subtitle || ""}`.toLowerCase();
+    const key = `${songLine(st)} ${st.song.title} ${st.track?.album || ""} ${st.title} ${st.rank ?? ""} ${st.subtitle || ""}`.toLowerCase();
     return words.every(w => key.includes(w));
   });
   const ranges = [];
@@ -2304,7 +2309,7 @@ async function startTour(t, from = 0, single = false) {
   if (!guard) return;
   const r = await api("POST", `/api/tours/${enc(t.id)}/play`, { player, from, single, revision: guard[0].slice("queue_revision:".length) });
   if (!r.ok) throw new Error(r.error || "Couldn't start the guide");
-  toast(`Playing ${single ? t.stops[from].song.title : t.title}`);
+  toast(`Playing ${single ? songTitle(t.stops[from]) : t.title}`);
   await refreshStatus();
 }
 // The current guide entry, in the lyrics' place.
@@ -2326,14 +2331,14 @@ function renderTourStop(box, r) {
         await api("POST", "/api/tours/stop", { player: S.pid });
       }) }, "End guide")),
     st.intro ? h("div", { class: "tour-intro" }, paras(st.intro)) : null,
-    h("h2", {}, st.rank ? `${st.rank}. ` : "", st.title || st.song.title),
-    st.detour ? h("p", { class: "tour-detour" }, `A detour: ${st.song.title}, by ${st.song.artist}`) : null,
+    h("h2", {}, st.rank ? `${st.rank}. ` : "", st.title || songTitle(st)),
+    st.detour ? h("p", { class: "tour-detour" }, `A detour: ${songTitle(st)}, by ${st.song.artist}`) : null,
     st.images[0] ? tourFigure(st.images[0]) : null,
     paras(st.text),
     st.quote ? h("blockquote", {}, h("p", {}, st.quote.text), st.quote.by ? h("cite", {}, st.quote.by) : null) : null,
     st.images.slice(1).map((im) => tourFigure(im)),
     st.outro ? [h("h3", {}, "After the tour"), paras(st.outro)] : null,
-    r.next ? h("p", { class: "tour-next" }, h("small", {}, "Next"), h("span", {}, r.next.title || r.next.song.title, h("i", {}, ` · ${r.next.song.artist}`))) : null,
+    r.next ? h("p", { class: "tour-next" }, h("small", {}, "Next"), h("span", {}, r.next.title || songTitle(r.next), h("i", {}, ` · ${r.next.song.artist}`))) : null,
     st.outro ? tourSources({ sources: st.sources, licence: st.licence }) : null].flat(Infinity).filter((k) => k != null && k !== false));
 }
 function bookAgeLabel(book) {

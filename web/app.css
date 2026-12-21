@@ -2020,6 +2020,8 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .guide-title h3 a { color: inherit; text-decoration: none; }
 .guide-title h3 a:hover, .tour-hero-text .eyebrow:hover { text-decoration: underline; }
 .guide-title p { margin: 0; color: var(--ink-2); font-weight: 650; font-size: 17px; }
+.guide-title p a { color: inherit; text-decoration: none; }
+.guide-title p a:hover { text-decoration: underline; }
 .guide-prose { font-size: 18px; line-height: 1.65; }
 .guide-prose p { margin: .8em 0; }
 .guide-prose blockquote { margin: 24px 0; padding: 0 0 0 20px; border-left: 3px solid var(--brand-gold); font-size: 1.15em; }
