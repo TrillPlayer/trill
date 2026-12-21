@@ -109,8 +109,8 @@ Beyond the LMS compatibility layer described in the README:
   by period, a page per composer and per work with every recording and a
   "Play work" button, and programme notes in Now Playing instead of lyrics
   (composer, work, movements, performers, Wikipedia introductions). Albums
-  count as classical when half their songs have a classical genre; admins can
-  add or remove albums. See docs/src/content/docs/classical.md.
+  count as classical when half their songs have a classical genre and a third
+  have a composer Trill knows; admins can add or remove albums. See docs/src/content/docs/classical.md.
 * Top tracks for artists (Deezer), with albums for tracks the library lacks.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).

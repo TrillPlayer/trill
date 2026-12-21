@@ -24,7 +24,7 @@ fn surname(composer: &str) -> String {
 /// "Gymnopédies", "Orchestral suites (Bach)". The search must find a page
 /// that names the composer (in its title or short description) and
 /// shares a word with the work's title.
-fn work_page(composer: &str, work: &str) -> Result<Option<String>, String> {
+fn work_page(composer: &str, work: &str, catalogue: &str) -> Result<Option<String>, String> {
     let who = surname(composer);
     if who.is_empty() || work.trim().is_empty() {
         return Ok(None);
@@ -32,7 +32,13 @@ fn work_page(composer: &str, work: &str) -> Result<Option<String>, String> {
     // "Symphony No. 3 in E flat major, Op. 55" searches better without the key.
     let plain = work.split(" in ").next().unwrap_or(work).split(" - ").next().unwrap_or(work).trim();
     let words: Vec<String> = fold(plain).split(' ').filter(|w| w.len() > 2 && !matches!(*w, "the" | "and" | "for")).map(str::to_string).collect();
-    for q in [format!("{plain} {who}"), format!("{work} {composer}")] {
+    // A catalogue number finds the work's own page ("BWV 1068" -> the
+    // orchestral suites), where a title can land on a list of works.
+    let mut queries = vec![format!("{plain} {who}"), format!("{work} {composer}")];
+    if !catalogue.is_empty() && !catalogue.starts_with("Op.") {
+        queries.insert(0, format!("{catalogue} {who}"));
+    }
+    for q in queries {
         let Some(r) = get_json(&format!("https://en.wikipedia.org/w/rest.php/v1/search/page?q={}&limit=6", enc(&q)), 300)? else { continue };
         let hit = r["pages"].as_array().into_iter().flatten().find(|p| {
             let title = fold(p["title"].as_str().unwrap_or(""));
@@ -42,6 +48,7 @@ fn work_page(composer: &str, work: &str) -> Result<Option<String>, String> {
                 && title.split(' ').any(|w| words.iter().any(|x| x == w || (x.len() > 4 && w.starts_with(&x[..x.len() - 1]))))
                 && (has_word(desc, WORKS) || has_word(&title, WORKS) || title.contains(&format!("({who})")))
                 && !has_word(desc, &["album", "film", "band", "song by"])
+                && !title.starts_with("list of") && !title.starts_with("lists of")
         });
         if let Some(p) = hit {
             return Ok(p["key"].as_str().map(str::to_string));
@@ -152,7 +159,7 @@ fn run(input: Value) -> Result<Value, String> {
                 None => Value::Null,
             }
         }
-        "work_info" => match work_page(&input_text(&input, "composer"), &input_text(&input, "work"))? {
+        "work_info" => match work_page(&input_text(&input, "composer"), &input_text(&input, "work"), &input_text(&input, "catalogue"))? {
             Some(key) => match article(&key)? {
                 Some((text, url)) => json!({"text": text, "url": url}),
                 None => Value::Null,

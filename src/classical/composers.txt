@@ -59,7 +59,7 @@ Franz Schubert|Schubert|1797|1828|Romantic|Austrian|
 Gaetano Donizetti|Donizetti|1797|1848|Romantic|Italian|
 Vincenzo Bellini|Bellini|1801|1835|Romantic|Italian|
 Hector Berlioz|Berlioz|1803|1869|Romantic|French|
-Mikhail Glinka|Glinka|1804|1857|Romantic|Russian|
+Mikhail Glinka|Glinka|1804|1857|Romantic|Russian|Михаил Иванович Глинка;Глинка
 Fanny Mendelssohn|Fanny Mendelssohn|1805|1847|Romantic|German|Fanny Hensel
 Felix Mendelssohn|Mendelssohn|1809|1847|Romantic|German|Felix Mendelssohn Bartholdy;Mendelssohn
 Frédéric Chopin|Chopin|1810|1849|Romantic|Polish|Frederic Chopin;Fryderyk Chopin
@@ -75,20 +75,20 @@ Bedřich Smetana|Smetana|1824|1884|Romantic|Czech|Bedrich Smetana
 Anton Bruckner|Bruckner|1824|1896|Romantic|Austrian|
 Johann Strauss II|Strauss II|1825|1899|Romantic|Austrian|Johann Strauss;Johann Strauss Jr;Johann Strauss Jr.;Johann Strauss (Sohn);Johann Strauss Junior
 Johann Strauss I|Strauss I|1804|1849|Romantic|Austrian|Johann Strauss Sr;Johann Strauss Sr.;Johann Strauss (Vater);Johann Strauss Senior
-Alexander Borodin|Borodin|1833|1887|Romantic|Russian|
+Alexander Borodin|Borodin|1833|1887|Romantic|Russian|Александр Порфирьевич Бородин;Бородин
 Johannes Brahms|Brahms|1833|1897|Romantic|German|
 Camille Saint-Saëns|Saint-Saëns|1835|1921|Romantic|French|Camille Saint-Saens;Saint-Saens
 Léo Delibes|Delibes|1836|1891|Romantic|French|Leo Delibes
-Mily Balakirev|Balakirev|1837|1910|Romantic|Russian|
+Mily Balakirev|Balakirev|1837|1910|Romantic|Russian|Милий Алексеевич Балакирев;Балакирев
 Max Bruch|Bruch|1838|1920|Romantic|German|
 Georges Bizet|Bizet|1838|1875|Romantic|French|
-Modest Mussorgsky|Mussorgsky|1839|1881|Romantic|Russian|Modest Moussorgsky;Modest Musorgsky;Mussorgski
-Pyotr Ilyich Tchaikovsky|Tchaikovsky|1840|1893|Romantic|Russian|Peter Tchaikovsky;Piotr Ilyich Tchaikovsky;Pyotr Tchaikovsky;Peter Ilyich Tchaikovsky;P I Tchaikovsky;Tchaikowsky;Tschaikowsky;Tchaïkovsky
+Modest Mussorgsky|Mussorgsky|1839|1881|Romantic|Russian|Modest Moussorgsky;Modest Musorgsky;Mussorgski;Модест Петрович Мусоргский;Мусоргский
+Pyotr Ilyich Tchaikovsky|Tchaikovsky|1840|1893|Romantic|Russian|Peter Tchaikovsky;Piotr Ilyich Tchaikovsky;Pyotr Tchaikovsky;Peter Ilyich Tchaikovsky;P I Tchaikovsky;Tchaikowsky;Tschaikowsky;Tchaïkovsky;Пётр Ильич Чайковский;Петр Ильич Чайковский;Чайковский
 Antonín Dvořák|Dvořák|1841|1904|Romantic|Czech|Antonin Dvorak;Dvorak
 Jules Massenet|Massenet|1842|1912|Romantic|French|
 Arthur Sullivan|Sullivan|1842|1900|Romantic|English|Sir Arthur Sullivan
 Edvard Grieg|Grieg|1843|1907|Romantic|Norwegian|
-Nikolai Rimsky-Korsakov|Rimsky-Korsakov|1844|1908|Romantic|Russian|Nikolay Rimsky-Korsakov;Rimsky Korsakov
+Nikolai Rimsky-Korsakov|Rimsky-Korsakov|1844|1908|Romantic|Russian|Nikolay Rimsky-Korsakov;Rimsky Korsakov;Николай Андреевич Римский-Корсаков;Римский-Корсаков
 Gabriel Fauré|Fauré|1845|1924|Romantic|French|Gabriel Faure;Faure
 Engelbert Humperdinck|Humperdinck|1854|1921|Romantic|German|
 Leoš Janáček|Janáček|1854|1928|Modern|Czech|Leos Janacek;Janacek
@@ -106,8 +106,8 @@ Jean Sibelius|Sibelius|1865|1957|Modern|Finnish|
 Erik Satie|Satie|1866|1925|Modern|French|
 Enrique Granados|Granados|1867|1916|Modern|Spanish|
 Ralph Vaughan Williams|Vaughan Williams|1872|1958|Modern|English|R Vaughan Williams
-Alexander Scriabin|Scriabin|1872|1915|Modern|Russian|Alexander Skryabin;Skryabin
-Sergei Rachmaninoff|Rachmaninoff|1873|1943|Modern|Russian|Sergei Rachmaninov;Sergey Rachmaninov;Serge Rachmaninoff;Rachmaninov
+Alexander Scriabin|Scriabin|1872|1915|Modern|Russian|Alexander Skryabin;Skryabin;Александр Николаевич Скрябин;Скрябин
+Sergei Rachmaninoff|Rachmaninoff|1873|1943|Modern|Russian|Sergei Rachmaninov;Sergey Rachmaninov;Serge Rachmaninoff;Rachmaninov;Сергей Васильевич Рахманинов;Сергей Рахманинов;Рахманинов
 Gustav Holst|Holst|1874|1934|Modern|English|
 Arnold Schoenberg|Schoenberg|1874|1951|Modern|Austrian-American|Arnold Schönberg;Schönberg
 Charles Ives|Ives|1874|1954|Modern|American|
@@ -116,12 +116,12 @@ Samuel Coleridge-Taylor|Coleridge-Taylor|1875|1912|Romantic|English|
 Manuel de Falla|Falla|1876|1946|Modern|Spanish|De Falla
 Ottorino Respighi|Respighi|1879|1936|Modern|Italian|
 Béla Bartók|Bartók|1881|1945|Modern|Hungarian|Bela Bartok;Bartok
-Igor Stravinsky|Stravinsky|1882|1971|Modern|Russian|Igor Strawinsky;Stravinski
+Igor Stravinsky|Stravinsky|1882|1971|Modern|Russian|Igor Strawinsky;Stravinski;Игорь Фёдорович Стравинский;Стравинский
 Zoltán Kodály|Kodály|1882|1967|Modern|Hungarian|Zoltan Kodaly
 Anton Webern|Webern|1883|1945|Modern|Austrian|Anton von Webern
 Alban Berg|Berg|1885|1935|Modern|Austrian|
 Heitor Villa-Lobos|Villa-Lobos|1887|1959|Modern|Brazilian|
-Sergei Prokofiev|Prokofiev|1891|1953|Modern|Russian|Sergey Prokofiev;Serge Prokofieff;Prokofieff
+Sergei Prokofiev|Prokofiev|1891|1953|Modern|Russian|Sergey Prokofiev;Serge Prokofieff;Prokofieff;Сергей Сергеевич Прокофьев;Прокофьев
 Arthur Honegger|Honegger|1892|1955|Modern|Swiss-French|
 Darius Milhaud|Milhaud|1892|1974|Modern|French|
 Lili Boulanger|Lili Boulanger|1893|1918|Modern|French|
@@ -133,8 +133,8 @@ Aaron Copland|Copland|1900|1990|Modern|American|
 Kurt Weill|Weill|1900|1950|Modern|German-American|
 Joaquín Rodrigo|Rodrigo|1901|1999|Modern|Spanish|Joaquin Rodrigo
 William Walton|Walton|1902|1983|Modern|English|Sir William Walton
-Aram Khachaturian|Khachaturian|1903|1978|Modern|Armenian|
-Dmitri Shostakovich|Shostakovich|1906|1975|Modern|Russian|Dmitry Shostakovich;Schostakowitsch
+Aram Khachaturian|Khachaturian|1903|1978|Modern|Armenian|Арам Ильич Хачатурян;Хачатурян
+Dmitri Shostakovich|Shostakovich|1906|1975|Modern|Russian|Dmitry Shostakovich;Schostakowitsch;Дмитрий Дмитриевич Шостакович;Шостакович
 Olivier Messiaen|Messiaen|1908|1992|Modern|French|
 Samuel Barber|Barber|1910|1981|Modern|American|
 John Cage|Cage|1912|1992|Modern|American|
@@ -149,8 +149,8 @@ Pierre Boulez|Boulez|1925|2016|Modern|French|
 Karlheinz Stockhausen|Stockhausen|1928|2007|Modern|German|
 Henryk Górecki|Górecki|1933|2010|Contemporary|Polish|Henryk Gorecki;Henryk Mikołaj Górecki
 Krzysztof Penderecki|Penderecki|1933|2020|Contemporary|Polish|
-Alfred Schnittke|Schnittke|1934|1998|Contemporary|Russian|
-Arvo Pärt|Pärt|1935||Contemporary|Estonian|Arvo Part
+Alfred Schnittke|Schnittke|1934|1998|Contemporary|Russian|Альфред Гарриевич Шнитке;Шнитке
+Arvo Pärt|Pärt|1935||Contemporary|Estonian|Arvo Part;Арво Пярт
 Terry Riley|Riley|1935||Contemporary|American|
 Steve Reich|Reich|1936||Contemporary|American|
 Philip Glass|Glass|1937||Contemporary|American|

@@ -163,6 +163,20 @@ pub fn composer_in_title(title: &str) -> Option<(usize, String)> {
     None
 }
 
+/// A composer Trill doesn't know, named the way rips name them: "Božičević_
+/// Spring Passes", "Traditional_ Deep River". Only the "_ " form (a ripped
+/// colon) counts, so "Peer Gynt: Morning Mood" doesn't make Peer Gynt a
+/// composer.
+pub fn unknown_composer_in_title(title: &str) -> Option<(String, String)> {
+    let (who, rest) = title.split_once("_ ")?;
+    let who = who.trim();
+    let words = who.split_whitespace().count();
+    let named = who.chars().next().is_some_and(char::is_uppercase)
+        && (1..=4).contains(&words)
+        && who.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '.' | '-' | '\''));
+    (named && !rest.trim().is_empty()).then(|| (who.to_string(), unrip(rest)))
+}
+
 const ROMAN: &[&str] = &["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"];
 
 fn roman(w: &str) -> Option<u16> {
@@ -247,8 +261,24 @@ pub fn catalogue(title: &str) -> Option<String> {
     None
 }
 
+/// A catalogue mark that names one work for sure ("BWV 1068", "K. 525"),
+/// unlike an opus number, which can hold several. Folded, for a work key.
+pub fn work_catalogue(title: &str) -> Option<String> {
+    let c = catalogue(title)?;
+    (!c.starts_with("Op.") && !c.ends_with(" posth")).then(|| format!("cat {}", fold(&c)))
+}
+
 /// What separates a work from its movement in a title.
 fn split_work(title: &str) -> Option<(String, String)> {
+    let dash = split_at_dash(title);
+    // "Symphony 1- III. Menuetto: Allegro molto": the numbered movement
+    // after the dash comes before the colon.
+    if let Some((w, p)) = &dash
+        && movement_number(p).is_some()
+        && title.find(": ").is_none_or(|colon| w.len() < colon)
+    {
+        return dash;
+    }
     // "Symphony No.3 In E Flat Major, Op.55: Allegro con brio"
     if let Some((w, p)) = title.split_once(": ")
         && w.trim().chars().count() >= 3
@@ -257,8 +287,12 @@ fn split_work(title: &str) -> Option<(String, String)> {
     {
         return Some((w.trim().to_string(), p.trim().to_string()));
     }
-    // "Symphony 1- II. Andante", "Sonatina, Op. 36 - II. Andante",
-    // "16 Waltzes, Op. 39 - For Piano Duet - 15. In A Major".
+    dash
+}
+
+/// "Symphony 1- II. Andante", "Sonatina, Op. 36 - II. Andante",
+/// "16 Waltzes, Op. 39 - For Piano Duet - 15. In A Major".
+fn split_at_dash(title: &str) -> Option<(String, String)> {
     let mut best = None;
     for (i, m) in title.match_indices('-') {
         let (w, rest) = (&title[..i], &title[i + m.len()..]);
@@ -436,6 +470,8 @@ mod tests {
         assert_eq!(name(find_composer("Williams", true)), "-");
         assert_eq!(name(find_composer("F. Chopin", true)), "Frédéric Chopin");
         assert_eq!(name(find_composer("David Bowie", true)), "-");
+        assert_eq!(name(find_composer("Пётр Ильич Чайковский", true)), "Pyotr Ilyich Tchaikovsky");
+        assert_eq!(name(find_composer("Сергей Васильевич Рахманинов", true)), "Sergei Rachmaninoff");
     }
 
     #[test]
@@ -456,6 +492,11 @@ mod tests {
         let (_, rest) = composer_in_title("6 Moments musicaux, Op. 94, D. 780 _ Schubert_ 6 Moments musicaux, Op. 94, D. 780 - No. 3 in F Minor (Allegro moderato)").unwrap();
         assert_eq!(work_and_part(&rest).1.unwrap(), "No. 3 in F Minor (Allegro moderato)");
         assert!(composer_in_title("Winter Ferry RW").is_none());
+        assert_eq!(unknown_composer_in_title("Božičević_ Thousand Pines, One Moon_ Adagio"),
+            Some(("Božičević".into(), "Thousand Pines, One Moon: Adagio".into())));
+        assert_eq!(unknown_composer_in_title("Traditional_ Deep River (Arr. Coleridge-Taylor, Kanneh-Mason)").unwrap().0, "Traditional");
+        assert!(unknown_composer_in_title("Peer Gynt: Morning Mood").is_none());
+        assert!(unknown_composer_in_title("Lemon, Honey, Ginger (Unplugged Pt. 3)").is_none());
         assert!(composer_in_title("Silver Bells - J. Livingston/R. Evans").is_none());
     }
 
@@ -463,6 +504,8 @@ mod tests {
     fn works_and_movements() {
         assert_eq!(work_and_part("Symphony No.3 In E Flat Major, Op.55: Scherzo. Allegro vivace"),
             (Some("Symphony No. 3 in E flat major, Op. 55".into()), Some("Scherzo. Allegro vivace".into())));
+        assert_eq!(work_and_part("Symphony 1- III. Menuetto: Allegro molto e vivace"),
+            (Some("Symphony 1".into()), Some("III. Menuetto: Allegro molto e vivace".into())));
         assert_eq!(work_and_part("Symphony 1- II. Andante cantibile con moto"), (Some("Symphony 1".into()), Some("II. Andante cantibile con moto".into())));
         assert_eq!(work_and_part("II: Molto Vivace - Presto - Molto Vivace - Presto"), (None, Some("II: Molto Vivace - Presto - Molto Vivace - Presto".into())));
         assert_eq!(work_and_part("Act I, Scene 2: Trial"), (None, Some("Act I, Scene 2: Trial".into())));
@@ -496,6 +539,9 @@ mod tests {
         assert_eq!(catalogue("Préludes / Book 1, L.117").as_deref(), Some("L. 117"));
         assert_eq!(catalogue("Symphony No. 5"), None);
         assert_eq!(catalogue("Plan B 2"), None);
+        assert_eq!(work_catalogue("Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air").as_deref(), Some("cat bwv 1068"));
+        assert_eq!(work_catalogue("Suite No. 3 in D major, BWV 1068").as_deref(), Some("cat bwv 1068"));
+        assert_eq!(work_catalogue("Symphony No.3 In E Flat Major, Op.55"), None);
     }
 
     #[test]

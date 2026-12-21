@@ -92,6 +92,10 @@ struct Placed {
     work: Option<String>,
     part: Option<String>,
     part_no: Option<u16>,
+    /// "BWV 1068": from the title, else the WORK tag.
+    catalogue: Option<String>,
+    /// The title is the whole work: no movement in it, no work tag used.
+    whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -140,9 +144,17 @@ fn place(t: &TrackInfo, x: &Extra, album_artist: Option<&str>) -> Placed {
         p.composer = t.artists.iter().map(|a| a.1.as_str()).chain(album_artist)
             .find_map(|a| find_composer(a, false)).map(ComposerKey::Known);
     }
+    if p.composer.is_none()
+        && let Some((who, rest)) = parse::unknown_composer_in_title(&t.title)
+    {
+        p.composer = Some(ComposerKey::Other(who));
+        title = rest;
+    }
     let (work, part) = parse::work_and_part(&title);
+    p.whole = work.is_some() && part.is_none() && x.movement.is_none();
     p.work = work;
     p.part = x.movement.clone().or(part);
+    p.catalogue = p.work.as_deref().and_then(parse::catalogue).or_else(|| x.work.as_deref().and_then(parse::catalogue));
     if p.work.is_none() {
         p.work = x.work.as_deref().map(|w| {
             let w = parse::composer_in_title(w).map(|(_, r)| r).unwrap_or_else(|| w.to_string());
@@ -226,15 +238,47 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
     for (i, (t, _)) in placed.iter().enumerate() {
         by_album.entry(t.album_id.unwrap_or(0)).or_default().push(i);
     }
-    for idx in by_album.values() {
+    let manual: HashSet<AlbumId> = albums.iter().filter(|(_, m)| *m).map(|(id, _)| *id).collect();
+    let mut dropped: HashSet<AlbumId> = HashSet::new();
+    for (album, idx) in &by_album {
+        // Genre alone lets in pop albums tagged "Opera" and crossover
+        // records: a classical album has composers Trill knows on at least
+        // a third of it (an admin can add any album by hand).
+        let known = idx.iter().filter(|i| matches!(placed[**i].1.composer, Some(ComposerKey::Known(_)))).count();
+        if known * 3 < idx.len() && !manual.contains(album) {
+            dropped.insert(*album);
+            continue;
+        }
         let composers: HashSet<&ComposerKey> = idx.iter().filter_map(|i| placed[*i].1.composer.as_ref()).collect();
-        if composers.len() == 1 {
-            let only = (*composers.iter().next().unwrap()).clone();
-            for i in idx {
-                placed[*i].1.composer.get_or_insert_with(|| only.clone());
+        if composers.len() != 1 {
+            continue;
+        }
+        let only = (*composers.iter().next().unwrap()).clone();
+        for i in idx {
+            placed[*i].1.composer.get_or_insert_with(|| only.clone());
+        }
+        // One composer, and no song names a work or movement: the album is
+        // the work and its songs the parts ("Glassworks": "Opening",
+        // "Floe"...). Not for collections of separate pieces.
+        let (first, _) = &placed[idx[0]];
+        let collection = first.compilation || {
+            let f = fold(&first.album);
+            ["greatest", "best of", "collection", "essential", "favourite", "favorite", "hits", "classics", "anthology", "selected"]
+                .iter().any(|w| f.contains(w))
+        };
+        if idx.len() >= 3 && !collection && idx.iter().all(|i| placed[*i].1.whole && placed[*i].1.catalogue.is_none()) {
+            let work = parse::album_as_work(&first.album);
+            if !work.is_empty() {
+                for i in idx {
+                    let p = &mut placed[*i].1;
+                    p.part = p.work.take();
+                    p.work = Some(work.clone());
+                    p.whole = false;
+                }
             }
         }
     }
+    placed.retain(|(t, _)| !dropped.contains(&t.album_id.unwrap_or(0)));
 
     let total = placed.len();
     lib.db.write(|c| {
@@ -248,7 +292,7 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
         let mut composer_ids: HashMap<String, i64> = HashMap::new();
         // Works are named by their longest spelling: "Symphony No. 3 in E
         // flat major, Op. 55" rather than "Symphony 3".
-        let mut work_titles: HashMap<(i64, String), String> = HashMap::new();
+        let mut work_titles: HashMap<(i64, String), (String, Option<String>)> = HashMap::new();
         let mut rows: Vec<(TrackId, AlbumId, Option<i64>, Option<(i64, String)>, &Placed)> = Vec::new();
         for (t, p) in &placed {
             let composer = match &p.composer {
@@ -283,11 +327,16 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
             };
             let work = match (composer, &p.work) {
                 (Some(cid), Some(w)) => {
-                    let key = parse::work_key(w);
+                    // A catalogue number ties spellings together: "Orchestral
+                    // Suite No. 3" tagged BWV 1068 is "Suite No. 3, BWV 1068".
+                    let key = p.catalogue.as_deref().and_then(parse::work_catalogue).unwrap_or_else(|| parse::work_key(w));
                     if key.is_empty() { None } else {
-                        let e = work_titles.entry((cid, key.clone())).or_insert_with(|| w.clone());
-                        if w.chars().count() > e.chars().count() {
-                            *e = w.clone();
+                        let e = work_titles.entry((cid, key.clone())).or_insert_with(|| (w.clone(), None));
+                        if w.chars().count() > e.0.chars().count() {
+                            e.0 = w.clone();
+                        }
+                        if e.1.is_none() {
+                            e.1 = p.catalogue.clone();
                         }
                         Some((cid, key))
                     }
@@ -297,10 +346,10 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
             rows.push((t.id, t.album_id.unwrap_or(0), composer, work, p));
         }
         let mut work_ids: HashMap<(i64, String), i64> = HashMap::new();
-        for ((cid, key), title) in &work_titles {
+        for ((cid, key), (title, cat)) in &work_titles {
             tx.execute("INSERT INTO classical_works(composer_id, key, title, catalogue) VALUES(?1, ?2, ?3, ?4)
                         ON CONFLICT(composer_id, key) DO UPDATE SET title = excluded.title, catalogue = excluded.catalogue",
-                params![cid, key, title, parse::catalogue(title)])?;
+                params![cid, key, title, cat.clone().or_else(|| parse::catalogue(title))])?;
             let id: i64 = tx.query_row("SELECT id FROM classical_works WHERE composer_id = ?1 AND key = ?2", params![cid, key], |r| r.get(0))?;
             work_ids.insert((*cid, key.clone()), id);
         }
@@ -322,7 +371,7 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
@@ -714,15 +763,35 @@ mod tests {
             song("Greatest Hits", "Texas", 2, "Summer Son", "Texas", None, "Pop"),
             song("Greatest Hits", "Texas", 3, "Halo", "Texas", None, "Pop"),
             song("A Night at the Opera", "Queen", 1, "Bohemian Rhapsody", "Queen", Some("Freddie Mercury"), "Rock"),
+            // A whole album tagged "Opera" with no known composer stays out.
+            song("Opera Hits", "Texas", 1, "Halo", "Texas", None, "Opera"),
+            song("Opera Hits", "Texas", 2, "Black Eyed Boy", "Texas", None, "Opera"),
+            // One composer and no movements: the album is the work.
+            song("Glassworks", "Philip Glass", 1, "Opening", "Philip Glass", None, "Classical"),
+            song("Glassworks", "Philip Glass", 2, "Floe", "Philip Glass", None, "Classical"),
+            song("Glassworks", "Philip Glass", 3, "Islands", "Philip Glass", None, "Classical"),
+            // The same suite under two names, tied by its BWV number.
+            song("Beautiful Classical Music", "", 4, "Suite No. 3 In D Major, BWV 1068 _ J.S. Bach_ Suite No. 3 In D Major, BWV 1068 - 2. Air", "Academy", None, "Classical"),
         ];
         lib.db.write(|c| apply(c, &roots, tracks, &[])).unwrap();
-        assert_eq!(rebuild(&lib).unwrap(), 8);
+        // The Air's WORK tag (as read from its file earlier) has BWV 1068.
+        let air = lib.find_track_by_path(std::path::Path::new("/music/50 Greatest/02.flac")).unwrap();
+        lib.db.write(|c| c.execute("INSERT INTO classical_tags(track_id, mtime, work, credits) VALUES(?1, 1, ?2, '[]')",
+            params![air, "Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air"])).unwrap();
+        assert_eq!(rebuild(&lib).unwrap(), 12);
         let home = home(&lib, None).unwrap();
         let names: Vec<&str> = home["periods"].as_array().unwrap().iter()
             .flat_map(|p| p["composers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap())).collect();
-        assert_eq!(names, ["Johann Sebastian Bach", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie"]);
+        assert_eq!(names, ["Johann Sebastian Bach", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie", "Philip Glass"]);
         assert_eq!(home["unplaced"], 1);
-        assert_eq!(home["albums"].as_array().unwrap().len(), 5);
+        assert_eq!(home["albums"].as_array().unwrap().len(), 6);
+        let bach = composer(&lib, None, home["periods"][0]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!(bach["works"].as_array().unwrap().len(), 1);
+        assert_eq!(bach["works"][0]["title"], "Suite No. 3 in D major, BWV 1068");
+        assert_eq!(bach["works"][0]["recordings"].as_array().unwrap().len(), 2);
+        let glass = composer(&lib, None, home["periods"][4]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!(glass["works"][0]["title"], "Glassworks");
+        assert_eq!(glass["works"][0]["recordings"][0]["tracks"][1]["title"], "Floe");
 
         let lvb_id = home["periods"][1]["composers"][0]["id"].as_i64().unwrap();
         let page = composer(&lib, None, lvb_id).unwrap().unwrap();
@@ -737,9 +806,9 @@ mod tests {
         assert_eq!(work(&lib, None, w).unwrap().unwrap()["title"], "Symphony No. 3 in E flat major, Op. 55");
 
         // Notes for the Bach air credit the orchestra and conductor, not Bach.
-        let air = lib.find_track_by_path(std::path::Path::new("/music/50 Greatest/02.flac")).unwrap();
         let n = notes(&lib, None, air).unwrap().unwrap();
-        assert_eq!(n["work"]["title"], "Orchestral Suite No. 3");
+        assert_eq!(n["work"]["title"], "Suite No. 3 in D major, BWV 1068");
+        assert_eq!(n["work"]["recordings"], 2);
         assert_eq!(n["part"], "Air");
         let who: Vec<&str> = n["performers"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(who, ["David Parry & London Philharmonic Orchestra"]);

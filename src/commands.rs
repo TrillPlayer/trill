@@ -878,11 +878,11 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 }
                 "intro" => {
                     let id = num("work_id")?;
-                    let found: Option<(String, String)> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
-                        "SELECT c.name, w.title FROM classical_works w JOIN classical_composers c ON c.id = w.composer_id WHERE w.id = ?1",
-                        [id], |r| Ok((r.get(0)?, r.get(1)?))))).map_err(db)?;
-                    let Some((composer, title)) = found else { return err("No such work") };
-                    Ok(match crate::toplists::work_info(&composer, &title).await {
+                    let found: Option<(String, String, Option<String>)> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
+                        "SELECT c.name, w.title, w.catalogue FROM classical_works w JOIN classical_composers c ON c.id = w.composer_id WHERE w.id = ?1",
+                        [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))).map_err(db)?;
+                    let Some((composer, title, catalogue)) = found else { return err("No such work") };
+                    Ok(match crate::toplists::work_info(&composer, &title, catalogue.as_deref()).await {
                         Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
                         None => json!({}),
                     })
