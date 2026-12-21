@@ -6,6 +6,9 @@
 #   scripts/deploy.sh --skip-playback-check  deploy without querying players
 #   scripts/deploy.sh --force "reason"     deploy even though the last deploy came from elsewhere
 #
+# With trill-streamer.service installed, players keep playing through the
+# restart; the streamer itself restarts only for a new streamer protocol.
+#
 # Every deploy records the exact source it was built from under
 # ~/.local/share/trill/deploys/<timestamp>/, so a later deploy can never
 # silently drop work that was live before.
@@ -94,6 +97,32 @@ echo "Source state backed up to $dir"
 # A story may have started during the build.
 if [[ "$wait_idle" == 1 ]]; then
   python3 scripts/deploy_playback.py "$RPC" "$wait_idle" --check-only
+fi
+# The streamer (trill-streamer.service) keeps players playing through the
+# restart below. It runs on and is restarted only when the new build speaks
+# another streamer protocol, and only while nothing is playing.
+if systemctl --user cat trill-streamer.service >/dev/null 2>&1; then
+  new_protocol=$(target/release/trill --streamer-protocol)
+  if ! systemctl --user is-active --quiet trill-streamer.service; then
+    echo "Starting trill-streamer.service"
+    systemctl --user start trill-streamer.service
+  else
+    pid=$(systemctl --user show -p MainPID --value trill-streamer.service)
+    old_protocol=$("/proc/$pid/exe" --streamer-protocol 2>/dev/null || echo unknown)
+    if [[ "$old_protocol" == "$new_protocol" ]]; then
+      echo "Streamer (pid $pid) speaks protocol $old_protocol: leaving it running"
+    else
+      busy=$(python3 scripts/deploy_playback.py "$RPC" 0 2>/dev/null || true)
+      if [[ -n "$busy" ]]; then
+        echo "WARNING: the streamer speaks protocol $old_protocol, this build $new_protocol, but these players are playing:" >&2
+        echo "$busy" | sed 's/^/  /' >&2
+        echo "Leaving the streamer running; players can't reach the new server until 'systemctl --user restart trill-streamer.service'." >&2
+      else
+        echo "Restarting the streamer: protocol $old_protocol -> $new_protocol"
+        systemctl --user restart trill-streamer.service
+      fi
+    fi
+  fi
 fi
 systemctl --user restart trill.service
 for _ in $(seq 1 30); do

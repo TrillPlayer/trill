@@ -33,6 +33,8 @@ Deploy completed server and embedded web changes. Skip server deployment for doc
 3. Deploy only with `scripts/deploy.sh` from the primary checkout. The ignored `.env.deploy` can pin its path with `TRILL_DEPLOY_ROOT` and set an optional `TRILL_BUILD_CACHE`. The script backs up the source, builds, restarts `trill.service` and records the deploy. Never copy a binary into place.
 4. Verify the live server and the changed behaviour. Report a waiting deployment as pending.
 
+Players connect through `trill-streamer.service` (see DEVELOPING.md, "The streamer"), so restarting `trill.service` doesn't interrupt playback. `deploy.sh` restarts the streamer only when `trill --streamer-protocol` changes and nothing is playing; never restart it by hand while anyone is listening. Its log is `streamer.log` in the data directory.
+
 ## Admin API access for agents
 
 Admin-only API calls work over loopback with a token from `~/.config/trill/agent-tokens` (one `name token` per line, mode 600), sent as `Authorization: Bearer <token>` to `http://127.0.0.1:9000`. Add your own line if there isn't one for you. See [docs/agent-access.md](docs/agent-access.md).

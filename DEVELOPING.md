@@ -278,6 +278,9 @@ src/
   slimproto.rs  player protocol + UDP discovery
   stream.rs     per-player format negotiation: direct passthrough, or a job
                 for the audio worker
+  streamer/     the streaming daemon (`trill --streamer`): holds player
+                connections and serves audio so a server restart isn't heard
+                (daemon.rs), the server's link to it (link.rs); see below
   audio/        the sandboxed audio worker: decoders (source.rs), DSP sound
                 settings (dsp.rs), jobs and encoders (job.rs), MP4/Ogg muxers
                 (mux.rs), chapters (chapters.rs)
@@ -314,6 +317,36 @@ android/        shared Android build, phone launcher and player bridge
 android-tv/     TV launcher, UI and visualiser for the same APK
 branding/       logos, palette and fonts
 ```
+
+### The streamer
+
+With `[streamer] enabled = true`, a second process, `trill --streamer`
+(contrib/trill-streamer.service), owns the SlimProto port and serves player
+audio on its own port (9001). It is small and rarely changes, so a deploy
+restarts only the main server.
+
+* Each player frame goes to the server over `streamer.sock` (mode 0600, same
+  account only), stamped with its CLOCK_MONOTONIC arrival time, so sync
+  timing is exact. The players' millisecond clock (`strm t`) counts from the
+  streamer's start, so it carries over a server restart.
+* Before a `strm s`, the core registers the stream's `Plan` with the
+  streamer, and the request names the streamer's port. Media workers are
+  therefore the streamer's children. Live inputs, shared internet buffers
+  and internet passthrough stay on the server (`Plan::portable`), as do
+  players reached through the relay (the tunnel only reaches the server's
+  ports) and in-process players (web player, Cast, AirPlay).
+* Every second the core sends a note per player (`core/adopt.rs`): mode,
+  current and next item, sent streams and their start offsets. While the
+  server is away the streamer sends `strm t` heartbeats, acknowledges native
+  players' reports and keeps their events. A reconnecting server gets each
+  player back with its note, registered streams and missed events, adopts
+  the playing stream and replays the events (a track change, a prefetched
+  next stream, an underrun) through the normal handlers.
+* The link has a protocol number (`streamer::PROTOCOL`). A server and
+  streamer that differ don't talk; `/api/scan` shows `needs_restart`, and
+  `scripts/deploy.sh` restarts the streamer only for a new protocol and
+  only while nothing is playing. A restarted streamer drops its players
+  briefly; they reconnect and the server resumes them where they were.
 
 ### Library updates
 

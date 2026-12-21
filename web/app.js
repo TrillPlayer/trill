@@ -8039,6 +8039,7 @@ async function libraryTab(house) {
       h("p", {}, "Drop an audiobook or music release into an incoming folder to add it to the library.")) : null,
     h("section", { class: "card" }, h("h2", {}, "Scanning"),
       h("div", { class: "stats", style: "margin:10px 0 14px" }, stat(scan.tracks, "songs"), stat(scan.albums, "albums"), stat(scan.artists, "artists"), stat(scan.audiobooks ?? 0, "audiobooks"), stat(`${(scan.rss_kib / 1024).toFixed(0)} MB`, "server memory")),
+      streamerStatus(scan.streamer),
       h("div", { class: "bar-row" },
         scan.running ? h("span", {}, `Scanning: ${scan.phase}, ${scan.read} of ${scan.to_read} files`) : h("span", { class: "muted" }, "Up to date."),
         h("span", { class: "grow" }),
@@ -8049,6 +8050,15 @@ async function libraryTab(house) {
       ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
       ["Data", (c) => c.data_dir],
     ]));
+}
+
+/** The streaming daemon's link, when one is configured. */
+function streamerStatus(st) {
+  if (!st?.enabled) return null;
+  const text = st.needs_restart ? "Streamer needs a restart (it runs an older version)"
+    : st.connected ? `Streamer connected: ${st.players} player${st.players === 1 ? "" : "s"}, ${st.streams} stream${st.streams === 1 ? "" : "s"}`
+    : `Streamer not connected${st.error ? `: ${st.error}` : ""}`;
+  return h("p", { class: st.connected && !st.needs_restart ? "muted" : "warn" }, text);
 }
 
 function intakeReview(entry, refresh) {

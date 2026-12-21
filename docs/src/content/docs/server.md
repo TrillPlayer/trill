@@ -111,6 +111,18 @@ keeping your comments, and keeps the previous file beside it as
 restarts: **Restart now** waits until no bedtime story is playing, then
 restarts and players carry on where they were.
 
+### Keep playing through restarts
+
+On Linux, run the streamer beside Trill so that restarting or updating the
+server doesn't interrupt what is playing. Install
+`contrib/trill-streamer.service` next to `trill.service`, start it, then set
+`enabled = true` in the `[streamer]` section of `trill.toml` and restart Trill
+once (that restart interrupts playback). From then on players connect to the
+streamer, which also serves their audio on port 9001, and the server carries
+on with whatever is playing when it comes back. Radio and other internet
+streams, casting inputs, and players reached away from home still pause for a
+restart. **Settings → Library** shows whether the streamer is connected.
+
 **Settings → Agent** sets up the agent behind the **Ask** button: whether it
 runs with an agent installed on this computer (Claude Code, Codex or the
 GitHub Copilot CLI, each with its own sign-in), the Claude API, or not at
