@@ -133,6 +133,7 @@ Kinds of data, and what each answer looks like:
 | `genres` | `artist`, `album` | `{"genres": [names, most fitting first]}` |
 | `artwork` | `title`, `artist`, `book`, `query` | `{"options": [{"title", "artist", "year", "thumb", "url", "score"?}]}` |
 | `top_tracks` | `artist`, `aliases` | `{"tracks": [{"title", "plays"?, "album"?}]}` |
+| `best_tracks` | `artist`, `aliases` | `{"tracks": [{"title", "plays"?, "listeners"?}]}`, best known of all time, best first |
 | `related_artists` | `artist`, `aliases` | `{"artists": [names]}` |
 | `artist_albums` | `artist`, `aliases` | `{"albums": [{"title", "released", "type" (album, ep, single, compilation), "cover", "url", "explicit"}]}` |
 | `artist_search` | `query` | `{"artists": [{"name", "image", "fans", "url"}]}` |
@@ -155,8 +156,16 @@ requests to suit the service's rate limit.
 
 The bundled providers share `common/guest.rs`. Each builds with its own
 `build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
-catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Deezer](deezer/) and
-[Discogs](discogs/).
+catalogue](apple-catalogue/), [Wikipedia](wikipedia/), [Deezer](deezer/),
+[Discogs](discogs/), [Open Opus](openopus/) and [Last.fm](lastfm/).
+
+An artist page's top tracks offer two charts. **Popular now** (`top_tracks`,
+Deezer) follows recent plays and is refreshed monthly (weekly for new artists). **Best known**
+(`best_tracks`) is shown first and kept for 90 days: Open Opus answers for
+composers with the works it marks popular or essential, and Last.fm answers
+for everyone else with all-time listener counts. Last.fm needs an API key,
+built in from `LASTFM_KEY` in the build keys or entered in the provider's
+settings. Without one, the page shows the Deezer chart alone.
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is

@@ -1,0 +1,15 @@
+{
+  "id": "openopus",
+  "name": "Open Opus",
+  "version": "1.0.0",
+  "api": 1,
+  "publisher": "Trill",
+  "description": "Composers' popular and recommended works from Open Opus, the free, open classical music database. No account needed.",
+  "sends": "The names of composers you look at.",
+  "permissions": [
+    { "id": "network", "name": "Open Opus lookups", "description": "Look up composers on api.openopus.org." }
+  ],
+  "provides": ["best_tracks"],
+  "http_hosts": ["api.openopus.org"],
+  "request_gap_ms": 250
+}

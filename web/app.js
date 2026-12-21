@@ -3774,7 +3774,7 @@ async function composerView(id) {
   const albumsBox = h("div", {}, c.albums.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])) : null);
   if (c.artist_id) {
     const aid = String(c.artist_id);
-    rpc(S.pid, ["toptracks", `artist_id:${aid}`]).then((t) => fillTopTracks(topBox, t, c.name)).catch(() => {});
+    loadTopTracks(topBox, `artist_id:${aid}`, c.name);
     rpc(S.pid, ["artistinfo", `artist_id:${aid}`]).then((info) => {
       const local = info.similar || [];
       const elsewhere = (info.related || []).filter((x) => !x.artist_id).slice(0, 8);
@@ -4722,7 +4722,7 @@ async function artistView(id, label) {
         h("p", { class: "muted" }, h("a", { href: `#/composer/${c.id}` }, `${c.short} in Classical`),
           c.other?.length ? `, with ${catalogueCount(c.other.reduce((n, r) => n + r.tracks.length, 0), "other piece")}` : null));
     }).catch(() => {});
-    rpc(P, ["toptracks", `artist_id:${id}`]).then((t) => fillTopTracks(topBox, t, title)).catch(() => {});
+    loadTopTracks(topBox, `artist_id:${id}`, title);
     rpc(P, ["artistalbums", `artist_id:${id}`]).then((r) => fill(missingBox, ...recordsSection(r, title, true))).catch(() => {});
   }
   // Their own albums, then everything they appear on (compilations, other
@@ -4780,9 +4780,30 @@ function aliasDialog(id, name, list, onSaved) {
   input.focus();
 }
 // An artist's top tracks into `topBox` (ours playable, the rest marked missing).
-function fillTopTracks(topBox, t, title) {
+// An artist's chart: "Best known" (all-time listeners, or a composer's
+// recognised works) by default, with "Popular now" (this month's plays) a
+// tap away. Either one alone shows without the switch.
+async function loadTopTracks(topBox, who, title) {
+  const get = (best) => rpc(S.pid, ["toptracks", who, ...(best ? ["chart:best"] : [])]).catch(() => ({ items: [] }));
+  const charts = {};
+  const show = async (best) => {
+    charts[best] ??= await get(best);
+    if (!charts[best].items?.length) {
+      if (best && !("false" in charts)) return show(false);
+      return;
+    }
+    const other = !best;
+    if (!(other in charts)) charts[other] = { pending: get(other).then((t) => { charts[other] = t; if (t.items?.length) show(best); }) };
+    const both = !!charts[other].items?.length;
+    fillTopTracks(topBox, charts[best], title, { best, toggle: both ? show : null });
+  };
+  return show(true);
+}
+
+function fillTopTracks(topBox, t, title, opts = {}) {
   const items = t.items || [];
   if (!items.length) return;
+  const name = opts.best ? "Best known" : opts.toggle ? "Popular now" : "Top tracks";
   const have = items.filter((i) => i.track_id);
   const list = h("ol", { class: "list tops with-track-art" });
   // Popularity as a faint bar behind each row, from the least popular
@@ -4791,7 +4812,7 @@ function fillTopTracks(topBox, t, title) {
   const lo = Math.min(...scores), hi = Math.max(...scores);
   const pop = (i) => i.plays > 0 && hi > lo ? `--pop: ${(0.08 + 0.92 * (i.plays - lo) / (hi - lo)).toFixed(3)}` : null;
   const lead = (i) => h("span", { class: "track-rank" }, h("span", { class: "n" }, String(i.rank)), i.track_id ? trackThumbnail(i.track_id) : null);
-  const params = [`track_id:${have.map(x => x.track_id).join(",")}`, `source:${title} · Top tracks`];
+  const params = [`track_id:${have.map(x => x.track_id).join(",")}`, `source:${title} · ${name}`];
   function missing(i) {
     const ctx = { artist: title, title: i.title, album: i.album || "" };
     const label = h("button", { type: "button", class: "main-col", disabled: true, title: "Not in your library" },
@@ -4811,9 +4832,12 @@ function fillTopTracks(topBox, t, title) {
         () => play([...params, `play_index:${have.indexOf(i)}`]), lead(i), { meta: true, style: pop(i) })
     : missing(i)));
   topBox.replaceChildren(
-    h("div", { class: "head" }, h("h2", {}, "Top tracks"),
-      have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s top tracks`) }, `Play top tracks (${have.length})`) : null),
+    h("div", { class: "head" }, h("h2", {}, opts.toggle ? "Top tracks" : name),
+      opts.toggle ? h("div", { class: "seg tight chart-seg", role: "group", "aria-label": "Chart" },
+        [[true, "Best known"], [false, "Popular now"]].map(([b, l]) => h("button", { type: "button", "aria-pressed": String(b === !!opts.best), onclick: () => b !== !!opts.best && opts.toggle(b) }, l))) : null,
+      have.length ? h("button", { class: "btn quiet", onclick: () => play(params, "load", `Playing ${title}'s ${name.toLowerCase()}`) }, `Play ${opts.toggle ? "these" : "top tracks"} (${have.length})`) : null),
     list,
+    t.source ? h("p", { class: "muted chart-source" }, opts.best ? `All-time, from ${t.source}.` : `From ${t.source}.`) : null,
     ...(items.length > 5 ? [h("button", { class: "linkish", "aria-expanded": "false", onclick: (e) => {
       const button = e.currentTarget, expand = button.getAttribute("aria-expanded") === "false";
       button.setAttribute("aria-expanded", String(expand));
@@ -4853,7 +4877,7 @@ async function outsideArtistView(name) {
   if (info.artist_id) { location.replace(`#/artist/${info.artist_id}`); return h("div"); }
   const topBox = h("section", { class: "top-tracks split-side" });
   const recordsBox = h("div", {}, h("p", { class: "muted" }, "Looking up their records…"));
-  rpc(P, ["toptracks", `artist:${name}`]).then((t) => fillTopTracks(topBox, t, name)).catch(() => {});
+  loadTopTracks(topBox, `artist:${name}`, name);
   rpc(P, ["artistalbums", `artist:${name}`]).then((r) => {
     const parts = recordsSection(r, name, false);
     recordsBox.replaceChildren(...(parts.length ? parts.flat().filter(Boolean) : [h("p", { class: "muted" }, "No records found for them.")]));

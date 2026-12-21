@@ -423,21 +423,22 @@ impl Who {
 
 /// Ask the providers and cache. `recent`: the artist has a release in the
 /// last two years (refresh weekly rather than monthly).
-async fn refresh_top(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
-    let _busy = crate::activity::begin("lookup", "Fetching top tracks", who.name.clone());
-    let (source, answer) = crate::plugins::ask("top_tracks", who.input()).await?;
+async fn refresh_top(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<TopTrack>)> {
+    let _busy = crate::activity::begin("lookup", if best { "Fetching best-known tracks" } else { "Fetching top tracks" }, who.name.clone());
+    let (source, answer) = crate::plugins::ask(if best { "best_tracks" } else { "top_tracks" }, who.input()).await?;
     let tracks: Vec<TopTrack> = answer["tracks"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some(TopTrack {
         rank: i + 1,
         title: t["title"].as_str()?.to_string(),
-        plays: t["plays"].as_u64(),
+        plays: t["plays"].as_u64().or_else(|| t["listeners"].as_u64()),
         album: t["album"].as_str().map(str::to_string),
         explicit: t["explicit"].as_bool(),
     })).collect();
     let t = now();
-    let days = if recent && !tracks.is_empty() { 7 } else { 30 };
+    // Best-known lists barely change: look again every three months.
+    let days = if best && !tracks.is_empty() { 90 } else if recent && !tracks.is_empty() { 7 } else { 30 };
     with(|c| c.execute(
         "INSERT OR REPLACE INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![who.key, source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
+        rusqlite::params![cache_key(who, best), source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
     ));
     Some((source, tracks))
 }
@@ -445,25 +446,37 @@ async fn refresh_top(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)>
 /// The artist's top tracks: cached if fresh; stale ones are returned and
 /// refreshed in the background; fetched now if never seen.
 pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<(String, Vec<Item>)> {
+    chart(lib, artist_id, false).await
+}
+
+/// The artist's top tracks now (`best` false), or their best-known tracks of
+/// all time (`best`: listeners over the years, or a composer's popular works).
+pub async fn chart(lib: std::sync::Arc<Library>, artist_id: u32, best: bool) -> Option<(String, Vec<Item>)> {
     let l2 = lib.clone();
     let who = tokio::task::spawn_blocking(move || Who::artist(&l2, artist_id)).await.ok()??;
     let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
     let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
     let recent = newest >= this_year - 2;
-    let (source, list) = top_list(&who, recent).await?;
+    let (source, list) = top_list(&who, recent, best).await?;
     let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
     Some((source, matched))
 }
 
 /// Top tracks of an artist the library doesn't have (none of them matched).
-pub async fn top_tracks_named(name: &str) -> Option<(String, Vec<Item>)> {
-    let (source, list) = top_list(&Who::named(name), false).await?;
+pub async fn top_tracks_named(name: &str, best: bool) -> Option<(String, Vec<Item>)> {
+    let (source, list) = top_list(&Who::named(name), false, best).await?;
     Some((source, list.into_iter().map(|t| Item { top: t, track_id: None, album_id: None, local_album: None, duration: None }).collect()))
 }
 
 /// The cached list (refreshed in the background when stale), else fetched now.
-async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
-    let row = read(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [&who.key], |r| {
+/// Where a list is cached: best-known lists beside the top tracks.
+fn cache_key(who: &Who, best: bool) -> String {
+    if best { format!("best\n{}", who.key) } else { who.key.clone() }
+}
+
+async fn top_list(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<TopTrack>)> {
+    let key = cache_key(who, best);
+    let row = read(|c| c.query_row("SELECT source, tracks, refresh_after FROM artist_top WHERE artist_fold = ?1", [&key], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
     }).optional()).flatten().and_then(|(src, j, after)| {
         let list = serde_json::from_str::<Vec<TopTrack>>(&j).ok()?;
@@ -475,11 +488,11 @@ async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
         Some((src, list, stale)) => {
             if stale {
                 let w2 = who.clone();
-                refresh(format!("top:{}", who.key), async move { refresh_top(&w2, recent).await; });
+                refresh(format!("top:{key}"), async move { refresh_top(&w2, recent, best).await; });
             }
             (src, list)
         }
-        None => refresh_top(who, recent).await?,
+        None => refresh_top(who, recent, best).await?,
     };
     Some((source, list))
 }

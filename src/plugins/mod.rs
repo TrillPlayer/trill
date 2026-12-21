@@ -39,6 +39,7 @@ pub const DATA_KINDS: &[(&str, &str)] = &[
     ("genres", "Genres"),
     ("artwork", "Covers"),
     ("top_tracks", "Top tracks"),
+    ("best_tracks", "Best-known tracks of all time"),
     ("album_popularity", "How popular each song on an album is"),
     ("related_artists", "Similar artists"),
     ("artist_albums", "Artists' records (albums, EPs, singles)"),
@@ -60,6 +61,7 @@ fn default_order(kind: &str) -> &'static [&'static str] {
         "album_details" => &["discogs", "musicbrainz"],
         "artwork" => &["apple-catalogue", "musicbrainz"],
         "top_tracks" | "album_popularity" => &["deezer"],
+        "best_tracks" => &["openopus", "lastfm"],
         "related_artists" | "artist_albums" | "artist_search" => &["deezer"],
         "artist_bio" => &["wikipedia"],
         "artist_photo" | "album_info" | "series_info" | "work_info" => &["wikipedia"],
@@ -78,13 +80,15 @@ macro_rules! bundled {
 
 /// Data providers that come with Trill, on from the start (they replace
 /// lookups Trill made itself).
-fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 5] {
+fn bundled_providers() -> [(&'static str, &'static [u8], &'static [u8]); 7] {
     [
         bundled!("musicbrainz", "musicbrainz.wasm"),
         bundled!("apple-catalogue", "apple-catalogue.wasm"),
         bundled!("wikipedia", "wikipedia.wasm"),
         bundled!("deezer", "deezer.wasm"),
         bundled!("discogs", "discogs.wasm"),
+        bundled!("openopus", "openopus.wasm"),
+        bundled!("lastfm", "lastfm.wasm"),
     ]
 }
 

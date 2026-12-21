@@ -705,14 +705,16 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         // `toptracks artist_id:<id>`.
         "toptracks" if a.tag_u32("artist_id").is_none() => {
             let name = a.tag("artist").filter(|n| !n.trim().is_empty()).ok_or("missing artist_id or artist")?.trim().to_string();
-            Ok(match crate::toplists::top_tracks_named(&name).await {
+            Ok(match crate::toplists::top_tracks_named(&name, a.tag("chart") == Some("best")).await {
                 Some((source, items)) => json!({"count": items.len(), "items": items, "source": source}),
                 None => json!({"count": 0, "items": [], "source": null}),
             })
         }
         "toptracks" => {
             let id = a.tag_u32("artist_id").ok_or("missing artist_id")?;
-            let Some((source, mut items)) = crate::toplists::top_tracks(lib.clone(), id).await else {
+            // `chart:best`: best-known of all time rather than popular now.
+            let best = a.tag("chart") == Some("best");
+            let Some((source, mut items)) = crate::toplists::chart(lib.clone(), id, best).await else {
                 return Ok(json!({"count": 0, "items": [], "source": null}));
             };
             // Songs this player's rules don't allow count as "not in the library".

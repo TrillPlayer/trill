@@ -48,6 +48,11 @@ three tabs:
   the artist on his albums, say), links to that artist open the composer's
   page, which also carries the artist page's top tracks, similar artists and
   every album they're on.
+* **Top tracks**, on every artist and composer page, open on **Best known**:
+  the works [Open Opus](https://openopus.org) marks as popular or essential
+  for a composer, or the most-listened songs of all time on Last.fm for
+  anyone else. **Popular now** switches to this month's chart from Deezer,
+  which favours whatever a film or advert has just made popular.
 * A **work's page** gathers its recordings across albums, each with its
   performers, its movements in order and a button that plays the whole work. Trill treats
   "Symphony No.3 In E Flat Major, Op.55" and "Symphony 3" by the same composer
