@@ -863,8 +863,16 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             let num = |k: &str| a.tag(k).and_then(|x| x.parse::<i64>().ok()).ok_or_else(|| format!("missing {k}"));
             let db = |e: rusqlite::Error| e.to_string();
             match a.p(1) {
-                "count" => lib.db.read(|c| c.query_row("SELECT COUNT(DISTINCT album_id) FROM classical_tracks", [], |r| r.get::<_, i64>(0)))
-                    .map(|n| json!({"albums": n})).map_err(db),
+                // How many albums, and which artists are composers (their
+                // artist links open the composer page).
+                "count" => lib.db.read(|c| {
+                    let n: i64 = c.query_row("SELECT COUNT(DISTINCT album_id) FROM classical_tracks", [], |r| r.get(0))?;
+                    let mut st = c.prepare("SELECT artist_id, id FROM classical_composers WHERE artist_id IS NOT NULL
+                        AND id IN (SELECT composer_id FROM classical_tracks)")?;
+                    let artists: serde_json::Map<String, Value> = st.query_map([], |r| Ok((r.get::<_, i64>(0)?.to_string(), json!(r.get::<_, i64>(1)?))))?
+                        .collect::<Result<_, _>>()?;
+                    Ok(json!({"albums": n, "artists": artists}))
+                }).map_err(db),
                 "home" => crate::classical::home(&lib, v).map_err(db),
                 "works" => crate::classical::works(&lib, v).map_err(db),
                 "composer" => crate::classical::composer(&lib, v, num("composer_id")?).map_err(db)?.ok_or_else(|| "No such composer".into()),

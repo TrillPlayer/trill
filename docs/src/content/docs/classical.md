@@ -45,8 +45,9 @@ three tabs:
   to hear the rest. Below come their works in the library, one line each,
   grouped by form, including excerpts on best-of compilations.
 * When a composer is also an artist in the library (Philip Glass credited as
-  the artist on his albums, say), their **artist page** shows their works
-  and best-known works above the albums.
+  the artist on his albums, say), links to that artist open the composer's
+  page, which also carries the artist page's top tracks, similar artists and
+  every album they're on.
 * A **work's page** gathers its recordings across albums, each with its
   performers, its movements in order and a button that plays the whole work. Trill treats
   "Symphony No.3 In E Flat Major, Op.55" and "Symphony 3" by the same composer

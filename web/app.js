@@ -1527,7 +1527,9 @@ async function routeNow() {
       case "mix": content = await mixView(arg, b); break;
       case "playlist": content = await playlistView(arg); break;
       case "album": content = await albumView(arg, b); break;
-      case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || "")) : await artistView(arg, b); break;
+      case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || ""))
+        // A composer's artist page is their composer page.
+        : !b && S.composerArtists?.[arg] ? await composerView(S.composerArtists[arg]) : await artistView(arg, b); break;
       case "search": content = await searchView(arg || ""); break;
       case "classical": content = await classicalView(arg || "discover", b); break;
       case "composer": content = await composerView(arg); break;
@@ -3558,6 +3560,7 @@ function eraMixButton(period, year) {
 async function refreshClassical() {
   const r = await rpc("", ["classical", "count"]).catch(() => null);
   S.classical = r?.albums || 0;
+  S.composerArtists = r?.artists || {};
   document.querySelectorAll('a[href="#/classical"]').forEach((a) => (a.hidden = !S.classical));
 }
 const CLASSICAL_TABS = [["discover", "Discover"], ["works", "Works"], ["albums", "Albums"]];
@@ -3785,8 +3788,8 @@ async function composerView(id) {
       h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", h("a", { href: `#/classical/works/era:${enc(c.period)}` }, `${c.period} era`)] : null),
       h("h1", {}, c.short),
       h("p", { class: "hero-name" }, [c.name !== c.short ? c.name : null, c.life, c.nation].filter(Boolean).join(" · ")),
-      h("div", { class: "bar-row" }, playGroup(selection),
-        c.artist_id ? h("a", { class: "btn quiet", href: `#/artist/${c.artist_id}` }, "Artist page") : null));
+      h("div", { class: "bar-row" }, playGroup(selection), moreButton(c.name, (close) => queueActions(selection, close)),
+        c.artist_id ? pluginActions("artist", { artist: c.name, artist_id: c.artist_id }) : null));
   const bio = h("div", { class: "artist-bio composer-bio" });
   rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
     hero.setPhoto(info?.image);
@@ -3795,8 +3798,32 @@ async function composerView(id) {
   const { essentials, works } = composerWorks(c);
   const other = c.other.length ? h("section", { class: "composer-section" }, h("h2", {}, "Other pieces"),
     c.other.map((rec) => recordingBlock(rec, { composerName: c.short }))) : null;
-  return h("div", { class: "composer-page" }, hero, h("div", { class: "composer-body" }, bio, essentials, works, other,
-    c.albums.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])) : null));
+  // A composer who is also an artist in the library has this page only (their
+  // artist links lead here), so it carries what their artist page would:
+  // popular tracks, similar artists, and every album they're on.
+  const topBox = h("section", { class: "top-tracks composer-section" });
+  const relBox = h("section", { class: "related composer-section" });
+  const albumsBox = h("div", {}, c.albums.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(c.albums, (a) => albumTile(a), ["", ""])) : null);
+  if (c.artist_id) {
+    const aid = String(c.artist_id);
+    rpc(S.pid, ["toptracks", `artist_id:${aid}`]).then((t) => fillTopTracks(topBox, t, c.name)).catch(() => {});
+    rpc(S.pid, ["artistinfo", `artist_id:${aid}`]).then((info) => {
+      const local = info.similar || [];
+      const elsewhere = (info.related || []).filter((x) => !x.artist_id).slice(0, 8);
+      if (local.length || elsewhere.length) fill(relBox, h("h2", {}, "Similar artists"),
+        local.length ? h("div", { class: "chips" }, local.map((x) => h("a", { class: "chip", href: `#/artist/${x.artist_id}`, title: x.why.join(". ") }, x.name))) : null,
+        elsewhere.length ? [h("small", { class: "muted related-online" }, `Not in your library${info.related_source ? `, suggested by ${info.related_source}` : ""}:`),
+          h("div", { class: "chips" }, elsewhere.map(relatedChip))] : null);
+    }).catch(() => {});
+    rpc(S.pid, ["albums", 0, 1000, `artist_id:${aid}`, "tags:lyjaSEk", "sort:yearalbum"]).then((r) => {
+      const all = r.albums_loop || [];
+      if (!all.length) return;
+      const own = all.filter((a) => String(a.artist_id) === aid), guest = all.filter((a) => String(a.artist_id) !== aid);
+      fill(albumsBox, own.length ? h("section", { class: "composer-section" }, h("h2", {}, "Albums"), grid(own, (a) => albumTile(a), ["", ""])) : null,
+        guest.length ? h("section", { class: "composer-section" }, h("h2", {}, "Appears on"), grid(guest, (a) => albumTile(a, `#/album/${a.id}/${aid}`), ["", ""])) : null);
+    }).catch(() => {});
+  }
+  return h("div", { class: "composer-page" }, hero, h("div", { class: "composer-body" }, bio, essentials, works, topBox, other, albumsBox, relBox));
 }
 async function workView(id) {
   const w = await rpc(S.pid, ["classical", "work", `work_id:${id}`]);

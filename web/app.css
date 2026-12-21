@@ -601,7 +601,10 @@ a.chip { text-decoration: none; }
 /* An artist with a photo: the photo header above both columns. */
 .artist-wrap { display: flex; flex-direction: column; min-height: 100%; }
 .artist-wrap > .split-page { flex: 1; min-height: 0; }
-.artist-wrap > .photo-hero, .artist-wrap > .hero-slot > .photo-hero { margin: 16px var(--view-gutter) 0; }
+/* Edge to edge: the photo header meets the view's sides and top. */
+.artist-wrap > .photo-hero, .artist-wrap > .hero-slot > .photo-hero { margin: 0; }
+.composer-page > .photo-hero { margin: -16px calc(-1 * var(--view-gutter)) 18px; }
+.photo-hero .hero-text { padding-inline: var(--view-gutter); }
 @container detail (width >= 880px) {
   .artist-wrap { height: 100%; }
   /* With a photo, the page scrolls as one, so the photo doesn't stay put. */
@@ -2415,7 +2418,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
    at its own shape on the right, a blurred copy filling the band, a light
    grain against banding, and the name over a shade on the left. */
 .photo-hero { position: relative; display: flex; align-items: flex-end; height: clamp(240px, 40vh, 440px); margin: 0 0 18px;
-  border-radius: var(--r-l); overflow: hidden; color: #fff; isolation: isolate;
+  border-radius: 0; overflow: hidden; color: #fff; isolation: isolate;
   background: linear-gradient(135deg, var(--hero-a, #1d2a44), var(--hero-b, #0d1424)); }
 .photo-hero.era-baroque { --hero-a: #5a3b1e; --hero-b: #1f140a; }
 .photo-hero.era-classical { --hero-a: #2f4a5e; --hero-b: #101b24; }
@@ -2446,10 +2449,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .photo-hero .btn.quiet, .photo-hero .plugin-acts .btn { background: rgba(255, 255, 255, .14); color: #fff; border-color: rgba(255, 255, 255, .3); backdrop-filter: blur(6px); }
 .photo-hero .muted { color: rgba(255, 255, 255, .75); }
 @media (max-width: 700px) {
-  /* Edge to edge on phones. */
-  .photo-hero { height: auto; min-height: 400px; border-radius: 0; }
-  .artist-wrap > .photo-hero, .artist-wrap > .hero-slot > .photo-hero { margin: 0; }
-  .composer-page > .photo-hero { margin: -16px calc(-1 * var(--view-gutter)) 18px; }
+  .photo-hero { height: auto; min-height: 400px; }
   .hero-photo img { width: 100%; max-width: none; -webkit-mask-image: none; mask-image: none; }
   .photo-hero::before { background: linear-gradient(to top, rgba(8, 10, 16, .85), rgba(8, 10, 16, .25) 60%, rgba(8, 10, 16, 0)); }
 }
