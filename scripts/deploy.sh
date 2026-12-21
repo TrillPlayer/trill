@@ -2,7 +2,7 @@
 # Build and deploy the live Trill server from the shared working copy.
 #
 #   scripts/deploy.sh                      build, back up the source state, restart
-#   scripts/deploy.sh --wait-idle          wait for active bedtime stories before build and restart
+#   scripts/deploy.sh --wait-idle          wait for active bedtime stories (manual use; not needed with the streamer)
 #   scripts/deploy.sh --skip-playback-check  deploy without querying players
 #   scripts/deploy.sh --force "reason"     deploy even though the last deploy came from elsewhere
 #
@@ -65,7 +65,8 @@ if (( ! skip_playback_check )); then
   now_playing=$(python3 scripts/deploy_playback.py "$RPC" "$wait_idle")
 fi
 if [ -n "$now_playing" ]; then
-  echo "WARNING: these players are playing and will be interrupted by the restart:" >&2
+  echo "Playing now. The streamer carries hardware players playing library files through" >&2
+  echo "the restart; the web player, Cast, AirPlay, relay players and live radio drop:" >&2
   echo "$now_playing" | sed 's/^/  /' >&2
 fi
 
