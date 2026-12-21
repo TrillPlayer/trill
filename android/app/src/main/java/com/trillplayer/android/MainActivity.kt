@@ -406,7 +406,7 @@ class MainActivity : ComponentActivity() {
         if (online && account != null) withContext(Dispatchers.IO) { runCatching { api.ensureRemote(account) } }
         if (!online) refreshedAccount = null
         return JSONObject().put("online", online).put("address", server ?: JSONObject.NULL)
-            .put("phoneId", api.playerId).put("signedIn", account != null).put("debug", BuildConfig.DEBUG)
+            .put("phoneId", api.playerId).put("signedIn", account != null)
             .put("phoneName", phonePlayerName(this))
     }
 

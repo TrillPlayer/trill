@@ -10,7 +10,9 @@
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
     </queries>
+    <!-- Home servers have dynamic addresses. TrillConnection enforces the private network boundary. -->
     <application android:name="com.trillplayer.tv.TrillApplication" android:banner="@drawable/trill_tv_banner" android:label="${trillLabel}" android:icon="@mipmap/trill_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="false"
+        android:usesCleartextTraffic="true"
         android:dataExtractionRules="@xml/no_backup">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">

@@ -30,6 +30,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
@@ -45,10 +46,11 @@ import javax.crypto.spec.GCMParameterSpec
 internal class AwayFromHome : IOException("Home Trill is unavailable")
 
 private data class HomeNetwork(val network: Network, val vpn: Boolean) {
+    fun allows(address: InetAddress): Boolean =
+        address.isSiteLocalAddress || vpn && address.isTailnetAddress()
+
     fun addresses(host: String): List<InetAddress> =
-        network.getAllByName(host).filter { address ->
-            address.isSiteLocalAddress || vpn && address.isTailnetAddress()
-        }
+        network.getAllByName(host).filter(::allows)
 }
 
 internal fun InetAddress.isTailnetAddress(): Boolean {
@@ -172,14 +174,12 @@ internal class TrillConnection(private val context: Context) {
 
     fun verifyServer(input: String): String {
         val address = input.trim()
-        val scheme = if (BuildConfig.DEBUG) "http" else "https"
-        val absolute = if ("://" in address) address else "$scheme://$address"
+        val absolute = if ("://" in address) address else "http://$address"
         val authority = runCatching { URI(absolute).rawAuthority }.getOrNull()
         val url = absolute.toHttpUrlOrNull()
         require(authority != null && url != null && !authority.endsWith(':')) {
             "Enter a server hostname or IP address"
         }
-        require(url.isHttps || BuildConfig.DEBUG) { "Use your Trill HTTPS address" }
         require('@' !in authority && url.encodedPath == "/" &&
             url.query == null && url.fragment == null) { "Enter the server address without a path" }
         val resolved = if (!url.isHttps && ':' !in authority.substringAfterLast(']')) {
@@ -252,7 +252,6 @@ internal class TrillConnection(private val context: Context) {
     }
 
     suspend fun discoverServers(): JSONArray = coroutineScope {
-        if (!BuildConfig.DEBUG) return@coroutineScope JSONArray()
         val route = homeNetwork()
         if (route.vpn) return@coroutineScope JSONArray()
         val network = route.network
@@ -328,7 +327,6 @@ internal class TrillConnection(private val context: Context) {
                         body: JSONObject? = null, headers: Map<String, String> = emptyMap(),
                         requestBody: RequestBody? = body?.toString()?.toRequestBody(json)): Response {
         val destination = server.toHttpUrl()
-        require(destination.isHttps || BuildConfig.DEBUG) { "Use your Trill HTTPS address" }
         val url = destination.resolve(path) ?: throw IOException("Invalid Trill request")
         require(url.scheme == destination.scheme && url.host == destination.host && url.port == destination.port) {
             "Invalid Trill request"
@@ -469,6 +467,7 @@ internal class TrillConnection(private val context: Context) {
         @Synchronized
         private fun remoteClient(): OkHttpClient = remote ?: OkHttpClient.Builder()
             .cache(httpCache)
+            .proxy(Proxy.NO_PROXY)
             .socketFactory(RemoteTunnel.socketFactory())
             .followRedirects(false)
             .followSslRedirects(false)
@@ -482,7 +481,18 @@ internal class TrillConnection(private val context: Context) {
             lastClient?.connectionPool?.evictAll()
             val client = OkHttpClient.Builder()
                 .cache(httpCache)
+                .proxy(Proxy.NO_PROXY)
                 .socketFactory(route.network.socketFactory)
+                .addInterceptor { chain ->
+                    // OkHttp skips the DNS lookup below for IP literals.
+                    val request = chain.request()
+                    val host = request.url.host
+                    if (!request.url.isHttps && (':' in host || host.all { it in '0'..'9' || it == '.' }) &&
+                        !route.allows(InetAddress.getByName(host))) {
+                        throw AwayFromHome()
+                    }
+                    chain.proceed(request)
+                }
                 .dns(object : Dns {
                     override fun lookup(hostname: String) =
                         route.addresses(hostname)

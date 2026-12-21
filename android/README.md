@@ -34,15 +34,18 @@ Run `android/scripts/push.sh phone` from the repository root to discover
 the paired phone and install an update. Use `--check phone` to verify the
 connection and installed certificate without building or installing.
 
-The debug app accepts a private HTTP address. Release connections use HTTPS.
+Both debug and release builds discover servers on local Wi-Fi and Ethernet.
+Use HTTP only on a trusted network. Anyone who can intercept the connection
+can read PINs, session cookies and pairing credentials. If your server supports
+HTTPS, enter its full `https://` address.
 Gradle packages the shared Trill browser UI, artwork, and playback engine
 alongside the Android-specific networking, media and downloads code.
 
 ## Listen and download
 
 Open Trill on your home network, select the discovered server or enter its
-address, and choose a listener. A bare address in the debug app uses port
-9000. Select **This phone** to listen locally, or use the player menu to
+address, and choose a listener. A bare address uses HTTP on port 9000.
+Select **This phone** to listen locally, or use the player menu to
 join an existing room. Local listening uses Android media volume.
 
 Use **Download** on an album or book page. Open **Downloads** in the player

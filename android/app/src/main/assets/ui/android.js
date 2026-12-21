@@ -126,7 +126,7 @@ window.TrillAndroid = (() => {
     h("picture", {}, h("source", { media: "(prefers-color-scheme: dark)", srcset: "/ui/trill-logo-horizontal-dark.svg" }),
       h("img", { src: "/ui/trill-logo-horizontal-light.svg", alt: "Trill" })),
     h("h1", {}, "Connect to Trill"),
-    context.debug ? [scanStatus, results, retry] : null,
+    scanStatus, results, retry,
     h("label", { for: "trill-address" }, "Server address"),
     field, error, submit,
     context.signedIn ? h("button", { type: "button", class: "btn quiet", onclick: () => {
@@ -135,7 +135,7 @@ window.TrillAndroid = (() => {
       load().catch((e) => toast(e.message, true));
     } }, "Back") : null);
     fill(view, form);
-    if (context.debug) scan();
+    scan();
   }
 
   async function init(onContext) {
