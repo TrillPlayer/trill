@@ -2473,7 +2473,10 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .recording-head b { display: block; }
 .recording-who { margin: 0; }
 .recording-who a, .recording-head small a { color: inherit; }
-.recording-head .btn { flex: none; }
+.recording-head .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 13px; border-radius: 999px; }
+.recording-head .btn svg { width: 12px; height: 12px; fill: currentColor; flex: none; }
+.work-page .bar-row .btn { display: inline-flex; align-items: center; gap: 8px; }
+.work-page .bar-row .btn svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
 .classical-movements { margin-top: 6px; }
 .music-track .classical-credit { display: block; color: var(--ink-2); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-about { margin-top: 24px; }
