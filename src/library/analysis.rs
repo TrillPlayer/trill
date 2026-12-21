@@ -143,7 +143,7 @@ pub(super) fn relink(
         }
     }
     let mut st=tx.prepare("SELECT t.id,t.added,d.path||'/'||t.file,a.audio_hash FROM track_analysis a
-        JOIN tracks t ON t.id=a.track_id JOIN dirs d ON d.id=t.dir_id WHERE a.uuid=? AND t.kind=0 LIMIT 2")?;
+        JOIN tracks t ON t.id=a.track_id JOIN dirs d ON d.id=t.dir_id WHERE a.uuid=? AND t.kind IN (0,2) LIMIT 2")?;
     for r in raws
         .iter_mut()
         .filter(|r| r.id.is_none() && r.kind != Some(Kind::Audiobook))
@@ -274,7 +274,7 @@ pub(crate) fn update_features(
     genres: bool,
 ) -> rusqlite::Result<()> {
     let changed = tx.execute(
-        "UPDATE tracks SET size=?,mtime=? WHERE id=? AND kind=0",
+        "UPDATE tracks SET size=?,mtime=? WHERE id=? AND kind IN (0,2)",
         params![raw.size as i64, raw.mtime, id],
     )?;
     if changed != 1 {
@@ -310,7 +310,7 @@ pub(crate) fn import(lib: &Library, paths: &mut Vec<PathBuf>) -> rusqlite::Resul
             }
             let old = tx.query_row(
                 "SELECT t.size,t.mtime FROM tracks t JOIN dirs d ON d.id=t.dir_id
-                 WHERE t.id=? AND t.kind=0 AND d.path||'/'||t.file=?",
+                 WHERE t.id=? AND t.kind IN (0,2) AND d.path||'/'||t.file=?",
                 params![u.id, u.path.to_string_lossy()],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             ).optional()?;

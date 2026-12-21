@@ -46,6 +46,11 @@
 # and never mixed into music browsing or shuffles.
 #audiobook_dirs = []
 
+# Folders of classical music: a library of its own, browsed by composer and
+# work in Classical and never mixed into music browsing, shuffles or the DJ.
+# Admins move albums here from Music with "Move to Classical".
+#classical_dirs = []
+
 # Notice new, changed and deleted files and update the library straight away.
 #watch = true
 

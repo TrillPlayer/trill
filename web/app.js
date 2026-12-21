@@ -3867,21 +3867,18 @@ function annotateClassicalAlbum(list, id) {
     });
   }).catch(() => {});
 }
-// Admin: put an album in the Classical section, take it out, or leave it to its genres.
+// Admin: move a music album's folder into the Classical library.
 async function classicalMarkChoices(id, close) {
   if (!S.admin) return null;
   const r = await rpc(S.pid, ["classical", "album", `album_id:${id}`]).catch(() => null);
-  if (!r) return null;
-  const set = (value, msg) => act(async () => {
+  if (!r?.music) return null;
+  return h("button", { onclick: act(async () => {
     close();
-    await rpc(S.pid, ["classical", "mark", `album_id:${id}`, `classical:${value}`]);
-    toast(msg);
+    if (!confirm("Move this album's folder into the Classical library? It leaves Music, shuffles and the music DJ, and keeps its plays and details.")) return;
+    const { moved } = await rpc(S.pid, ["classical", "move", `album_id:${id}`]);
+    toast(moved?.length ? "Moved to Classical" : "Nothing was moved");
     await refreshClassical();
-  });
-  return [
-    r.classical ? h("button", { onclick: set(0, "Taken out of Classical") }, "Take out of Classical") : h("button", { onclick: set(1, "Added to Classical") }, "Add to Classical"),
-    r.marked != null ? h("button", { onclick: set("auto", "Classical goes by genre again") }, "Let genres decide Classical", h("small", {}, "Undo your choice for this album")) : null,
-  ];
+  }) }, "Move to Classical…");
 }
 
 async function savedPlaylistsView() {
@@ -8388,6 +8385,7 @@ async function pluginsView() {
 const LIBRARY_FIELDS = [
   ["library.music_dirs", "Music folders", "list", "One folder per line."],
   ["library.audiobook_dirs", "Audiobook folders", "list", "One folder per line."],
+  ["library.classical_dirs", "Classical folders", "list", "A library of its own, kept out of Music. One folder per line."],
   ["library.watch", "Watch for changes", "bool", "Pick up new and changed files as soon as they appear."],
   ["library.intake", "Automatic imports", "bool", "Import releases dropped into the incoming folders."],
   ["library.music_inbox", "Incoming music", "path", "Blank: an incoming folder inside each music folder."],

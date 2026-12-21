@@ -48,10 +48,11 @@ impl Library {
     /// Filter and add suggestions before paging so the two rows have
     /// independent counts, positions and ordering.
     pub fn listening(&self, listener: &str, view: Option<&query::View>, kind: Kind) -> DbResult<Vec<ListeningItem>> {
+        let songs;
         let sql = match kind {
             // Recalculate the album position if earlier song lengths changed.
-            Kind::Music =>
-                "SELECT al.id, al.title, coalesce(a.name, ''), al.art_track,
+            Kind::Music | Kind::Classical => {
+                songs = format!("SELECT al.id, al.title, coalesce(a.name, ''), al.art_track,
                     p.offset_ms + (SELECT coalesce(sum(prev.duration_ms), 0) FROM tracks prev
                         WHERE prev.album_id = al.id AND (prev.disc, prev.track_no, prev.file, prev.id)
                             < (t.disc, t.track_no, t.file, t.id)),
@@ -59,8 +60,10 @@ impl Library {
                  FROM album_progress p JOIN albums al ON al.key = p.album_key
                  JOIN tracks t ON t.id = p.track_id AND t.album_id = al.id
                  LEFT JOIN artists a ON a.id = al.artist_id
-                 WHERE p.listener = ?1 AND al.kind = 0 AND al.dir_id IS NOT NULL AND al.tracks > 0
-                   AND (?2 IS NULL OR EXISTS(SELECT 1 FROM allowed WHERE profile = ?2 AND kind = 't' AND id = t.id))",
+                 WHERE p.listener = ?1 AND al.kind = {} AND al.dir_id IS NOT NULL AND al.tracks > 0
+                   AND (?2 IS NULL OR EXISTS(SELECT 1 FROM allowed WHERE profile = ?2 AND kind = 't' AND id = t.id))", kind as i64);
+                songs.as_str()
+            }
             Kind::Audiobook =>
                 "SELECT al.id, al.title, coalesce(a.name, ''), al.art_track, b.book_ms, al.duration_ms, b.updated
                  FROM book_progress b JOIN albums al ON al.id = b.album_id
@@ -72,7 +75,7 @@ impl Library {
             let mut st = c.prepare_cached(sql)?;
             st.query_map(params![listener, view.map(|v| &v.profile)], |r| Ok(ListeningItem {
                 album_id: r.get(0)?,
-                kind: if kind == Kind::Music { "album" } else { "book" },
+                kind: if kind.is_music() { "album" } else { "book" },
                 title: r.get(1)?,
                 artist: r.get(2)?,
                 artwork_track_id: r.get(3)?,
@@ -83,7 +86,7 @@ impl Library {
             }))?.collect::<DbResult<Vec<_>>>()
         })?;
         match kind {
-            Kind::Music => items.retain(|item| item.position_ms > 0 && item.position_ms < item.duration_ms),
+            Kind::Music | Kind::Classical => items.retain(|item| item.position_ms > 0 && item.position_ms < item.duration_ms),
             Kind::Audiobook => self.suggest_next_books(&mut items, view),
         }
         items.sort_by_key(|item| (std::cmp::Reverse(item.updated), item.album_id));

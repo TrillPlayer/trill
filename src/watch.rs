@@ -32,7 +32,7 @@ pub fn start(server: Arc<Server>) {
             [crate::intake::inbox_of(&root), root.join(crate::intake::WORK)]
         }).collect()
     } else { vec![] };
-    let watched: Vec<PathBuf> = server.cfg.library.music_dirs.iter().chain(&server.cfg.library.audiobook_dirs).cloned().collect();
+    let watched: Vec<PathBuf> = server.cfg.library.roots().into_iter().map(|(d, _)| d).collect();
     // Events name paths under the folder as configured; the library keeps
     // them under the real (canonical) folder.
     let roots: Vec<(PathBuf, PathBuf)> = watched.iter().map(|d| (d.clone(), d.canonicalize().unwrap_or_else(|_| d.clone()))).collect();
@@ -91,8 +91,8 @@ pub fn start(server: Arc<Server>) {
                 server.rescan(false);
                 continue;
             }
-            let roots: Vec<PathBuf> = server.cfg.library.music_dirs.iter().chain(&server.cfg.library.audiobook_dirs)
-                .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone())).collect();
+            let roots: Vec<PathBuf> = server.cfg.library.roots().into_iter()
+                .map(|(d, _)| d.canonicalize().unwrap_or_else(|_| d.clone())).collect();
             let mut paths: Vec<PathBuf> = paths.into_iter().collect();
             let s = server.clone();
             let folders = tokio::task::spawn_blocking(move || {

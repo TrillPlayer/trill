@@ -21,7 +21,7 @@
 //! Opening" is "Opening" on Glassworks) and a bracketed second name. Songs
 //! not in the library are kept, so they can be shown as missing.
 
-use crate::library::{AlbumId, Kind, Library, TrackId, fold, nfo};
+use crate::library::{AlbumId, Library, TrackId, fold, nfo};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -425,7 +425,7 @@ impl Who {
         let titles: Vec<String> = lib.db.read(|c| {
             let mut st = c.prepare(
                 "SELECT t.title FROM tracks t JOIN albums al ON al.id = t.album_id
-                 WHERE t.kind = 0 AND al.artist_id = ?1 AND NOT al.compilation ORDER BY al.year, t.disc, t.track_no LIMIT 3",
+                 WHERE t.kind IN (0, 2) AND al.artist_id = ?1 AND NOT al.compilation ORDER BY al.year, t.disc, t.track_no LIMIT 3",
             )?;
             st.query_map([artist_id], |r| r.get(0))?.collect()
         }).unwrap_or_default();
@@ -550,7 +550,7 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
                         al.year, t.duration_ms / 1000.0, w.title, w.catalogue, ct.part, ct.part_no, ct.work_id, t.disc * 1000 + t.track_no
                  FROM tracks t JOIN albums al ON al.id = t.album_id
                  LEFT JOIN classical_tracks ct ON ct.track_id = t.id LEFT JOIN classical_works w ON w.id = ct.work_id
-                 WHERE t.kind = 0 AND (al.artist_id = ?1
+                 WHERE t.kind IN (0, 2) AND (al.artist_id = ?1
                    OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role IN (0, 1))
                    OR EXISTS(SELECT 1 FROM classical_composers cc WHERE cc.id = ct.composer_id AND cc.artist_id = ?1))",
             )?;
@@ -571,7 +571,7 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
             let mut st = c.prepare(
                 "SELECT t.id, t.title, al.id, al.title, al.year, t.duration_ms / 1000.0, t.disc * 1000 + t.track_no
                  FROM tracks t JOIN albums al ON al.id = t.album_id JOIN artists ar ON ar.id = al.artist_id
-                 WHERE t.kind = 0 AND instr(lower(ar.name), lower(?1)) > 0",
+                 WHERE t.kind IN (0, 2) AND instr(lower(ar.name), lower(?1)) > 0",
             )?;
             st.query_map([&artist], |r| Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: true, year: r.get::<_, i64>(4)? as u32,
                 duration: r.get(5)?, work: None, catalogue: None, part: None, part_no: None, work_id: None, order: r.get(6)? }))?.collect::<Result<Vec<Mine>, _>>()
@@ -1090,7 +1090,7 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
     list.sort_by(|a, b| a.released.cmp(&b.released));
     if let Some(id) = artist_id {
         let mine: Vec<(u32, String)> = lib.db.read(|c| {
-            let mut st = c.prepare("SELECT id, title FROM albums WHERE artist_id = ?1 AND kind = 0")?;
+            let mut st = c.prepare("SELECT id, title FROM albums WHERE artist_id = ?1 AND kind IN (0, 2)")?;
             st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         }).unwrap_or_default();
         for r in &mut list {
@@ -1106,7 +1106,7 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
 /// kept, shown at once next time and worked out again in the background.
 pub async fn album_info(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<(String, String, Option<String>)> {
     let al = lib.album(album)?;
-    if al.kind != Kind::Music {
+    if !al.kind.is_music() {
         return None;
     }
     let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
@@ -1183,7 +1183,7 @@ const WHOLE_ARTICLES: &str = "2026-12-08T12";
 /// the chosen order. Cached for a year, misses for a week; a stale
 /// answer is used at once and refreshed in the background.
 pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Option<Value> {
-    let al = lib.album(album).filter(|al| al.kind == Kind::Music)?;
+    let al = lib.album(album).filter(|al| al.kind.is_music())?;
     let key: String = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten()?;
     let fetch = {
         let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());
@@ -1209,7 +1209,7 @@ pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Opti
 /// in the library (higher is more popular). Cached for a month, and misses
 /// too; a stale answer is used at once and refreshed in the background.
 pub async fn album_popularity(lib: std::sync::Arc<Library>, album: AlbumId) -> Vec<(TrackId, u64)> {
-    let Some(al) = lib.album(album).filter(|al| al.kind == Kind::Music) else { return vec![] };
+    let Some(al) = lib.album(album).filter(|al| al.kind.is_music()) else { return vec![] };
     let Some(key): Option<String> = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten() else { return vec![] };
     let fetch = {
         let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());

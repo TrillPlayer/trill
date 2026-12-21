@@ -19,6 +19,7 @@ use crate::server::Server;
 const EDITABLE: &[&str] = &[
     "library.music_dirs",
     "library.audiobook_dirs",
+    "library.classical_dirs",
     "library.watch",
     "library.intake",
     "library.music_inbox",

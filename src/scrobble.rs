@@ -1,6 +1,6 @@
 //! Scrobbling is opt-in twice. Only an admin can choose destinations, and
 //! each listener authorises their own accounts. No network I/O on the core.
-use crate::library::{Db, DbResult, Kind, SharedLibrary, TrackInfo};
+use crate::library::{Db, DbResult, SharedLibrary, TrackInfo};
 use crate::outbound;
 use md5::{Digest, Md5};
 use rusqlite::{OptionalExtension, params};
@@ -96,7 +96,7 @@ struct Song {
 }
 
 pub fn enqueue(db: &Db, user: i64, track: &TrackInfo, start: i64) {
-    if track.kind != Kind::Music || track.duration_ms <= 30_000 || track.title.trim().is_empty() {
+    if !track.kind.is_music() || track.duration_ms <= 30_000 || track.title.trim().is_empty() {
         return;
     }
     let artist = track.artist_names();

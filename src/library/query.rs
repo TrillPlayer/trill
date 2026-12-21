@@ -224,6 +224,12 @@ pub enum AlbumHistory {
     Unplayed,
 }
 
+/// `col` is in library `k`; `wide` lets Music include Classical too (an
+/// artist's page, search), where browsing keeps them apart.
+fn kind_sql(col: &str, k: Kind, wide: bool) -> String {
+    if wide && k == Kind::Music { format!("{col} IN (0, 2)") } else { format!("{col} = {}", k as i64) }
+}
+
 #[derive(Default)]
 pub struct AlbumQuery<'a> {
     pub kind: Option<Kind>,
@@ -311,7 +317,9 @@ impl Library {
         let mut w = Where::default();
         w.and("al.tracks > 0", []);
         if let Some(k) = q.kind {
-            w.and("al.kind = ?", [Value::Integer(k as i64)]);
+            // An artist's page and search span Music and Classical; browsing
+            // music doesn't.
+            w.and(&kind_sql("al.kind", k, q.artist.is_some() || q.search.is_some()), []);
         }
         if let Some(a) = q.artist {
             w.and(
@@ -396,7 +404,7 @@ impl Library {
                 [Value::Integer(al as i64), Value::Integer(al as i64)],
             );
         } else if q.album_artists {
-            w.and("a.id IN (SELECT artist_id FROM albums WHERE kind = ? AND tracks > 0)", [Value::Integer(q.kind.unwrap_or(Kind::Music) as i64)]);
+            w.and(&format!("a.id IN (SELECT artist_id FROM albums al WHERE {} AND tracks > 0)", kind_sql("al.kind", q.kind.unwrap_or(Kind::Music), q.search.is_some())), []);
         } else if q.all_roles || q.search.is_some() {
             w.and("(a.roles & ?) != 0", [Value::Integer(role | roles::COMPOSER)]);
         } else {
@@ -578,7 +586,7 @@ impl Library {
     fn track_where(&self, view: Option<&View>, q: &TrackQuery) -> (Where, (String, Vec<Value>)) {
         let mut w = Where::default();
         if let Some(k) = q.kind {
-            w.and("t.kind = ?", [Value::Integer(k as i64)]);
+            w.and(&kind_sql("t.kind", k, q.artist.is_some() || q.album.is_some() || q.search.is_some() || q.dir.is_some()), []);
         }
         let mut natural = "t.sort";
         if let Some(a) = q.album {

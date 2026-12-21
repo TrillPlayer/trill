@@ -62,7 +62,7 @@ impl Session {
         if self.expires <= now() {
             return None;
         }
-        let t = s.lib.track(self.track).filter(|t| t.kind == Kind::Music)?;
+        let t = s.lib.track(self.track).filter(|t| t.kind.is_music())?;
         Some(json!({
             "client":self.client,"title":t.title,"artist":t.artist_names(),"track":t.id,
             "state":self.state,"position":self.position(&t)/1000,"duration":t.duration_ms/1000
@@ -144,7 +144,7 @@ impl Request<'_> {
             "getNowPlaying" => {
                 let mut entries = Vec::new();
                 for (device, e, name) in active(self.server)? {
-                    let Some(t) = self.server.lib.track(e.track).filter(|t| t.kind == Kind::Music) else {
+                    let Some(t) = self.server.lib.track(e.track).filter(|t| t.kind.is_music()) else {
                         continue;
                     };
                     let mut v = self.song(&t);

@@ -271,7 +271,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                     // album) they're on: just their songs, with a way to all.
                     if let Some(id) = artist
                         && al.artist_id != Some(id)
-                        && al.kind == Kind::Music
+                        && al.kind.is_music()
                     {
                         p["artist_id"] = json!(id.to_string());
                     }
@@ -360,7 +360,7 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                     if let Some((id, name)) = t.artists.first()
                         && (album_artist != Some(*id) || filtered.is_some())
                         && album.is_some()
-                        && t.kind == Kind::Music
+                        && t.kind.is_music()
                     {
                         text = format!("{text}\n{name}");
                     }

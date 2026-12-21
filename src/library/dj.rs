@@ -166,7 +166,11 @@ impl Library {
     pub fn dj_tracks(&self, views: &[&View], seeds: Seeds<'_>) -> Vec<TrackId> {
         let ids = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let mut w = Where::default();
-        w.and(&format!("t.kind=0 AND NOT {LIKELY_BOOK}"), []);
+        // Stay in the library the music came from: classical leads to
+        // classical, music to music.
+        let kind = seeds.manual.first().or(seeds.recent.first())
+            .and_then(|id| self.tracks_info(&[*id]).into_iter().next()).map_or(Kind::Music, |t| t.kind);
+        w.and(&format!("t.kind={} AND NOT {LIKELY_BOOK}", kind as i64), []);
         if seeds.clean {
             w.and("(t.flags & ?) = 0", [Value::from(flags::EXPLICIT)]);
         }

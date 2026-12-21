@@ -924,21 +924,20 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                     }
                     Ok(json!({"text": info.bio, "url": info.bio_url, "source": info.bio_source, "image": info.image}))
                 }
-                "mark" => {
+                // Move albums out of Music into the Classical library:
+                // `classical move album_id:1,2,3`.
+                "move" => {
                     if !caller.admin {
                         return err("Only an admin can change the Classical section");
                     }
-                    let id = a.tag_u32("album_id").ok_or("missing album_id")?;
-                    let on = match a.tag("classical") {
-                        Some("1") => Some(true),
-                        Some("0") => Some(false),
-                        Some("auto") => None,
-                        _ => return err("classical must be 1, 0 or auto"),
-                    };
-                    let l2 = lib.clone();
-                    tokio::task::spawn_blocking(move || crate::classical::mark(&l2, id, on)).await.map_err(|e| e.to_string())?.map_err(db)?;
-                    server.invalidate_views();
-                    crate::classical::album_state(&lib, id).map_err(db)
+                    let ids: Vec<u32> = a.tag("album_id").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if ids.is_empty() {
+                        return err("missing album_id");
+                    }
+                    let s2 = server.clone();
+                    let moved = tokio::task::spawn_blocking(move || crate::classical::mover::move_albums(&s2, &ids))
+                        .await.map_err(|e| e.to_string())??;
+                    Ok(json!({"moved": moved}))
                 }
                 _ => err("unknown classical command"),
             }
@@ -1352,7 +1351,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             let (url, title) = match a.p(1) {
                 "song" => {
                     let track = a.tag_u32("track_id").and_then(|id| server.lib.track(id))
-                        .filter(|t| t.kind == Kind::Music).ok_or("Unknown song")?;
+                        .filter(|t| t.kind.is_music()).ok_or("Unknown song")?;
                     if view.is_some_and(|v| !v.tracks.get(track.id)) {
                         return err("This song is blocked by parental controls");
                     }
@@ -1360,7 +1359,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 }
                 "album" => {
                     let album = a.tag_u32("album_id").and_then(|id| server.lib.album(id))
-                        .filter(|a| a.kind == Kind::Music).ok_or("Unknown music album")?;
+                        .filter(|a| a.kind.is_music()).ok_or("Unknown music album")?;
                     let url = format!("trill:album:{}", album.id);
                     if view.is_some() && resolve_url(&server.lib, view, &url, &album.title).is_empty() {
                         return err("This album is blocked by parental controls");
@@ -1987,7 +1986,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             let items = resolve_tagged(lib, v, &a);
             let key = album.as_ref().map(|al| format!("album:{}", al.id)).unwrap_or_default();
             let source = album.as_ref().map(|al| al.title.clone()).unwrap_or_else(|| a.tag("source").unwrap_or_default().chars().take(160).collect());
-            let bookmark = album.filter(|al| al.kind == Kind::Music && al.dir_id.is_some()
+            let bookmark = album.filter(|al| al.kind.is_music() && al.dir_id.is_some()
                 && a.tag("order") != Some("shuffle")
                 && ["play_index", "track_id", "folder_id", "artist_id", "genre_id", "year", "search", "from_ms", "sort"]
                     .iter().all(|key| a.tag(key).is_none())).map(|al| al.id);

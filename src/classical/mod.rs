@@ -20,6 +20,7 @@
 //! rebuild to the next, so links to them last.
 
 pub mod essentials;
+pub mod mover;
 pub mod parse;
 
 use crate::library::query::View;
@@ -32,20 +33,6 @@ use parse::{find_composer, known};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-/// Genres (folded) that make a song classical. Exact names only: "Classic
-/// Rock", "Baroque Pop", "Chamber Pop" and "Rock Opera" are not classical.
-const GENRES: &[&str] = &[
-    "classical", "classic", "modern classical", "contemporary classical", "classical crossover", "neoclassical", "neo classical",
-    "opera", "operetta", "orchestral", "orchestra", "symphony", "symphonic", "minimalism", "post minimalism", "minimal classical",
-    "baroque", "early music", "renaissance", "medieval", "classical period", "romantic", "romantic era", "impressionism", "impressionist",
-    "chamber music", "chamber", "choral", "choir", "sacred", "chant", "gregorian chant", "art song", "lieder", "lied", "ballet",
-    "oratorio", "cantata", "concerto", "sonata", "string quartet", "symphonic music", "avant garde classical", "serialism",
-];
-
-pub fn is_classical_genre(name: &str) -> bool {
-    GENRES.contains(&fold(name).as_str())
-}
 
 /// Tags the main scan doesn't keep, read from the files of classical songs.
 #[derive(Default, Debug, Clone)]
@@ -183,35 +170,11 @@ fn place(t: &TrackInfo, x: &Extra, album_artist: Option<&str>) -> Placed {
     p
 }
 
-/// Albums that count as classical, with why: `true` when an admin said so.
+/// Albums that count as classical: everything in the Classical library,
+/// as if an admin had added each by hand. Music is never looked at.
 fn classical_albums(c: &rusqlite::Connection) -> DbResult<Vec<(AlbumId, bool)>> {
-    let marks: HashMap<String, bool> = {
-        let mut st = c.prepare("SELECT album_key, classical FROM classical_album_marks")?;
-        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)))?.collect::<DbResult<_>>()?
-    };
-    let genre_ids: Vec<i64> = {
-        let mut st = c.prepare("SELECT id, name FROM genres")?;
-        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-            .filter_map(Result::ok).filter(|(_, n)| is_classical_genre(n)).map(|(id, _)| id).collect()
-    };
-    let ids = genre_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT al.id, al.key, al.tracks, (SELECT COUNT(DISTINCT tg.track_id) FROM tracks t JOIN track_genres tg ON tg.track_id = t.id
-           WHERE t.album_id = al.id AND tg.genre_id IN ({})) FROM albums al WHERE al.kind = 0 AND al.tracks > 0",
-        if ids.is_empty() { "NULL".to_string() } else { ids });
-    let mut st = c.prepare(&sql)?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, AlbumId>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, key, tracks, classical) = row?;
-        match marks.get(&key) {
-            Some(true) => out.push((id, true)),
-            Some(false) => {}
-            None if classical > 0 && classical * 2 >= tracks => out.push((id, false)),
-            None => {}
-        }
-    }
-    Ok(out)
+    let mut st = c.prepare("SELECT id FROM albums WHERE kind = 2 AND tracks > 0")?;
+    st.query_map([], |r| Ok((r.get::<_, AlbumId>(0)?, true)))?.collect()
 }
 
 /// Rebuild the index from the library. Quick: only classical albums are
@@ -831,28 +794,12 @@ pub fn notes(lib: &Library, v: Option<&View>, track: TrackId) -> DbResult<Option
     Ok(Some(out))
 }
 
-/// Mark an album as classical or not, or (`None`) go back to judging it by
-/// its genres. Rebuilds the index.
-pub fn mark(lib: &Library, album: AlbumId, classical: Option<bool>) -> DbResult<()> {
-    let key: Option<String> = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional())?;
-    let Some(key) = key else { return Ok(()) };
-    lib.db.write(|c| match classical {
-        Some(on) => c.execute("INSERT OR REPLACE INTO classical_album_marks(album_key, classical) VALUES(?1, ?2)", params![key, on as i64]),
-        None => c.execute("DELETE FROM classical_album_marks WHERE album_key = ?1", [&key]),
-    })?;
-    rebuild(lib).map(|_| ())
-}
 
 /// Whether an album is in the Classical section, and whether by an admin's say.
 pub fn album_state(lib: &Library, album: AlbumId) -> DbResult<Value> {
     lib.db.read(|c| {
-        let key: Option<String> = c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()?;
-        let mark: Option<i64> = match &key {
-            Some(k) => c.query_row("SELECT classical FROM classical_album_marks WHERE album_key = ?1", [k], |r| r.get(0)).optional()?,
-            None => None,
-        };
-        let inside: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM classical_tracks WHERE album_id = ?1)", [album], |r| r.get(0))?;
-        Ok(json!({"classical": inside, "marked": mark.map(|m| m != 0)}))
+        let kind: Option<i64> = c.query_row("SELECT kind FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()?;
+        Ok(json!({"classical": kind == Some(crate::library::Kind::Classical as i64), "music": kind == Some(crate::library::Kind::Music as i64)}))
     })
 }
 
@@ -898,7 +845,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trill-classical-{}", crate::security::random_hex(8)));
         std::fs::create_dir_all(&dir).unwrap();
         let lib = Library::open(&dir.join("lib.db")).unwrap();
-        let roots = [("/music".into(), Kind::Music)];
+        let roots = [("/music".into(), Kind::Music), ("/classical".into(), Kind::Classical)];
         let lvb = "Ludwig van Beethoven";
         let tracks = vec![
             // Beethoven credited as the artist, no composer tag.
@@ -929,9 +876,18 @@ mod tests {
             // The same suite under two names, tied by its BWV number.
             song("Beautiful Classical Music", "", 4, "Suite No. 3 In D Major, BWV 1068 _ J.S. Bach_ Suite No. 3 In D Major, BWV 1068 - 2. Air", "Academy", None, "Classical"),
         ];
+        // Everything but the pop albums is in the Classical library; music
+        // never counts, whatever its genre or composer tags.
+        let tracks: Vec<RawTrack> = tracks.into_iter().map(|mut t| {
+            if !["Greatest Hits", "A Night at the Opera", "Opera Hits"].contains(&t.album.as_str()) {
+                t.kind = Some(Kind::Classical);
+                t.path = std::path::PathBuf::from(t.path.to_string_lossy().replacen("/music/", "/classical/", 1));
+            }
+            t
+        }).collect();
         lib.db.write(|c| apply(c, &roots, tracks, &[])).unwrap();
         // The Air's WORK tag (as read from its file earlier) has BWV 1068.
-        let air = lib.find_track_by_path(std::path::Path::new("/music/50 Greatest/02.flac")).unwrap();
+        let air = lib.find_track_by_path(std::path::Path::new("/classical/50 Greatest/02.flac")).unwrap();
         lib.db.write(|c| c.execute("INSERT INTO classical_tags(track_id, mtime, work, credits) VALUES(?1, 1, ?2, '[]')",
             params![air, "Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air"])).unwrap();
         assert_eq!(rebuild(&lib).unwrap(), 14);
@@ -980,14 +936,9 @@ mod tests {
         let who: Vec<&str> = n["performers"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(who, ["David Parry & London Philharmonic Orchestra"]);
 
-        // An admin can take an album out, and put a stray one in.
+        // Music stays out, whatever its genre says.
         let texas = lib.find_track_by_path(std::path::Path::new("/music/Greatest Hits/01.mp3"))
             .or_else(|| lib.find_track_by_path(std::path::Path::new("/music/Greatest Hits/01.flac"))).unwrap();
-        let texas_album = lib.track(texas).unwrap().album_id.unwrap();
-        assert!(notes(&lib, None, texas).unwrap().is_none());
-        mark(&lib, texas_album, Some(true)).unwrap();
-        assert!(notes(&lib, None, texas).unwrap().is_some());
-        mark(&lib, texas_album, None).unwrap();
         assert!(notes(&lib, None, texas).unwrap().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }

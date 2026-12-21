@@ -44,11 +44,23 @@ pub struct SimilarAlbums {
 pub enum Kind {
     Music = 0,
     Audiobook = 1,
+    /// Its own library of songs, beside Music: never mixed into music
+    /// browsing, shuffles or the DJ, and music never into it.
+    Classical = 2,
 }
 
 impl Kind {
     pub fn from_i64(v: i64) -> Kind {
-        if v == 1 { Kind::Audiobook } else { Kind::Music }
+        match v {
+            1 => Kind::Audiobook,
+            2 => Kind::Classical,
+            _ => Kind::Music,
+        }
+    }
+
+    /// Songs rather than books: music or classical.
+    pub fn is_music(self) -> bool {
+        self != Kind::Audiobook
     }
 }
 
@@ -735,7 +747,7 @@ impl Library {
                 let tracks = n("SELECT COUNT(*) FROM tracks WHERE kind = ?1", &[&k])?;
                 let duration = n("SELECT COALESCE(SUM(duration_ms), 0) / 1000 FROM tracks WHERE kind = ?1", &[&k])?;
                 let albums = n("SELECT COUNT(*) FROM albums WHERE kind = ?1 AND tracks > 0", &[&k])?;
-                let role = if kind == Kind::Music { roles::MUSIC } else { roles::AUTHOR };
+                let role = if kind.is_music() { roles::MUSIC } else { roles::AUTHOR };
                 let artists = n("SELECT COUNT(*) FROM artists WHERE roles & ?1", &[&role])?;
                 let genres = n("SELECT COUNT(*) FROM genres WHERE used", &[])?;
                 let books = n("SELECT COUNT(*) FROM albums WHERE kind = 1 AND tracks > 0", &[])?;
@@ -883,7 +895,8 @@ impl Library {
             }
             _ => return vec![],
         };
-        let sql = format!("SELECT t.id, t.album_id FROM tracks t WHERE t.kind = 0 AND t.id <> ?1
+        // From the seed's own library: classical never leads into music.
+        let sql = format!("SELECT t.id, t.album_id FROM tracks t WHERE t.kind = (SELECT kind FROM tracks WHERE id = ?1) AND t.id <> ?1
             AND (t.flags & ?2) = 0 AND {filter} ORDER BY random() LIMIT 400");
         self.db
             .read(|c| {

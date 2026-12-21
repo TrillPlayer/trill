@@ -360,13 +360,7 @@ impl Server {
 
     /// The library folders and what each holds.
     fn library_roots(&self) -> Vec<(PathBuf, Kind)> {
-        self.cfg
-            .library
-            .music_dirs
-            .iter()
-            .map(|d| (d.clone(), Kind::Music))
-            .chain(self.cfg.library.audiobook_dirs.iter().map(|d| (d.clone(), Kind::Audiobook)))
-            .collect()
+        self.cfg.library.roots()
     }
 
     /// Bring the library up to date with files Trill has just written
@@ -405,7 +399,7 @@ impl Server {
     }
 
     fn rescan_scope(self: &Arc<Self>, scope: ScanScope) {
-        if self.cfg.library.music_dirs.is_empty() && self.cfg.library.audiobook_dirs.is_empty() {
+        if self.cfg.library.roots().is_empty() {
             tracing::warn!("no music or audiobook folders configured");
             return;
         }

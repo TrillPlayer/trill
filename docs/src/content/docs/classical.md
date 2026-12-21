@@ -3,21 +3,34 @@ title: Classical music
 description: Browse classical albums by composer, work and recording, with programme notes while they play.
 ---
 
-Classical albums stay in **Music**, and they also get a **Classical** section
-of their own. It appears in the sidebar, and in the tab bar on phones, once
-the library has any classical albums.
+Classical music is a library of its own, beside **Music** and
+**Audiobooks**. It has its own folders (`classical_dirs` in `trill.toml`, or
+**Classical folders** in **Settings → Library**) and its own **Classical**
+section, which appears in the sidebar, and in the tab bar on phones, once the
+library has any classical albums.
 
-## What counts as classical
+## Keeping classical and music apart
 
-An album is classical when at least half of its songs have a classical genre
-(Classical, Modern Classical, Opera, Orchestral, Symphony, Baroque, Choral,
-Chamber Music, Minimalism and similar) and Trill recognises the composer of at
-least a third of them. A pop album with a stray "Opera" song, or one tagged
-"Opera" throughout, stays out, as do crossover records such as chant covers of
-pop songs. "Classic Rock", "Baroque Pop" and "Chamber Pop" don't count.
+Everything in the classical folders is classical, and nothing else is: the
+folder decides, not genres. Music browsing, music shuffles, Random albums and
+mixes leave classical out. The DJ works in both, but stays on the side it
+started: a classical seed only leads to more classical, and music only to
+music. **More like this** works the same way.
 
-Admins can override this from an album's **⋯** menu: **Add to Classical**,
-**Take out of Classical**, or **Let genres decide Classical** to undo either.
+An artist's page and search still cover both, so a composer who also made
+pop records, or a performer heard in both, keeps one page with everything.
+
+To move an album from Music, an admin uses **Move to Classical…** in the
+album's **⋯** menu. Trill moves the folder on disk (keeping its place below
+the music folder, such as `Artist/Album`) and moves the album's rows with it,
+so its songs keep their identity: plays, ratings, sound analysis for the DJ,
+works and movements, and everything looked up about them. When every album in
+an artist's folder moves, the artist folder goes whole, with its photo and
+notes. The same command is `classical move album_id:1,2,3` for admin scripts.
+
+If a library folder is missing or empty when Trill scans (an unmounted disk,
+say), Trill leaves its songs in the library until the folder is back rather
+than forgetting them.
 
 ## Composers, works and recordings
 

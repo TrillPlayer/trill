@@ -205,6 +205,8 @@ impl Default for AssistantConfig {
 pub struct LibraryConfig {
     pub music_dirs: Vec<PathBuf>,
     pub audiobook_dirs: Vec<PathBuf>,
+    /// Folders of classical music: a library of its own beside Music.
+    pub classical_dirs: Vec<PathBuf>,
     pub watch: bool,
     pub intake: bool,
     pub artwork_cache_dir: Option<PathBuf>,
@@ -217,7 +219,18 @@ pub struct LibraryConfig {
 
 impl Default for LibraryConfig {
     fn default() -> Self {
-        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None, deleted_albums_dir: None, music_inbox: None, audiobook_inbox: None }
+        LibraryConfig { music_dirs: vec![], audiobook_dirs: vec![], classical_dirs: vec![], watch: true, intake: true, artwork_cache_dir: None, deleted_albums_dir: None, music_inbox: None, audiobook_inbox: None }
+    }
+}
+
+impl LibraryConfig {
+    /// Every library folder and what it holds.
+    pub fn roots(&self) -> Vec<(PathBuf, crate::library::Kind)> {
+        use crate::library::Kind;
+        self.music_dirs.iter().map(|d| (d.clone(), Kind::Music))
+            .chain(self.classical_dirs.iter().map(|d| (d.clone(), Kind::Classical)))
+            .chain(self.audiobook_dirs.iter().map(|d| (d.clone(), Kind::Audiobook)))
+            .collect()
     }
 }
 

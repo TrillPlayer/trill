@@ -28,7 +28,7 @@ pub fn move_album(
     let _remove = REMOVAL.lock();
     let album = lib
         .album(id)
-        .filter(|a| a.kind == Kind::Music)
+        .filter(|a| a.kind.is_music())
         .ok_or("Music album not found")?;
     if album.dir_id.is_none() {
         return Err("Singletons cannot be removed as one album".into());
@@ -41,6 +41,7 @@ pub fn move_album(
         .library
         .music_dirs
         .iter()
+        .chain(&cfg.library.classical_dirs)
         .filter_map(|path| fs::canonicalize(path).ok())
         .collect();
     let library_roots: Vec<_> = roots
@@ -172,9 +173,7 @@ pub fn move_album(
     }
     // The album leaves the library at once, not at the next scan.
     let gone = lib.album_track_ids(id);
-    let roots: Vec<(PathBuf, Kind)> = cfg.library.music_dirs.iter().map(|p| (fs::canonicalize(p).unwrap_or_else(|_| p.clone()), Kind::Music))
-        .chain(cfg.library.audiobook_dirs.iter().map(|p| (fs::canonicalize(p).unwrap_or_else(|_| p.clone()), Kind::Audiobook)))
-        .collect();
+    let roots: Vec<(PathBuf, Kind)> = cfg.library.roots().into_iter().map(|(p, k)| (fs::canonicalize(&p).unwrap_or(p), k)).collect();
     match lib.db.write(|c| super::scan::apply(c, &roots, Vec::new(), &gone)) {
         Ok(()) => lib.bump_generation(),
         Err(error) => tracing::warn!("removed album {id} is still listed until the next scan: {error}"),
@@ -233,6 +232,7 @@ pub fn restore_album(cfg: &Config, folder: &Path) -> Result<usize, String> {
         .library
         .music_dirs
         .iter()
+        .chain(&cfg.library.classical_dirs)
         .filter_map(|path| fs::canonicalize(path).ok())
         .collect();
     let mut plan = Vec::new();

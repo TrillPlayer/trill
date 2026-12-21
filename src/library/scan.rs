@@ -551,8 +551,16 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bo
     // A watcher may pass a directory reached through a symlink.
     let only: Vec<_> = only.into_iter().filter(|p| p.canonicalize().map_or(true, |real| real == *p)).collect();
     let partial = !only.is_empty();
+    // A library folder that has gone (an unmounted disk) or is empty isn't
+    // walked, and its songs stay in the library until it is back.
+    let missing: Vec<PathBuf> = roots.iter().map(|(r, _)| r.clone())
+        .filter(|r| std::fs::read_dir(r).map_or(true, |mut d| d.next().is_none())).collect();
+    for m in &missing {
+        tracing::warn!("library folder {} is missing or empty; keeping its songs until it is back", m.display());
+    }
+    let roots: Vec<(PathBuf, Kind)> = roots.into_iter().filter(|(r, _)| !missing.contains(r)).collect();
     let mut files: Vec<(FileEntry, Kind)> = Vec::new();
-    for kind in [Kind::Music, Kind::Audiobook] {
+    for kind in [Kind::Music, Kind::Classical, Kind::Audiobook] {
         let rs: Vec<PathBuf> = if partial {
             only.iter().filter(|d| root_of(&roots, d).is_some_and(|r| r.1 == kind)).cloned().collect()
         } else {
@@ -580,6 +588,7 @@ pub fn scan(lib: &Library, roots: &[(PathBuf, Kind)], only: &[PathBuf], full: bo
     if partial {
         existing.retain(|p, _| only.iter().any(|d| p.starts_with(d)));
     }
+    existing.retain(|p, _| !missing.iter().any(|m| p.starts_with(m)));
     // Lyrics sidecars written since the last scan: their songs' explicit
     // verdicts are checked again, whoever wrote them.
     let since: i64 = lib.db.get_setting("last_scan").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
@@ -901,9 +910,9 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
                 (!r.series.is_empty()).then_some(&r.series), (!r.series_part.is_empty()).then_some(&r.series_part)
             ])?;
             let id: i64 = tx.last_insert_rowid();
-            if kind == Kind::Music {
+            if kind.is_music() {
                 r.analysis.store(&tx, id)?;
-                if incoming && r.id.is_none() && established.iter().any(|root|r.path.starts_with(root)) {
+                if kind == Kind::Music && incoming && r.id.is_none() && established.iter().any(|root|r.path.starts_with(root)) {
                     crate::medic::jobs::queue_import(&tx, id, &r)?;
                 }
             } else {
@@ -959,8 +968,8 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
         }
         tx.execute_batch(
             "UPDATE artists SET roles =
-               (CASE WHEN EXISTS(SELECT 1 FROM albums WHERE artist_id = artists.id AND kind = 0 AND tracks > 0)
-                       OR EXISTS(SELECT 1 FROM track_artists ta JOIN tracks t ON t.id = ta.track_id WHERE ta.artist_id = artists.id AND ta.role = 0 AND t.kind = 0)
+               (CASE WHEN EXISTS(SELECT 1 FROM albums WHERE artist_id = artists.id AND kind IN (0, 2) AND tracks > 0)
+                       OR EXISTS(SELECT 1 FROM track_artists ta JOIN tracks t ON t.id = ta.track_id WHERE ta.artist_id = artists.id AND ta.role = 0 AND t.kind IN (0, 2))
                      THEN 1 ELSE 0 END)
              | (CASE WHEN EXISTS(SELECT 1 FROM albums WHERE artist_id = artists.id AND kind = 1 AND tracks > 0)
                        OR EXISTS(SELECT 1 FROM track_artists ta JOIN tracks t ON t.id = ta.track_id WHERE ta.artist_id = artists.id AND ta.role = 0 AND t.kind = 1)
