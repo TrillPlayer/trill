@@ -441,7 +441,17 @@ impl Who {
 /// last two years (refresh weekly rather than monthly).
 async fn refresh_top(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<TopTrack>)> {
     let _busy = crate::activity::begin("lookup", if best { "Fetching best-known tracks" } else { "Fetching top tracks" }, who.name.clone());
-    let (source, answer) = crate::plugins::ask(if best { "best_tracks" } else { "top_tracks" }, who.input()).await?;
+    let Some((source, answer)) = crate::plugins::ask(if best { "best_tracks" } else { "top_tracks" }, who.input()).await else {
+        // Nobody had a list: remember that for a week rather than asking on
+        // every visit (a list found before is kept, and asked for again then).
+        let t = now();
+        with(|c| c.execute(
+            "INSERT INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, '', ?2, ?3, '[]')
+             ON CONFLICT(artist_fold) DO UPDATE SET refresh_after = excluded.refresh_after",
+            rusqlite::params![cache_key(who, best), t, t + 7 * 86400],
+        ));
+        return None;
+    };
     let tracks: Vec<TopTrack> = answer["tracks"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some(TopTrack {
         rank: i + 1,
         title: t["title"].as_str()?.to_string(),
@@ -510,6 +520,10 @@ async fn top_list(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<To
         }
         None => refresh_top(who, recent, best).await?,
     };
+    // A remembered miss.
+    if source.is_empty() {
+        return None;
+    }
     Some((source, list))
 }
 

@@ -1152,7 +1152,17 @@ fn christmas_song(title: &str) -> String {
 
 /// Albums that are mostly Christmas songs, and the Christmas songs on others.
 pub fn christmas_albums(lib: &Library, v: Option<&View>) -> (Vec<crate::library::AlbumInfo>, Vec<TrackId>, usize) {
-    let all: Vec<_> = lib.christmas_tracks(false).into_iter().filter(|t| v.is_none_or(|v| v.tracks.get(t.0))).collect();
+    // Finding them reads every title (a fifth of a second): kept until the library changes.
+    type Found = Vec<(TrackId, Option<crate::library::AlbumId>, String, u32, bool)>;
+    static KEPT: parking_lot::Mutex<Option<(u64, std::sync::Arc<Found>)>> = parking_lot::Mutex::new(None);
+    let generation = lib.generation();
+    let kept = KEPT.lock().as_ref().filter(|(g, _)| *g == generation).map(|(_, found)| found.clone());
+    let found = kept.unwrap_or_else(|| {
+        let found = std::sync::Arc::new(lib.christmas_tracks(false));
+        *KEPT.lock() = Some((generation, found.clone()));
+        found
+    });
+    let all: Vec<_> = found.iter().cloned().filter(|t| v.is_none_or(|v| v.tracks.get(t.0))).collect();
     let mut per_album: HashMap<u32, usize> = HashMap::new();
     for t in &all {
         if let Some(al) = t.1 {
