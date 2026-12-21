@@ -402,11 +402,14 @@ struct Who {
     name: String,
     aliases: Vec<String>,
     key: String,
+    /// A few of their songs in the library, which some services can find an
+    /// artist by more surely than by name.
+    titles: Vec<String>,
 }
 
 impl Who {
     fn named(name: &str) -> Who {
-        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name) }
+        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name), titles: Vec::new() }
     }
 
     fn artist(lib: &Library, artist_id: u32) -> Option<Who> {
@@ -419,11 +422,18 @@ impl Who {
             key.push('|');
             key.push_str(&a);
         }
-        Some(Who { name, aliases, key })
+        let titles: Vec<String> = lib.db.read(|c| {
+            let mut st = c.prepare(
+                "SELECT t.title FROM tracks t JOIN albums al ON al.id = t.album_id
+                 WHERE t.kind = 0 AND al.artist_id = ?1 AND NOT al.compilation ORDER BY al.year, t.disc, t.track_no LIMIT 3",
+            )?;
+            st.query_map([artist_id], |r| r.get(0))?.collect()
+        }).unwrap_or_default();
+        Some(Who { name, aliases, key, titles })
     }
 
     fn input(&self) -> Value {
-        json!({"artist": self.name, "aliases": self.aliases})
+        json!({"artist": self.name, "aliases": self.aliases, "titles": self.titles})
     }
 }
 

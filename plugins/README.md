@@ -166,8 +166,9 @@ An artist page's top tracks offer two charts. **Popular now** (`top_tracks`,
 Deezer) follows recent plays and is refreshed monthly (weekly for new artists). **Best known**
 (`best_tracks`) is shown first and kept for 90 days: Open Opus answers for
 composers with the works it marks popular or essential, and ListenBrainz
-answers for everyone else with all-time listen counts (the artist found on
-MusicBrainz). ListenBrainz needs a free user token, entered in the provider's
+answers for everyone else with all-time listen counts. It finds the artist
+from a few of their songs in the library (`titles` in the input), falling
+back to a MusicBrainz name search. ListenBrainz needs a free user token, entered in the provider's
 settings. Without one, the page shows the Deezer chart alone.
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when

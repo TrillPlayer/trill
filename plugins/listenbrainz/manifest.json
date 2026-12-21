@@ -1,13 +1,13 @@
 {
   "id": "listenbrainz",
   "name": "ListenBrainz",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "publisher": "Trill",
   "description": "Artists' best-known songs from ListenBrainz, ranked by everything its listeners have ever played rather than this week's plays.",
   "sends": "The names of artists you look at, and your ListenBrainz token.",
   "permissions": [
-    { "id": "network", "name": "ListenBrainz lookups", "description": "Look up artists on musicbrainz.org and api.listenbrainz.org." }
+    { "id": "network", "name": "ListenBrainz lookups", "description": "Look up artists and their charts on api.listenbrainz.org, and on musicbrainz.org when that fails." }
   ],
   "provides": ["best_tracks"],
   "fields": [

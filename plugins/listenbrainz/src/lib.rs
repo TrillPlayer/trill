@@ -9,11 +9,23 @@ use serde_json::{Value, json};
 const SERVICE: &str = "ListenBrainz";
 const MONTH: u32 = 30 * 86400;
 
-/// The artist's MusicBrainz id: an artist of exactly that name, the best
-/// scored first.
+/// The artist's MusicBrainz id, from one of their songs in the library:
+/// ListenBrainz's own lookup, which doesn't lean on MusicBrainz's search.
+fn artist_by_song(name: &str, title: &str) -> Option<String> {
+    let url = format!("https://api.listenbrainz.org/1/metadata/lookup/?artist_name={}&recording_name={}", enc(name), enc(title));
+    let v = get_json(&url, MONTH).ok()??;
+    // A lookup finds the nearest song: only trust it when it's by them alone.
+    let credit = v["artist_credit_name"].as_str().map(fold)?;
+    let ids = v["artist_mbids"].as_array()?;
+    (credit == fold(name) && ids.len() == 1).then(|| ids[0].as_str().map(str::to_string)).flatten()
+}
+
+/// The artist's MusicBrainz id by name: an artist of exactly that name, the
+/// best scored first.
 fn artist_mbid(name: &str) -> Result<Option<String>, String> {
     let query = format!("artist:\"{}\"", name.replace('"', ""));
-    let Some(v) = get_json(&format!("https://musicbrainz.org/ws/2/artist?query={}&limit=10&fmt=json", enc(&query)), MONTH)? else { return Ok(None) };
+    let Some(v) = get_json(&format!("https://musicbrainz.org/ws/2/artist?query={}&limit=10&fmt=json", enc(&query)), MONTH)
+        .map_err(|e| e.replacen(SERVICE, "MusicBrainz", 1))? else { return Ok(None) };
     let want = fold(name);
     Ok(v["artists"].as_array().into_iter().flatten()
         .filter(|a| a["name"].as_str().map(fold).as_deref() == Some(want.as_str())
@@ -28,8 +40,17 @@ fn best_tracks(input: &Value) -> Result<Value, String> {
     }
     let name = input_text(input, "artist");
     let aliases: Vec<String> = input["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(str::to_string).collect();
-    for q in std::iter::once(&name).chain(&aliases).filter(|q| !q.is_empty()).take(2) {
-        let Some(id) = artist_mbid(q)? else { continue };
+    let titles: Vec<String> = input["titles"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(str::to_string).collect();
+    // A call may make four requests: two to find them, one for the chart,
+    // one to spare.
+    let by_song = titles.iter().take(2).find_map(|t| artist_by_song(&name, t));
+    let names: Vec<&String> = if by_song.is_some() { vec![&name] } else { std::iter::once(&name).chain(&aliases).filter(|q| !q.is_empty()).take(2).collect() };
+    let mut found = by_song.clone();
+    for q in names {
+        let id = match found.take() {
+            Some(id) => id,
+            None => match artist_mbid(q)? { Some(id) => id, None => continue },
+        };
         let Some(v) = get_json(&format!("https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{id}"), MONTH)? else { continue };
         // One line per song: the same recording turns up on several releases.
         let mut seen = std::collections::HashSet::new();
