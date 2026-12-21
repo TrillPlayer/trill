@@ -381,7 +381,7 @@ pub fn introduction(composer: &str, work: Option<&str>) -> Option<Value> {
 }
 
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "7";
+const VERSION: &str = "8";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
