@@ -67,14 +67,102 @@ impl Profile {
     }
 }
 
+#[derive(Default)]
 pub struct Seeds<'a> {
     pub manual: &'a [TrackId],
     pub recent: &'a [TrackId],
     pub rejected: &'a [TrackId],
     pub exclude: &'a [TrackId],
     pub clean: bool,
+    /// The listener's corrections: genres to lean towards or keep out, and
+    /// calmer (negative) or livelier (positive) energy, -2 to 2.
+    pub prefer: &'a [GenreId],
+    pub avoid: &'a [GenreId],
+    pub energy: i8,
 }
+
+/// What steers the DJ right now, for the steering panel.
+#[derive(serde::Serialize)]
+pub struct Explain {
+    /// The sound it aims for (0 to 1 each), from the anchors' analysis.
+    pub target: Vec<(&'static str, f64)>,
+    /// Energy before the listener's nudge.
+    pub energy: Option<f64>,
+    pub genres: Vec<(GenreId, String)>,
+    pub year: u16,
+    /// Artists just played, held back for variety.
+    pub held_artists: Vec<String>,
+}
+
+/// Energy moves this far per step of the listener's nudge.
+const NUDGE: f64 = 0.15;
+
+impl Seeds<'_> {
+    fn anchor(&self) -> &[TrackId] {
+        if self.manual.is_empty() { self.recent } else { self.manual }
+    }
+}
+
 impl Library {
+    /// The sound the anchors share, the first (latest) counting three times.
+    fn anchor_profile(&self, anchor: &[TrackId]) -> Profile {
+        let cols = FIELDS.map(|n| format!("a.{n}")).join(",");
+        self.db.read(|db| {
+            let mut profiles = db.prepare(&format!("SELECT {cols} FROM track_analysis a WHERE track_id=?"))?;
+            let mut target = Profile::default();
+            let mut weights = [0.; 9];
+            for (i, p) in anchor.iter().filter_map(|id| profiles.query_row([id], |r| Ok(Profile::read(r, 0))).ok()).enumerate() {
+                let weight = if i == 0 { 3.0 } else { 1.0 };
+                for (j, slot) in target.0.iter_mut().enumerate() {
+                    if let Some(val) = p.0[j] {
+                        *slot.get_or_insert(0.) += val * weight;
+                        weights[j] += weight;
+                    }
+                }
+            }
+            for (v, w) in target.0.iter_mut().zip(weights) {
+                if let Some(x) = v { *x /= w; }
+            }
+            Ok(target)
+        }).unwrap_or_default()
+    }
+
+    fn nudged(&self, seeds: &Seeds<'_>) -> Profile {
+        let mut target = self.anchor_profile(seeds.anchor());
+        if let Some(e) = target.0[0].as_mut() {
+            *e = (*e + NUDGE * f64::from(seeds.energy.clamp(-2, 2))).clamp(0., 1.);
+        }
+        target
+    }
+
+    /// The anchors' genres, with the listener's preferred ones and without
+    /// the ones they keep out.
+    fn steer_genres(seeds: &Seeds<'_>, anchors: &[TrackInfo]) -> Vec<(GenreId, String)> {
+        let mut seen = HashSet::new();
+        anchors.iter().flat_map(|t| t.genres.iter().cloned())
+            .filter(|(g, _)| !seeds.avoid.contains(g) && seen.insert(*g))
+            .collect()
+    }
+
+    pub fn dj_explain(&self, seeds: &Seeds<'_>) -> Explain {
+        let anchors = self.tracks_info(seeds.anchor());
+        let raw = self.anchor_profile(seeds.anchor());
+        let target = self.nudged(seeds);
+        let mut held = Vec::new();
+        for t in self.tracks_info(seeds.recent) {
+            for (_, name) in t.artists {
+                if !held.contains(&name) { held.push(name); }
+            }
+        }
+        Explain {
+            target: FIELDS.iter().zip(target.0).filter_map(|(n, v)| Some((*n, v?))).collect(),
+            energy: raw.0[0],
+            genres: Self::steer_genres(seeds, &anchors),
+            year: anchors.first().map_or(0, |t| t.year),
+            held_artists: held,
+        }
+    }
+
     pub fn dj_tracks(&self, views: &[&View], seeds: Seeds<'_>) -> Vec<TrackId> {
         let ids = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let mut w = Where::default();
@@ -87,24 +175,22 @@ impl Library {
                 w.and(&format!("t.id NOT IN ({})", ids(v)), []);
             }
         }
+        if !seeds.avoid.is_empty() {
+            w.and(&format!("NOT EXISTS(SELECT 1 FROM track_genres g WHERE g.track_id=t.id AND g.genre_id IN ({}))", ids(seeds.avoid)), []);
+        }
         for view in views {
             w.view(Some(view), "t.id", "t");
         }
-        let anchor = if seeds.manual.is_empty() {
-            seeds.recent
-        } else {
-            seeds.manual
-        };
         let artists = self
             .tracks_info(seeds.recent)
             .into_iter()
             .flat_map(|t| t.artists.into_iter().map(|x| x.0))
             .collect::<HashSet<_>>();
-        let anchors = self.tracks_info(anchor);
-        let genres = anchors
-            .iter()
-            .flat_map(|t| t.genres.iter().map(|g| g.0))
-            .collect::<Vec<_>>();
+        let anchors = self.tracks_info(seeds.anchor());
+        let mut genres = Self::steer_genres(&seeds, &anchors).into_iter().map(|g| g.0).collect::<Vec<_>>();
+        for g in seeds.prefer {
+            if !genres.contains(g) { genres.push(*g); }
+        }
         let year = anchors.first().map_or(0, |t| t.year);
         let cols = FIELDS.map(|n| format!("a.{n}")).join(",");
         let related = if genres.is_empty() {
@@ -115,29 +201,28 @@ impl Library {
                 ids(&genres)
             )
         };
+        // Preferred genres count for more than the anchors' own.
+        let preferred = if seeds.prefer.is_empty() {
+            "0".to_owned()
+        } else {
+            format!("EXISTS(SELECT 1 FROM track_genres g WHERE g.track_id=t.id AND g.genre_id IN ({}))", ids(seeds.prefer))
+        };
+        let target = self.nudged(&seeds);
         let mut candidates=self.db.read(|db|{
             let mut profiles=db.prepare(&format!("SELECT {cols} FROM track_analysis a WHERE track_id=?"))?;
             let mut read=|id:&u32|profiles.query_row([id],|r|Ok(Profile::read(r,0))).ok();
-            let mut target=Profile::default();
-            let mut weights=[0.;9];
-            for (i,p) in anchor.iter().filter_map(&mut read).enumerate(){
-                let weight=if i==0 {3.0}else{1.0};
-                for (j,slot) in target.0.iter_mut().enumerate(){
-                    if let Some(val)=p.0[j]{*slot.get_or_insert(0.)+=val*weight;weights[j]+=weight;}
-                }
-            }
-            for (v,w) in target.0.iter_mut().zip(weights){if let Some(x)=v{*x/=w;}}
             let last=seeds.recent.first().and_then(&mut read).unwrap_or_default();
             let dislikes=seeds.rejected.iter().rev().take(5).filter_map(&mut read).collect::<Vec<_>>();
             // Bound work on the playback thread. Include a random sample of the
             // whole collection as well as same-genre tracks, regardless of year.
             let sql=format!("SELECT t.id,coalesce((SELECT artist_id FROM track_artists ta WHERE ta.track_id=t.id AND ta.role=0 ORDER BY pos LIMIT 1), al.artist_id,0),
-            t.year,{related},{cols} FROM tracks t LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN track_analysis a ON a.track_id=t.id WHERE 1{} AND ({} OR (SELECT count(*) FROM tracks)<1500 OR abs(random() % 25)=0) ORDER BY random() LIMIT 900",w.sql,if genres.is_empty(){"1"}else{&related});
+            t.year,{related},{cols},{preferred} FROM tracks t LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN track_analysis a ON a.track_id=t.id WHERE 1{} AND ({} OR (SELECT count(*) FROM tracks)<1500 OR abs(random() % 25)=0) ORDER BY random() LIMIT 900",w.sql,if genres.is_empty(){"1"}else{&related});
             let mut q=db.prepare(&sql)?;
             q.query_map(rusqlite::params_from_iter(w.vals.iter()),|r|{
                 let artist=r.get::<_,u32>(1)?;
                 let mut score=Profile::read(r,4).score(&target,&last,&dislikes);
                 if r.get::<_,bool>(3)?{score+=1.7;}
+                if r.get::<_,bool>(13)?{score+=1.5;}
                 if year!=0 && r.get::<_,u16>(2)?.abs_diff(year)<=7{score+=0.3;}
                 if artists.contains(&artist){score-=1.8;}
                 Ok((r.get::<_,u32>(0)?,artist,score+fastrand::f64()*0.65))
@@ -205,9 +290,15 @@ mod tests {
                 rejected: &ids[1..2],
                 exclude: &ids[..1],
                 clean: true,
+                ..Default::default()
             },
         );
         assert_eq!(r, vec![ids[2], ids[5]]);
+        // Keeping the anchors' genre out leaves nothing here.
+        let folk = l.tracks_info(&ids[..1])[0].genres[0].0;
+        let none = l.dj_tracks(&[&v], Seeds { manual: &ids[..1], recent: &ids[..1], avoid: &[folk], ..Default::default() });
+        assert!(none.is_empty());
+        assert!(l.dj_explain(&Seeds { manual: &ids[..1], avoid: &[folk], ..Default::default() }).genres.is_empty());
         drop(l);
         std::fs::remove_dir_all(root).unwrap();
     }

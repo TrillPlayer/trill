@@ -45,6 +45,22 @@ pub struct Context {
     pub key: String,
     pub pending: bool,
     pub finished: bool,
+    pub steer: Steer,
+}
+
+/// Corrections the listener made to how DJ mode steers this queue. They go
+/// with the queue, so a new queue starts unsteered.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steer {
+    /// Suggestions the listener wants the DJ to steer from, like requests.
+    pub pinned: Vec<TrackId>,
+    /// Requests that no longer steer.
+    pub dropped: Vec<TrackId>,
+    pub prefer: Vec<crate::library::GenreId>,
+    pub avoid: Vec<crate::library::GenreId>,
+    /// Calmer (negative) or livelier (positive), -2 to 2.
+    pub energy: i8,
 }
 
 #[derive(Default, Clone, Debug)]

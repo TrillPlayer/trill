@@ -86,9 +86,14 @@ again at the end:
 Open [localhost:9000](http://localhost:9000) on the server. On another device,
 replace localhost with the server's LAN name or IP address. Choose **This browser**
 from the player picker, open an album and press play. Leave the server running.
-Stuck for something to play? The dice button in the header, between search
-and **Ask**, opens a wall of random albums; drag it, or scroll with the wheel
-or trackpad, which follows the grid's tilt.
+Stuck for something to play? **Random** under Music in the sidebar (in the
+menu on a phone) opens a wall of random albums; drag it, or scroll with the
+wheel or trackpad, which follows the grid's tilt. The DJ panel has a
+**Random albums** button too.
+
+The **DJ** button in the header, beside search, lights up when DJ mode is on
+for the queue. Tap it to see what steers the DJ's next songs and correct it:
+see [Your preferences](/docs/preferences/#steering-the-dj).
 
 Search in the header finds artists, albums, songs and audiobooks, and forgives
 small typos. Put words in "double quotes" to match that exact phrase, with no

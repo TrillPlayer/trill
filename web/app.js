@@ -336,6 +336,7 @@ function renderChip() {
   const pip = streamPip(S.status?.stream, S.status?.mode);
   if (pip) $("#player-chip .dot").append(pip);
   if (pickerOpen()) renderPicker();
+  renderDjButton();
 }
 function choosePlayer(id) {
   if (mobile?.local && !mobile.isPhone(id)) mobile.control("stop").catch((e) => toast(e.message, true));
@@ -1699,8 +1700,151 @@ const ICONS = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
 };
 const svgIcon = (name) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", `i-${name}`); s.innerHTML = ICONS[name]; return s; };
-for (const button of document.querySelectorAll("#random-btn, #side-random")) {
-  button.addEventListener("click", () => openRandomGrid({ player: S.pid }));
+// Random albums: the sidebar (the drawer on phones) and the DJ panel's footer.
+$("#side-random").addEventListener("click", () => openRandomGrid({ player: S.pid }));
+
+// ---------------------------------------------------------------- DJ steering
+// The top bar's DJ button shows whether DJ mode is on for this player's
+// queue and opens a panel of everything steering its next suggestions, with
+// ways to correct each. The corrections belong to the queue (`djsteer`).
+var djPanel = null; // var: renderChip may run before this line does
+function renderDjButton() {
+  const b = $("#dj-btn");
+  b.hidden = !S.pid;
+  const on = S.status?.["playlist mode"] === "on";
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? "DJ is on: see and steer what it plays next" : "DJ is off: turn it on, or see what would steer it";
+  djPanel?.status(S.status);
+}
+$("#dj-btn").addEventListener("click", () => openDjPanel());
+
+const DJ_MOODS = { energy: "Energy", danceable: "Danceable", relaxed: "Relaxed", happy: "Happy", sad: "Sad", acoustic: "Acoustic", electronic: "Electronic", aggressive: "Aggressive", instrumental: "Instrumental" };
+const DJ_ENERGY = [[-2, "Much calmer"], [-1, "Calmer"], [0, "As picked"], [1, "Livelier"], [2, "Much livelier"]];
+
+function openDjPanel() {
+  const player = S.pid;
+  if (!player) return toast("Choose a player first", true);
+  djPanel?.dialog.close();
+  const target = S.status?.sync_master || player;
+  const editable = canEditPlayer(target);
+  let data = null, busy = false, seen = null;
+  const sub = h("p", {}, "Loading…");
+  const sw = h("button", { class: "dj-switch", type: "button", "aria-pressed": "false", disabled: !editable,
+    onclick: act(async () => {
+      await rpc(player, ["playlist", "mode", data?.on ? "off" : "on"]);
+      await load();
+      if (S.pid === player) await refreshStatus();
+    }) }, "DJ");
+  const body = h("div", { class: "dlg-body" });
+  const reset = h("button", { class: "btn quiet", type: "button", disabled: !editable, title: "Forget every correction below and every removed suggestion",
+    onclick: act(() => steer("reset")) }, "Reset steering");
+  const dialog = h("dialog", { class: "dlg dj-dlg", "aria-label": "DJ steering" },
+    h("div", { class: "dlg-head" }, h("div", {}, h("h2", {}, "DJ"), sub), sw),
+    body,
+    h("div", { class: "dlg-foot" },
+      h("button", { class: "btn quiet", type: "button", onclick: () => { dialog.close(); openRandomGrid({ player }); } }, svgIcon("dice"), " Random albums"),
+      h("span", { class: "grow" }), reset,
+      h("button", { class: "btn", type: "button", onclick: () => dialog.close() }, "Done")));
+  const load = async () => render(await rpc(player, ["djsteer", "?"]));
+  async function steer(action, tag) {
+    if (busy) return;
+    busy = true; body.inert = true;
+    try { render(await rpc(player, ["djsteer", action, ...(tag ? [tag] : [])])); }
+    finally { busy = false; body.inert = false; }
+  }
+  const btn = (label, action, tag, title) => h("button", { class: "dj-act", type: "button", title, disabled: !editable, onclick: act(() => steer(action, tag)) }, label);
+  const trackRow = (t, { tag, off, action } = {}) => h("li", { class: off ? "off" : null },
+    h("img", { src: `/music/${t.id}/cover_80.jpg`, alt: "", loading: "lazy" }),
+    h("span", { class: "t" }, h("b", {}, t.title), h("small", {}, tag ? h("span", { class: "tag" }, tag, " · ") : null, t.artist || "")),
+    action);
+  const section = (title, intro, ...kids) => h("section", { class: "dj-sec" }, h("h3", {}, title), intro ? h("p", {}, intro) : null, ...kids);
+
+  function render(d) {
+    if (d.error) throw new Error(d.error);
+    data = d;
+    seen = null;
+    sw.setAttribute("aria-pressed", String(d.on));
+    sw.textContent = d.on ? "DJ on" : "DJ off";
+    sub.textContent = d.on
+      ? "When the queue runs out, it adds songs like the ones below."
+      : "Off. Turn it on to keep music like this going when the queue runs out.";
+    const pinned = new Set(d.pinned);
+    const anchorsIntro = d.from === "requests" ? "The songs you chose for this queue. The latest counts most."
+      : d.from === "recent" ? "Nothing you chose is left to follow, so it follows the end of the queue. Pin a suggestion below to steer from it."
+      : "Play something and the DJ follows it.";
+    const anchors = section("Steering from", anchorsIntro,
+      h("ul", { class: "dj-tracks" },
+        d.anchors.map((t) => trackRow(t, d.from !== "requests" ? {} : pinned.has(t.id)
+          ? { tag: "Pinned", action: btn("Unpin", "unpin", `track_id:${t.id}`, "Stop steering from this suggestion") }
+          : { action: btn("Don’t follow", "drop", `track_id:${t.id}`, "Keep this song in the queue but stop steering from it") })),
+        d.dropped.map((t) => trackRow(t, { tag: "Not followed", off: true, action: btn("Follow", "restore", `track_id:${t.id}`, "Steer from this song again") }))));
+    const suggestions = d.suggestions.length ? section("Its recent suggestions", "Pin one you like and the DJ steers from it as if you’d chosen it.",
+      h("ul", { class: "dj-tracks" }, d.suggestions.map((t) => trackRow(t, { action: btn("Pin", "pin", `track_id:${t.id}`, "Steer from this song") })))) : null;
+
+    const chip = (g, kind) => h("span", { class: `dj-chip ${kind}` }, kind === "prefer" ? "+ " : "", g.name,
+      kind === "from"
+        ? [h("button", { type: "button", title: `More ${g.name}`, "aria-label": `More ${g.name}`, disabled: !editable, onclick: act(() => steer("prefer", `genre_id:${g.id}`)) }, "+"),
+           h("button", { type: "button", title: `Keep ${g.name} out`, "aria-label": `Keep ${g.name} out`, disabled: !editable, onclick: act(() => steer("avoid", `genre_id:${g.id}`)) }, "✕")]
+        : h("button", { type: "button", title: "Undo", "aria-label": `Stop steering ${kind === "prefer" ? "towards" : "away from"} ${g.name}`, disabled: !editable, onclick: act(() => steer("unsteer", `genre_id:${g.id}`)) }, "↺"));
+    const listId = `dj-genres-${Math.random().toString(36).slice(2)}`;
+    const input = h("input", { type: "text", list: listId, placeholder: "Add a genre", "aria-label": "Genre", disabled: !editable });
+    const pick = (kind) => act(async () => {
+      const name = input.value.trim().toLowerCase();
+      const g = d.all_genres.find((x) => x.name.toLowerCase() === name);
+      if (!g) throw new Error(name ? "Choose a genre from the list" : "Type a genre first");
+      await steer(kind, `genre_id:${g.id}`);
+    });
+    const fromSongs = d.genres.filter((g) => !d.prefer.some((p) => p.id === g.id));
+    const genres = section("Genres", "Songs in these genres score higher. + leans further towards one, ✕ keeps one out.",
+      h("div", { class: "dj-chips" },
+        fromSongs.map((g) => chip(g, "from")), d.prefer.map((g) => chip(g, "prefer")), d.avoid.map((g) => chip(g, "avoid")),
+        !d.genres.length && !d.prefer.length && !d.avoid.length ? h("span", { class: "muted" }, "No genres yet.") : null),
+      h("form", { class: "dj-add", onsubmit: (e) => { e.preventDefault(); pick("prefer")(); } },
+        input, h("datalist", { id: listId }, d.all_genres.map((g) => h("option", { value: g.name }))),
+        h("button", { class: "dj-act", type: "submit", disabled: !editable }, "More"),
+        h("button", { class: "dj-act", type: "button", disabled: !editable, onclick: pick("avoid") }, "Keep out")));
+
+    const analysed = d.energy != null;
+    const energy = section("Energy", analysed
+      ? `Your picks average ${Math.round(d.energy * 100)}% energy. Nudge the DJ calmer or livelier.`
+      : "Needs audio analysis of these songs (Settings › Library › Analyse audio) to steer by energy and mood.",
+      h("div", { class: "dj-energy", role: "group", "aria-label": "Energy" }, DJ_ENERGY.map(([v, label]) =>
+        h("button", { type: "button", "aria-pressed": String(d.nudge === v), disabled: !editable || !analysed,
+          onclick: act(() => steer("energy", `value:${v}`)) }, label))),
+      Object.keys(d.target).length ? h("div", { class: "dj-bars", "aria-label": "The sound it aims for" },
+        Object.entries(DJ_MOODS).filter(([k]) => d.target[k] != null).map(([k, label]) =>
+          [h("span", {}, label), h("i", { style: `--v:${Math.round(d.target[k] * 100)}%`, title: `${Math.round(d.target[k] * 100)}%` })])) : null);
+
+    const rejected = d.rejected.length ? section("Removed suggestions", "It won’t play these again in this queue, and avoids songs that sound like the latest five.",
+      h("ul", { class: "dj-tracks" }, d.rejected.map((t) => trackRow(t, { off: true, action: btn("Allow", "forgive", `track_id:${t.id}`, "Let the DJ choose this again") }))),
+      d.rejected.length > 1 ? h("button", { class: "dj-act dj-more", type: "button", disabled: !editable, onclick: act(() => steer("forgive")) }, "Allow them all") : null) : null;
+
+    const also = [
+      d.year ? `Leans towards music from within seven years of ${d.year}, the year of the song it follows most.` : null,
+      d.held_artists.length ? `Holds back artists already near the end of the queue, for variety: ${d.held_artists.slice(0, 6).join(", ")}${d.held_artists.length > 6 ? "…" : ""}.` : null,
+      "Never repeats a song already in the queue, and skips audiobooks.",
+      d.clean ? "No explicit songs: Baby mode or a parental rule is on." : null,
+      d.restricted ? "Only music this player’s rules allow." : null,
+    ].filter(Boolean);
+    const rules = section("Also", null, h("ul", { class: "muted" }, also.map((x) => h("li", {}, x))));
+    fill(body, editable ? null : h("p", { class: "muted" }, "An admin has locked this player’s settings, so you can see the steering but not change it."),
+      anchors, suggestions, genres, energy, rejected, rules);
+  }
+  djPanel = {
+    dialog,
+    // Queue changes (a new song, a removed suggestion) change the steering.
+    status(st) {
+      if (!st || busy || S.pid !== player) return;
+      const key = `${st.queue_revision}|${st.playlist_timestamp}|${st["playlist mode"]}`;
+      if (seen == null) { seen = key; return; }
+      if (key !== seen) { seen = key; load().catch(() => {}); }
+    },
+  };
+  dialog.addEventListener("close", () => { dialog.remove(); if (djPanel?.dialog === dialog) djPanel = null; $("#dj-btn").setAttribute("aria-expanded", "false"); });
+  document.body.append(dialog);
+  dialog.showModal();
+  $("#dj-btn").setAttribute("aria-expanded", "true");
+  load().catch((e) => { fill(body, h("p", { class: "muted" }, e.message)); });
 }
 // Play / play next / add-to-queue buttons laid over a tile's artwork.
 function bookAction(id, title, label) {

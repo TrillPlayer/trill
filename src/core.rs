@@ -91,6 +91,8 @@ mod network;
 mod casting;
 mod sync;
 mod vfd;
+mod steer;
+pub use steer::SteerEdit;
 use sync::{Clock, SyncState};
 
 pub struct Transport {
@@ -1751,22 +1753,9 @@ impl Core {
         let members = self.active_members(m);
         if members.is_empty() { return; }
         let views: Vec<_> = members.iter().filter_map(|id| self.server.view_for_player(id)).collect();
-        let recent: Vec<TrackId> = mp
-            .queue
-            .iter()
-            .rev()
-            .take(12)
-            .filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None })
-            .collect();
         if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){return;}
-        let exclude: Vec<TrackId> = mp.queue.iter().filter_map(|i| if let Item::Track(t) = i { Some(*t) } else { None }).collect();
-        let manual = mp.queue.iter().enumerate().rev().filter_map(|(i, item)| match item {
-            Item::Track(t) if mp.queue.role(i) != Role::Auto => Some(*t),
-            _ => None,
-        }).take(8).collect::<Vec<_>>();
-        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), crate::library::dj::Seeds {
-            manual:&manual, recent:&recent, rejected:&mp.queue.rejected, exclude:&exclude, clean:self.baby_mode(m)
-        });
+        let Some(seeds) = self.dj_seeds(m) else { return };
+        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), seeds.seeds());
         self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
         if picks.is_empty() {
             return;

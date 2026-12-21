@@ -1828,6 +1828,30 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             server.call(move |c| c.cmd_name(&pid, &c1)).await;
             Ok(json!({}))
         }
+        // DJ steering for this queue: `djsteer ?` explains it; `djsteer
+        // pin|unpin|drop|restore|forgive track_id:<id>`, `djsteer
+        // prefer|avoid|unsteer genre_id:<id>`, `djsteer energy value:<-2..2>`,
+        // `djsteer forgive` (all) and `djsteer reset` correct it.
+        "djsteer" => {
+            use crate::core::SteerEdit as E;
+            let track = || a.tag("track_id").and_then(|t| t.parse().ok()).ok_or("missing track_id");
+            let genre = || a.tag("genre_id").and_then(|t| t.parse().ok()).ok_or("missing genre_id");
+            let edit = match c1.as_str() {
+                "" | "?" => return Ok(server.call(move |c| c.dj_steering(&pid)).await),
+                "pin" => E::Pin(track()?),
+                "unpin" => E::Unpin(track()?),
+                "drop" => E::Drop(track()?),
+                "restore" => E::Restore(track()?),
+                "forgive" => E::Forgive(a.tag("track_id").map(|t| t.parse().map_err(|_| "bad track_id")).transpose()?),
+                "prefer" => E::Prefer(genre()?),
+                "avoid" => E::Avoid(genre()?),
+                "unsteer" => E::Unsteer(genre()?),
+                "energy" => E::Energy(a.tag("value").and_then(|v| v.parse().ok()).ok_or("missing value")?),
+                "reset" => E::Reset,
+                _ => return err("Unknown DJ steering change"),
+            };
+            Ok(server.call(move |c| { c.dj_steer(&pid, edit); c.dj_steering(&pid) }).await)
+        }
         // Earlier queues: `queuehistory items` | `queuehistory restore id:<id> [play:1]`
         "queuehistory" => {
             if c1 == "restore" {

@@ -20,7 +20,7 @@ or play button** to **Play from here**.
 
 * **Clicking a title or play button** defaults to **Ask**. Choose whether to play from here, play just this item now, play it next or add it to the queue. This applies to songs, audiobook chapters, radio programmes and podcast episodes. For episodes, **Play from here** follows the list in order through the last loaded episode. Clicking an item in the playing queue still jumps to it.
 * **DJ mode for new queues**: when a queue you start runs out, keep adding
-  similar music. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue.
+  similar music. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue. The **DJ** button in the header shows and corrects the steering (below).
 * **Protect new queues**: a protected queue isn't replaced. What you play
   next goes on the end of it. Use **Protect** beside the queue to turn it off.
 * **Replacing a queue**: ask before playing something would replace a queue
@@ -29,6 +29,36 @@ or play button** to **Play from here**.
   skipped on any player while you're the one listening, as in baby mode.
   Songs count as explicit when their advisory tag says so, or their lyrics
   use a word from `lyrics.explicit_words`.
+
+
+## Steering the DJ
+
+The **DJ** button in the header lights up when DJ mode is on for the
+player's queue. Tap it to see everything steering the songs the DJ adds next,
+and to correct it. Corrections belong to the queue: a new queue starts with
+none, and **Reset steering** clears them.
+
+* **DJ on / off** turns DJ mode on or off for this queue.
+* **Steering from** lists the songs you chose, latest first; the latest
+  counts most. **Don't follow** keeps a song in the queue but stops the DJ
+  steering from it, and **Follow** undoes that. With nothing chosen left, the
+  DJ follows the end of the queue.
+* **Its recent suggestions**: **Pin** one you like and the DJ steers from it
+  as if you'd chosen it.
+* **Genres** shows the genres of the songs it follows, which score higher.
+  **+** leans further towards one, **✕** keeps one out entirely, and **Add a
+  genre** does either for any genre in the library.
+* **Energy** nudges the DJ calmer or livelier than your picks, and shows the
+  sound it aims for. It needs audio analysis (**Settings → Library →
+  Analyse audio**).
+* **Removed suggestions** won't come back in this queue, and the DJ avoids
+  songs that sound like the latest five. **Allow** lets one back.
+* **Also** lists the fixed rules: the era of the song it follows most,
+  artists held back for variety, no repeats, and explicit songs left out when
+  Baby mode or a parental rule says so.
+
+The panel's **Random albums** button opens the wall of random albums, also
+under **Random** in the sidebar.
 
 ## Scrobbling
 

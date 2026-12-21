@@ -5,6 +5,13 @@ description: The main changes in each Trill release.
 
 ## Unreleased
 
+- **See and steer the DJ.** The header's dice button is now a **DJ**
+  button, lit while DJ mode is on. It opens a panel of what steers the next
+  songs: the songs it follows, genres, energy, removed suggestions and its
+  fixed rules. Stop following a song, pin a suggestion, lean towards or keep
+  out a genre, or nudge it calmer or livelier. **Random** albums are in the
+  sidebar under Music and in the DJ panel.
+
 - **Search for an exact phrase.** Library search forgives typos. Put words
   in "double quotes" to match that phrase exactly, with no spelling
   correction.
