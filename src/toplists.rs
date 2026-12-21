@@ -10,8 +10,11 @@
 //! once and refreshed in the background.
 //!
 //! Top tracks are matched to the library by title, ignoring edition notes
-//! ("Remastered", "Live", "feat. …"). Songs not in the library are kept, so
-//! they can be shown as missing.
+//! ("Remastered", "Live", "feat. …"), then more loosely: spacing and
+//! punctuation ("Single-Handed"), a dropped "g" ("Steppin'"), a leading
+//! "The", a movement named with its work and composer ("Glass: Glassworks:
+//! Opening" is "Opening" on Glassworks) and a bracketed second name. Songs
+//! not in the library are kept, so they can be shown as missing.
 
 use crate::library::{AlbumId, Kind, Library, TrackId, fold, nfo};
 use rusqlite::{Connection, OptionalExtension};
@@ -230,25 +233,99 @@ pub struct Item {
 
 /// "Song (feat. X) - 2011 Remaster [Live]" -> "song"
 pub fn norm_title(t: &str) -> String {
+    tidy(&cut_edition(&unbracket(t)))
+}
+
+/// The title without bracketed notes or a trailing "feat. …". An unclosed
+/// bracket runs to the end; "(Pt. 2)" is kept, as it names a different song.
+fn unbracket(t: &str) -> String {
     let mut s = t.to_lowercase();
-    for (open, close) in [('(', ')'), ('[', ']')] {
-        while let (Some(a), Some(b)) = (s.find(open), s.find(close)) {
-            if b <= a {
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        while let Some(a) = s.find(open) {
+            let Some(b) = s[a..].find(close).map(|b| a + b) else {
+                s.truncate(a);
                 break;
-            }
-            s.replace_range(a..=b, " ");
+            };
+            let inner = s[a + 1..b].trim().to_string();
+            let part = ["pt.", "pt ", "part "].iter().any(|p| inner.starts_with(p));
+            s.replace_range(a..=b, &if part { format!(" {inner} ") } else { " ".to_string() });
         }
     }
-    if let Some(i) = s.find(" - ") {
-        s.truncate(i);
+    for feat in [" feat. ", " ft. ", " featuring "] {
+        if let Some(i) = s.find(feat) {
+            s.truncate(i);
+        }
     }
-    let s = s.replace('&', " and ");
-    deunicode::deunicode(&s).chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+    s
+}
+
+/// "Song - 2011 Remaster" -> "Song".
+fn cut_edition(s: &str) -> String {
+    s.split(" - ").next().unwrap_or(s).to_string()
+}
+
+/// Lowercase words, without punctuation: "&" is "and" and "Pt." is "part".
+fn tidy(s: &str) -> String {
+    let s = deunicode::deunicode(&s.to_lowercase().replace('&', " and "));
+    s.split_whitespace()
+        .map(|w| {
+            let w: String = w.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+            if w == "pt" { "part".to_string() } else { w }
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A normalised title without a leading article.
 pub(crate) fn bare_title(t: &str) -> &str {
     ["the ", "a ", "an "].iter().find_map(|a| t.strip_prefix(a).filter(|r| !r.is_empty())).unwrap_or(t)
+}
+
+/// Without spaces, and "-ing" as "-in'": "Single-Handed", "1, 2, 3, 4",
+/// "Heaven / Hell" and "Steppin' Out" match "Single Handed", "1,2,3,4",
+/// "Heaven-Hell" and "Stepping Out".
+fn compact(s: &str) -> String {
+    s.split(' ').map(|w| w.strip_suffix("ing").map(|stem| format!("{stem}in")).unwrap_or_else(|| w.to_string())).collect()
+}
+
+/// How a title can be compared beyond its normalised form.
+struct TitleKeys {
+    norm: String,
+    /// `compact`: the whole title, and the title before any " - ".
+    whole: String,
+    cut: String,
+    /// "Glassworks: I. Opening" -> (["glassworks"], "opening").
+    work: Vec<String>,
+    movement: String,
+    /// "Suicide Is Painless (Theme from M*A*S*H)" -> "theme from mash":
+    /// a bracketed second name of two words or more.
+    aka: Option<String>,
+}
+
+impl TitleKeys {
+    fn new(t: &str) -> TitleKeys {
+        let plain = unbracket(t);
+        let norm = tidy(&cut_edition(&plain));
+        let cut = cut_edition(&plain);
+        let mut parts: Vec<&str> = cut.split(':').collect();
+        let last = parts.pop().unwrap_or_default().trim();
+        // A movement's number: "I. Opening", "6. Closing".
+        let last = last.split_once(". ").filter(|(n, _)| !n.is_empty() && (n.chars().all(|c| c.is_ascii_digit()) || n.chars().all(|c| "ivxlc".contains(c)))).map(|(_, rest)| rest).unwrap_or(last);
+        let aka = t.find(['(', '[']).and_then(|a| {
+            let inner = &t[a + 1..];
+            let inner = &inner[..inner.find([')', ']'])?];
+            Some(tidy(inner)).filter(|k| k.contains(' ') && !["feat ", "ft ", "featuring "].iter().any(|f| k.starts_with(f)))
+        });
+        TitleKeys {
+            whole: compact(&tidy(&plain)),
+            cut: compact(&norm),
+            norm,
+            work: parts.iter().map(|p| tidy(p)).filter(|p| !p.is_empty()).collect(),
+            movement: tidy(last),
+            aka,
+        }
+    }
 }
 
 /// What providers are told about one of the library's artists: its name
@@ -347,10 +424,23 @@ async fn top_list(who: &Who, recent: bool) -> Option<(String, Vec<TopTrack>)> {
     Some((source, list))
 }
 
+/// One of the artist's tracks in the library, as `match_library` sees it.
+struct Mine {
+    id: TrackId,
+    title: String,
+    album_id: u32,
+    album: String,
+    /// On a compilation or a live record.
+    lesser: bool,
+    year: u32,
+    duration: f64,
+}
+
 /// Pair each top track with the library's best copy by this artist.
 fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item> {
+    let artist: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0))).unwrap_or_default();
     // Every track by the artist (as performer, or on their albums).
-    let mine: Vec<(TrackId, String, u32, String, bool, u32, f64)> = lib
+    let mine: Vec<Mine> = lib
         .db
         .read(|c| {
             let mut st = c.prepare(
@@ -358,42 +448,85 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
                  FROM tracks t JOIN albums al ON al.id = t.album_id
                  WHERE t.kind = 0 AND (al.artist_id = ?1 OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role = 0))",
             )?;
-            st.query_map([artist_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, i64>(5)? as u32, r.get(6)?)))?.collect()
+            st.query_map([artist_id], |r| {
+                Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: r.get(4)?, year: r.get::<_, i64>(5)? as u32, duration: r.get(6)? })
+            })?
+            .collect()
         })
         .unwrap_or_default();
+    let keys: Vec<(TitleKeys, String)> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
     let mut used = std::collections::HashSet::new();
+    let mut matched = std::collections::HashSet::new();
     list.into_iter()
         .filter(|t| used.insert(norm_title(&t.title)))
-        .map(|t| {
-            let want = norm_title(&t.title);
-            // Prefer a studio album over compilations and live records, then
-            // the earliest release (the original).
-            let best = mine
-                .iter()
-                .filter(|m| norm_title(&m.1) == want)
-                .min_by_key(|m| (m.4, if m.5 == 0 { 9999 } else { m.5 }))
-                // Else the same song on the same album, give or take a leading
-                // "The" or "A" ("Song For The Dead", "A Song for the Dead"),
-                // or the first of two songs run together ("A / B").
-                .or_else(|| {
-                    let album = norm_title(t.album.as_deref()?);
-                    let want = bare_title(&want);
-                    mine.iter().find(|m| norm_title(&m.3) == album
-                        && (bare_title(&norm_title(&m.1)) == want || m.1.split_once(" / ").is_some_and(|(first, _)| bare_title(&norm_title(first)) == want)))
-                });
+        .filter_map(|t| {
+            let best = pick(&artist, &t, &mine, &keys).map(|i| &mine[i]);
+            // Two of the provider's names for one song ("Glassworks: Opening"
+            // and "Glassworks: I. Opening"): list it once.
+            if best.is_some_and(|b| !matched.insert(b.id)) {
+                return None;
+            }
             let mut t = t;
             if let Some(b) = best {
-                t.explicit = lib.track(b.0).map(|info| info.explicit());
+                t.explicit = lib.track(b.id).map(|info| info.explicit());
             }
-            Item {
+            Some(Item {
                 top: t,
-                track_id: best.map(|b| b.0),
-                album_id: best.map(|b| b.2),
-                local_album: best.map(|b| b.3.clone()),
-                duration: best.map(|b| b.6),
-            }
+                track_id: best.map(|b| b.id),
+                album_id: best.map(|b| b.album_id),
+                local_album: best.map(|b| b.album.clone()),
+                duration: best.map(|b| b.duration),
+            })
         })
         .collect()
+}
+
+/// The library's copy of a top track, trying the closest kind of match
+/// first. Within a kind, prefer a studio album over compilations and live
+/// records, then the earliest release (the original).
+fn pick(artist: &str, top: &TopTrack, mine: &[Mine], keys: &[(TitleKeys, String)]) -> Option<usize> {
+    let want = TitleKeys::new(&top.title);
+    let album = top.album.as_deref().map(norm_title);
+    let best = |ok: &dyn Fn(&TitleKeys, &str) -> bool| {
+        (0..mine.len()).filter(|&i| ok(&keys[i].0, &keys[i].1)).min_by_key(|&i| (mine[i].lesser, if mine[i].year == 0 { 9999 } else { mine[i].year }))
+    };
+    // The artist's name and surname, which classical titles lead with
+    // ("Glass: Glassworks: Opening").
+    let name = norm_title(artist);
+    let surname = name.rsplit(' ').next().unwrap_or_default().to_string();
+    let same_album = |a: &str| album.as_deref() == Some(a);
+    // The same title.
+    best(&|k, _| k.norm == want.norm)
+        // The same words, spaced or punctuated differently.
+        .or_else(|| best(&|k, _| !want.whole.is_empty() && (k.whole == want.whole || k.cut == want.cut)))
+        // The same song on the same album, give or take a leading "The" or
+        // "A", or the first of two songs run together ("A / B").
+        .or_else(|| {
+            let want = bare_title(&want.norm);
+            (0..mine.len()).find(|&i| {
+                let m = &mine[i];
+                same_album(&keys[i].1)
+                    && (bare_title(&keys[i].0.norm) == want || m.title.split_once(" / ").is_some_and(|(first, _)| bare_title(&norm_title(first)) == want))
+            })
+        })
+        // Give or take a leading "The" or "A" on any album.
+        .or_else(|| best(&|k, _| bare_title(&k.norm) == bare_title(&want.norm)))
+        // A movement of a work, named with more or less of the work around
+        // it: "Glassworks : Glass: Glassworks: Opening" is "Opening" on
+        // Glassworks; "3 Kilos" is "The Narcotic Suite: 3 Kilos" on the
+        // same album. Every part of the name must be accounted for.
+        .or_else(|| {
+            best(&|k, al| {
+                (!want.work.is_empty() || !k.work.is_empty())
+                    && !k.movement.is_empty()
+                    && k.movement == want.movement
+                    && want.work.iter().all(|w| *w == name || *w == surname || w == al || k.work.contains(w))
+                    && (same_album(al) || k.work.iter().all(|w| want.work.contains(w)))
+            })
+        })
+        // One title's second name is the other's main one: "Theme from
+        // M*A*S*H (Suicide Is Painless)".
+        .or_else(|| best(&|k, _| want.aka.as_ref() == Some(&k.norm) || k.aka.as_ref() == Some(&want.norm)))
 }
 
 // ------------------------------------------------------------------ introductions & similar artists
@@ -842,5 +975,68 @@ mod tests {
         assert_eq!(norm_title("Go Your Own Way (Live)"), "go your own way");
         assert_eq!(norm_title("Shape of You [feat. X]"), "shape of you");
         assert_eq!(norm_title("Rock & Roll"), "rock and roll");
+        assert_eq!(norm_title("Triumph (feat. Ol' Dirty Bastard, Inspectah Deck"), "triumph");
+        assert_eq!(norm_title("Paradise Circus feat. Hope Sandoval"), "paradise circus");
+        assert_eq!(norm_title("Forks and Knives {La Fête}"), "forks and knives");
+        assert_eq!(norm_title("Da Art of Storytellin' (Pt. 1)"), norm_title("Da Art of Storytellin', Part 1"));
+        assert_ne!(norm_title("Vermilion, Pt. 2"), norm_title("Vermilion"));
+    }
+
+    /// Which of `library` (title, album, year) `top` (title, album) matches.
+    fn matches(artist: &str, top: (&str, &str), library: &[(&str, &str, u32)]) -> Option<&'static str> {
+        let mine: Vec<Mine> = library
+            .iter()
+            .enumerate()
+            .map(|(i, (title, album, year))| Mine { id: i as TrackId, title: title.to_string(), album_id: 0, album: album.to_string(), lesser: false, year: *year, duration: 0.0 })
+            .collect();
+        let keys: Vec<_> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
+        let top = TopTrack { rank: 1, title: top.0.to_string(), plays: None, album: Some(top.1.to_string()), explicit: None };
+        pick(artist, &top, &mine, &keys).map(|i| format!("{} / {}", library[i].0, library[i].1).leak() as &str)
+    }
+
+    #[test]
+    fn movements_of_works() {
+        let glass = [("Opening", "Glassworks", 1985), ("Floe", "Glassworks", 1985), ("Primacy of Number", "Naqoyqatsi", 2002), ("Act I, Scene 1: Train", "Einstein on the Beach", 1979)];
+        let m = |t: &str, a: &str| matches("Philip Glass", (t, a), &glass);
+        assert_eq!(m("Glassworks : Glass: Glassworks: Opening", "Philip Glass: Piano Works"), Some("Opening / Glassworks"));
+        assert_eq!(m("Glassworks: I. Opening", "Glassworks"), Some("Opening / Glassworks"));
+        assert_eq!(m("Naqoyqatsi : Glass: Naqoyqatsi: Primacy Of Number", "Philip Glass for cello"), Some("Primacy of Number / Naqoyqatsi"));
+        // A part of the name the library can't account for: another work.
+        assert_eq!(m("Koyaanisqatsi: Opening", "Koyaanisqatsi"), None);
+        assert_eq!(m("Train", "Glass: Greatest Hits"), None);
+        // The work only in the library's title: on the same album.
+        let prodigy = [("The Narcotic Suite: 3 Kilos", "Music for the Jilted Generation", 1994)];
+        assert_eq!(matches("The Prodigy", ("3 Kilos", "Music for the Jilted Generation"), &prodigy), Some("The Narcotic Suite: 3 Kilos / Music for the Jilted Generation"));
+        assert_eq!(matches("The Prodigy", ("3 Kilos", "Their Law: The Singles"), &prodigy), None);
+        // A live medley isn't the studio song.
+        assert_eq!(matches("The Band", ("The Last Waltz Suite: The Weight", "The Last Waltz"), &[("The Weight", "Music From Big Pink", 1968)]), None);
+    }
+
+    #[test]
+    fn punctuation_and_spelling() {
+        let m = |t: &str, lib: &str| matches("X", (t, "Elsewhere"), &[(lib, "Album", 2000)]).is_some();
+        assert!(m("Single Handed Sailor", "Single-Handed Sailor"));
+        assert!(m("Ma Me O Beach", "Ma-Me-O-Beach"));
+        assert!(m("1,2,3,4", "1, 2, 3, 4"));
+        assert!(m("Heaven-Hell", "Heaven / Hell"));
+        assert!(m("Build It Up, Tear It Down", "Build It Up - Tear It Down"));
+        assert!(m("California Dreaming", "California Dreamin'"));
+        assert!(m("Da Art of Storytellin' (Pt. 1)", "Da Art of Storytellin', Part 1"));
+        assert!(m("Paradise Circus", "Paradise Circus feat. Hope Sandoval"));
+        assert!(m("Back of Love", "The Back of Love"));
+        assert!(m("Theme from M*A*S*H (Suicide Is Painless)", "Suicide Is Painless (Theme From MASH)"));
+        assert!(m("An Ode To No One (Remastered 2012)", "Fuck You (An Ode to No One)"));
+        // Different songs that share words.
+        assert!(!m("Vermilion, Pt. 2", "Vermilion"));
+        assert!(!m("Price of Gasoline", "Price of Gas"));
+        assert!(!m("Titus Andronicus", "Titus Andronicus Forever"));
+        assert!(!m("Encore", "Numb / Encore"));
+        assert!(!m("Go", "Go!!! (Live)  Remix"));
+    }
+
+    #[test]
+    fn prefers_the_studio_original() {
+        let lib = [("Mad Rush", "Solo Piano", 2014), ("Mad Rush", "Glass Organ Works", 1993)];
+        assert_eq!(matches("Philip Glass", ("Mad Rush", "x"), &lib), Some("Mad Rush / Glass Organ Works"));
     }
 }

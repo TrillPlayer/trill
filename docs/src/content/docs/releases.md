@@ -8,6 +8,11 @@ description: The main changes in each Trill release.
 - **Search for an exact phrase.** Library search forgives typos. Put words
   in "double quotes" to match that phrase exactly, with no spelling
   correction.
+- **Top tracks find more of your songs.** An artist's most-played list now
+  matches titles that differ only in punctuation or spacing, a dropped "g"
+  or a leading "The", classical movements named with their work and
+  composer ("Glass: Glassworks: Opening"), and songs with a second name in
+  brackets. A song listed twice under different names shows once.
 
 ## v0.1.6
 
