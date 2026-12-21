@@ -606,6 +606,18 @@ fn pick(artist: &str, top: &TopTrack, mine: &[Mine], keys: &[(TitleKeys, String)
         .or_else(|| classical_pick(top, mine))
 }
 
+/// "Nocturne in E-flat major, Op. 9 No. 2" -> (9, 2): a piece within an
+/// opus, which names it for sure.
+fn opus_number(title: &str) -> Option<(u32, u32)> {
+    let f = fold(title);
+    let words: Vec<&str> = f.split(' ').collect();
+    let at = words.iter().position(|w| *w == "op" || *w == "opus")?;
+    let opus: u32 = words.get(at + 1)?.parse().ok()?;
+    let rest = &words[at + 2..];
+    let no = rest.iter().take(3).position(|w| matches!(*w, "no" | "nr"))?;
+    Some((opus, rest.get(no + 1)?.parse().ok()?))
+}
+
 /// "III. Clair de lune", "3. Clair de lune", "No. 3: Clair de lune" -> "clair de lune".
 fn part_key(p: &str) -> String {
     let p = p.trim();
@@ -623,7 +635,11 @@ fn classical_pick(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
     if !mine.iter().any(|m| m.work.is_some()) {
         return None;
     }
-    let title = parse::composer_in_title(&top.title).map(|(_, rest)| rest).unwrap_or_else(|| top.title.clone());
+    // "Symphony No. 7 in A Major, Op. 92 : Beethoven: Symphony No. 7 in A
+    // Major, Op. 92: I. Poco sostenuto": the work, then the full name.
+    let full = top.title.rsplit(" : ").next().unwrap_or(&top.title);
+    let title = parse::composer_in_title(full).map(|(_, rest)| rest).unwrap_or_else(|| full.to_string());
+    let opus = opus_number(&title);
     let (work, part) = parse::work_and_part(&title);
     let work_key = work.as_deref().map(parse::work_key).filter(|k| !k.is_empty());
     let cat = parse::catalogue(&title);
@@ -634,11 +650,20 @@ fn classical_pick(top: &TopTrack, mine: &[Mine]) -> Option<usize> {
     let best = |ok: &dyn Fn(&Mine) -> bool| (0..mine.len()).filter(|&i| ok(&mine[i])).min_by_key(rank);
     // By its name, or by a catalogue number that names one work ("BWV 1068",
     // not "Op. 27", which holds two sonatas).
-    let same_work = |m: &Mine| {
-        m.work.is_some() && (m.work == work_key || (cat.as_deref().is_some_and(|c| !c.starts_with("Op.")) && m.catalogue == cat))
+    // Different catalogue numbers, or numbers within an opus, are different
+    // pieces whatever they're called ("Nocturne, Op. 27 No. 2" and
+    // "Nocturne, Op. 55 No. 1").
+    let differs = |m: &Mine| {
+        cat.as_ref().zip(m.catalogue.as_ref()).is_some_and(|(a, b)| a != b)
+            || opus.zip(opus_number(&m.title)).is_some_and(|(a, b)| a != b)
     };
-    // The same work and movement, by number or by name.
-    best(&|m| same_work(m) && part.is_some() && ((part_no.is_some() && m.part_no == part_no) || (part_name.is_some() && m.part == part_name)))
+    let same_work = |m: &Mine| {
+        m.work.is_some() && !differs(m) && (m.work == work_key || (cat.as_deref().is_some_and(|c| !c.starts_with("Op.")) && m.catalogue == cat))
+    };
+    // A piece known by its opus and number: "Nocturnes, Op. 9: No. 2 in E-Flat".
+    best(&|m| opus.is_some() && opus_number(&m.title) == opus)
+        // The same work and movement, by number or by name.
+        .or_else(|| best(&|m| same_work(m) && part.is_some() && ((part_no.is_some() && m.part_no == part_no) || (part_name.is_some() && m.part == part_name))))
         // A movement known by its own name: "Clair de lune", "Air on the G String".
         .or_else(|| part.is_none().then(|| best(&|m| m.part.as_deref() == Some(whole.as_str()))).flatten())
         // The whole work: its first part in the library.
@@ -1225,6 +1250,10 @@ mod tests {
         assert_eq!(classical("Suite bergamasque, L. 75: III. Clair de lune", &lib), Some(lib[0]));
         assert_eq!(classical("Symphony No. 5 in C Minor, Op. 67: II. Andante con moto", &lib), Some(lib[3]));
         assert_eq!(classical("Suite No. 3, BWV 1068: Air", &lib), Some(lib[4]));
+        assert_eq!(classical("Symphony No. 7 in A Major, Op. 92 : Beethoven: Symphony No. 7 in A Major, Op. 92: II. Allegretto", &lib), Some(lib[5]));
+        let chopin = ["Nocturne in F minor, Op. 55, No. 1", "Nocturne No. 2 in E-flat major, Op. 9 No. 2"];
+        assert_eq!(classical("Nocturne Op. 27, No. 2", &chopin), None);
+        assert_eq!(classical("Nocturnes, Op. 9: No. 2 in E-Flat Major", &chopin), Some(chopin[1]));
         // Another work's movement of the same name isn't it.
         assert_eq!(classical("Symphony No. 9 in D Minor, Op. 125: II. Allegretto", &lib), None);
     }

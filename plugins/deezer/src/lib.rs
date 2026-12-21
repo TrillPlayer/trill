@@ -27,7 +27,11 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
     for q in std::iter::once(&name).chain(&aliases) {
         let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=10", enc(q)))? else { continue };
         let hits = found["data"].as_array().cloned().unwrap_or_default();
-        first = first.or_else(|| hits.first().and_then(|a| a["id"].as_i64()));
+        // Without an exact name, fall back to the top hit only when one name
+        // contains the other ("Notorious B.I.G." for "The Notorious B.I.G."),
+        // never to an unrelated artist: "Edvard Grieg" finds Schubert first.
+        first = first.or_else(|| hits.first().filter(|a| a["name"].as_str().map(loose)
+            .is_some_and(|n| !n.is_empty() && wanted.iter().any(|w| w.contains(&n) || n.contains(w.as_str())))).and_then(|a| a["id"].as_i64()));
         let best = hits.iter()
             .filter(|a| a["name"].as_str().is_some_and(|n| wanted.contains(&loose(n))))
             .max_by_key(|a| a["nb_fan"].as_u64().unwrap_or(0))
