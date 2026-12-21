@@ -1863,11 +1863,11 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .dj-sec h3 { margin: 0 0 2px; font-size: 15px; }
 .dj-sec > p { margin: 0 0 10px; color: var(--ink-2); font-size: 14px; }
 .dj-tracks { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.dj-tracks .t b { color: var(--ink); font-weight: 700; }
 .dj-tracks li { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 2px 0; }
 .dj-tracks img { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; background: var(--panel); }
 .dj-tracks .t { flex: 1; min-width: 0; display: grid; }
 .dj-tracks .t b, .dj-tracks .t small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dj-tracks .t b { color: var(--ink); font-weight: 700; }
 .dj-tracks .t small { color: var(--ink-2); }
 .dj-tracks li.off .t, .dj-tracks li.off img { opacity: .5; }
 .dj-tracks .tag { font-size: 11px; font-weight: 800; letter-spacing: .03em; text-transform: uppercase; color: var(--rules); }
@@ -1881,11 +1881,11 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .dj-chip button { min-width: 30px; height: 30px; border: 0; border-radius: 50%; background: none; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .dj-chip button:hover { background: var(--alloy); }
 .dj-add { display: flex; gap: 8px; margin-top: 10px; }
-.dj-energy button:disabled { cursor: default; opacity: .55; }
 .dj-add input { flex: 1; min-width: 0; min-height: 38px; padding: 0 10px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
 .dj-energy { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 4px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
 .dj-energy button { min-height: 36px; border: 0; border-radius: 999px; background: none; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
 .dj-energy button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+.dj-energy button:disabled { cursor: default; opacity: .55; }
 .dj-bars { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; margin-top: 12px; font-size: 13px; color: var(--ink-2); }
 .dj-bars i { display: block; height: 6px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
 .dj-bars i::before { content: ""; display: block; height: 100%; width: var(--v); background: var(--phosphor); }
