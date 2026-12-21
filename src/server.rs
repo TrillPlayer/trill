@@ -35,7 +35,9 @@ pub struct Server {
     pub intake: crate::intake::Queue,
     pub plugins: crate::plugins::Catalogue,
     views: Mutex<HashMap<String, Arc<View>>>,
-    pub start: Instant,
+    /// The zero of the millisecond clock players are given (`strm t`). With
+    /// a streamer it is the streamer's, so it carries over a restart.
+    start: parking_lot::RwLock<Instant>,
     rescan_pending: Mutex<Option<ScanScope>>,
     /// Recently seen API/CLI clients, for the household settings page.
     pub callers: Mutex<VecDeque<crate::access::Seen>>,
@@ -82,7 +84,7 @@ impl Server {
             intake: crate::intake::Queue::default(),
             plugins,
             views: Mutex::new(HashMap::new()),
-            start: Instant::now(),
+            start: parking_lot::RwLock::new(Instant::now()),
             rescan_pending: Mutex::new(None),
             callers: Mutex::new(VecDeque::new()),
             songboard_write: tokio::sync::Mutex::new(()),
@@ -146,10 +148,18 @@ impl Server {
     }
 
     pub fn now_ms(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
+        self.start.read().elapsed().as_millis() as u64
     }
     pub fn ms_at(&self, at: Instant) -> u64 {
-        at.saturating_duration_since(self.start).as_millis() as u64
+        at.saturating_duration_since(*self.start.read()).as_millis() as u64
+    }
+    /// Use another process's clock zero (the streamer's).
+    pub fn set_epoch(&self, start: Instant) {
+        let mut current = self.start.write();
+        if *current != start {
+            tracing::info!("player clock now counts from the streamer's start");
+            *current = start;
+        }
     }
 
     pub fn mark_dirty(&self) {

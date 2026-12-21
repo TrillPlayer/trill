@@ -6,7 +6,6 @@ use crate::commands;
 use crate::parental::Profile;
 use crate::server::Server;
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use std::net::SocketAddr;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -2141,60 +2140,7 @@ async fn stream(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, Qu
         return (StatusCode::NOT_FOUND, "no such stream").into_response();
     }
     tracing::debug!("serving stream {} seq {}: {:?}", q.player, q.seq, plan);
-    let paced = matches!(plan, crate::stream::Plan::LowBandwidth { .. });
-    if framed {
-        let frame_bytes = crate::stream::pcm_format(&plan).map(|(_, bits, channels)| u64::from(bits / 8) * u64::from(channels));
-        // Raw PCM resumes on a whole frame; compressed audio at any byte.
-        if !plan.resumable() || frame_bytes.is_some_and(|width| !offset.is_multiple_of(width)) || q.wav.is_some()
-        {
-            return (StatusCode::BAD_REQUEST, "invalid native PCM request").into_response();
-        }
-    } else if offset != 0 {
-        return (StatusCode::BAD_REQUEST, "PCM resume requires a native stream").into_response();
-    }
-    let wav = if q.wav == Some(1) { crate::stream::pcm_format(&plan) } else { None };
-    match crate::stream::open(plan).await {
-        Ok((mime, len, rx)) => {
-            let (mime, rx) = match wav {
-                Some((rate, bits, ch)) if mime.starts_with("audio/L") => ("audio/wav".to_string(), crate::stream::with_wav_header(rx, rate, bits, ch)),
-                _ => (mime, rx),
-            };
-            let body = if framed {
-                use futures_util::StreamExt;
-                let chunks = crate::stream::resume_from(rx, offset).map(|part| part.map(|bytes| {
-                    use bytes::BufMut;
-                    let mut frame = bytes::BytesMut::with_capacity(4 + bytes.len());
-                    frame.put_u32(bytes.len() as u32);
-                    frame.extend_from_slice(&bytes);
-                    frame.freeze()
-                }));
-                Body::from_stream(chunks.chain(futures_util::stream::once(async {
-                    Ok::<_, std::io::Error>(bytes::Bytes::from_static(&[0; 4]))
-                })))
-            } else if paced {
-                Body::from_stream(crate::stream::pace_mp3(rx))
-            } else {
-                Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
-            };
-            let mut headers = HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("audio/flac")));
-            headers.insert(header::SERVER, HeaderValue::from_static(crate::PRODUCT_NAME));
-            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-            if cast_peer {
-                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static(crate::cast::RECEIVER_ORIGIN));
-            }
-            if framed {
-                headers.insert("x-trill-pcm", HeaderValue::from_static("framed"));
-            } else if let Some(l) = len {
-                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(l));
-            }
-            (StatusCode::OK, headers, body).into_response()
-        }
-        Err(e) => {
-            tracing::warn!("stream open failed: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
-        }
-    }
+    crate::stream::respond(plan, framed, offset, q.wav == Some(1), cast_peer).await
 }
 
 // ------------------------------------------------------------------ artwork
@@ -2890,6 +2836,7 @@ async fn api_scan(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, 
         "audiobooks": c.books,
         "db_kib": db_kib,
         "rss_kib": rss_kib(),
+        "streamer": crate::streamer::link::status_json(),
     }))
     .into_response()
 }

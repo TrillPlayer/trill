@@ -75,6 +75,12 @@ pub struct Args {
     /// with the config file, then exit.
     #[arg(long)]
     pub check_config: bool,
+    /// Run as the streaming daemon (see `[streamer]` in the config).
+    #[arg(long)]
+    pub streamer: bool,
+    /// Print the streamer protocol version this build speaks, then exit.
+    #[arg(long)]
+    pub streamer_protocol: bool,
     /// Log filter, e.g. "info" or "trill=debug".
     #[arg(long, default_value = "info,lofty=error")]
     pub log: String,
@@ -115,6 +121,7 @@ pub struct Config {
     pub remote: crate::remote::RemoteConfig,
     pub assistant: AssistantConfig,
     pub plugins: PluginsConfig,
+    pub streamer: StreamerConfig,
     /// Optional web asset directory for a development run.
     #[serde(skip)]
     pub web_dir: Option<PathBuf>,
@@ -127,6 +134,37 @@ pub struct Config {
     /// Settings given on the command line (dotted paths).
     #[serde(skip)]
     pub overridden: Vec<&'static str>,
+}
+
+/// The streaming daemon (`trill --streamer`), which keeps players connected
+/// and playing while the main server restarts.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct StreamerConfig {
+    /// Players connect to the streamer, not to the main server.
+    pub enabled: bool,
+    /// Where players fetch audio from the streamer.
+    pub port: u16,
+    /// The main server's link to the streamer. Relative paths are inside the
+    /// data directory.
+    pub socket: PathBuf,
+    /// The streamer's own log. Relative paths are inside the data directory.
+    pub log_file: PathBuf,
+}
+
+impl Default for StreamerConfig {
+    fn default() -> Self {
+        StreamerConfig { enabled: false, port: 9001, socket: "streamer.sock".into(), log_file: "streamer.log".into() }
+    }
+}
+
+impl Config {
+    pub fn streamer_socket(&self) -> PathBuf {
+        self.data_dir.join(&self.streamer.socket)
+    }
+    pub fn streamer_log(&self) -> PathBuf {
+        self.data_dir.join(&self.streamer.log_file)
+    }
 }
 
 /// Plugins.
@@ -360,6 +398,7 @@ impl Default for Config {
             remote: Default::default(),
             assistant: AssistantConfig::default(),
             plugins: PluginsConfig::default(),
+            streamer: StreamerConfig::default(),
             web_dir: None,
             source: None,
             warnings: vec![],

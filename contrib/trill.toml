@@ -178,6 +178,23 @@
 #inputs = []
 
 
+[streamer]
+# Run the streaming daemon (`trill --streamer`, contrib/trill-streamer.service)
+# alongside the server. Players then connect to the streamer, which keeps them
+# connected and serves their audio, so restarting or updating the server
+# doesn't interrupt what's playing. Turn on only once the daemon is running.
+#enabled = false
+
+# Where players fetch audio from the streamer.
+#port = 9001
+
+# The server's private link to the streamer. A relative path is inside data_dir.
+#socket = "streamer.sock"
+
+# The streamer's own log. A relative path is inside data_dir.
+#log_file = "streamer.log"
+
+
 [log]
 # Write the log to this file instead of standard error (where systemd and
 # Docker collect it). A relative path is inside data_dir.

@@ -1,0 +1,17 @@
+[Unit]
+Description=Trill streamer (keeps players playing while the server restarts)
+Before=trill.service
+
+[Service]
+Type=notify
+WatchdogSec=30
+ExecStart=/usr/local/bin/trill --streamer --config /etc/trill.toml
+DynamicUser=yes
+StateDirectory=trill
+ReadOnlyPaths=/srv/music
+Restart=always
+RestartSec=2s
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

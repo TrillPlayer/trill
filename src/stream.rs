@@ -33,17 +33,20 @@ impl Caps {
 }
 
 /// Keep remote addresses distinct from local paths all the way to exec.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Input {
     File(PathBuf),
     Internet(String),
 }
 
-#[derive(Debug, Clone)]
+/// Plans serialise so the streamer (`crate::streamer`) can serve them; the
+/// ones holding in-process state (`Live`) never leave the main server.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Plan {
     /// A temporary LAN input. Old stream requests cannot keep it alive.
+    #[serde(skip)]
     Live { input: std::sync::Weak<crate::casting::Input>, start: u64, rate:u32 },
-    Direct { path: PathBuf, mime: &'static str },
+    Direct { path: PathBuf, mime: String },
     /// A FLAC file from part-way: its header, then the file from the frame
     /// at `offset` (as Lyrion does), so nothing is decoded.
     FlacFrom { path: PathBuf, header_end: u64, offset: u64 },
@@ -68,7 +71,7 @@ pub enum Plan {
 }
 
 /// How compressed internet audio goes on to a player that decodes it itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Carry {
     /// MP3 as it comes.
     Mp3,
@@ -122,10 +125,16 @@ impl Plan {
             | Plan::Pcm { .. })
     }
 
+    /// Can the streamer serve it? Live inputs and shared internet buffers
+    /// live in the main server's memory, so they stay there.
+    pub fn portable(&self) -> bool {
+        !matches!(self, Plan::Live { .. } | Plan::Shared { .. } | Plan::Passthrough { input: Input::Internet(_), .. })
+    }
+
     /// Is the audio sent without loss (so worth compressing over a slow link)?
     pub fn lossless(&self) -> bool {
         match self {
-            Plan::Direct { mime, .. } => *mime == "audio/flac",
+            Plan::Direct { mime, .. } => mime == "audio/flac",
             Plan::FlacFrom { .. } | Plan::Pcm { .. } => true,
             _ => false,
         }
@@ -223,7 +232,7 @@ pub fn plan(path: &Path, src: SourceInfo, caps: &Caps, seek_ms: u32) -> Option<(
             _ => None,
         };
         if let Some((code, mime)) = direct {
-            return Some((Plan::Direct { path: path.to_path_buf(), mime }, StrmFormat::auto(code)));
+            return Some((Plan::Direct { path: path.to_path_buf(), mime: mime.into() }, StrmFormat::auto(code)));
         }
     }
     if seek_ms > 0
@@ -619,6 +628,68 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
         }
         Plan::Passthrough { input: Input::Internet(url), seek_ms, carry } => {
             Ok((carry.mime().into(), None, crate::shared::passthrough(&url, seek_ms, carry)))
+        }
+    }
+}
+
+/// The HTTP response for a stream request: the same for the main server
+/// and the streamer. `framed`: a native Trill player's resumable stream,
+/// from byte `offset`. `wav`: raw PCM wrapped as WAV (for Cast devices).
+pub async fn respond(plan: Plan, framed: bool, offset: u64, wav: bool, cast_peer: bool) -> axum::response::Response {
+    use axum::body::Body;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse;
+    let paced = matches!(plan, Plan::LowBandwidth { .. });
+    if framed {
+        let frame_bytes = pcm_format(&plan).map(|(_, bits, channels)| u64::from(bits / 8) * u64::from(channels));
+        // Raw PCM resumes on a whole frame; compressed audio at any byte.
+        if !plan.resumable() || frame_bytes.is_some_and(|width| !offset.is_multiple_of(width)) || wav {
+            return (StatusCode::BAD_REQUEST, "invalid native PCM request").into_response();
+        }
+    } else if offset != 0 {
+        return (StatusCode::BAD_REQUEST, "PCM resume requires a native stream").into_response();
+    }
+    let wav = if wav { pcm_format(&plan) } else { None };
+    match open(plan).await {
+        Ok((mime, len, rx)) => {
+            let (mime, rx) = match wav {
+                Some((rate, bits, ch)) if mime.starts_with("audio/L") => ("audio/wav".to_string(), with_wav_header(rx, rate, bits, ch)),
+                _ => (mime, rx),
+            };
+            let body = if framed {
+                use futures_util::StreamExt;
+                let chunks = resume_from(rx, offset).map(|part| part.map(|bytes| {
+                    use bytes::BufMut;
+                    let mut frame = bytes::BytesMut::with_capacity(4 + bytes.len());
+                    frame.put_u32(bytes.len() as u32);
+                    frame.extend_from_slice(&bytes);
+                    frame.freeze()
+                }));
+                Body::from_stream(chunks.chain(futures_util::stream::once(async {
+                    Ok::<_, std::io::Error>(Bytes::from_static(&[0; 4]))
+                })))
+            } else if paced {
+                Body::from_stream(pace_mp3(rx))
+            } else {
+                Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("audio/flac")));
+            headers.insert(header::SERVER, HeaderValue::from_static(crate::PRODUCT_NAME));
+            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+            if cast_peer {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static(crate::cast::RECEIVER_ORIGIN));
+            }
+            if framed {
+                headers.insert("x-trill-pcm", HeaderValue::from_static("framed"));
+            } else if let Some(l) = len {
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(l));
+            }
+            (StatusCode::OK, headers, body).into_response()
+        }
+        Err(e) => {
+            tracing::warn!("stream open failed: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
         }
     }
 }

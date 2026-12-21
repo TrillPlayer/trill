@@ -53,6 +53,8 @@ pub struct Conn {
     pub tx: mpsc::Sender<Bytes>,
     pub ip: IpAddr,
     connected_at: Instant,
+    /// Connected through the streamer (see `crate::streamer`).
+    pub streamer: bool,
     // SqueezePlay refreshes volume then soft power when it first subscribes.
     startup: Option<StartupRefresh>,
 }
@@ -75,6 +77,8 @@ impl StartupRefresh {
     }
 }
 
+mod adopt;
+pub use adopt::Adoption;
 mod albums;
 mod requests;
 pub use requests::Placement;
@@ -307,6 +311,9 @@ fn caps_for(helo: &Helo) -> Caps {
     }
     Caps { formats, max_rate: max_rate.clamp(8000, 768000), max_bits }
 }
+
+/// A place to resume this close to a track's end starts the next track.
+const RESUME_NEAR_END_MS: u32 = 3000;
 
 /// How long a player may sit on and not playing before it switches off.
 const IDLE_OFF: Duration = Duration::from_secs(10 * 60);
@@ -543,6 +550,12 @@ impl Core {
     // ------------------------------------------------------------ connection lifecycle
 
     pub(crate) fn on_connect(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr) {
+        self.connect_player(helo, conn_id, tx, ip, false);
+    }
+
+    /// `adopting`: the player is still playing what a previous server
+    /// process sent it, so leave its stream alone (see `adopt`).
+    fn connect_player(&mut self, helo: Helo, conn_id: u64, tx: mpsc::Sender<Bytes>, ip: IpAddr, adopting: bool) {
         let mac = helo.mac.clone();
         let (model, model_name) = device_model(helo.device_id);
         let model = helo.cap("Model").map(|s| s.to_string()).unwrap_or_else(|| model.to_string());
@@ -635,7 +648,7 @@ impl Core {
         let p = self.players.get_mut(&mac).unwrap();
         let startup = (!p.power && (helo.device_id == 9 || matches!(model.as_str(), "baby" | "fab4" | "touch" | "radio")))
             .then(|| StartupRefresh { connected: Instant::now(), volume: None });
-        p.conn = Some(Conn { id: conn_id, tx, ip, connected_at: Instant::now(), startup });
+        p.conn = Some(Conn { id: conn_id, tx, ip, connected_at: Instant::now(), streamer: false, startup });
         p.display = display::LegacyDisplay::for_device(helo.device_id);
         p.helo = helo;
         p.model = model;
@@ -664,7 +677,7 @@ impl Core {
         let vol = self.output_volume(&mac);
         // Initial handshake.
         self.send(&mac, slimproto::vers(crate::LMS_VERSION));
-        if !resume {
+        if !resume && !adopting {
             if restart.is_some() {
                 let p = self.players.get_mut(&mac).unwrap();
                 p.mode = Mode::Stop;
@@ -698,7 +711,9 @@ impl Core {
         self.notify(&mac, &["client", if is_new { "new" } else { "reconnect" }]);
         self.server.audit("player.connected", None, Some(&mac), format!("{} ({ip})", self.players[&mac].name));
         // If this player belongs to a playing group, the sync tick re-joins it.
-        if is_new {
+        if adopting {
+            // Carried on by `adopt`; the saved place is only for a fresh start.
+        } else if is_new {
             if let Some(place) = self.players.get_mut(&mac).unwrap().prefs.resume.take() {
                 self.mark(&mac);
                 self.resume_after_restart(&mac, place);
@@ -774,8 +789,30 @@ impl Core {
     /// Carry on from where the player was when the server stopped, if that
     /// was in the last ten minutes (starting from the player's own place
     /// directly, so bedtime timers and the rest carry over untouched).
-    fn resume_after_restart(&mut self, mac: &str, place: crate::state::Resume) {
+    fn resume_after_restart(&mut self, mac: &str, mut place: crate::state::Resume) {
         let age = chrono::Utc::now().timestamp_millis().saturating_sub(place.at);
+        // A place in a track's last seconds (or past its end, as the player's
+        // buffer ran on) carries on with the next track instead. Started
+        // there, the stream ended before the player reported it playing, and
+        // it sat at the end of the track.
+        let duration = match self.players[mac].queue.get(place.index) {
+            Some(Item::Track(t)) => self.lib().track(*t).map_or(0, |t| t.duration_ms),
+            _ => 0,
+        };
+        if duration > 0 && place.ms.saturating_add(RESUME_NEAR_END_MS) >= duration {
+            let wrap = self.players[mac].repeat == 2;
+            match self.find_allowed(mac, place.index + 1, wrap) {
+                Ok(next) if next != place.index || wrap => {
+                    tracing::info!("{mac}: item {} was {} ms from its end; carrying on with item {next}", place.index, duration.saturating_sub(place.ms));
+                    place.index = next;
+                    place.ms = 0;
+                }
+                _ => {
+                    tracing::info!("{mac}: item {} had finished; nothing to carry on with", place.index);
+                    return;
+                }
+            }
+        }
         let p = &self.players[mac];
         let now = Instant::now();
         if !(0..600_000).contains(&age) || !p.power || p.master.is_some()
@@ -1276,6 +1313,11 @@ impl Core {
             plan => (plan, fmt),
         };
         tracing::debug!("{id}: stream seq {} -> {:?}", playing.seq, plan);
+        // Through the streamer, the streamer serves the audio too, so it
+        // carries on while this server restarts. Not through the relay: a
+        // tunnel reaches only this server's own ports.
+        let streamer = self.players[id].conn.as_ref().is_some_and(|c| c.streamer) && plan.portable()
+            && !self.tunnelled(id) && crate::streamer::link::up();
         self.send_network_settings(id, false);
         let p = self.players.get_mut(id).unwrap();
         let native = if let Some(input) = &playing.input {
@@ -1299,10 +1341,14 @@ impl Core {
             flags: 0,
             output_threshold: 1,
             param: gain,
-            port: self.server.cfg.network.http_port,
+            port: if streamer { self.server.cfg.streamer.port } else { self.server.cfg.network.http_port },
             ip: 0,
             request: format!("GET /stream.mp3?player={}&seq={}{native}{} HTTP/1.0\r\n\r\n", id, playing.seq, local.unwrap_or_default()),
         };
+        if streamer {
+            let session = (playing.input.is_none()).then(|| p.native_session().map(str::to_string)).flatten();
+            crate::streamer::link::register(id, playing.seq, &plan, session);
+        }
         // A re-join sends the same track again from a new place: the new plan
         // replaces the old one, or the player would be served the old start.
         remember(&mut p.plans, playing.seq, plan);
@@ -1922,6 +1968,9 @@ impl Core {
 
     fn tick(&mut self, n: u64) {
         let now = Instant::now();
+        if n.is_multiple_of(4) {
+            self.note_for_streamer();
+        }
         if n.is_multiple_of(240) {
             self.relax_bandwidth_caps();
         }

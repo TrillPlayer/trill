@@ -58,6 +58,7 @@ mod toplists;
 mod tours;
 mod users;
 mod stream;
+mod streamer;
 mod watch;
 
 /// glibc allocator tuning: few arenas, and a way to hand freed memory back
@@ -143,6 +144,10 @@ fn main() {
         print!("{}", config::TEMPLATE);
         return;
     }
+    if args.streamer_protocol {
+        println!("{}", streamer::PROTOCOL);
+        return;
+    }
     if args.check_config {
         match config::Config::load_with_file(&args) {
             Ok((c, file)) => {
@@ -170,6 +175,9 @@ fn main() {
             eprintln!("cannot create Trill data directory: {e}");
             std::process::exit(1);
         }
+    }
+    if args.streamer {
+        streamer::daemon::main(cfg, &args.log);
     }
     crate::outbound::configure(&cfg.network.private_media);
     let filter = tracing_subscriber::EnvFilter::try_new(&args.log).unwrap_or_else(|_| "info".into());
@@ -274,7 +282,12 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
             }
         });
     };
-    spawn_net("slimproto", Box::pin(slimproto::run_tcp(server.clone(), server.cfg.network.slimproto_port)));
+    if server.cfg.streamer.enabled {
+        // The streamer holds the player port; players reach the core through it.
+        streamer::link::start(server.clone());
+    } else {
+        spawn_net("slimproto", Box::pin(slimproto::run_tcp(server.clone(), server.cfg.network.slimproto_port)));
+    }
     spawn_net("discovery", Box::pin(slimproto::run_discovery(server.clone(), server.cfg.network.slimproto_port)));
     spawn_net("http", Box::pin(http::run(server.clone())));
     spawn_net("cli", Box::pin(cli::run(server.clone())));
@@ -322,6 +335,8 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     };
     tracing::info!("shutting down");
     server.call(|c| c.note_resume()).await; // where players are, to carry on after the restart
+    server.call(|c| c.note_for_streamer()).await; // the streamer's copy, to carry on without stopping
+    streamer::link::flush().await;
     server.call(|_| ()).await; // let the core flush pending prefs
     server.mark_dirty();
     server.save_state_if_dirty();

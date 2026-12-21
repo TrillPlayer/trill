@@ -177,7 +177,7 @@ pub fn frame(op: &[u8; 4], payload: &[u8]) -> Bytes {
 }
 
 /// Audio format parameters of a `strm s` command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StrmFormat {
     pub format: u8,
     pub sample_size: u8,
