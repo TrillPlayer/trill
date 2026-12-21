@@ -174,3 +174,8 @@ Anna Clyne|Clyne|1980||Contemporary|English|
 Hildur Guðnadóttir|Guðnadóttir|1982||Contemporary|Icelandic|Hildur Gudnadottir
 Ennio Morricone|Morricone|1928|2020|Modern|Italian|
 John Williams|John Williams|1932||Contemporary|American|
+Stanley Myers|Myers|1930|1993|Modern|English|
+Ivan Božičević|Božičević|1961||Contemporary|Serbian-Croatian|Ivan Bozicevic;Иван Божичевић
+Chad Lawson|Lawson|1975||Contemporary|American|
+Andrija Pavlović|Pavlović|1980||Contemporary|Serbian|Andy Pavlov;Андрија Павловић;Pavlović
+Sonja Lončar & Andrija Pavlović|Lončar & Pavlović|||Contemporary|Serbian|Andrija Pavlović & Sonja Lončar

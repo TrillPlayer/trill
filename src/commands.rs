@@ -903,7 +903,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                     let Some((composer, title, catalogue)) = found else { return err("No such work") };
                     Ok(match crate::toplists::work_info(&composer, &title, catalogue.as_deref()).await {
                         Some((text, url, source)) => json!({"text": text, "url": url, "source": source}),
-                        None => json!({}),
+                        None => crate::classical::introduction(&composer, Some(&title)).unwrap_or_else(|| json!({})),
                     })
                 }
                 "about" => {
@@ -911,7 +911,15 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                     let name: Option<String> = lib.db.read(|c| rusqlite::OptionalExtension::optional(c.query_row(
                         "SELECT name FROM classical_composers WHERE id = ?1", [id], |r| r.get(0)))).map_err(db)?;
                     let Some(name) = name else { return err("No such composer") };
+                    // Traditional is an attribution, not an artist to look up.
+                    if name == "Traditional" { return Ok(json!({})); }
                     let (info, _) = crate::toplists::outside_artist_info(lib.clone(), &name).await;
+                    if info.bio.as_deref().is_none_or(|text| text.trim().is_empty())
+                        && let Some(mut intro) = crate::classical::introduction(&name, None)
+                    {
+                        intro["image"] = json!(info.image);
+                        return Ok(intro);
+                    }
                     Ok(json!({"text": info.bio, "url": info.bio_url, "source": info.bio_source, "image": info.image}))
                 }
                 "mark" => {

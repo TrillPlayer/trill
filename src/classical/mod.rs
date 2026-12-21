@@ -132,12 +132,29 @@ fn place(t: &TrackInfo, x: &Extra, album_artist: Option<&str>) -> Placed {
         p.composer = Some(ComposerKey::Known(c));
         title = rest;
     }
-    // A COMPOSER tag beats a name in the title.
-    if let Some((_, name)) = t.composers.first() {
+    // Never change a file or alias a miscredited person to another composer.
+    let credit = t.artists.first().and_then(|(_, artist)| {
+        parse::recording_credit(artist, &t.title, t.composers.first().map_or("", |(_, n)| n.as_str()))
+    });
+    if let Some((c, clean)) = credit {
+        p.composer = Some(ComposerKey::Known(c));
+        if !clean.is_empty() {
+            title = clean.to_string();
+        }
+    } else if let Some((_, name)) = t.composers.first() {
+        // A COMPOSER tag beats a name in the title.
         let name = first_credit(name);
         p.composer = Some(match find_composer(name, true) {
             Some(i) => ComposerKey::Known(i),
-            None if !name.is_empty() => ComposerKey::Other(name.to_string()),
+            None if !name.is_empty() => {
+                // "Traditional_ Deep River" also has a Traditional tag.
+                if let Some((prefix, rest)) = parse::unknown_composer_in_title(&t.title)
+                    && parse::name_key(&prefix) == parse::name_key(name)
+                {
+                    title = rest;
+                }
+                ComposerKey::Other(name.to_string())
+            }
             None => return p,
         });
     }
@@ -387,8 +404,21 @@ pub fn rebuild(lib: &Library) -> DbResult<usize> {
     Ok(total)
 }
 
+/// Brief, sourced programme notes for composers or pieces with no article.
+/// Match the full title apart from parenthetical arrangement credits.
+pub fn introduction(composer: &str, work: Option<&str>) -> Option<Value> {
+    let title = work.unwrap_or("").split(" (").next()?.trim();
+    include_str!("notes.txt").lines().filter(|line| !line.starts_with('#')).find_map(|line| {
+        let mut fields = line.splitn(5, '|');
+        if fields.next()? != composer || fields.next()? != title {
+            return None;
+        }
+        Some(json!({"source": fields.next()?, "url": fields.next()?, "text": fields.next()?}))
+    })
+}
+
 /// Bumped when the rules change, so the next scan rebuilds the index.
-const VERSION: &str = "5";
+const VERSION: &str = "7";
 const VERSION_KEY: &str = "classical_index";
 
 /// Whether the index predates the current rules (or was never built).
@@ -514,11 +544,19 @@ struct TrackRow {
     duration_ms: u32,
 }
 
+// Compilations can scatter the numbered parts of one piece. Order only
+// complete runs of explicitly numbered parts, leaving album playback alone.
+const RECORDING_ORDER: &str = "ct.album_id, ct.work_id,
+    CASE WHEN ct.work_id IS NOT NULL AND
+        min(coalesce(ct.part GLOB 'Part [0-9]*' AND ct.part_no IS NOT NULL, 0))
+            OVER (PARTITION BY ct.album_id, ct.work_id)
+    THEN ct.part_no END, t.disc, t.track_no, t.file";
+
 fn track_rows(lib: &Library, v: Option<&View>, filter: &str, arg: i64) -> DbResult<Vec<TrackRow>> {
     let all: Vec<TrackRow> = lib.db.read(|c| {
         let mut st = c.prepare(&format!(
             "SELECT ct.track_id, ct.album_id, ct.work_id, t.title, ct.part, ct.part_no, t.duration_ms FROM classical_tracks ct
-             JOIN tracks t ON t.id = ct.track_id WHERE {filter} ORDER BY ct.album_id, t.disc, t.track_no, t.file"))?;
+             JOIN tracks t ON t.id = ct.track_id WHERE {filter} ORDER BY {RECORDING_ORDER}"))?;
         st.query_map([arg], |r| Ok(TrackRow { id: r.get(0)?, album: r.get(1)?, work: r.get(2)?, title: r.get(3)?, part: r.get(4)?,
             part_no: r.get(5)?, duration_ms: r.get(6)? }))?.collect()
     })?;
@@ -690,10 +728,10 @@ pub fn works(lib: &Library, v: Option<&View>) -> DbResult<Value> {
         plays: i64,
     }
     let rows: Vec<Row> = lib.db.read(|c| {
-        let mut st = c.prepare(
+        let mut st = c.prepare(&format!(
             "SELECT ct.work_id, ct.album_id, ct.track_id, t.duration_ms, COALESCE(s.plays, 0) FROM classical_tracks ct
              JOIN tracks t ON t.id = ct.track_id JOIN dirs d ON d.id = t.dir_id LEFT JOIN stats s ON s.path = d.path || '/' || t.file
-             WHERE ct.work_id IS NOT NULL ORDER BY ct.album_id, t.disc, t.track_no, t.file")?;
+             WHERE ct.work_id IS NOT NULL ORDER BY {RECORDING_ORDER}"))?;
         st.query_map([], |r| Ok(Row { work: r.get(0)?, album: r.get(1)?, track: r.get(2)?, duration: r.get(3)?, plays: r.get(4)? }))?.collect()
     })?;
     #[derive(Default)]
@@ -847,6 +885,15 @@ mod tests {
     }
 
     #[test]
+    fn introductions_keep_composers_and_works_separate() {
+        assert_eq!(introduction("Ivan Božičević", None).unwrap()["source"], "Composers’ Association of Serbia");
+        assert!(introduction("Chad Lawson", Some("She (from Unobscured, Season 1)")).unwrap()["text"].as_str().unwrap().contains("podcast"));
+        assert!(introduction("Chad Lawson", Some("Unrelated piece")).is_none());
+        assert!(introduction("Traditional", None).is_none());
+        assert!(introduction("Traditional", Some("Deep River (Arr. Coleridge-Taylor, Kanneh-Mason)")).is_some());
+    }
+
+    #[test]
     fn messy_albums_become_composers_and_works() {
         let dir = std::env::temp_dir().join(format!("trill-classical-{}", crate::security::random_hex(8)));
         std::fs::create_dir_all(&dir).unwrap();
@@ -863,6 +910,8 @@ mod tests {
             song("Beautiful Classical Music", "", 1, "Gymnopédie No. 1 _ Satie_ Gymnopédie No. 1 - Lent et douloureux", "Lang Lang", None, "Classical"),
             song("Beautiful Classical Music", "", 2, "Winter Ferry RW", "LP Duo", None, "Classical"),
             song("Beautiful Classical Music", "", 3, "Chopin_ Nocturne No. 20 in C-Sharp Minor, Op. posth", "Daniel Barenboim", None, "Classical"),
+            song("Beautiful Classical Music", "", 5, "Božičević_ Spring Passes, Pt. 2", "LP Duo", Some("Ivan Božičević"), "Classical"),
+            song("Beautiful Classical Music", "", 6, "Božičević_ Spring Passes, Pt. 1", "LP Duo", Some("Ivan Božičević"), "Classical"),
             // A tidy compilation with composer tags.
             song("50 Greatest", "David Parry & London Philharmonic Orchestra", 2, "Orchestral Suite no. 3: Air", "Johann Sebastian Bach", Some("Johann Sebastian Bach"), "Classical"),
             // A pop album with one stray "Opera" song stays out.
@@ -885,15 +934,15 @@ mod tests {
         let air = lib.find_track_by_path(std::path::Path::new("/music/50 Greatest/02.flac")).unwrap();
         lib.db.write(|c| c.execute("INSERT INTO classical_tags(track_id, mtime, work, credits) VALUES(?1, 1, ?2, '[]')",
             params![air, "Orchestersuite Nr. 3 D-Dur, BWV 1068: II. Air"])).unwrap();
-        assert_eq!(rebuild(&lib).unwrap(), 12);
+        assert_eq!(rebuild(&lib).unwrap(), 14);
         // Songs are found by composer as well as title and artist.
         let by_composer: i64 = lib.db.read(|c| c.query_row("SELECT COUNT(*) FROM fts WHERE fts MATCH 'mercury' AND kind = 't'", [], |r| r.get(0))).unwrap();
         assert_eq!(by_composer, 1);
         let home = home(&lib, None).unwrap();
         let names: Vec<&str> = home["periods"].as_array().unwrap().iter()
             .flat_map(|p| p["composers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap())).collect();
-        assert_eq!(names, ["Johann Sebastian Bach", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie", "Philip Glass"]);
-        assert_eq!(home["unplaced"], 1);
+        assert_eq!(names, ["Johann Sebastian Bach", "Ludwig van Beethoven", "Frédéric Chopin", "Erik Satie", "Philip Glass", "Ivan Božičević", "Sonja Lončar & Andrija Pavlović"]);
+        assert_eq!(home["unplaced"], 0);
         assert_eq!(home["albums"].as_array().unwrap().len(), 6);
         let bach = composer(&lib, None, home["periods"][0]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
         assert_eq!(bach["works"].as_array().unwrap().len(), 1);
@@ -902,6 +951,14 @@ mod tests {
         let glass = composer(&lib, None, home["periods"][4]["composers"][0]["id"].as_i64().unwrap()).unwrap().unwrap();
         assert_eq!(glass["works"][0]["title"], "Glassworks");
         assert_eq!(glass["works"][0]["recordings"][0]["tracks"][1]["title"], "Floe");
+
+        let all = works(&lib, None).unwrap();
+        let spring = all["works"].as_array().unwrap().iter().find(|w| w["title"] == "Spring Passes").unwrap();
+        let recording = work(&lib, None, spring["id"].as_i64().unwrap()).unwrap().unwrap();
+        let parts = &recording["recordings"][0]["tracks"];
+        assert_eq!(parts[0]["title"], "Part 1");
+        assert_eq!(parts[1]["title"], "Part 2");
+        assert_eq!(spring["tracks"], json!([parts[0]["id"], parts[1]["id"]]));
 
         let lvb_id = home["periods"][1]["composers"][0]["id"].as_i64().unwrap();
         let page = composer(&lib, None, lvb_id).unwrap().unwrap();

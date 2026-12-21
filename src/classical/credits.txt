@@ -1,0 +1,20 @@
+# Recording credits for missing or incorrect tags. Match all three fields.
+# artist | title | original composer tag (empty if absent) | composer | clean title (optional)
+# Chopin, Nocturne in E-flat major, Op. 9 No. 2. The artist is correct on this pressing.
+Fryderyk Chopin|Nocturne in E-flat major, Op. 9, No. 2|Max Cameron|Frédéric Chopin|
+# LP Duo write their own music but also play other composers. Only credit
+# the original pieces from Dead Sea and Duality here. https://www.lpduo.com/albums/
+LP Duo|The Beginning||Sonja Lončar & Andrija Pavlović|
+LP Duo|Mayday! Mayday! Mayday!||Sonja Lončar & Andrija Pavlović|
+LP Duo|Coast||Sonja Lončar & Andrija Pavlović|
+LP Duo|Low Tide||Sonja Lončar & Andrija Pavlović|
+LP Duo|Up to the Hills||Sonja Lončar & Andrija Pavlović|
+LP Duo|Winter Ferry FF||Sonja Lončar & Andrija Pavlović|
+LP Duo|Winter Ferry RW||Sonja Lončar & Andrija Pavlović|
+LP Duo|The End||Sonja Lončar & Andrija Pavlović|
+LP Duo|Good Morning, Mr. Correa (Unplugged / Live Pt. 1)||Sonja Lončar & Andrija Pavlović|Good Morning, Mr. Correa, Pt. 1
+LP Duo|Good Morning, Mr. Correa (Unplugged / Live Pt. 2)||Sonja Lončar & Andrija Pavlović|Good Morning, Mr. Correa, Pt. 2
+LP Duo|Collapse - Ostinato for Leonid Šejka (Unplugged / Live Pt. 2)||Sonja Lončar & Andrija Pavlović|Collapse - Ostinato for Leonid Šejka, Pt. 2
+LP Duo|Lemon, Honey, Ginger (Unplugged Pt. 3)||Sonja Lončar & Andrija Pavlović|Lemon, Honey, Ginger, Pt. 3
+# Unobscured, season 1 (Decca). Restore punctuation lost in a ripped title.
+Chad Lawson|Lawson_ She (From _Unobscured Season 1_ Soundtrack)|Chad Lawson|Chad Lawson|She (from Unobscured, Season 1)

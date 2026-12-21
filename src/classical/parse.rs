@@ -133,6 +133,22 @@ pub fn known(i: usize) -> &'static Known {
     &composers().list[i]
 }
 
+/// A performing artist alone is not a writing credit. Check the recording
+/// and the original tag too, so a corrected tag takes precedence.
+pub fn recording_credit(artist: &str, title: &str, tag: &str) -> Option<(usize, &'static str)> {
+    type Credits = HashMap<(String, String, String), (usize, &'static str)>;
+    static CREDITS: OnceLock<Credits> = OnceLock::new();
+    let credits = CREDITS.get_or_init(|| {
+        include_str!("credits.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|line| {
+            let fields: Vec<_> = line.split('|').collect();
+            let [artist, title, tag, composer, clean] = fields[..] else { panic!("Bad recording credit: {line}") };
+            let id = find_composer(composer, false).expect("recording credit must name a known composer");
+            ((fold(artist), fold(title), fold(tag)), (id, clean))
+        }).collect()
+    });
+    credits.get(&(fold(artist), fold(title), fold(tag))).copied()
+}
+
 /// The listed composer a credit names. `loose` also accepts a bare surname
 /// ("Satie"), which is safe in a title or a composer tag but not as an
 /// artist (a band called "Glass").
@@ -230,7 +246,7 @@ pub fn movement_number(part: &str) -> Option<u16> {
         // "I am" is not a movement; "I. Allegro" and "II: Presto" are.
         return (tail.starts_with('.') || tail.starts_with(':') || (tail.is_empty() && head.len() > 1)).then_some(n);
     }
-    if matches!(head.to_ascii_lowercase().as_str(), "no" | "nr" | "nos") {
+    if matches!(head.to_ascii_lowercase().as_str(), "no" | "nr" | "nos" | "part" | "pt" | "movement") {
         let rest = tail.trim_start_matches(['.', ' ']);
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
         return digits.parse().ok();
@@ -289,6 +305,20 @@ pub fn catalogue(title: &str) -> Option<String> {
             "kv" => "K.".to_string(),
             _ => format!("{}.", mark.to_ascii_uppercase()),
         };
+        // An opus can contain several separate works. Keep the piece number
+        // even when the title has no independent numbering (Chopin nocturnes).
+        if label == "Op." && num.parse::<u32>().is_ok() {
+            let after = if w.bytes().any(|b| b.is_ascii_digit()) { i + 1 } else { i + 2 };
+            if let Some(mark) = words.get(after) {
+                let (mark, attached) = mark.split_once('.').unwrap_or((mark, ""));
+                let n = if attached.is_empty() { words.get(after + 1).copied().unwrap_or("") } else { attached };
+                if matches!(mark.to_ascii_lowercase().as_str(), "no" | "nr")
+                    && let Ok(n) = n.trim_end_matches(['.', ':']).parse::<u16>()
+                {
+                    return Some(format!("Op. {num} No. {n}"));
+                }
+            }
+        }
         return Some(format!("{label} {num}"));
     }
     None
@@ -298,7 +328,7 @@ pub fn catalogue(title: &str) -> Option<String> {
 /// unlike an opus number, which can hold several. Folded, for a work key.
 pub fn work_catalogue(title: &str) -> Option<String> {
     let c = catalogue(title)?;
-    (!c.starts_with("Op.") && !c.ends_with(" posth")).then(|| format!("cat {}", fold(&c)))
+    (!c.ends_with(" posth") && (!c.starts_with("Op.") || c.contains(" No. "))).then(|| format!("cat {}", fold(&c)))
 }
 
 /// What separates a work from its movement in a title.
@@ -616,6 +646,32 @@ mod tests {
         assert_eq!(work_key("Orchestral Suite No. 3 in D major, BWV 1068"), "orchestral suite 3");
         assert_eq!(work_key("Eine kleine Nachtmusik, K. 525"), "eine kleine nachtmusik");
         assert_ne!(work_key("Symphony No. 5"), work_key("Symphony No. 6"));
+    }
+
+    #[test]
+    fn recording_credits_require_artist_title_and_original_tag() {
+        let title = "Nocturne in E-flat major, op. 9, no. 2";
+        let credit = |a, t, c| name(recording_credit(a, t, c).map(|(i, _)| i));
+        assert_eq!(credit("Fryderyk Chopin", title, "Max Cameron"), "Frédéric Chopin");
+        assert_eq!(credit("Another artist", title, "Max Cameron"), "-");
+        assert_eq!(credit("LP Duo", "Coast", ""), "Sonja Lončar & Andrija Pavlović");
+        assert_eq!(credit("LP Duo", "Coast", "Another composer"), "-");
+        assert_eq!(credit("LP Duo", "Spring Passes", ""), "-");
+        assert_eq!(name(find_composer("Andy Pavlov", false)), "Andrija Pavlović");
+        assert_eq!(name(find_composer("Pavlović", true)), "Andrija Pavlović");
+        assert_eq!(name(find_composer("Božičević", true)), "Ivan Božičević");
+        assert_eq!(known(find_composer("Lawson", true).unwrap()).period, "Contemporary");
+        assert_eq!(known(find_composer("Stanley Myers", true).unwrap()).period, "Modern");
+    }
+
+    #[test]
+    fn numbered_works_in_one_opus() {
+        let title = "Nocturne in E-flat major, op. 9, no. 2";
+        assert_eq!(work_catalogue(title).as_deref(), Some("cat op 9 no 2"));
+        assert_eq!(work_catalogue(title), work_catalogue("Nocturne Op.9 No.2"));
+        assert_eq!(work_catalogue(title), work_catalogue("Nocturne No. 2 in E flat, Op. 9 No. 2"));
+        assert_ne!(work_catalogue(title), work_catalogue("Nocturne in B major, Op. 9 No. 3"));
+        assert_ne!(work_catalogue(title), work_catalogue("Nocturne in F-sharp major, Op. 15 No. 2"));
     }
 
     #[test]
