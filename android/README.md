@@ -93,8 +93,11 @@ Pushing a version tag builds and signs both APKs and attaches them to the
   website. The key is `fdroid-repo.p12` in `~/.config/trill-android`, with its
   password beside it. It signs the list of versions, not the app. Keep a
   protected backup: if it's lost, everyone has to add the repository again.
-- **Google Play** takes an app bundle. Run `./gradlew :app:bundlePlayRelease`,
-  then sign it with `scripts/sign.sh`.
+- **Google Play** takes an app bundle. A version tag also builds one and puts it
+  on the internal testing track, once [play-setup.sh](../packaging/play-setup.sh)
+  has been run and its two values are saved as GitHub repository variables.
+  Move a release to other tracks in Play Console. To build one by hand, run
+  `./gradlew :app:bundlePlayRelease`, then sign it with `scripts/sign.sh`.
   The bundle also holds R8's mapping file and the native libraries' symbol
   tables, which Play uses to make crash reports readable. The APKs leave them out.
 - Release builds are shrunk by R8, and debug builds aren't. If you add a class
