@@ -90,6 +90,8 @@ Pushing a version tag builds and signs both APKs and attaches them to the
   then sign it with `scripts/sign.sh`.
 - The store text is in [fastlane](../fastlane/metadata/android/en-US). For each
   release you can add `changelogs/<versionCode>.txt` (500 characters at most).
+  The screenshots show a demo library: the artists and albums are invented,
+  and the covers use CC0 paintings from the Smithsonian American Art Museum.
 
 ## Development
 
