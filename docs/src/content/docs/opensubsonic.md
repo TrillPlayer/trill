@@ -48,12 +48,12 @@ app passwords to survive a restore.
   are personal to your OpenSubsonic account.
 - Manage private music playlists. A playlist with missing tracks, URLs or
   non-music items is read-only. Only available music tracks are returned.
-- Save a queue and position per listener, separate from the queues in your
-  rooms. Submit plays to Trill's listening statistics.
+- Save a queue and position per listener, separate from the queues on your
+  players. Submit plays to Trill's listening statistics.
 
 When an app reports playback, signed-in adults can see it in the player
 picker. The app controls playback. It can't join a sync group, control a
-room or act as a jukebox. Fetching a stream alone never counts as a play.
+player or act as a jukebox. Fetching a stream alone never counts as a play.
 
 ## Scrobbling
 

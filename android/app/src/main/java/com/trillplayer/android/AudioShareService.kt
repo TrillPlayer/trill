@@ -124,8 +124,8 @@ class AudioShareService : Service() {
             main.post {
                 finish(when (response?.code) {
                     401, 403 -> "Sign in to Trill on your home network"
-                    409 -> "Room unavailable or group changed. Choose a room again."
-                    else -> if (playing) "Phone audio sharing ended" else "Couldn’t connect to that room"
+                    409 -> "Player unavailable or group changed. Choose a player again."
+                    else -> if (playing) "Phone audio sharing ended" else "Couldn’t connect to that player"
                 })
             }
         }

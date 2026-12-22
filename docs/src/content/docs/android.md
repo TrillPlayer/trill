@@ -14,9 +14,9 @@ Trill's web receiver instead.
 Open **Trill** on the same Wi-Fi as the server. Choose the discovered server
 or enter its address, for example `192.168.1.10:9000`. Select the phone in the
 player picker to hear music locally. Selecting the kitchen instead turns the
-phone into a remote for that room.
+phone into a remote for that player.
 While Trill is open, the phone's volume buttons change that
-room's volume and briefly show Trill's volume slider.
+player's volume and briefly show Trill's volume slider.
 
 ![Phone showing track progress, artwork and transport controls](../../assets/phone.webp)
 
@@ -33,5 +33,5 @@ Use **Download** on an album or book page to keep it on the phone. When the
 phone plays something it has downloaded, it plays its own copy instead of
 streaming it, whether you're at home or away, and checks in with Trill only
 every five seconds. The track carries on if the connection drops. When the
-phone is synced with other rooms, Trill streams to it as usual so the rooms
+phone is synced with other players, Trill streams to it as usual so they
 stay together.

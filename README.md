@@ -25,12 +25,12 @@
 
 Trill serves your music and audiobooks from a Linux machine at home.
 Play through a browser, an Android phone or TV, or the Squeezeboxes you
-already own. Group rooms for album night and let everyone pick up their
+already own. Group players for album night and let everyone pick up their
 own bedtime story the next day.
 
 Each listener can [scrobble their music](docs/src/content/docs/preferences.md#scrobbling)
 to Last.fm, Libre.fm, ListenBrainz or a self-hosted server such as Maloja.
-A song playing in three synced rooms counts once.
+A song playing on three synced players counts once.
 
 ## Quick start
 
@@ -58,7 +58,7 @@ Add `--audiobooks "$HOME/Audiobooks"` for a separate book library.
 
 Install the APK (`trill-vX.Y.Z-android.apk`) on an ARM phone running Android 9 or later. Open Trill,
 choose your server on Wi-Fi and select the phone to play locally. Pick a
-different room to use the phone as a remote. [Phone guide](docs/src/content/docs/android.md)
+different player to use the phone as a remote. [Phone guide](docs/src/content/docs/android.md)
 
 ### 3. Android TV
 
@@ -73,7 +73,7 @@ playback controls to follow the lyrics. [TV guide](docs/src/content/docs/tv.md)
 Tagged debug builds after v0.1.3 share a test signature. Older builds may need a fresh install.
 The previous standalone TV app keeps its own settings.
 
-[Add a room](docs/src/content/docs/rooms.md) ·
+[Add a player](docs/src/content/docs/rooms.md) ·
 [OpenSubsonic](docs/src/content/docs/opensubsonic.md) ·
 [Home Assistant](docs/src/content/docs/home-assistant.md) ·
 [Books at bedtime](docs/src/content/docs/books.md) ·

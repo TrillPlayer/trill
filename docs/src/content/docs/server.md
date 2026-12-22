@@ -3,7 +3,7 @@ title: Start the Linux server
 description: Install the server on amd64 or arm64 and play a track in the browser.
 ---
 
-Run Trill on the machine that can read your music. One server can serve all your rooms.
+Run Trill on the machine that can read your music. One server can serve all your players.
 
 ## Install
 

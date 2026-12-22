@@ -12,7 +12,7 @@ trill --music "$HOME/Music" --audiobooks "$HOME/Audiobooks"
 Open **Audiobooks**, choose a book and select the bedroom player. Check the
 listener before you start so Trill saves progress for the right person.
 Set a sleep timer from **Sleep timer** on Now Playing or the moon button under
-the queue: it fades the room out and switches it off after 15 to 90 minutes,
+the queue: it fades the player out and switches it off after 15 to 90 minutes,
 or at the end of the song or chapter, even with your phone closed. The next
 evening, resume the book and replay the end of the previous chapter if you
 need a reminder.
@@ -49,10 +49,10 @@ set), the story stops then instead, and the start message says so. A story
 started at 8:30 pm on a player that may play until 9 pm runs for 30 minutes,
 not two hours.
 
-In the player picker, rooms in a bedtime story, and rooms past their bedtime
+In the player picker, players in a bedtime story, and players past their bedtime
 or listening time, sit behind a divider such as **2 players in bedtime**.
 Select the divider to show them. This stops a stray tap from switching one on,
-grouping it or moving music to it. The room you are already on always stays in
+grouping it or moving music to it. The player you are already on always stays in
 view.
 
 ## Covers

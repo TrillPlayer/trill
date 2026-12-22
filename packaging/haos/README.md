@@ -34,7 +34,7 @@ then **Update** (`ha apps update <slug> --backup`).
    covers Samba and SSH access.
 3. Choose an output and name, save, then start the app. See the
    [configuration guide](trill_player/DOCS.md) for discovery, a server override,
-   multiple rooms and troubleshooting.
+   multiple players and troubleshooting.
 
 Supervisor builds a small runtime from the bundle. Installation needs access
 to Docker Hub and the Debian package mirrors. No Git credentials or Rust
@@ -75,4 +75,4 @@ one is set.
 
 [TrillPlayer/ha-songboard](https://github.com/TrillPlayer/ha-songboard)
 bundles the integration and card together. Use the Squeezebox media player
-entity to follow any Trill room. It works independently of this HAOS app.
+entity to follow any Trill player. It works independently of this HAOS app.

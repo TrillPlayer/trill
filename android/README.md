@@ -3,7 +3,7 @@
 Trill for Android plays a Trill library at home and keeps selected music
 and audiobooks on the phone for offline listening. At home the native
 libtrill player can join compatible Squeezebox and Trill sync groups. The
-app can also control another room while showing its media controls.
+app can also control another player while showing its media controls.
 
 The phone and Android TV now share one application ID, `com.trillplayer.android`.
 Use CMake, Ninja, Git, Python 3.11+, the pinned projectM checkout and both Rust targets.
@@ -57,7 +57,7 @@ key, so either can update the other.
 Open Trill on your home network, select the discovered server or enter its
 address, and choose a listener. A bare address uses HTTP on port 9000.
 Select **This phone** to listen locally, or use the player menu to
-join an existing room. Local listening uses Android media volume.
+join an existing player. Local listening uses Android media volume.
 
 Use **Download** on an album or book page. Open **Downloads** in the player
 menu for offline playback and the option to keep the current audiobook

@@ -6,7 +6,7 @@ You need a Trill server on your network. It's free, open source and runs on Linu
 <ul>
 <li>Browse and search your albums, artists, playlists, audiobooks, podcasts and radio.</li>
 <li>Play on the phone, in sync with Squeezebox and other Trill players.</li>
-<li>Control any room from the app, the lock screen or your headphones.</li>
+<li>Control any player from the app, the lock screen or your headphones.</li>
 <li>Download albums and audiobooks to play offline. Your place in a book catches up when you reconnect.</li>
 <li>Keep the audiobook you're reading downloaded automatically.</li>
 </ul>

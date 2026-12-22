@@ -66,7 +66,7 @@ internal class AudioShareLauncher(private val activity: ComponentActivity) {
         check(Build.VERSION.SDK_INT >= 29) { "Sharing requires Android 10 or later" }
         if (pending != null || chooser?.isShowing == true || AudioShareService.room != null) return
         val targets = withContext(Dispatchers.IO) { api.shareTargets(account).objects() }
-        check(targets.isNotEmpty()) { "No other rooms available. Check player connections, groups and listening rules." }
+        check(targets.isNotEmpty()) { "No other players available. Check player connections, groups and listening rules." }
         if (activity.isFinishing || activity.isDestroyed || api.account != account || chooser?.isShowing == true) return
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
