@@ -79,6 +79,8 @@ window.TrillAndroid = (() => {
     }
   }
 
+  const privacyLink = () => h("a", { href: "https://trillplayer.com/privacy/" }, "Privacy policy");
+
   function setup() {
     pairing = true;
     root.classList.add("android-setup");
@@ -140,7 +142,8 @@ window.TrillAndroid = (() => {
       pairing = false;
       root.classList.remove("android-setup");
       load().catch((e) => toast(e.message, true));
-    } }, "Back") : null);
+    } }, "Back") : null,
+    h("p", { class: "muted" }, privacyLink()));
     fill(view, form);
     scan();
   }
@@ -170,6 +173,7 @@ window.TrillAndroid = (() => {
       closePicker();
       setup();
     } }, "Change server"));
+    foot.append(privacyLink());
     await checkContext();
     await pollPlayback();
     setInterval(() => {

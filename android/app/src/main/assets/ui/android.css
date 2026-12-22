@@ -5,7 +5,7 @@
 .android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; }
 .android-app:not(.android-offline) :is(.native-downloads, .android-change-server) { display: none; }
 .android-offline .side > :not(.side-head, .native-downloads), .android-offline .tabs > :not(.native-downloads),
-.android-offline #picker .foot > a:not([href="#/downloads"]) { display: none; }
+.android-offline #picker .foot > a[href^="#"]:not([href="#/downloads"]) { display: none; }
 .android-offline #chip-name { font-size: 0; }
 .android-offline #chip-name::after { content: "This phone"; font-size: 14px; }
 .android-offline:not(.download-playing) .bar { display: none; }

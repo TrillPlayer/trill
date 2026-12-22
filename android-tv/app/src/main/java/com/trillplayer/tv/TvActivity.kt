@@ -1940,7 +1940,8 @@ class TvActivity : ComponentActivity() {
                 else "Not signed in · no parental rules on this TV (set them in Trill’s settings)"
         }
         content.addView(text("Build $buildTime", 19, muted).apply { setPadding(0, dp(4), 0, 0) })
-        content.addView(text("MilkDrop visualisations by projectM (LGPL-2.1)", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
+        content.addView(text("MilkDrop visualisations by projectM (LGPL-2.1)", 19, muted).apply { setPadding(0, dp(4), 0, 0) })
+        content.addView(text("Privacy policy: trillplayer.com/privacy", 19, muted).apply { setPadding(0, dp(4), 0, dp(8)) })
         content.addView(button("Audio output") { audioScreen() }, itemParams())
         content.addView(button(if (account?.guest == true) "Sign in or change server" else "Switch listener or server") { setupScreen() }, itemParams())
         if (account?.guest != true) content.addView(button("Sign out") {
