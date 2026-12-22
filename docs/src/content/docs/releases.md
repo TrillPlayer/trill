@@ -19,9 +19,9 @@ description: The main changes in each Trill release.
 
 ### Players that stay in sync
 
-- If a Squeezebox Radio drops out while playing MP3s in a group, set
-  `squeezebox_pcm` to `true` under `[sync]`. Trill then sends that group
-  uncompressed audio, which uses more bandwidth.
+- There’s an experimental setting for Squeezeboxes that drop a moment of sound
+  while playing MP3s in a group. Set `squeezebox_pcm` to `true` under
+  `[sync]` to send them uncompressed audio. It’s untested and may not help.
 
 ## v0.1.9
 
