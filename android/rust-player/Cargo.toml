@@ -9,4 +9,6 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-trill-slimproto-player = { path = "../../slimproto-player", default-features = false, features = ["aac"] }
+# Through the link beside this file: Cargo names symbols after the full path of
+# a crate outside this folder, which would stop others rebuilding the same APK.
+trill-slimproto-player = { path = "slimproto-player", default-features = false, features = ["aac"] }

@@ -56,7 +56,9 @@ android {
         sourceSets.getByName(store).kotlin.srcDir(tv.resolve("app/src/$store/java"))
     }
     packaging {
-        jniLibs.keepDebugSymbols.add("**/libtrill_rust_player.so")
+        // Our scripts strip these. Gradle would strip them again only on machines
+        // that have its preferred NDK, and the APKs would differ.
+        jniLibs.keepDebugSymbols.add("**/*.so")
     }
 
     buildFeatures {
@@ -85,6 +87,8 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.5")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Cast asks for Fragment 1.1, which is too old for activity results.
+    constraints { "playImplementation"("androidx.fragment:fragment:1.8.9") }
     constraints { implementation("com.google.guava:guava:33.8.0-android") { because("CVE-2026-102554") } }
     kapt("androidx.room:room-compiler:2.8.5")
     // Room 2.8's compiler reads Kotlin metadata only up to 2.3 on its own.

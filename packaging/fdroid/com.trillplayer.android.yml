@@ -30,7 +30,6 @@ Builds:
     prebuild:
       - ../scripts/prepare-projectm.sh
       - cd ../rust-player
-      - rustup toolchain install
       - cargo fetch --locked
     scandelete:
       - fuzz/seeds

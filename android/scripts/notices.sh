@@ -15,5 +15,5 @@ cp "$project/vendor/projectm-eval/LICENSE.md" "$out/projectm-eval-MIT.md"
 # Sorted, undated and unowned, so that others can rebuild the APK exactly.
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=a=rX,u+w -cf "$out/relink.tar" --exclude=.git --exclude=.github --exclude=target --exclude=projectm/docs --exclude=projectm/background.png --exclude=projectm/presets/tests --exclude='*.pyc' \
     slimproto-player/{src,Cargo.toml,Cargo.lock,LICENSE,LICENSE-APACHE} \
-    android/rust-player/{src,Cargo.toml,Cargo.lock,rust-toolchain.toml,jni.c} android/scripts/build-rust-player.sh \
+    android/rust-player/{src,slimproto-player,Cargo.toml,Cargo.lock,rust-toolchain.toml,jni.c} android/scripts/build-rust-player.sh \
     android-tv/{milkdrop,scripts,presets} "$project" -C "$stage" rust
