@@ -162,6 +162,11 @@
 # jump up to about 80 ms apart when the track changes. Uses more bandwidth.
 #decode_mp3 = true
 
+# Send Squeezeboxes those decoded MP3s uncompressed instead of as FLAC. Try it
+# if one drops a fraction of a second of sound. Needs a steady 1.4 Mbit/s of
+# Wi-Fi to each.
+#squeezebox_pcm = false
+
 
 [players]
 # Players that stop connecting (old browsers, test players, a speaker that

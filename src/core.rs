@@ -1264,7 +1264,8 @@ impl Core {
                     None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms),
                 };
                 let planned = if self.levels_mp3(id) {
-                    planned.map(|(plan, fmt)| crate::stream::level(plan, fmt, src, &p.caps))
+                    planned.map(|(plan, fmt)| crate::stream::level(plan, fmt, src, &p.caps,
+                        self.server.cfg.sync.squeezebox_pcm && p.hardware_network()))
                 } else {
                     planned
                 };
