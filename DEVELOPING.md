@@ -150,6 +150,9 @@ writes that file and caps its size. It backs up its database once a day into
   Resuming staggers the players by how far apart they stopped. How early a
   Trill player comes in when it starts or joins is learned per leader and
   allowed for next time ("came in"), until the server restarts.
+  Squeezebox firmware and Symphonia trim encoder padding from MP3s by
+  different rules, up to 80 ms apart per track, so a group with a Squeezebox
+  gets MP3s decoded here and sent as FLAC (`stream::level`, `sync.decode_mp3`).
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. The header's DJ button opens a panel that

@@ -320,11 +320,15 @@ impl Default for RadioConfig {
 #[serde(default)]
 pub struct SyncConfig {
     pub threshold_ms: u32,
+    /// In a group with a Squeezebox, send MP3s to every player decoded and
+    /// trimmed here, as FLAC. Players trim MP3s by different rules, so they
+    /// would come out of step at each track change.
+    pub decode_mp3: bool,
 }
 
 impl Default for SyncConfig {
     fn default() -> Self {
-        SyncConfig { threshold_ms: 10 }
+        SyncConfig { threshold_ms: 10, decode_mp3: true }
     }
 }
 

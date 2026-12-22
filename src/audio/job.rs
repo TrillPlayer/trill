@@ -870,6 +870,19 @@ mod tests {
         assert!(frames.abs_diff(44100) < 1100, "{frames}");
     }
 
+    /// TRILL_MP3=file,file cargo test --release real_mp3s -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_mp3s_as_flac() {
+        for path in std::env::var("TRILL_MP3").unwrap().split(',').map(Path::new) {
+            let job = Job { output: Output::FlacStream { rate: 44100, bits: 16, channels: 2 }, ..job(Output::F64) };
+            let (mut out, t) = (vec![], std::time::Instant::now());
+            run_file(&job, path, "mp3", &mut out).unwrap();
+            let took = t.elapsed().as_secs_f32();
+            std::fs::write(std::env::temp_dir().join(path.file_name().unwrap()).with_extension("check.flac"), &out).unwrap();
+            println!("{}: {} bytes from {}, {took:.1} s", path.display(), out.len(), path.metadata().unwrap().len());
+        }
+    }
     #[test]
     fn keeps_pcm_exact_without_resampling() {
         let mut out = Vec::new();

@@ -46,7 +46,8 @@ impl PlayerRt {
         native_session(&self.helo)
     }
 
-    fn hardware_network(&self) -> bool {
+    /// Logitech's own hardware.
+    pub(super) fn hardware_network(&self) -> bool {
         matches!(self.helo.device_id, 2 | 4 | 5 | 7 | 10)
             || matches!(self.model.as_str(), "baby" | "radio" | "fab4" | "touch" | "controller")
     }

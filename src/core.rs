@@ -1226,6 +1226,15 @@ impl Core {
         (mult * 65536.0) as u32
     }
 
+    /// Whether `id` is grouped with (or is) a Squeezebox, whose decoder trims
+    /// MP3s by its own rules, so that MP3s are decoded here for all of them.
+    /// Not over the relay, which would re-encode them.
+    fn levels_mp3(&self, id: &str) -> bool {
+        let members = self.active_members(&self.master_of(id));
+        self.server.cfg.sync.decode_mp3 && members.len() > 1 && !self.tunnelled(id)
+            && members.iter().any(|m| self.players[m].hardware_network())
+    }
+
     /// Send a `strm s` for `playing` to player `id`. Returns false if the
     /// item can't be played on this player.
     fn send_stream(&mut self, id: &str, playing: &Playing, autostart: u8) -> bool {
@@ -1253,6 +1262,11 @@ impl Core {
                 let planned = match sound {
                     Some(sound) => Some(crate::stream::sound_plan(&path, src, &p.caps, playing.offset_ms, sound)),
                     None => crate::stream::plan(&path, src, &p.caps, playing.offset_ms),
+                };
+                let planned = if self.levels_mp3(id) {
+                    planned.map(|(plan, fmt)| crate::stream::level(plan, fmt, src, &p.caps))
+                } else {
+                    planned
                 };
                 // A connection too slow for that gets MP3 at a rate it can carry.
                 let natural = planned.as_ref().map_or(0, |(plan, _)| crate::stream::estimated_kbps(plan, u32::from(tr.bitrate_kbps)));

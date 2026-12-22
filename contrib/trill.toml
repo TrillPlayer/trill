@@ -157,6 +157,10 @@
 # than this many milliseconds. Raised automatically for any player whose
 # timing reports are noisy.
 #threshold_ms = 10
+# When a Squeezebox is in the group, decode MP3s on the server and send every
+# player the same FLAC. Players trim MP3s differently, so without this they can
+# jump up to about 80 ms apart when the track changes. Uses more bandwidth.
+#decode_mp3 = true
 
 
 [players]
