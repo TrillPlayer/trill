@@ -106,6 +106,8 @@ pub struct Transport {
     pub output_buf: (u32, u32),
     pub ready: bool,
     pub paused: bool,
+    /// The player has said where it stopped for the current pause.
+    halted: bool,
     pub clock: Clock,
     pub sync: SyncState,
     /// Seek offset (ms) each stream started at, by seq.
@@ -139,6 +141,7 @@ impl Transport {
             output_buf: (0, 0),
             ready: false,
             paused: false,
+            halted: false,
             clock: Clock::default(),
             sync: SyncState::default(),
             offsets: VecDeque::new(),
@@ -226,6 +229,8 @@ pub struct PlayerRt {
     pub idle_since: Option<Instant>,
     /// What the player last said of its battery, and when.
     battery: Option<(Battery, Instant)>,
+    /// How early it has been starting against other leaders.
+    start_bias: sync::StartBias,
     /// The last `seq_no` a SqueezePlay device (Radio, Touch, Controller)
     /// attached to a change it made. Status must echo it back, or the device
     /// assumes its change was missed and sends it again, forever.
@@ -626,6 +631,7 @@ impl Core {
                 idle_since: None,
                 seq_no: 0,
                 battery: None,
+                start_bias: Default::default(),
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
                 remote_title: None,
                 interrupted: None,
@@ -943,6 +949,9 @@ impl Core {
         {
             let Some(p) = self.players.get_mut(mac) else { return };
             fresh = s.jiffies != p.tr.jiffies;
+            if !p.tr.paused && p.tr.playing_seq.is_some() && sync::stalled((p.tr.jiffies, p.tr.elapsed_ms), (s.jiffies, s.elapsed_ms)) {
+                p.tr.sync.distrust(at);
+            }
             p.tr.elapsed_ms = s.elapsed_ms;
             p.tr.jiffies = s.jiffies;
             p.tr.stat_at = at;
@@ -957,6 +966,9 @@ impl Core {
         }
         let m = self.master_of(mac);
         match ev.as_str() {
+            "STMp" => {
+                if let Some(p) = self.players.get_mut(mac) { p.tr.halted = p.tr.paused; }
+            }
             "STMs" => self.on_track_started(&m, mac, s.elapsed_ms),
             "STMd" => {
                 if let Some(p) = self.players.get_mut(mac) { p.tr.decoded_seq = p.tr.sent.back().copied(); }
@@ -1639,9 +1651,12 @@ impl Core {
             ready = members.clone();
         }
         let rtt = ready.iter().filter_map(|id| self.players[id].tr.clock.rtt()).max().unwrap_or(20);
-        let start = self.group_start_time(ready.iter().map(String::as_str), 150 + rtt.min(500));
+        let leader = ready[0].clone();
+        let late = ready.iter().map(|id| -self.start_early(id, &leader, false)).max().unwrap_or(0).max(0);
+        let start = self.group_start_time(ready.iter().map(String::as_str), 150 + rtt.min(500) + late as u32);
         for id in &ready {
-            self.unpause_at(id, start);
+            self.unpause_at(id, start.wrapping_add_signed(self.start_early(id, &leader, false)));
+            self.watch_start(id, false);
         }
         tracing::info!("{m}: synced start of {} players", ready.len());
         self.players.get_mut(m).unwrap().sync_wait = None;
@@ -1663,6 +1678,7 @@ impl Core {
         self.send(id, Strm::simple(b'u', jiffies.max(1)).encode());
         if let Some(p) = self.players.get_mut(id) {
             p.tr.paused = false;
+            p.tr.halted = false;
             p.tr.sync.clear_samples();
         }
     }
@@ -2817,7 +2833,9 @@ impl Core {
             (Mode::Play, true) => {
                 for id in self.active_members(&m) {
                     self.send(&id, Strm::simple(b'p', 0).encode());
-                    self.players.get_mut(&id).unwrap().tr.paused = true;
+                    let tr = &mut self.players.get_mut(&id).unwrap().tr;
+                    tr.paused = true;
+                    tr.halted = false;
                 }
                 self.players.get_mut(&m).unwrap().mode = Mode::Pause;
                 for id in self.group(&m) {
@@ -2838,8 +2856,9 @@ impl Core {
                 let members = self.active_members(&m);
                 if members.len() > 1 {
                     let start = self.group_start_time(members.iter().map(String::as_str), 200);
-                    for id in &members {
-                        self.unpause_at(id, start);
+                    let ahead = self.paused_ahead(&members);
+                    for (id, ahead) in members.iter().zip(ahead) {
+                        self.unpause_at(id, start.wrapping_add(ahead));
                     }
                 } else {
                     for id in &members {

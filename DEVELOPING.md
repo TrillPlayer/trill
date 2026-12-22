@@ -147,6 +147,9 @@ writes that file and caps its size. It backs up its database once a day into
   and allows for the seconds a change takes to be heard. Errors over 60 ms
   get one hold or skip. Each is checked: if two have no effect, the rate does it all.
   Holds and skips are logged at info level ("sync hold", "sync catch-up").
+  Resuming staggers the players by how far apart they stopped. How early a
+  Trill player comes in when it starts or joins is learned per leader and
+  allowed for next time ("came in"), until the server restarts.
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. The header's DJ button opens a panel that

@@ -29,6 +29,7 @@
 
 use super::*;
 use steer::Steer;
+use std::collections::{HashMap, hash_map::Entry};
 
 mod steer;
 
@@ -112,6 +113,51 @@ enum NativeFix {
     Hold(i64),
 }
 
+/// How early a player comes in when told to start with a leader, learned from
+/// the first few starts: outputs take their own time to get going. Starting a
+/// track together and joining one that's playing are learned apart.
+#[derive(Default)]
+pub struct StartBias(HashMap<(String, bool), i32>);
+
+impl StartBias {
+    fn get(&self, leader: &str, joining: bool) -> i32 {
+        self.0.get(&(leader.to_string(), joining)).copied().unwrap_or(0)
+    }
+
+    /// It came in `early` ms ahead (or behind, if negative), after what was
+    /// already allowed for.
+    fn learn(&mut self, leader: &str, joining: bool, early: i64) {
+        // Further out than this, something else went wrong.
+        let Some(early) = i32::try_from(early).ok().filter(|ms| ms.abs() <= 1500) else { return };
+        match self.0.entry((leader.to_string(), joining)) {
+            Entry::Vacant(e) => { e.insert(early); }
+            // Starts vary: later ones move it only part of the way.
+            Entry::Occupied(mut e) => *e.get_mut() = (e.get() + early / 2).clamp(-1500, 1500),
+        }
+    }
+}
+
+/// How much later than the player furthest behind each one must resume, given
+/// the positions they stopped at: a pause reaches each at its own moment.
+fn stagger(positions: &[Option<i64>]) -> Vec<u32> {
+    let level = vec![0; positions.len()];
+    let Some(known) = positions.iter().copied().collect::<Option<Vec<i64>>>() else { return level };
+    let first = known.iter().copied().min().unwrap_or(0);
+    // More than a pause accounts for: leave it to drift correction.
+    if known.iter().any(|p| p - first > 3000) { return level; }
+    known.iter().map(|p| (p - first) as u32).collect()
+}
+
+/// Whether a player's audio stood still for much of the time between two
+/// reports of (jiffies, elapsed). A Squeezebox being switched off stops
+/// seconds before it says so, and the others mustn't wait for it.
+pub(super) fn stalled(last: (u32, u32), now: (u32, u32)) -> bool {
+    let dt = i64::from(now.0.wrapping_sub(last.0) as i32);
+    let played = i64::from(now.1) - i64::from(last.1);
+    // Going backwards is a new stream.
+    (300..5000).contains(&dt) && (0..dt * 7 / 10).contains(&played)
+}
+
 struct Pending {
     err: i64,
     /// Server time (ms) after which samples reflect the correction.
@@ -166,6 +212,8 @@ pub struct SyncState {
     /// player has said it's under way.
     native_sent: Option<(Instant, Duration, bool)>,
     steer: Steer,
+    /// A start still to be timed: whether it joined a playing group.
+    starting: Option<bool>,
     native_grouped: bool,
     native_rate_ppm: i32,
     native_sent_seq: Option<u32>,
@@ -184,6 +232,7 @@ impl SyncState {
         self.native_errs.clear();
         self.native_try = None;
         self.native_sent = None;
+        self.starting = None;
         self.steer.restart();
         self.native_sent_seq = None;
     }
@@ -256,6 +305,11 @@ impl SyncState {
             return if size > 0 { NativeFix::Hold(size) } else { NativeFix::Skip(-size) };
         }
         NativeFix::Steer
+    }
+
+    /// Don't compare anything with this player until it has settled.
+    pub(super) fn distrust(&mut self, at: Instant) {
+        self.unstable_until = Some(at + Duration::from_millis(1500));
     }
 
     fn native_unstable(&self) -> bool {
@@ -359,14 +413,13 @@ impl Core {
 
         let reference = members.iter().find_map(|id| {
             let r = &self.players[id];
-            if r.tr.playing_seq != Some(sample.seq) || r.tr.paused || r.tr.sync.rejoin_at.is_some() {
+            if r.tr.playing_seq != Some(sample.seq) || r.tr.paused || r.tr.sync.rejoin_at.is_some() || r.tr.sync.native_unstable() {
                 return None;
             }
             let (stamp, elapsed) = if Self::native_sync_capable(r) {
                 let latest = r.tr.sync.native.filter(|s| {
                     s.seq == sample.seq && s.advancing() && s.at.elapsed() < Duration::from_millis(1250)
                 })?;
-                if r.tr.sync.native_unstable() { return None; }
                 (latest.jiffies.wrapping_sub(r.tr.clock.offset()?), latest.position_ms)
             } else {
                 if r.tr.stat_at.elapsed() >= Duration::from_millis(1250) { return None; }
@@ -399,7 +452,15 @@ impl Core {
                 st.steer.follow(reference, sample.seq, st.clock_drift_ppm.unwrap_or(0));
                 let failed = st.native_fails;
                 let can_skip = duration == 0 || pos - err + 100 < i64::from(duration);
-                match st.native_fix(err, threshold, sample.flags & 2 != 0, can_skip, sample.at) {
+                let fix = st.native_fix(err, threshold, sample.flags & 2 != 0, can_skip, sample.at);
+                let measured = match &fix {
+                    NativeFix::Hold(ms) => Some(*ms),
+                    NativeFix::Skip(ms) => Some(-ms),
+                    _ if st.native_errs.len() == 3 => Some(median(st.native_errs.make_contiguous())),
+                    _ => None,
+                };
+                let started = measured.and_then(|early| Some((st.starting.take()?, early)));
+                match fix {
                     NativeFix::Skip(ms) => {
                         seek_ms = sample.position_ms.saturating_add(ms as u32).saturating_add((rtt / 2).min(40));
                         st.native_hold_until = Some(sample.at + Duration::from_millis(400));
@@ -428,6 +489,13 @@ impl Core {
                     tracing::info!("{mac}: holds and skips have no effect on this player; adjusting its speed instead");
                 }
                 if st.corrections.len() > 20 { st.corrections.pop_front(); }
+                if let Some((joining, early)) = started {
+                    let leader = reference.clone();
+                    let bias = &mut self.players.get_mut(mac).unwrap().start_bias;
+                    let allowed = bias.get(&leader, joining);
+                    bias.learn(&leader, joining, early);
+                    tracing::info!("{mac}: came in {early} ms ahead of {leader} (allowed {allowed} ms, now {} ms)", bias.get(&leader, joining));
+                }
             }
         }
         let st = &mut self.players.get_mut(mac).unwrap().tr.sync;
@@ -601,7 +669,8 @@ impl Core {
         }
         let Some(cur) = self.players.get(m).and_then(|p| p.cur.clone()).filter(|c| c.started) else { return };
         let remote = matches!(cur.item, Item::Url { .. });
-        let start = self.group_start_time([id], REJOIN_LEAD_MS);
+        let early = self.start_early(id, &self.leader_for(m, id), true);
+        let start = self.group_start_time([id], REJOIN_LEAD_MS + (-early).max(0) as u32);
         let lead = start.wrapping_sub(self.server.now_ms() as u32);
         let reference_delay = self.elapsed_reference(m, cur.seq).map_or(0, |p| p.prefs.sync_delay_ms);
         let seek = self.elapsed_ms(m).saturating_add(lead).saturating_add_signed(-reference_delay);
@@ -634,9 +703,44 @@ impl Core {
         let now = self.server.now_ms() as u32;
         let delay = self.players[id].prefs.sync_delay_ms as u32;
         let has_notice = start.wrapping_sub(delay).wrapping_sub(now) as i32 > 80;
-        let at = if has_notice { start } else { now.wrapping_add(150).wrapping_add(delay) };
+        let at = if has_notice {
+            let leader = self.leader_for(&self.master_of(id), id);
+            start.wrapping_add_signed(self.start_early(id, &leader, true))
+        } else {
+            now.wrapping_add(150).wrapping_add(delay)
+        };
         self.unpause_at(id, at);
+        // A late start says nothing about how the player starts.
+        if has_notice { self.watch_start(id, true); }
         true
+    }
+
+    /// The player that `id` will be measured against.
+    fn leader_for(&self, m: &str, id: &str) -> String {
+        self.active_members(m).into_iter().find(|other| other != id).unwrap_or_default()
+    }
+
+    /// How early `id` is expected to come in against `leader`, in ms.
+    pub(super) fn start_early(&self, id: &str, leader: &str, joining: bool) -> i32 {
+        if id == leader { return 0; }
+        self.players.get(id).map_or(0, |p| p.start_bias.get(leader, joining))
+    }
+
+    /// Time the start just sent to `id`, to do better next time.
+    pub(super) fn watch_start(&mut self, id: &str, joining: bool) {
+        if let Some(p) = self.players.get_mut(id) {
+            p.tr.sync.starting = Some(joining);
+        }
+    }
+
+    /// How much later each paused member must resume to be level again.
+    pub(super) fn paused_ahead(&self, members: &[String]) -> Vec<u32> {
+        let seq = members.first().and_then(|id| self.players[id].tr.playing_seq);
+        stagger(&members.iter().map(|id| {
+            let p = &self.players[id];
+            let seq = p.tr.playing_seq.filter(|s| p.tr.halted && Some(*s) == seq)?;
+            Some(i64::from(Self::stream_offset(p, seq)) + i64::from(p.tr.elapsed_ms))
+        }).collect::<Vec<_>>())
     }
 
     /// Periodic: bring in members that aren't playing the group's track.
@@ -715,6 +819,36 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_that_stops_without_saying_so_isnt_followed() {
+        assert!(!stalled((1000, 500), (2000, 1498)));
+        assert!(stalled((1000, 500), (2000, 900)));
+        assert!(stalled((1000, 500), (2000, 500)));
+        assert!(!stalled((1000, 200_000), (2000, 300)), "a new stream");
+        assert!(!stalled((1000, 500), (1020, 500)), "too close together to tell");
+    }
+
+    #[test]
+    fn players_that_paused_apart_resume_together() {
+        // As Kitchen and a Radio stopped on 2026-12-22, 110 ms apart.
+        assert_eq!(stagger(&[Some(190_877), Some(190_767)]), [110, 0]);
+        assert_eq!(stagger(&[Some(5000), None]), [0, 0], "one hasn't said where it stopped");
+        assert_eq!(stagger(&[Some(9000), Some(1000)]), [0, 0], "not one pause's worth");
+        assert!(stagger(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_player_that_starts_early_is_started_later_next_time() {
+        let mut bias = StartBias::default();
+        bias.learn("radio", true, 300);
+        assert_eq!((bias.get("radio", true), bias.get("radio", false), bias.get("other", true)), (300, 0, 0));
+        // Once allowed for, what's left is small, and one odd start doesn't undo it.
+        bias.learn("radio", true, -20);
+        assert_eq!(bias.get("radio", true), 290);
+        bias.learn("radio", true, 5000);
+        assert_eq!(bias.get("radio", true), 290);
+    }
 
     /// Play against a reference for `seconds`, `err` ms ahead. Corrections
     /// take effect 3 s late, as through a deep output queue. Returns the
