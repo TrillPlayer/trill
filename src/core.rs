@@ -119,6 +119,12 @@ pub struct Transport {
     network: network::LinkHealth,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
 impl Transport {
     fn new() -> Self {
         let now = Instant::now();
@@ -218,6 +224,8 @@ pub struct PlayerRt {
     /// When this player (on, connected) last stopped playing; it switches
     /// itself off after IDLE_OFF.
     pub idle_since: Option<Instant>,
+    /// What the player last said of its battery, and when.
+    battery: Option<(Battery, Instant)>,
     /// The last `seq_no` a SqueezePlay device (Radio, Touch, Controller)
     /// attached to a change it made. Status must echo it back, or the device
     /// assumes its change was missed and sends it again, forever.
@@ -617,6 +625,7 @@ impl Core {
                 sleep_at,
                 idle_since: None,
                 seq_no: 0,
+                battery: None,
                 playlist_ts: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
                 remote_title: None,
                 interrupted: None,
@@ -2464,6 +2473,7 @@ impl Core {
             "firmware": p.firmware,
             "local_volume": p.local_volume(),
             "network": self.player_network(id),
+            "battery": self.battery(id),
             "casting": p.prefs.casting.unwrap_or(false),
         })
     }
@@ -2523,6 +2533,9 @@ impl Core {
         }
         r.insert("power".into(), json!(p.power as u8));
         r.insert("signalstrength".into(), json!(p.tr.signal));
+        if let Some(battery) = self.battery(id) {
+            r.insert("battery".into(), json!(battery));
+        }
         r.insert("mode".into(), json!(mp.mode.as_str()));
         let volume = i32::from(p.listening_volume());
         r.insert("mixer volume".into(), json!(if p.local_volume() { self.output_volume(id) as i32 } else if p.muted { -volume } else { volume }));
@@ -3215,6 +3228,23 @@ impl Core {
         self.send(id, slimproto::setd_name(name));
         self.mark(id);
         self.notify(id, &["name", name]);
+    }
+
+    pub fn set_battery(&mut self, id: &str, battery: Battery) -> Result<(), String> {
+        let p = self.players.get_mut(id).ok_or("Unknown player")?;
+        let changed = p.battery.is_none_or(|(old, _)| old != battery);
+        p.battery = Some((battery, Instant::now()));
+        if changed {
+            self.notify(id, &["battery"]);
+        }
+        Ok(())
+    }
+
+    /// A connected player's battery. Players repeat their report every few
+    /// minutes, so an old one means they've stopped (or lost the battery).
+    fn battery(&self, id: &str) -> Option<Battery> {
+        let p = self.players.get(id).filter(|p| p.conn.is_some())?;
+        p.battery.filter(|(_, at)| at.elapsed() < Duration::from_secs(20 * 60)).map(|(battery, _)| battery)
     }
 
     /// Save something on a preset button (1 to 6).

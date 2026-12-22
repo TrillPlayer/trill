@@ -282,8 +282,8 @@ function receivePlayers(players, states, local) {
   const wasWaiting = waitingForPlayer;
   waitingForPlayer = !!S.pid && !mobile?.isPhone(S.pid) && S.pid !== WP.player && !selected;
   for (const node of document.querySelectorAll("[data-room-network]")) {
-    const data = S.players.find((p) => p.playerid === node.dataset.roomNetwork)?.network;
-    node.textContent = roomNetworkText(data);
+    const player = S.players.find((p) => p.playerid === node.dataset.roomNetwork);
+    node.textContent = roomNetworkText(player?.network, player?.battery);
     node.hidden = !node.textContent;
   }
   renderChip();
@@ -6959,9 +6959,14 @@ function tickLyrics(t, force) {
 
 // ---------------------------------------------------------------- players & groups
 const playerSettingsUrl = (id) => `#/settings/devices/${enc(id)}`;
-function roomNetworkText(network) {
-  if (!network) return "";
+function batteryText(battery) {
+  if (!battery) return null;
+  return `Battery ${battery.percent}%${battery.charging ? ", charging" : battery.percent <= 15 ? ", low" : ""}`;
+}
+function roomNetworkText(network, battery) {
+  if (!network) return batteryText(battery) || "";
   const parts = [
+    batteryText(battery),
     network.wifi_percent != null ? `Wi-Fi ${network.wifi_percent}%` : null,
     network.rtt_ms != null ? `${network.rtt_ms} ms` : null,
     network.weak ? "Unstable link" : null,
@@ -6975,8 +6980,8 @@ function roomNetworkText(network) {
   ];
   return parts.filter(Boolean).join(" · ");
 }
-function roomNetworkStatus(id, data) {
-  const status = roomNetworkText(data);
+function roomNetworkStatus(id, data, battery) {
+  const status = roomNetworkText(data, battery);
   return h("small", { class: "room-network", "data-room-network": id, hidden: !status }, status);
 }
 const canEditPlayer = (id) => !!id && (S.admin || S.canSetPlayers !== false && S.me?.role !== "child" && !pstate[id]?.settings_locked);
@@ -7040,7 +7045,7 @@ async function playersView(remembered) {
         song ? h("small", {}, [song.title, song.artist].filter(Boolean).join(" · ")) : null),
       h("div", { class: "room-device" }, deviceDescription(p),
         h("small", {}, p.address || (p.connected === 0 ? "" : p.ip?.replace(/:3483$/, "")))),
-      h("div", { class: "room-link" }, roomNetworkStatus(id, p.network)),
+      h("div", { class: "room-link" }, roomNetworkStatus(id, p.network, p.battery)),
       h("div", { class: "room-status" }, h("span", { class: status === "Playing" ? "playing" : null }, status),
         state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
         state.sleepUntil != null ? pickerBadge("moon", "Sleep timer", state.sleepUntil) : null,
@@ -7599,7 +7604,7 @@ async function playerView(id) {
       offline ? null : h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
     network?.native || network?.can_lower_bandwidth ? h("section", { class: "card" },
       h("h2", {}, "Network playback"),
-      roomNetworkStatus(id, network),
+      roomNetworkStatus(id, network, S.players.find((p) => p.playerid === id)?.battery),
       h("label", { class: "field" }, h("span", {}, network.native ? "Adaptive buffering" : "Bandwidth",
         h("small", {}, network.native ? "Build up a reserve for solo playback when the connection is unreliable."
           : "If the player runs out of audio, Trill restarts it on a smaller stream, about half the size each time, and steps back up after 15 quiet minutes.")),

@@ -5,12 +5,14 @@ package com.trillplayer.android
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -73,6 +75,8 @@ class PlaybackService : MediaSessionService() {
     private var focusHeld = false
     private lateinit var focusRequest: AudioFocusRequest
     private var spokenControls = false
+    private var batterySent: Pair<Int, Int>? = null
+    private var batterySentAt = 0L
 
     private val homeRoutes = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) = refreshHomeRoute()
@@ -299,6 +303,7 @@ class PlaybackService : MediaSessionService() {
                     delay(750)
                     continue
                 }
+                reportBattery(account)
                 if (status.optString("mode") == "play" && !focusHeld) {
                     focusHeld = audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                     if (!focusHeld) home.command("pause", 1)
@@ -313,6 +318,22 @@ class PlaybackService : MediaSessionService() {
                 delay(if (status.optInt("local_copy") == 1) 5_000 else 750)
             }
             if (homeAccount == account) stopHome()
+        }
+    }
+
+    /** Tell Trill this device's battery level: on each change, and again every five minutes. */
+    private suspend fun reportBattery(account: Account) {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+        val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (!battery.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) || level < 0 || scale <= 0) return
+        val now = Pair(level * 100 / scale, if (battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0) 1 else 0)
+        val time = SystemClock.elapsedRealtime()
+        if (now == batterySent && time - batterySentAt < 300_000) return
+        batterySent = now
+        batterySentAt = time
+        withContext(Dispatchers.IO) {
+            runCatching { api.rpc(account, api.playerId, "battery", "percent:${now.first}", "charging:${now.second}") }
         }
     }
 
@@ -346,6 +367,7 @@ class PlaybackService : MediaSessionService() {
         homeRouteRefresh?.cancel()
         homeRouteRefresh = null
         homeAccount = null
+        batterySent = null
         if (focusHeld) audioManager.abandonAudioFocusRequest(focusRequest)
         focusHeld = false
         runCatching { native?.send(Message.obtain(null, EngineService.STOP)) }

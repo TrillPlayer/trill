@@ -2190,6 +2190,14 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                     .iter().all(|key| a.tag(key).is_none())).map(|al| al.id);
             server.call(move |c| play_selection(c, &pid, &a, items, key, source, bookmark)).await
         }
+        // A player on battery reports it: `battery percent:62 charging:0`, on
+        // each change and every few minutes.
+        "battery" => {
+            let percent = a.tag("percent").and_then(|p| p.parse::<u8>().ok()).filter(|p| *p <= 100).ok_or("percent is 0 to 100")?;
+            let charging = a.tag("charging") == Some("1");
+            server.call(move |c| c.set_battery(&pid, crate::core::Battery { percent, charging })).await?;
+            Ok(json!({}))
+        }
         "client" if c1 == "forget" => {
             need_admin(server, caller, &pid)?;
             server
@@ -3077,6 +3085,13 @@ mod radio_menu_tests {
         assert_eq!(status["preset_loop"], json!([1, 1, 0, 0, 0, 0]));
         run(args(&["button", "preset_2.single"])).await.unwrap();
         assert_eq!(queue().await, [Item::Track(three)]);
+
+        // A battery report shows up in the status and the players list.
+        assert!(status["battery"].is_null());
+        run(args(&["battery", "percent:62", "charging:0"])).await.unwrap();
+        assert!(run(args(&["battery", "percent:162"])).await.is_err());
+        let status = run(args(&["status", "-", "1"])).await.unwrap();
+        assert_eq!(status["battery"], json!({"percent": 62, "charging": false}));
 
         // Parental rules hold when a preset is pressed, and when one is saved.
         {

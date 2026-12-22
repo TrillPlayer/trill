@@ -129,6 +129,9 @@ Beyond the LMS compatibility layer described in the README:
   still apply. The Radio shows a popup saying what was queued, saved or refused.
 * SqueezePlay `seq_no` is echoed back, which stopped Radios from re-sending
   their volume and power several times a second.
+* Players on battery can report it (`battery percent:62 charging:0`, on each
+  change and every five minutes). Settings → Devices and the player status show
+  the level. The Android app reports the phone's; Squeezebox Radios don't yet.
 
 **Displays**
 * Boom and Squeezebox 2/3 use server-rendered VFD menus for the music library,
