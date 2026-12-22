@@ -26,6 +26,9 @@ password, set `TRILL_KEYSTORE_PASSWORD` too, as a secret here and in the
 environment for `push.sh`. The signing script checks the pinned certificate
 fingerprint and fails if the key changes. Every release uses this key, on
 GitHub, F-Droid and Google Play, so keep a protected backup.
+
+After the release is published, add it to
+[Trill's own F-Droid repository](android/README.md#publishing).
 See [publishing the Android app](android/README.md#publishing).
 Local Gradle builds still use the developer's debug key. Before installing
 on a household phone or TV, follow the [signed update procedure](android/AGENTS.md#updating-olis-phone-or-tv).

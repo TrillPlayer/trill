@@ -81,11 +81,18 @@ Discovery uses the LAN.
 Pushing a version tag builds and signs both APKs and attaches them to the
 [GitHub release](../DEVELOPING.md).
 
-- **F-Droid** builds `foss` from the tag, using a recipe drafted in
+- **F-Droid's main repository** builds `foss` from the tag, using a recipe drafted in
   [packaging/fdroid](../packaging/fdroid/com.trillplayer.android.yml). It
   publishes our signed APK if its own build matches exactly. Release builds
   therefore use the commit's time, a pinned Rust, and no local paths. Tag
   only committed work, and never replace a release's APK.
+- **Trill's own F-Droid repository** is `https://trillplayer.com/fdroid/repo`.
+  It offers the `foss` APK from the GitHub release. After a release, run
+  [`packaging/fdroid/update-repo.sh ../trill-website`](../packaging/fdroid/update-repo.sh)
+  from the root of this repository on the machine that holds the repository key, then publish the
+  website. The key is `fdroid-repo.p12` in `~/.config/trill-android`, with its
+  password beside it. It signs the list of versions, not the app. Keep a
+  protected backup: if it's lost, everyone has to add the repository again.
 - **Google Play** takes an app bundle. Run `./gradlew :app:bundlePlayRelease`,
   then sign it with `scripts/sign.sh`.
 - The store text is in [fastlane](../fastlane/metadata/android/en-US). For each
