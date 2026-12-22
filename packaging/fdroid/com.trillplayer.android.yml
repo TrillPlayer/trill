@@ -17,9 +17,9 @@ Repo: https://github.com/TrillPlayer/trill.git
 Binaries: https://github.com/TrillPlayer/trill/releases/download/v%v/trill-v%v-android-foss.apk
 
 Builds:
-  - versionName: 0.1.13
-    versionCode: 1013
-    commit: v0.1.13
+  - versionName: 0.1.14
+    versionCode: 1014
+    commit: v0.1.14
     subdir: android/app
     submodules: true
     sudo:
@@ -42,5 +42,5 @@ AllowedAPKSigningKeys: 31ab2cf23cba187116f6e03019c9481bce61fae8949b3ab4e86dbe1b5
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
 UpdateCheckData: android/version.properties|versionCode=(\d+)|.|versionName=([\d.]+)
-CurrentVersion: 0.1.13
-CurrentVersionCode: 1013
+CurrentVersion: 0.1.14
+CurrentVersionCode: 1014
