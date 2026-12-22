@@ -13,7 +13,7 @@ cp trill_player/{config.yaml,Dockerfile,start.sh,players.sh,players.jq,power.sh,
 cp -r trill_player/www "$app/"
 cp trill_player/translations/en.yaml "$app/translations/"
 # Updating the lockfile requires a fresh review of distribution terms.
-echo "e7cb8ca08a1a88fd980e45dbbea39d6a4cf2b44c6133869210d07d8737b3c098  ../../slimproto-player/Cargo.lock" | sha256sum --check
+echo "9909cf8d10955de83301650e9788fef22d99536bbb8a16837d465e76b4b834f2  ../../slimproto-player/Cargo.lock" | sha256sum --check
 cp THIRD-PARTY.md "$app/"
 cp repository.yaml "$stage/"
 cp ../../branding/light/app-icon-256.png "$app/icon.png"

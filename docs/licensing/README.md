@@ -62,6 +62,11 @@ separately installed Debian `lame` package.
   WHATWG data. The app includes that copyright and licence. Preserve the
   [Rust project notices](https://rust-lang.org/policies/licenses/). Review
   updates to the lockfile, compiler and packaging before a new release.
+- 0.1.10 adds five crates, for playing a host's own ALAC, WAV and AIFF
+  files. Four are unmodified Symphonia 0.5.5 crates (codec-alac, codec-pcm,
+  format-isomp4, format-riff) under MPL-2.0, shipped with their source like
+  the others. The fifth, extended, is MIT only, so its notice is in
+  THIRD-PARTY.md.
 - The runtime uses Debian's dynamically linked [PulseAudio](https://www.freedesktop.org/projects/pulseaudio/About/)
   client. It remains replaceable. Keep Debian package notices. Publishing a
   complete prebuilt OCI image would add distribution obligations for the

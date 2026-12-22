@@ -1,3 +1,8 @@
+# 0.1.10
+
+- Stay in sync in a group: the player now carries out Trill's corrections. Since 0.1.8 its longer buffer swallowed them, and the player could stay 400 ms or more out.
+- Know the playing position within a few milliseconds from a second or two after a start. It was up to 0.75 s out for the first 15 to 20 seconds.
+
 # 0.1.9
 
 - A settings page (**Open web UI**, or **Trill Player** in the sidebar): pick the Trill server from the ones found on your network, name the player, and choose its power switch and audio output from lists. Saving restarts the app.
