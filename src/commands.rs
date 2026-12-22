@@ -1485,8 +1485,13 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                         "hasitems": u8::from(show), "type": if show { "link" } else { "audio" }, "player": f.player, "personal": own(f)})
                 })
                 .collect();
+            // SqueezePlay shows an empty list unless a menu says its `offset`,
+            // and asks for long ones a page at a time.
+            let start = a.num(2, 0);
             let menu: Vec<Value> = favs
                 .iter()
+                .skip(start)
+                .take(a.num(3, usize::MAX))
                 .map(|(i, f)| {
                     if let Some(id) = f.url.strip_prefix("podcast:show:") {
                         return json!({"text": f.title, "actions": {"go": {"cmd": ["podcasts", "items"],
@@ -1497,7 +1502,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                         "add": {"cmd": ["favorites", "playlist", "add"], "params": {"item_id": i.to_string()}}}})
                 })
                 .collect();
-            Ok(crate::jive::with_context_menus(json!({"count": items.len(), "title": "Favorites", "loop_loop": items, "item_loop": menu})))
+            Ok(crate::jive::with_context_menus(json!({"count": items.len(), "offset": start, "title": "Favorites", "loop_loop": items, "item_loop": menu})))
         }
         "add" => {
             let url = a.tag("url").ok_or("missing url")?.to_string();
@@ -2973,9 +2978,15 @@ mod radio_menu_tests {
 
     const ID: &str = "00:04:20:00:00:31";
 
+    /// SqueezePlay shows nothing at all unless a menu with items has these.
+    fn shown(menu: &Value) {
+        assert!(menu["count"].as_u64().unwrap() > 0 && menu["offset"].is_u64() && menu["item_loop"].is_array(), "an empty screen: {menu}");
+    }
+
     /// Send what a Squeezebox Radio would for one of an item's actions: the
     /// item's own, else the list's `base` with the item's `params` mixed in.
     fn press(menu: &Value, row: usize, name: &str) -> Vec<String> {
+        shown(menu);
         let item = &menu["item_loop"][row];
         let (action, shared) = match item["actions"].get(name) {
             Some(own) => (own, None),
@@ -2992,6 +3003,7 @@ mod radio_menu_tests {
     }
 
     fn row(menu: &Value, text: &str) -> usize {
+        shown(menu);
         menu["item_loop"].as_array().unwrap().iter().position(|i| i["text"].as_str().unwrap().starts_with(text))
             .unwrap_or_else(|| panic!("no {text} in {menu}"))
     }
