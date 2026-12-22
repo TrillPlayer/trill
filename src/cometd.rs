@@ -84,6 +84,11 @@ fn parse_request(data: &Value) -> (Option<String>, Vec<String>) {
     (player, cmd)
 }
 
+/// A subscription to popups: pushed as they happen, never refreshed.
+fn is_display(cmd: &[String]) -> bool {
+    cmd.first().is_some_and(|c| c == "displaystatus")
+}
+
 async fn run_cmd(server: &Arc<Server>, caller: &Caller, player: Option<&str>, cmd: &[String]) -> Value {
     match crate::commands::execute(server, caller, player, cmd).await {
         Ok(v) => v,
@@ -180,6 +185,15 @@ pub async fn handle(State(server): State<Arc<Server>>, ConnectInfo(addr): Connec
                 let result = run_cmd(&server, &caller, player.as_deref(), &cmd).await;
                 ack["clientId"] = json!(client_id);
                 replies.push(ack);
+                // The Radio's own popups: what its last button press did.
+                if channel == "/slim/request" && let Some(popup) = crate::commands::popup(&server, &cmd, &result) {
+                    let channels: Vec<String> = c.subs.lock().iter()
+                        .filter(|(_, s)| is_display(&s.cmd) && s.player.as_deref().zip(player.as_deref()).is_some_and(|(x, y)| x.eq_ignore_ascii_case(y)))
+                        .map(|(channel, _)| channel.clone()).collect();
+                    for channel in channels {
+                        c.push(json!({"channel": channel, "data": {"display": popup}}));
+                    }
+                }
                 if let Some(resp) = &response {
                     let menu = cmd.first().is_some_and(|cmd| cmd == "menustatus");
                     let last_menu = menu.then(|| result.clone());
@@ -303,7 +317,7 @@ pub async fn run(server: Arc<Server>) {
                 let now = Instant::now();
                 let clients: Vec<Arc<Client>> = CLIENTS.lock().values().cloned().collect();
                 for c in clients {
-                    for sub in c.subs.lock().values_mut() {
+                    for sub in c.subs.lock().values_mut().filter(|s| !is_display(&s.cmd)) {
                         let is_server = sub.cmd.first().map(|s| s == "serverstatus").unwrap_or(false);
                         let hit = if sub.last_menu.is_some() {
                             ev.cmd.first().is_some_and(|c| c == "bedtime")

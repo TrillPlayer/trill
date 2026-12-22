@@ -369,7 +369,6 @@ pub fn browselibrary(lib: &Library, v: Option<&View>, player: Option<&str>, a: &
                     acts.insert("play".into(), pc("load", play_sel));
                     acts.insert("add".into(), pc("add", sel.clone()));
                     acts.insert("add-hold".into(), pc("insert", sel));
-                    acts.insert("more".into(), json!({"cmd": ["trackinfo", "items"], "params": {"track_id": t.id.to_string(), "menu": 1}}));
                     json!({"text": text, "icon-id": t.id.to_string(), "style": "itemplay", "actions": acts})
                 }))
                 .collect();
@@ -509,16 +508,92 @@ fn book_nights(lib: &Library, player: Option<&str>, album: u32) -> (usize, Vec<V
     (items.len(), items, window("", "Earlier listening"))
 }
 
+/// Give a list's playable items the Radio's + menu ("more") and preset
+/// buttons. SqueezePlay looks for these on the item, then on the list's `base`
+/// with the item's `params`, so each item only has to say what it is.
+pub fn with_context_menus(mut menu: Value) -> Value {
+    let mut any = false;
+    for item in menu["item_loop"].as_array_mut().into_iter().flatten() {
+        if item.get("params").is_none() && let Some(params) = selection(item) {
+            item["params"] = params;
+        }
+        any |= item.get("params").is_some();
+    }
+    if any && menu.get("base").is_none() {
+        menu["base"] = json!({"actions": context_actions()});
+    }
+    menu
+}
+
+/// What an item is, from its "add to queue" action.
+fn selection(item: &Value) -> Option<Value> {
+    let add = &item["actions"]["add"];
+    match add["cmd"][0].as_str()? {
+        "playlistcontrol" => {
+            let mut params = add["params"].as_object()?.clone();
+            params.remove("cmd");
+            params.remove("menu");
+            Some(Value::Object(params))
+        }
+        "playlist" => Some(json!({"url": add["cmd"][2], "title": add["cmd"][3]})),
+        crate::plugins::APPLE_PODCASTS => {
+            let title = item["text"].as_str()?.lines().next()?;
+            Some(json!({"url": format!("podcast:ep:{}", add["params"]["id"].as_str()?), "title": title}))
+        }
+        _ => None,
+    }
+}
+
+fn context_actions() -> Map<String, Value> {
+    let mut actions = Map::new();
+    actions.insert("more".into(), json!({"cmd": ["contextmenu"], "itemsParams": "params",
+        "params": {"menu": 1}, "window": {"isContextMenu": 1}}));
+    for n in 1..=6 {
+        actions.insert(format!("set-preset-{n}"), json!({"cmd": ["jivefavorites", "set_preset"],
+            "itemsParams": "params", "params": {"key": n.to_string()}}));
+    }
+    actions
+}
+
+/// The + menu for something. `sel` picks it out for `playlistcontrol`;
+/// streams have none and are queued by address. `favorite` is its title,
+/// address and whether it's already saved (None: it can't be a favourite).
+pub fn context_menu(title: &str, sel: Option<Value>, favorite: Option<(&str, bool)>) -> Value {
+    let queue = |cmd: &str| {
+        let mut act = match (&sel, favorite) {
+            (Some(sel), _) => pc(cmd, sel.clone()),
+            (None, Some((url, _))) => json!({"cmd": ["playlist", cmd, url, title]}),
+            (None, None) => return None,
+        };
+        // Close the menu again; the Radio shows a blank window otherwise.
+        act["nextWindow"] = json!("parent");
+        Some(act)
+    };
+    let mut items = Vec::new();
+    for (text, cmd) in [("Play next", "insert"), ("Add to queue", "add")] {
+        if let Some(act) = queue(cmd) {
+            items.push(json!({"text": text, "actions": {"go": act}}));
+        }
+    }
+    if let Some((url, saved)) = favorite {
+        let (text, cmd) = if saved { ("Remove from Favorites", "delete") } else { ("Add to Favorites", "add") };
+        items.push(json!({"text": text, "actions": {"go": {"cmd": ["favorites", cmd],
+            "params": {"url": url, "title": title}, "nextWindow": "parent"}}}));
+    }
+    json!({"count": items.len(), "offset": 0, "item_loop": items, "window": window("", title)})
+}
+
+/// A menu that only says something, such as why there's nothing to choose.
+pub fn message_menu(text: &str) -> Value {
+    json!({"count": 1, "offset": 0, "item_loop": [{"text": text, "style": "itemNoAction"}]})
+}
+
 /// `trackinfo items ... track_id:` -- the context ("more") menu for a song.
-pub fn trackinfo(lib: &Library, track: TrackId) -> Value {
+pub fn trackinfo(lib: &Library, track: TrackId, saved: bool) -> Value {
     let Some(t) = lib.track(track) else { return json!({"count": 0, "item_loop": []}) };
-    let sel = json!({"track_id": t.id.to_string()});
-    let mut items = vec![
-        json!({"text": "Play next", "actions": {"go": pc("insert", sel.clone())}}),
-        json!({"text": "Add to queue", "actions": {"go": pc("add", sel.clone())}}),
-        json!({"text": "Add to Favorites", "actions": {"go": {"cmd": ["favorites", "add"],
-            "params": {"url": crate::fields::track_url(&t.path), "title": t.title}, "nextWindow": "parent"}}}),
-    ];
+    let url = crate::fields::track_url(&t.path);
+    let mut menu = context_menu(&t.title, Some(json!({"track_id": t.id.to_string()})), Some((&url, saved)));
+    let Some(items) = menu["item_loop"].as_array_mut() else { return menu };
     if t.lyrics || t.kind == Kind::Music {
         items.push(json!({"text": "Lyrics", "actions": {"go": {"cmd": ["lyrics", "items"], "params": {"track_id": t.id.to_string(), "menu": 1}}}}));
     }
@@ -528,8 +603,8 @@ pub fn trackinfo(lib: &Library, track: TrackId) -> Value {
     for (id, name) in &t.artists {
         items.push(json!({"text": format!("Artist: {name}"), "actions": {"go": go(json!({"menu": 1, "mode": "albums", "artist_id": id.to_string()}))}}));
     }
-    let n = items.len();
-    json!({"count": n, "offset": 0, "item_loop": items, "window": window("", &t.title)})
+    menu["count"] = json!(items.len());
+    menu
 }
 
 /// One menu item per lyric line, so any screen can show them.
@@ -563,10 +638,11 @@ pub fn status_menu(mut st: Value, lib: &Library) -> Value {
             let mut m = json!({
                 "text": format!("{title}\n{artist}\n{album}"),
                 "track": title, "artist": artist, "album": album,
-                "params": {"track_id": id, "playlist_index": idx},
+                "params": {"playlist_index": idx},
                 "style": "itemplay", "trackType": if tinfo.is_some() { "local" } else { "radio" },
             });
             if let Some(t) = tinfo {
+                m["params"]["track_id"] = id;
                 m["icon-id"] = json!(t.id.to_string());
                 m["duration"] = json!(t.duration_ms as f64 / 1000.0);
             } else {
@@ -584,15 +660,13 @@ pub fn status_menu(mut st: Value, lib: &Library) -> Value {
         .collect();
     obj.insert("count".into(), json!(obj.get("playlist_tracks").cloned().unwrap_or(json!(0))));
     obj.insert("offset".into(), json!(offset));
-    obj.insert(
-        "base".into(),
-        json!({"actions": {
-            "go": {"cmd": ["playlist", "jump"], "itemsParams": "params", "nextWindow": "nowPlaying"},
-            "play": {"cmd": ["playlist", "jump"], "itemsParams": "params", "nextWindow": "nowPlaying"},
-            "delete": {"cmd": ["playlist", "delete"], "itemsParams": "params"},
-            "more": {"cmd": ["trackinfo", "items"], "itemsParams": "params", "params": {"menu": 1}},
-        }}),
-    );
+    let mut base = json!({
+        "go": {"cmd": ["playlist", "jump"], "itemsParams": "params", "nextWindow": "nowPlaying"},
+        "play": {"cmd": ["playlist", "jump"], "itemsParams": "params", "nextWindow": "nowPlaying"},
+        "delete": {"cmd": ["playlist", "delete"], "itemsParams": "params"},
+    });
+    base.as_object_mut().unwrap().extend(context_actions());
+    obj.insert("base".into(), json!({"actions": base}));
     obj.insert("item_loop".into(), Value::Array(items));
     st
 }

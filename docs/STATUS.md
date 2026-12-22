@@ -121,6 +121,12 @@ Beyond the LMS compatibility layer described in the README:
   chosen stations), Podcasts (straight to your shows), Audiobooks, Favorites
   and search. Audiobooks and Favorites are also on the home menu; Bedtime story
   is under Audiobooks. Every item has an icon (`web/icons/`).
+* The + button on a Radio opens a menu in every list, the queue and Now
+  Playing: play next, add to queue, add to or remove from Favorites, and for
+  songs the lyrics, album and artists.
+* Hold a Radio's preset button (1 to 6) to save a song, album, book or station
+  to it, and press it to play. Presets belong to the player, and parental rules
+  still apply. The Radio shows a popup saying what was queued, saved or refused.
 * SqueezePlay `seq_no` is echoed back, which stopped Radios from re-sending
   their volume and power several times a second.
 

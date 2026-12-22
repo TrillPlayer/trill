@@ -180,6 +180,9 @@ pub struct PlayerPrefs {
     /// this player's own queue comes back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub borrowed_queue: bool,
+    /// What the Radio's numbered buttons (1 to 6) play.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub presets: BTreeMap<u8, Preset>,
     /// When the player was last connected (unix seconds), so players that
     /// have gone away can be forgotten. `None` until first worked out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,6 +197,7 @@ impl Default for PlayerPrefs {
             bedtime_volume_on: false,
             queue_history: Vec::new(),
             borrowed_queue: false,
+            presets: BTreeMap::new(),
             last_seen: None,
             name: None,
             last_name: None,
@@ -239,6 +243,13 @@ impl Default for PlayerPrefs {
             bedtime_off_until: None,
         }
     }
+}
+
+/// Something saved on one of a player's preset buttons.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub title: String,
+    pub url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

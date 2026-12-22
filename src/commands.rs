@@ -177,6 +177,9 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         a.pos.truncate(1);
         a.pos.push("0".into());
     }
+    if a.p(0) == "button" && let Some(n) = preset_button(a.p(1)) {
+        a.pos = vec!["preset".into(), n.to_string()];
+    }
     let starts_playback = wakes || match a.p(0) {
         "playlistcontrol" => a.tag("cmd").unwrap_or("load") == "load",
         "savedplaylists" => a.p(1) == "play" && a.tag("cmd").unwrap_or("load") == "load",
@@ -188,6 +191,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         "podcasts" | crate::plugins::APPLE_PODCASTS => a.p(1) == "play" && a.tag("mode").unwrap_or("play") == "play",
         "favorites" => a.p(1) == "play" || (a.p(1) == "playlist" && !matches!(a.p(2), "add" | "insert")),
         "pause" => a.p(1) == "0",
+        "preset" => true,
         _ => false,
     };
     // SqueezePlay devices number their own changes; status echoes the latest.
@@ -562,7 +566,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         }
         "radio" if a.p(1) == "items" => crate::plugins::radio::menu(
             &server.plugins, &lib, who.as_deref().unwrap_or_default(), &remote_rules(), &a,
-        ).await,
+        ).await.map(crate::jive::with_context_menus),
         "internet-radio" => {
             let catalogue = crate::radio::catalogue(&lib.db);
             let blocked = !crate::plugins::radio::allows_live(&remote_rules());
@@ -854,8 +858,59 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             if v.is_some_and(|view| !view.tracks.get(id)) {
                 return err("not allowed");
             }
-            Ok(crate::jive::trackinfo(&lib, id))
+            let owner = favorite_owner(server, caller, pid.as_deref(), who).await;
+            let url = lib.track(id).map(|t| fields::track_url(&t.path)).unwrap_or_default();
+            Ok(crate::jive::trackinfo(&lib, id, is_favorite(server, owner.as_deref(), &url)))
         }
+        // The + menu on a Squeezebox Radio, for an item in a list or the queue.
+        // Always a menu, even to say no: SqueezePlay can't show an error here.
+        "contextmenu" => {
+            let owner = favorite_owner(server, caller, pid.as_deref(), who).await;
+            Ok(match picked(server, pid.as_deref(), v, &a).await {
+                Ok(p) => {
+                    let saved = p.url.as_deref().is_some_and(|url| is_favorite(server, owner.as_deref(), url));
+                    match p.track {
+                        Some(id) => crate::jive::trackinfo(&lib, id, saved),
+                        None => crate::jive::context_menu(&p.title, p.sel, p.url.as_deref().map(|url| (url, saved))),
+                    }
+                }
+                Err(e) => crate::jive::message_menu(&e),
+            })
+        }
+        // Holding a Radio's preset button: `jivefavorites set_preset key:1`.
+        "jivefavorites" if a.p(1) == "set_preset" => {
+            let player = pid.clone().ok_or("choose a player first")?;
+            let key = a.tag("key").and_then(|k| k.parse::<u8>().ok()).filter(|n| (1..=6).contains(n)).ok_or("Presets are 1 to 6")?;
+            let p = picked(server, Some(&player), v, &a).await?;
+            let mut url = p.url.ok_or("Presets hold songs, albums and stations")?;
+            let mut title = p.title;
+            // A chapter stands for its book, which carries on where it was left.
+            if let Some(book) = p.track.and_then(|id| lib.track(id)).filter(|t| t.kind == Kind::Audiobook)
+                .and_then(|t| lib.album(t.album_id?)) {
+                url = format!("trill:album:{}", book.id);
+                title = book.title;
+            }
+            check_favorite_access(server, &remote_rules(), &url)?;
+            let preset = crate::state::Preset { title: title.clone(), url };
+            server.call(move |c| c.set_preset(&player, key, preset)).await?;
+            Ok(json!({"title": title}))
+        }
+        // Pressing one (`button preset_1.single`).
+        "preset" => {
+            let player = pid.clone().ok_or("choose a player first")?;
+            let key = a.p(1).parse::<u8>().map_err(|_| "Presets are 1 to 6")?;
+            let player2 = player.clone();
+            let preset = server.call(move |c| c.preset(&player2, key)).await.ok_or("Nothing is saved on that preset")?;
+            let book = preset.url.strip_prefix("trill:album:").and_then(|id| id.parse().ok())
+                .and_then(|id| lib.album(id)).filter(|al| al.kind == Kind::Audiobook);
+            if let Some(book) = book {
+                if !book_allowed(&lib, v, book.id) { return err("Blocked by parental controls"); }
+                return server.call(move |c| c.cmd_book_play(&player, book.id, None)).await;
+            }
+            play_saved(server, &player, who.as_deref(), v, &remote_rules(), &preset.url, &preset.title, &Args::default()).await
+        }
+        // Popups are pushed to these subscribers as things happen (cometd.rs).
+        "displaystatus" => Ok(json!({})),
         // The Classical section: `classical home`, `classical composer
         // composer_id:N`, `classical work work_id:N`, `classical notes
         // track_id:N`, `classical intro work_id:N`, `classical about
@@ -1028,7 +1083,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             }
             let total = rows.len();
             let rows: Vec<_> = rows.into_iter().skip(start).take(count).collect();
-            Ok(json!({"count": total, "offset": start, "item_loop": rows, "window": {"text": "Top tracks"}}))
+            Ok(crate::jive::with_context_menus(json!({"count": total, "offset": start, "item_loop": rows, "window": {"text": "Top tracks"}})))
         }
         "browselibrary" => {
             let mut menu = crate::jive::browselibrary(&lib, v, who.as_deref(), &a);
@@ -1045,7 +1100,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                     menu["count"] = json!(rows.len());
                 }
             }
-            Ok(menu)
+            Ok(crate::jive::with_context_menus(menu))
         }
         "savedplaylists" => {
             let user = caller.user.as_ref().ok_or("Sign in to use saved playlists")?;
@@ -1055,20 +1110,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         "playlists" => Ok(json!({"count": 0, "playlists_loop": []})),
         "favorites" => {
             let restricted = caller.restriction.is_some();
-            let mut owner = who;
-            if caller.user.is_none() && let Some(player) = &pid {
-                let request_player = player.clone();
-                let ip = caller.ip;
-                let uses_assigned_listener = restricted || server.call(move |c| {
-                    c.players.get(&request_player).and_then(|p| p.conn.as_ref())
-                        .is_some_and(|conn| Some(conn.ip.to_canonical()) == ip)
-                }).await;
-                if uses_assigned_listener {
-                    let st = server.state.lock();
-                    owner = Some(st.players.get(player).and_then(|p| p.assumed_user)
-                        .map(crate::users::user_key).unwrap_or_else(|| player.clone()));
-                }
-            }
+            let owner = favorite_owner(server, caller, pid.as_deref(), who).await;
             favorites(server, pid.as_deref(), owner.as_deref(), restricted, v, &remote_rules(), &a).await
         }
         "artwork" | "listen" | "subscribe" => Ok(json!({})),
@@ -1450,11 +1492,11 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                             "params": {"mode": "episodes", "id": id, "menu": 1}}}});
                     }
                     let act = json!({"cmd": ["favorites", "playlist", "play"], "params": {"item_id": i.to_string()}, "nextWindow": "nowPlaying"});
-                    json!({"text": f.title, "style": "itemplay", "actions": {"go": act, "play": act,
+                    json!({"text": f.title, "style": "itemplay", "params": {"url": f.url, "title": f.title}, "actions": {"go": act, "play": act,
                         "add": {"cmd": ["favorites", "playlist", "add"], "params": {"item_id": i.to_string()}}}})
                 })
                 .collect();
-            Ok(json!({"count": items.len(), "title": "Favorites", "loop_loop": items, "item_loop": menu}))
+            Ok(crate::jive::with_context_menus(json!({"count": items.len(), "title": "Favorites", "loop_loop": items, "item_loop": menu})))
         }
         "add" => {
             let url = a.tag("url").ok_or("missing url")?.to_string();
@@ -1467,7 +1509,11 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             } else {
                 who.or(pid).map(str::to_owned)
             };
-            server.state.lock().favorites.push(crate::state::Favorite { title, url, player });
+            let mut state = server.state.lock();
+            if !state.favorites.iter().any(|f| f.url == url && f.player == player) {
+                state.favorites.push(crate::state::Favorite { title, url, player });
+            }
+            drop(state);
             server.mark_dirty();
             Ok(json!({"count": 1}))
         }
@@ -1479,6 +1525,13 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 f.player = if a.tag("everyone") == Some("1") { None } else { who.or(pid).map(|p| p.to_string()) };
             }
             drop(st);
+            server.mark_dirty();
+            Ok(json!({}))
+        }
+        // By address, from a + menu: only ever your own.
+        "delete" if a.tag("url").is_some() => {
+            let url = a.tag("url").unwrap_or_default();
+            server.state.lock().favorites.retain(|f| !(own(f) && f.url == url));
             server.mark_dirty();
             Ok(json!({}))
         }
@@ -1495,43 +1548,174 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             Ok(json!({}))
         }
         "playlist" => {
-            let pid = pid.ok_or("no player")?.to_string();
+            let pid = pid.ok_or("no player")?;
             let idx: usize = a.tag("item_id").and_then(|i| i.parse().ok()).ok_or("missing item_id")?;
             let fav = server.state.lock().favorites.get(idx).filter(|f| visible(f)).cloned().ok_or("no such favorite")?;
-            check_favorite_access(server, rules, &fav.url)?;
-            if fav.url.starts_with("podcast:show:") {
-                return err("Open the podcast to choose an episode.");
-            }
-            let lib = server.lib.clone();
-            let player_view = server.view_for_player(&pid);
-            let mut items = resolve_url(&lib, view, &fav.url, &fav.title);
-            if let Some(v) = player_view {
-                items.retain(|item| !matches!(item, Item::Track(track) if !v.tracks.get(*track)));
-            }
-            if items.is_empty() {
-                return err("This favourite is unavailable on this player.");
-            }
-            let resume = who.map_or(0, |owner| server.plugins.recorded_resume(&lib, owner, &fav.url));
-            let mode = a.p(2).to_string();
-            let revision = a.tag("queue_revision").map(str::to_owned);
-            server
-                .call(move |c| {
-                    c.check_revision(&pid, revision.as_deref())?;
-                    match mode.as_str() {
-                        "add" => {
-                            c.queue_add(&pid, items)?;
-                        }
-                        "insert" => {
-                            c.queue_insert(&pid, items)?;
-                        }
-                        _ => c.queue_load_at(&pid, items, 0, true, resume)?,
-                    }
-                    Ok(json!({}))
-                })
-                .await
+            play_saved(server, pid, who, view, rules, &fav.url, &fav.title, a).await
         }
         _ => err("unknown favorites command"),
     }
+}
+
+/// Play (or queue: `add`, `insert`) a favourite or preset on a player.
+#[allow(clippy::too_many_arguments)]
+async fn play_saved(server: &Arc<Server>, pid: &str, who: Option<&str>, view: Option<&View>, rules: &[Profile], url: &str, title: &str, a: &Args) -> Result<Value, String> {
+    check_favorite_access(server, rules, url)?;
+    if url.starts_with("podcast:show:") {
+        return err("Open the podcast to choose an episode.");
+    }
+    let pid = pid.to_string();
+    let lib = server.lib.clone();
+    let player_view = server.view_for_player(&pid);
+    let mut items = resolve_url(&lib, view, url, title);
+    if let Some(v) = player_view {
+        items.retain(|item| !matches!(item, Item::Track(track) if !v.tracks.get(*track)));
+    }
+    if items.is_empty() {
+        return err("This favourite is unavailable on this player.");
+    }
+    let resume = who.map_or(0, |owner| server.plugins.recorded_resume(&lib, owner, url));
+    let mode = a.p(2).to_string();
+    let revision = a.tag("queue_revision").map(str::to_owned);
+    server
+        .call(move |c| {
+            c.check_revision(&pid, revision.as_deref())?;
+            match mode.as_str() {
+                "add" => {
+                    c.queue_add(&pid, items)?;
+                }
+                "insert" => {
+                    c.queue_insert(&pid, items)?;
+                }
+                _ => c.queue_load_at(&pid, items, 0, true, resume)?,
+            }
+            Ok(json!({}))
+        })
+        .await
+}
+
+/// Whose favourites a request is about. A player's own buttons use the person
+/// it's assigned to, not whoever last started playback there.
+async fn favorite_owner(server: &Arc<Server>, caller: &Caller, pid: Option<&str>, who: Option<String>) -> Option<String> {
+    let Some(player) = pid.filter(|_| caller.user.is_none()) else { return who };
+    let request_player = player.to_owned();
+    let ip = caller.ip;
+    let own_buttons = caller.restriction.is_some() || server.call(move |c| {
+        c.players.get(&request_player).and_then(|p| p.conn.as_ref())
+            .is_some_and(|conn| Some(conn.ip.to_canonical()) == ip)
+    }).await;
+    if !own_buttons {
+        return who;
+    }
+    let st = server.state.lock();
+    Some(st.players.get(player).and_then(|p| p.assumed_user)
+        .map(crate::users::user_key).unwrap_or_else(|| player.to_owned()))
+}
+
+/// What a controller's item is: its title, its address (what favourites and
+/// presets save) and its `playlistcontrol` selection.
+struct Picked {
+    title: String,
+    url: Option<String>,
+    sel: Option<Value>,
+    track: Option<TrackId>,
+}
+
+/// Work out what `contextmenu` and `jivefavorites set_preset` are about:
+/// `url:` and `title:`, a library id, or `playlist_index:` in the queue.
+async fn picked(server: &Arc<Server>, pid: Option<&str>, v: Option<&View>, a: &Args) -> Result<Picked, String> {
+    let lib = &server.lib;
+    let mut url = a.tag("url").map(str::to_owned);
+    let mut title = a.tag("title").unwrap_or_default().to_owned();
+    let mut track = a.tag_u32("track_id");
+    if url.is_none() && track.is_none()
+        && let (Some(index), Some(player)) = (a.tag("playlist_index").and_then(|i| i.parse::<usize>().ok()), pid)
+    {
+        let player = player.to_owned();
+        let item = server.call(move |c| c.players.get(&c.master_of(&player)).and_then(|p| p.queue.get(index).cloned())).await;
+        match item.ok_or("That's no longer in the queue")? {
+            Item::Track(id) => track = Some(id),
+            Item::Url { url: u, title: t } => (url, title) = (Some(u), t),
+        }
+    }
+    let mut album = a.tag_u32("album_id").filter(|_| url.is_none() && track.is_none());
+    // Favourites name library music by address too.
+    if let Some(u) = &url {
+        if let Some(id) = u.strip_prefix("trill:album:").and_then(|id| id.parse().ok()) {
+            album = Some(id);
+        } else if let [Item::Track(id)] = resolve_url(lib, None, u, "")[..] {
+            track = Some(id);
+        }
+    }
+    if let Some(id) = track {
+        let t = lib.track(id).ok_or("That song isn't in the library any more")?;
+        if v.is_some_and(|v| !v.tracks.get(id)) {
+            return Err("Blocked by parental controls".into());
+        }
+        return Ok(Picked { title: t.title, url: Some(fields::track_url(&t.path)), sel: Some(json!({"track_id": id.to_string()})), track });
+    }
+    if let Some(id) = album {
+        let al = lib.album(id).ok_or("That album isn't in the library any more")?;
+        if v.is_some_and(|v| !lib.album_track_ids(id).iter().any(|t| v.tracks.get(*t))) {
+            return Err("Blocked by parental controls".into());
+        }
+        return Ok(Picked { title: al.title, url: Some(format!("trill:album:{id}")), sel: Some(json!({"album_id": id.to_string()})), track: None });
+    }
+    if let Some(url) = url {
+        if title.is_empty() { title = url.clone(); }
+        return Ok(Picked { title, url: Some(url), sel: None, track: None });
+    }
+    let sel: Map<String, Value> = ["artist_id", "genre_id", "year", "folder_id", "library_id"].into_iter()
+        .filter_map(|k| a.tag(k).map(|x| (k.to_owned(), json!(x)))).collect();
+    if sel.keys().all(|k| k == "library_id") {
+        return Err("Nothing to choose here".into());
+    }
+    Ok(Picked { title: String::new(), url: None, sel: Some(Value::Object(sel)), track: None })
+}
+
+/// The number in a preset button press (`preset_3.single`).
+fn preset_button(name: &str) -> Option<u8> {
+    name.strip_prefix("preset_")?.trim_end_matches(".single").parse().ok().filter(|n| (1..=6).contains(n))
+}
+
+/// The popup a Squeezebox Radio, Touch or Controller shows after one of its
+/// own commands. It closes its menus without waiting for the answer, so this
+/// is also the only place it can say that something was refused.
+pub fn popup(server: &Arc<Server>, cmd: &[String], result: &Value) -> Option<Value> {
+    let a = Args::parse(cmd);
+    let queueing = |mode: &str| match mode { "insert" => Some("Playing next"), "add" => Some("Added to queue"), _ => None };
+    let heading = match (a.p(0), a.p(1)) {
+        ("playlistcontrol", _) => queueing(a.tag("cmd").unwrap_or("load")).map(str::to_owned),
+        ("playlist", mode @ ("play" | "add" | "insert")) => queueing(mode).map(str::to_owned),
+        ("favorites", "add") => Some("Added to Favorites".into()),
+        ("favorites", "delete") => Some("Removed from Favorites".into()),
+        ("favorites", "playlist") => queueing(a.p(2)).map(str::to_owned),
+        ("jivefavorites", "set_preset") => Some(format!("Saved to preset {}", a.tag("key").unwrap_or_default())),
+        ("button", name) if preset_button(name).is_some() => None,
+        _ => return None,
+    };
+    if let Some(error) = result["error"].as_str() {
+        return Some(json!({"type": "text", "text": [error], "duration": 4000}));
+    }
+    let heading = heading?;
+    let lib = &server.lib;
+    let title = if let Some(title) = result["title"].as_str().or_else(|| a.tag("title")) {
+        title.to_owned()
+    } else if let Some(t) = a.tag_u32("track_id").and_then(|id| lib.track(id)) {
+        t.title
+    } else if let Some(al) = a.tag_u32("album_id").and_then(|id| lib.album(id)) {
+        al.title
+    } else if a.p(0) == "playlistcontrol" {
+        library_item(server, &a)
+    } else {
+        a.p(3).to_owned()
+    };
+    let text: Vec<String> = [heading, title].into_iter().filter(|t| !t.is_empty()).collect();
+    Some(json!({"type": "text", "text": text, "duration": 3000}))
+}
+
+fn is_favorite(server: &Server, owner: Option<&str>, url: &str) -> bool {
+    owner.is_some() && server.state.lock().favorites.iter().any(|f| f.player.as_deref() == owner && f.url == url)
 }
 
 fn check_favorite_access(server: &Server, rules: &[Profile], url: &str) -> Result<(), String> {
@@ -1680,9 +1864,12 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             let start = if current_only { None } else { a.pos.get(1).and_then(|s| s.parse().ok()) };
             let count = a.num(2, 0);
             let tags = a.tag("tags").unwrap_or(fields::DEFAULT_TRACK_TAGS).to_string();
+            let player = pid.clone();
             let st = server.call(move |c| c.status(&pid, start, count, &tags, current_only && count > 0)).await;
             if a.tag("menu") == Some("menu") {
-                return Ok(crate::jive::status_menu(st, lib));
+                let mut menu = crate::jive::status_menu(st, lib);
+                menu["preset_loop"] = json!(server.call(move |c| c.preset_loop(&player)).await);
+                return Ok(menu);
             }
             Ok(st)
         }
@@ -2635,6 +2822,8 @@ async fn describe(server: &Arc<Server>, a: &Args) -> Option<String> {
             "-1" => "Went back a song".into(),
             n => n.parse::<i64>().map(|n| format!("Jumped to song {} in the queue", n + 1)).unwrap_or_else(|_| "Jumped in the queue".into()),
         },
+        ("preset", n, _) => format!("Played preset {n}"),
+        ("jivefavorites", "set_preset", _) => format!("Changed preset {}", a.tag("key").unwrap_or_default()),
         ("playlist", "delete", _) => "Removed a song from the queue".into(),
         ("playlist", "clear", _) => "Cleared the queue".into(),
         ("playlist", "move", _) => "Moved a song in the queue".into(),
@@ -2766,6 +2955,143 @@ mod tests {
         let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
     }
 
+}
+
+#[cfg(test)]
+mod radio_menu_tests {
+    use super::*;
+    use crate::library::scan::{self, RawTrack};
+
+    const ID: &str = "00:04:20:00:00:31";
+
+    /// Send what a Squeezebox Radio would for one of an item's actions: the
+    /// item's own, else the list's `base` with the item's `params` mixed in.
+    fn press(menu: &Value, row: usize, name: &str) -> Vec<String> {
+        let item = &menu["item_loop"][row];
+        let (action, shared) = match item["actions"].get(name) {
+            Some(own) => (own, None),
+            None => {
+                let base = menu["base"]["actions"].get(name).unwrap_or_else(|| panic!("the Radio would only bump: no {name}"));
+                (base, base["itemsParams"].as_str().map(|k| item[k].as_object().expect("item params")))
+            }
+        };
+        let mut cmd: Vec<String> = action["cmd"].as_array().unwrap().iter().map(crate::http::value_to_arg).collect();
+        for (k, v) in action["params"].as_object().into_iter().chain(shared).flatten() {
+            cmd.push(format!("{k}:{}", crate::http::value_to_arg(v)));
+        }
+        cmd
+    }
+
+    fn row(menu: &Value, text: &str) -> usize {
+        menu["item_loop"].as_array().unwrap().iter().position(|i| i["text"].as_str().unwrap().starts_with(text))
+            .unwrap_or_else(|| panic!("no {text} in {menu}"))
+    }
+
+    fn args(cmd: &[&str]) -> Vec<String> {
+        cmd.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn plus_and_preset_buttons_work_everywhere() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-radio-menus-{}", crate::security::random_hex(8)));
+        let (server, rx) = Server::new(cfg);
+        let task = tokio::spawn(crate::core::run(server.clone(), rx));
+        let lib = &server.lib;
+        let song = |n: u32| RawTrack {
+            kind: Some(Kind::Music), path: format!("/music/Band/Record/{n}.mp3").into(), title: format!("Song {n}"),
+            album: "Record".into(), artists: vec!["Band".into()], track_no: n as _, duration_ms: 60_000, ..Default::default()
+        };
+        lib.db.write(|c| scan::apply(c, &[("/music".into(), Kind::Music)], vec![song(1), song(2), song(3)], &[])).unwrap();
+        let id = |n: u32| lib.find_track_by_path(std::path::Path::new(&format!("/music/Band/Record/{n}.mp3"))).unwrap();
+        let (one, two, three) = (id(1), id(2), id(3));
+        let album = lib.track(one).unwrap().album_id.unwrap();
+        let (tx, _sink) = tokio::sync::mpsc::channel(1024);
+        server.call(move |c| {
+            let helo = crate::slimproto::Helo { device_id: 12, mac: ID.into(), caps: vec!["mp3".into()], ..Default::default() };
+            c.on_connect(helo, 1, tx, "10.0.0.31".parse().unwrap());
+            let station = Item::Url { title: "Station".into(), url: "https://example.org/live.mp3".into() };
+            c.players.get_mut(ID).unwrap().queue.append(vec![Item::Track(one), station]);
+        }).await;
+        server.state.lock().players.entry(ID.into()).or_default().assumed_user = Some(7);
+        let radio = Caller { ip: Some("10.0.0.31".parse().unwrap()), ..Default::default() };
+        let run = |cmd: Vec<String>| {
+            let (server, radio) = (server.clone(), radio.clone());
+            async move { execute(&server, &radio, Some(ID), &cmd).await }
+        };
+        let queue = || server.call(|c| (0..c.players[ID].queue.len()).map(|i| c.players[ID].queue.get(i).unwrap().clone()).collect::<Vec<_>>());
+        let favorites = || server.state.lock().favorites.iter().map(|f| (f.url.clone(), f.player.clone())).collect::<Vec<_>>();
+
+        // + on a song: Play next, which closes the menu and says so.
+        let songs = run(args(&["browselibrary", "items", "0", "50", "mode:tracks", &format!("album_id:{album}")])).await.unwrap();
+        let menu = run(press(&songs, row(&songs, "2. Song 2"), "more")).await.unwrap();
+        let next = row(&menu, "Play next");
+        assert_eq!(menu["item_loop"][next]["actions"]["go"]["nextWindow"], "parent");
+        let cmd = press(&menu, next, "go");
+        let done = run(cmd.clone()).await.unwrap();
+        assert_eq!(popup(&server, &cmd, &done).unwrap()["text"], json!(["Playing next", "Song 2"]));
+        assert_eq!(queue().await[1], Item::Track(two));
+
+        // + on an album and an artist.
+        for list in ["albums", "artists"] {
+            let list = run(args(&["browselibrary", "items", "0", "50", &format!("mode:{list}")])).await.unwrap();
+            let menu = run(press(&list, 0, "more")).await.unwrap();
+            let before = queue().await.len();
+            run(press(&menu, row(&menu, "Add to queue"), "go")).await.unwrap();
+            assert_eq!(queue().await.len(), before + 3);
+        }
+
+        // Favourites belong to the person the Radio is assigned to, are saved
+        // once, and the same menu then takes them out.
+        let albums = run(args(&["browselibrary", "items", "0", "50", "mode:albums"])).await.unwrap();
+        let menu = run(press(&albums, 0, "more")).await.unwrap();
+        let add = press(&menu, row(&menu, "Add to Favorites"), "go");
+        run(add.clone()).await.unwrap();
+        run(add).await.unwrap();
+        assert_eq!(favorites(), [(format!("trill:album:{album}"), Some("u:7".to_string()))]);
+        let listed = run(args(&["favorites", "items", "0", "50", "menu:favorites"])).await.unwrap();
+        let menu = run(press(&listed, 0, "more")).await.unwrap();
+        run(press(&menu, row(&menu, "Remove from Favorites"), "go")).await.unwrap();
+        assert!(favorites().is_empty());
+
+        // Now Playing's + names only the queue position; streams work too.
+        let station = queue().await.iter().position(|i| matches!(i, Item::Url { .. })).unwrap();
+        let menu = run(args(&["contextmenu", "0", "200", &format!("playlist_index:{station}"), "menu:track", "context:playlist"])).await.unwrap();
+        run(press(&menu, row(&menu, "Add to Favorites"), "go")).await.unwrap();
+        assert_eq!(favorites()[0].0, "https://example.org/live.mp3");
+        let status = run(args(&["status", "0", "50", "menu:menu"])).await.unwrap();
+        assert_eq!(run(press(&status, station, "more")).await.unwrap()["count"], 3);
+        // SqueezePlay fails on an answer without items, so a refusal has one.
+        let gone = run(args(&["contextmenu", "0", "200", "playlist_index:999"])).await.unwrap();
+        assert_eq!(gone["count"], 1);
+
+        // Presets: nothing at first, then saved from a list and from Now Playing.
+        assert_eq!(status["preset_loop"], json!([0, 0, 0, 0, 0, 0]));
+        let empty = args(&["button", "preset_4.single"]);
+        assert!(run(empty).await.is_err());
+        let cmd = press(&songs, row(&songs, "3. Song 3"), "set-preset-2");
+        let done = run(cmd.clone()).await.unwrap();
+        assert_eq!(popup(&server, &cmd, &done).unwrap()["text"], json!(["Saved to preset 2", "Song 3"]));
+        run(args(&["jivefavorites", "set_preset", "playlist_index:0", "key:1"])).await.unwrap();
+        let status = run(args(&["status", "0", "50", "menu:menu"])).await.unwrap();
+        assert_eq!(status["preset_loop"], json!([1, 1, 0, 0, 0, 0]));
+        run(args(&["button", "preset_2.single"])).await.unwrap();
+        assert_eq!(queue().await, [Item::Track(three)]);
+
+        // Parental rules hold when a preset is pressed, and when one is saved.
+        {
+            let mut state = server.state.lock();
+            state.profiles.insert("strict".into(), Profile { blocked_artists: vec!["Band".into()], ..Default::default() });
+            state.players.get_mut(ID).unwrap().profile = Some("strict".into());
+        }
+        assert!(run(args(&["button", "preset_1.single"])).await.is_err());
+        let cmd = args(&["jivefavorites", "set_preset", &format!("track_id:{one}"), "key:3"]);
+        assert!(run(cmd.clone()).await.is_err());
+        assert_eq!(popup(&server, &cmd, &json!({"error": "Blocked"})).unwrap()["text"], json!(["Blocked"]));
+
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
+    }
 }
 
 #[cfg(test)]

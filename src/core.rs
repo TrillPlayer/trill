@@ -3217,6 +3217,24 @@ impl Core {
         self.notify(id, &["name", name]);
     }
 
+    /// Save something on a preset button (1 to 6).
+    pub fn set_preset(&mut self, id: &str, number: u8, preset: crate::state::Preset) -> Result<(), String> {
+        let p = self.players.get_mut(id).ok_or("Unknown player")?;
+        p.prefs.presets.insert(number, preset);
+        self.mark(id);
+        self.notify(id, &["jivefavorites", "set_preset"]);
+        Ok(())
+    }
+
+    pub fn preset(&self, id: &str, number: u8) -> Option<crate::state::Preset> {
+        self.players.get(id)?.prefs.presets.get(&number).cloned()
+    }
+
+    /// Which presets are set, as SqueezePlay's `preset_loop` lists them.
+    pub fn preset_loop(&self, id: &str) -> Vec<u8> {
+        (1..=6).map(|n| u8::from(self.preset(id, n).is_some())).collect()
+    }
+
     pub fn cmd_sleep(&mut self, id: &str, secs: u32) {
         let fading = self.players.get(id).and_then(|p| p.sleep_at)
             .is_some_and(|t| t.saturating_duration_since(Instant::now()).as_secs_f32() < SLEEP_FADE_SECS);
