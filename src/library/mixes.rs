@@ -332,7 +332,7 @@ mod tests {
             assert_eq!(ids, visible);
         }
         let caller = Caller { user: Some(User {
-            id: 14, role: Role::Adult, name: "Listener".into(), pin_hash: None, google: None, profile: None, book_age: None,
+            id: 14, role: Role::Adult, name: "Listener".into(), pin_hash: None, google: None, profile: None, book_age: None, announce: None,
         }), ..Default::default() };
         assert_eq!(execute(&server, &caller, None, &cmd).await.unwrap()["mixes"][0]["title"], "In rotation");
         server.state.lock().favorites.clear();

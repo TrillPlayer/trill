@@ -103,6 +103,7 @@ pub fn user(name: &str) -> User {
         book_age: None,
         pin_hash: None,
         google: None,
+        announce: None,
     }
 }
 

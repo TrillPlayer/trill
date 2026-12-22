@@ -2948,7 +2948,7 @@ mod tests {
         assert_eq!(execute(&server, &caller, None, &progress).await.unwrap()["count"], 0);
         let signed_in = Caller { user: Some(crate::users::User {
             id: 8, name: "Reader".into(), role: crate::users::Role::Adult,
-            profile: None, book_age: None, pin_hash: None, google: None,
+            profile: None, book_age: None, pin_hash: None, google: None, announce: None,
         }), ..Default::default() };
         lib.save_book_progress("u:8", album, track, 42_000, 42_000);
         for selected in [None, offline] {

@@ -115,6 +115,7 @@ pub struct Config {
     pub radio: RadioConfig,
     pub sync: SyncConfig,
     pub players: PlayersConfig,
+    pub announce: AnnounceConfig,
     pub cast: CastConfig,
     pub log: LogConfig,
     pub backup: BackupConfig,
@@ -288,6 +289,25 @@ impl Default for LyricsConfig {
     }
 }
 
+/// Announcements on players (see `crate::announce`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct AnnounceConfig {
+    /// `host:port` of a Piper (Wyoming) server, for typed messages.
+    pub piper: String,
+    /// Empty: the server's own choice.
+    pub voice: String,
+    pub speaker: String,
+    /// Two notes before each message.
+    pub chime: bool,
+}
+
+impl Default for AnnounceConfig {
+    fn default() -> Self {
+        AnnounceConfig { piper: String::new(), voice: String::new(), speaker: String::new(), chime: true }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
 pub struct PodcastsConfig {
@@ -412,6 +432,7 @@ impl Default for Config {
             radio: RadioConfig::default(),
             sync: SyncConfig::default(),
             players: PlayersConfig::default(),
+            announce: AnnounceConfig::default(),
             cast: CastConfig::default(),
             log: LogConfig::default(),
             backup: BackupConfig::default(),

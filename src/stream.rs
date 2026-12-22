@@ -46,6 +46,10 @@ pub enum Plan {
     /// A temporary LAN input. Old stream requests cannot keep it alive.
     #[serde(skip)]
     Live { input: std::sync::Weak<crate::casting::Input>, start: u64, rate:u32 },
+    /// An announcement mixed over `base` (`None`: by itself), from `start_ms`
+    /// into the mix. `token`: only for the live session that carries it.
+    #[serde(skip)]
+    Mixed { mix: std::sync::Arc<crate::announce::Mix>, base: Option<Box<Plan>>, start_ms: u32, rate: u32, song: f32, flac: bool, token: Option<String> },
     Direct { path: PathBuf, mime: String },
     /// A FLAC file from part-way: its header, then the file from the frame
     /// at `offset` (as Lyrion does), so nothing is decoded.
@@ -123,12 +127,13 @@ impl Plan {
     pub fn resumable(&self) -> bool {
         matches!(self, Plan::Direct { .. } | Plan::FlacFrom { .. } | Plan::Adts { .. } | Plan::Aac { .. } | Plan::Passthrough { .. }
             | Plan::Pcm { .. })
+            || matches!(self, Plan::Mixed { base: Some(base), token: None, .. } if matches!(**base, Plan::Pcm { .. }))
     }
 
     /// Can the streamer serve it? Live inputs and shared internet buffers
     /// live in the main server's memory, so they stay there.
     pub fn portable(&self) -> bool {
-        !matches!(self, Plan::Live { .. } | Plan::Shared { .. } | Plan::Passthrough { input: Input::Internet(_), .. })
+        !matches!(self, Plan::Live { .. } | Plan::Mixed { .. } | Plan::Shared { .. } | Plan::Passthrough { input: Input::Internet(_), .. })
     }
 
     /// Is the audio sent without loss (so worth compressing over a slow link)?
@@ -234,6 +239,7 @@ pub fn describe(plan: &Plan, src: Option<SourceInfo>, caps: &Caps, shared_by_gro
         Plan::Shared { carry: Some(_), .. } | Plan::Passthrough { .. } => ("internet", None),
         Plan::Shared { .. } if shared_by_group => ("decoded", Some("the active players share one copy of the stream".into())),
         Plan::Shared { url, .. } if url.contains(".m3u8") => ("decoded", Some("the station sends its audio in HLS segments".into())),
+        Plan::Mixed { .. } => ("decoded", Some("an announcement was mixed into it".into())),
         Plan::Shared { .. } | Plan::Live { .. } => ("decoded", None),
     }
 }
@@ -474,6 +480,7 @@ pub fn estimated_kbps(plan: &Plan, file_kbps: u32) -> u32 {
         Plan::Pcm { out_rate, bits, channels, flac: true, .. } => (out_rate * u32::from(*bits) * u32::from(*channels) / 2000).max(file),
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => out_rate * u32::from(*bits) * u32::from(*channels) / 1000,
         Plan::Live { rate, .. } => rate * 32 / 1000,
+        Plan::Mixed { rate, flac, .. } => rate * 32 / if *flac { 1500 } else { 1000 },
         Plan::Shared { .. } => 1411,
     }
 }
@@ -485,7 +492,7 @@ pub const LOW_BANDWIDTH_KBPS: [u32; 6] = [192, 128, 96, 64, 48, 32];
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => Some((*out_rate, *bits, *channels)),
-        Plan::Live { rate, .. } => Some((*rate,16,2)),
+        Plan::Live { rate, .. } | Plan::Mixed { rate, flac: false, .. } => Some((*rate,16,2)),
         Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         _ => None,
     }
@@ -557,6 +564,18 @@ pub fn pace_mp3(rx: ByteRx) -> impl futures_util::Stream<Item = Result<Bytes, st
 
 /// Start producing the bytes for a plan. Returns (mime, content-length, rx).
 pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> {
+    use crate::announce::mix::{Base, open as mixed};
+    let Plan::Mixed { mix, base, start_ms, rate, song, flac, .. } = plan else { return open_one(plan).await };
+    let base = match base {
+        None => Base::None,
+        Some(plan) if matches!(*plan, Plan::Pcm { .. }) => Base::File(open_one(*plan).await?.2),
+        Some(plan) => Base::Live(open_one(*plan).await?.2),
+    };
+    let mime = if flac { "audio/flac".into() } else { format!("audio/L16;rate={rate};channels=2") };
+    Ok((mime, None, mixed(mix, rate, start_ms, song, base, flac)?))
+}
+
+async fn open_one(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> {
     use crate::audio::job::{self, Output};
     let (tx, rx) = mpsc::channel(4);
     match plan {
@@ -630,6 +649,7 @@ pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> 
             let tee = input.upgrade().ok_or_else(|| std::io::Error::other("Cast ended"))?;
             Ok((format!("audio/L16;rate={rate};channels=2"), None, crate::shared::read(tee.tee.clone(), start)))
         }
+        Plan::Mixed { .. } => Err(std::io::Error::other("a mix inside a mix")),
         Plan::Shared { key, url, start, from_ms, on_demand, carry } => {
             drop(tx);
             let rx = crate::shared::open(&key, &url, start, from_ms, on_demand, carry);

@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Announcements over real squeezelite players, measured from what they play.
+
+Needs: squeezelite, ffmpeg, a built Trill binary and a debug build of
+slimproto-player. Typed messages go to a stand-in for Piper unless you give
+one. Usage:
+
+  scripts/test-announcements.py [--piper HOST:PORT] [path/to/trill]
+
+Starts a private server on spare ports with its own library and two players,
+sends announcements to one player and to a group, and checks the recorded
+output: how long the music is silent, how far it's turned down, and that it
+carries on in time and at full volume.
+"""
+import argparse, array, base64, importlib.util, io, json, math, os, shutil, socket, subprocess, sys, tempfile, time, wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from statistics import median
+from threading import Thread
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+spec = importlib.util.spec_from_file_location("smoke", os.path.join(ROOT, "scripts/smoke-test.py"))
+smoke = importlib.util.module_from_spec(spec); spec.loader.exec_module(smoke)
+smoke.HTTP, CLI, SLIM = 29100, 29190, 23583
+A, B, C = "aa:bb:cc:00:00:21", "aa:bb:cc:00:00:22", "02:18:92:00:00:23"
+RATE, SONG_HZ, VOICE_HZ = 44100, 441, 1500
+check, res, rpc, api, wait_for = smoke.check, smoke.res, smoke.rpc, smoke.api, smoke.wait_for
+
+# Reads the player's output in real time, keeping it. The first line of the
+# .t file is the monotonic time of sample 0.
+SINK = smoke.SINK.replace("fd = sys.stdin", "out = open(sys.argv[1], 'wb', buffering=0); open(sys.argv[1] + '.t', 'w').write(repr(time.monotonic())); fd = sys.stdin") \
+    .replace("        got += len(b)", "        out.write(b); got += len(b)")
+
+
+def record(path, since=0):
+    """The left channel from a sample on, -1 to 1."""
+    with open(path, "rb") as f:
+        f.seek(since * 4)
+        data = f.read()
+    return [v / 32768 for v in array.array("h", data[:len(data) // 4 * 4])[::2]]
+
+
+def level(x, hz, window=0.02):
+    """The level of a tone in each window, in dB."""
+    n = int(RATE * window)
+    wave_c = [math.cos(2 * math.pi * hz * i / RATE) for i in range(n)]
+    wave_s = [math.sin(2 * math.pi * hz * i / RATE) for i in range(n)]
+    out = []
+    for at in range(0, len(x) - n + 1, n):
+        part = x[at:at + n]
+        size = math.hypot(sum(map(float.__mul__, part, wave_c)), sum(map(float.__mul__, part, wave_s))) * 2 / n
+        out.append(20 * math.log10(size + 1e-6))
+    return out
+
+
+def first(levels, above):
+    return next((i for i, v in enumerate(levels) if v > above), len(levels))
+
+
+def share(levels, above):
+    return sum(v > above for v in levels) / max(1, len(levels))
+
+
+def tone_wav(secs):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+        w.writeframes(array.array("h", (int(math.sin(2 * math.pi * VOICE_HZ * i / 24000) * 9000) for i in range(int(24000 * secs)))).tobytes())
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def stand_in_piper():
+    """Says everything as a second of the voice's tone."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    def event(kind, data, payload=b""):
+        body = json.dumps(data).encode()
+        return json.dumps({"type": kind, "data_length": len(body), "payload_length": len(payload)}).encode() + b"\n" + body + payload
+    def answer(conn):
+        with conn, conn.makefile("rb") as f:
+            head = json.loads(f.readline()); f.read(head.get("data_length", 0))
+            pcm = array.array("h", (int(math.sin(2 * math.pi * VOICE_HZ * i / 22050) * 9000) for i in range(22050))).tobytes()
+            form = {"rate": 22050, "width": 2, "channels": 1}
+            conn.sendall(event("audio-start", form) + event("audio-chunk", form, pcm) + event("audio-stop", {}))
+    def serve():
+        while True:
+            answer(listener.accept()[0])
+    Thread(target=serve, daemon=True).start()
+    return f"127.0.0.1:{listener.getsockname()[1]}"
+
+
+class Media(BaseHTTPRequestHandler):
+    """/live.mp3 is a station, sent in real time without an end; /show.mp3 an episode."""
+    song = b""
+    def log_message(self, *_): pass
+    def do_GET(self):
+        live = self.path == "/live.mp3"
+        feed = self.path == "/feed.xml"
+        body = self.song
+        if feed:
+            body = (f'<rss version="2.0"><channel><title>Show</title><item><title>One</title><enclosure url="http://127.0.0.1:{self.server.server_port}/show.mp3" '
+                    'type="audio/mpeg" /></item></channel></rss>').encode()
+        start = 0
+        if not live and (asked := self.headers.get("Range")): start = int(asked.split("=")[1].split("-")[0])
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "text/xml" if feed else "audio/mpeg")
+        if start: self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+        if not live: self.send_header("Content-Length", str(len(body) - start)); self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        try:
+            if not live: self.wfile.write(body[start:]); return
+            began, sent = time.monotonic(), 0
+            while True:
+                # Three seconds at once, as stations do, then as it's heard.
+                due = int((time.monotonic() - began + 3) * 40000)
+                while sent < due:
+                    part = body[sent % len(body):][:due - sent]; self.wfile.write(part); sent += len(part)
+                time.sleep(0.05)
+        except OSError: pass
+
+
+def measure(label, path, since):
+    x = record(path, since)
+    song, voice = level(x, SONG_HZ), level(x, VOICE_HZ)
+    full = median(song[:20])
+    runs, start = [], None
+    for i, v in enumerate(song + [full]):
+        if v < full - 45 and start is None: start = i
+        if v >= full - 45 and start is not None: runs.append((i - start) * 20); start = None
+    begins = first(voice, -30)
+    under, end = median(song[begins + 10:begins + 60]) - full, median(song[-20:]) - full
+    peak, spoke = max(map(abs, x)), sum(v > -30 for v in voice) * 20
+    print(f"    {label}: silent {sum(runs)} ms {runs}, ducked {under:.1f} dB, after {end:+.2f} dB, peak {peak:.3f}")
+    check(f"{label}: the voice is heard", spoke >= 1500, spoke)
+    check(f"{label}: one gap, under a second", len(runs) == 1 and runs[0] < 1000, runs)
+    check(f"{label}: music about 15 dB down under it", -18 < under < -12, round(under, 1))
+    check(f"{label}: and back at full volume", abs(end) < 0.3, round(end, 2))
+    check(f"{label}: nothing clips", peak < 0.999)
+    # No clicks: a jump between samples bigger than the tone could make.
+    jump = max(abs(b - a) for a, b in zip(x[-RATE:], x[-RATE + 1:]))
+    check(f"{label}: smooth afterwards", jump < 0.08, round(jump, 3))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--piper")
+    parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
+    args = parser.parse_args()
+    tmp = tempfile.mkdtemp(prefix="trill-announce-")
+    music = os.path.join(tmp, "music/Tones"); os.makedirs(music)
+    for n in (1, 2):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"sine={SONG_HZ}:r={RATE}:d=60,volume=2", "-ac", "2",
+            "-metadata", f"title=Tone {n}", "-metadata", "artist=Tones", "-metadata", "album=Tones", "-metadata", f"track={n}", f"{music}/{n}.flac"], check=True)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", f"{music}/1.flac", "-b:a", "320k", "-ar", "44100", f"{tmp}/song.mp3"], check=True)
+    Media.song = open(f"{tmp}/song.mp3", "rb").read()
+    media = ThreadingHTTPServer(("127.0.0.1", 0), Media); media.daemon_threads = True
+    Thread(target=media.serve_forever, daemon=True).start()
+    sink, config, log_path = (os.path.join(tmp, n) for n in ("sink.py", "config.toml", "server.log"))
+    open(sink, "w").write(SINK)
+    with open(config, "w") as f:
+        f.write(f'[cast]\nenabled = false\n[network]\nprivate_media = ["127.0.0.1:{media.server_port}"]\n')
+        f.write(f'[announce]\npiper = "{args.piper or stand_in_piper()}"\n')
+    server = [args.binary, "--config", config, "--bind", "127.0.0.1", "-m", os.path.dirname(music), "-d", os.path.join(tmp, "data"),
+        "--http-port", str(smoke.HTTP), "--cli-port", str(CLI), "--slimproto-port", str(SLIM), "-n", "Announce test", "--log", "trill=debug"]
+    procs, files = [], {A: os.path.join(tmp, "a.pcm"), B: os.path.join(tmp, "b.pcm")}
+    done = False
+    now = lambda id: os.path.getsize(files[id]) // 4
+    try:
+        with open(log_path, "w") as log:
+            procs.append(subprocess.Popen(server, stdout=log, stderr=log))
+        assert wait_for(lambda: (s := api("GET", "/api/scan")).get("tracks") and not s.get("running"), 15), "scan"
+        for name, mac in (("SyncTestA", A), ("SyncTestB", B)):
+            player = subprocess.Popen(["squeezelite", "-s", f"127.0.0.1:{SLIM}", "-n", name, "-m", mac, "-o", "-", "-a", "16", "-r", "44100-44100"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            procs += [player, subprocess.Popen([sys.executable, "-I", sink, files[mac]], stdin=player.stdout)]
+            player.stdout.close()
+        assert wait_for(lambda: res("", ["players", 0, 10]).get("count") == 2), "players"
+        message = {"audio": tone_wav(2), "players": [A]}
+        check("nobody signed in: refused", api("POST", "/api/announce", message).get("http") == 401)
+        cookie = smoke.login_admin()
+        album = res("", ["albums", 0, 10])["albums_loop"][0]["id"]
+        for id in (A, B): rpc(id, ["mixer", "volume", "100"])
+
+        def play(id):
+            rpc(id, ["playlistcontrol", "cmd:load", f"album_id:{album}"])
+            assert wait_for(lambda: res(id, ["status"])["time"] > 4), "playing"
+
+        def position():
+            st = res(A, ["status"]); return st["time"] - time.monotonic()
+
+        print("one player")
+        play(A)
+        since, before = now(A), position()
+        sent = api("POST", "/api/announce", message, cookie)
+        check("sent", sent.get("sent") == ["SyncTestA"], sent)
+        time.sleep(9)
+        measure("alone", files[A], since)
+        check("the queue and song are the same", res(A, ["status"])["playlist_cur_index"] == "0")
+        lost = position() - before
+        check("the song is where it would be, less the gap", -1.2 < lost < 0.1, round(lost, 2))
+        volume = res(A, ["status"])["mixer volume"]
+        check("volume setting untouched", volume == 100, volume)
+        # The next song follows on with nothing in between.
+        rpc(A, ["time", "50"]); time.sleep(2)
+        api("POST", "/api/announce", message, cookie); time.sleep(7)
+        since = now(A)
+        assert wait_for(lambda: res(A, ["status"])["playlist_cur_index"] == "1", 15); time.sleep(2)
+        song = level(record(files[A], since), SONG_HZ)
+        kept = share(song, median(song) - 6)
+        check("then the next song, without a gap", kept > 0.99, round(kept, 3))
+
+        print("a group")
+        rpc(A, ["stop"]); rpc(B, ["sync", A]); play(A); time.sleep(4)
+        since = {id: now(id) for id in (A, B)}
+        sent = api("POST", "/api/announce", {**message, "players": [B]}, cookie)
+        check("both hear it", sorted(sent.get("sent", [])) == ["SyncTestA", "SyncTestB"], sent)
+        time.sleep(9)
+        for id, name in ((A, "group A"), (B, "group B")): measure(name, files[id], since[id])
+        starts = []
+        for id in (A, B):
+            voice = level(record(files[id], since[id]), VOICE_HZ, 0.005)
+            t0 = float(open(files[id] + ".t").read())
+            starts.append(t0 + (since[id] / RATE) + first(voice, -30) * 0.005)
+        check("the voice starts together", abs(starts[0] - starts[1]) < 0.05, f"{(starts[0] - starts[1]) * 1000:+.0f} ms")
+
+        print("idle and off")
+        rpc(A, ["stop"]); rpc(B, ["sync", "-"]); rpc(B, ["power", "0"]); time.sleep(1)
+        since = {id: now(id) for id in (A, B)}
+        heard = lambda id: sum(v > -30 for v in level(record(files[id], since[id]), VOICE_HZ)) * 20
+        sent = api("POST", "/api/announce", {"audio": message["audio"]}, cookie)
+        check("all players: only the one that's on", sent.get("sent") == ["SyncTestA"], sent)
+        time.sleep(5)
+        check("it plays by itself, once", 1900 <= heard(A) <= 2300 and heard(B) == 0, (heard(A), heard(B)))
+        check("then stops", res(A, ["status"])["mode"] == "stop")
+        api("POST", "/api/announce", {**message, "players": [B]}, cookie); time.sleep(5)
+        check("chosen by name, an off player wakes", 1900 <= heard(B) <= 2300, heard(B))
+        check("and goes off again", res(B, ["status"])["power"] == 0)
+        print("typed")
+        since[A] = now(A)
+        preview = api("POST", "/api/announce/preview", {"text": "Dinner is ready"}, cookie)
+        check("preview is a WAV", base64.b64decode(preview.get("audio", ""))[:4] == b"RIFF", preview.get("error", ""))
+        sent = api("POST", "/api/announce", {"text": "Dinner is ready", "players": [A]}, cookie)
+        check("sent", sent.get("sent") == ["SyncTestA"], sent)
+        time.sleep(4)
+        spoke = sum(abs(v) > 0.02 for v in record(files[A], since[A])) / RATE
+        check("speech is played", spoke > 0.3, round(spoke, 2))
+
+        print("live radio")
+        station = f"http://127.0.0.1:{media.server_port}"
+        api("PUT", "/api/internet-radio", {"action": "enable", "enabled": True}, cookie)
+        api("PUT", "/api/internet-radio", {"action": "adopt", "title": "Tone FM", "stream": f"{station}/live.mp3"}, cookie)
+        radio = res(A, ["internet-radio", "stations"])["stations_loop"][0]["url"]
+        def tune(id):
+            rpc(id, ["playlist", "play", radio, "Tone FM"])
+            assert wait_for(lambda: res(id, ["status"]).get("time", 0) > 4, 20), "radio"
+        tune(A); since[A] = now(A)
+        api("POST", "/api/announce", message, cookie); time.sleep(9)
+        measure("radio", files[A], since[A])
+        rpc(A, ["stop"])
+        # Trill's own players get the station compressed, so it's fetched again.
+        client = os.path.join(ROOT, "slimproto-player/target/debug/slimproto-player")
+        if os.path.exists(client):
+            with open(os.path.join(tmp, "player.log"), "w") as log:
+                procs.append(subprocess.Popen([client, f"127.0.0.1:{SLIM}", "-m", C, "-n", "SyncTestC", "--clock"], stdout=log, stderr=log))
+            assert wait_for(lambda: res("", ["players", 0, 10]).get("count") == 3), "Trill player"
+            tune(C); before = res(C, ["status"])["time"] - time.monotonic()
+            api("POST", "/api/announce", {**message, "players": [C]}, cookie); time.sleep(10)
+            log = open(log_path).read()
+            check("Trill player: radio is mixed too", f"{C}: announcement over stream" in log and f"{C}: announcement by itself" not in log)
+            st = res(C, ["status"]); lost = st["time"] - time.monotonic() - before
+            check("Trill player: and carries on", st["mode"] == "play" and -8 < lost < 0.3, round(lost, 2))
+            rpc(C, ["stop"])
+
+        print("podcast")
+        key = res(A, ["podcasts", "subscribe", f"url:{station}/feed.xml"]).get("key")
+        episode = res(A, ["podcasts", "episodes", f"id:{key}"])["episodes"][0]
+        rpc(A, ["podcasts", "play", f"id:{episode['id']}"])
+        assert wait_for(lambda: res(A, ["status"]).get("time", 0) > 5, 20), "podcast"
+        at, since[A] = res(A, ["status"])["time"], now(A)
+        api("POST", "/api/announce", message, cookie); time.sleep(6)
+        song = level(record(files[A], since[A]), SONG_HZ); voice = level(record(files[A], since[A]), VOICE_HZ)
+        during = song[first(voice, -30) + 5:first(voice, -30) + 90]
+        check("it stops for the voice", max(during) < -45 and len(during) == 85, round(max(during), 1))
+        st = res(A, ["status"])
+        check("and carries on from the same place", st["mode"] == "play" and at < st["time"] < at + 4.5, (round(at, 1), round(st["time"], 1)))
+
+        print("restarting part-way")
+        api("PUT", f"/api/players/{A}/prefs", {"announce_volume": 80}, cookie)
+        rpc(A, ["mixer", "volume", "40"]); play(A)
+        api("POST", "/api/announce", {**message, "players": [A, B]}, cookie); time.sleep(1.2)
+        procs[0].terminate(); procs[0].wait()
+        with open(log_path, "a") as log: procs[0] = subprocess.Popen(server, stdout=log, stderr=log)
+        assert wait_for(lambda: res(A, ["status"]).get("mode") == "play", 30), "carries on"
+        time.sleep(3); st = res(A, ["status"])
+        check("the song and volume come back", st["playlist_cur_index"] == "0" and st["mixer volume"] == 40 and st["time"] > 4, (st["time"], st["mixer volume"]))
+        off = wait_for(lambda: res(B, ["status"]).get("player_connected") and res(B, ["status"])["power"] == 0, 10)
+        check("the player it woke is off", bool(off))
+        done = True
+        print(f"\n{sum(smoke.results)}/{len(smoke.results)} passed")
+        return 0 if all(smoke.results) else 1
+    finally:
+        for p in procs: p.terminate()
+        for p in procs: p.wait()
+        if done and all(smoke.results): shutil.rmtree(tmp)
+        else: print("kept", tmp)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

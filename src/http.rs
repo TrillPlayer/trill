@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod announce;
 mod mobile;
 pub(crate) use mobile::local_revision;
 pub(crate) mod subsonic;
@@ -117,6 +118,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/players/{id}/approve", post(api_approve_player))
         .route("/api/players/{id}/block", post(api_block_player))
         .merge(settings::routes())
+        .merge(announce::routes())
         .merge(setup::routes())
         .merge(songboards::routes())
         .merge(crate::assistant::routes())
@@ -1535,6 +1537,7 @@ async fn api_people(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>
             let mut person = json!({"id": u.id, "name": u.name, "role": u.role, "profile": u.profile, "has_pin": u.has_pin(), "google": u.google.is_some(), "players": players});
             if me.admin {
                 person["book_age"] = json!(u.book_age);
+                person["announce"] = json!(u.may_announce());
                 person["control_ips"] = json!(control_ips.remove(&u.id).unwrap_or_default());
                 person["favorite_count"] = json!(favorite_counts.get(&u.key()).copied().unwrap_or_default());
             }
@@ -1562,7 +1565,7 @@ async fn api_person_update(State(server): S, ConnectInfo(addr): ConnectInfo<Sock
     // People may change their own PIN; everything else is for admins.
     let me = identify_http(&server, addr, &headers, access::Via::Web).await;
     let own_pin_only = me.user.as_ref().map(|u| u.id == id).unwrap_or(false)
-        && e.name.is_none() && e.role.is_none() && e.profile.is_none() && e.control_ips.is_none() && e.books.is_none();
+        && e.name.is_none() && e.role.is_none() && e.profile.is_none() && e.control_ips.is_none() && e.books.is_none() && e.announce.is_none();
     if !own_pin_only && let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
     }
@@ -2143,6 +2146,9 @@ async fn stream(State(server): S, ConnectInfo(peer): ConnectInfo<SocketAddr>, Qu
     {
         return (StatusCode::NOT_FOUND, "no such stream").into_response();
     }
+    if let crate::stream::Plan::Mixed { token: Some(token), .. } = &plan && q.input.as_ref() != Some(token) {
+        return (StatusCode::NOT_FOUND, "no such stream").into_response();
+    }
     tracing::debug!("serving stream {} seq {}: {:?}", q.player, q.seq, plan);
     crate::stream::respond(plan, framed, offset, q.wav == Some(1), cast_peer).await
 }
@@ -2406,7 +2412,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
                 k.clone(),
                 json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model,
                        "profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
-                       "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue,
+                       "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue, "announce_volume": v.announce_volume.unwrap_or(0),
                        "casting": v.casting.unwrap_or(false), "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
                        "assumed_user": v.assumed_user, "stop_at": if active { v.stop_at } else { None }, "resume_at": if active { v.resume_at } else { None },
                        "locked": v.profile.as_ref().and_then(|p| st.profiles.get(p)).map(|p| p.lock_settings).unwrap_or(false)}),
@@ -2608,6 +2614,8 @@ struct PrefsPatch {
     balance: Option<i8>,
     sound_all: Option<bool>,
     keep_queue: Option<bool>,
+    /// 0: the player's own volume.
+    announce_volume: Option<u8>,
     baby_mode: Option<bool>,
     casting: Option<bool>,
     network_mode: Option<u8>,
@@ -2644,7 +2652,7 @@ async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<S
     };
     axum::Json(json!({
         "name": p.name.or(p.last_name), "modelname": p.last_model, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
-        "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue,
+        "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue, "announce_volume": p.announce_volume.unwrap_or(0),
         "casting": p.casting.unwrap_or(false), "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
     })).into_response()
 }
@@ -2710,6 +2718,9 @@ async fn api_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         }
         if let Some(v) = p.keep_queue {
             e.keep_queue = v;
+        }
+        if let Some(v) = p.announce_volume {
+            e.announce_volume = (v > 0).then_some(v.min(100));
         }
         if p.casting.is_some() {
             e.casting = p.casting;

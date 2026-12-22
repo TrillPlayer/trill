@@ -102,11 +102,17 @@ pub struct User {
     pub pin_hash: Option<String>,
     /// Google account email, once Google sign-in is set up.
     pub google: Option<String>,
+    /// Set by an admin; `None`: the default for their role.
+    pub announce: Option<bool>,
 }
 
 impl User {
     pub fn key(&self) -> String {
         user_key(self.id)
+    }
+    /// May this person make announcements on players?
+    pub fn may_announce(&self) -> bool {
+        self.announce.unwrap_or(self.role != Role::Child)
     }
     pub fn has_pin(&self) -> bool {
         self.pin_hash.is_some()
@@ -132,6 +138,7 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         pin_hash: r.get(4)?,
         google: r.get(5)?,
         book_age: r.get(6)?,
+        announce: r.get(7)?,
     })
 }
 
@@ -142,7 +149,7 @@ pub fn unconfigured(db: &Db) -> bool {
 
 pub fn list(db: &Db) -> Vec<User> {
     db.read(|c| {
-        let mut st = c.prepare("SELECT id, name, role, profile, pin_hash, google, book_age FROM users ORDER BY role = 'child', name")?;
+        let mut st = c.prepare("SELECT id, name, role, profile, pin_hash, google, book_age, announce FROM users ORDER BY role = 'child', name")?;
         st.query_map([], from_row)?.collect()
     })
     .unwrap_or_default()
@@ -150,7 +157,7 @@ pub fn list(db: &Db) -> Vec<User> {
 
 pub fn get(db: &Db, id: i64) -> Option<User> {
     db.read(|c| {
-        c.prepare_cached("SELECT id, name, role, profile, pin_hash, google, book_age FROM users WHERE id = ?1")?
+        c.prepare_cached("SELECT id, name, role, profile, pin_hash, google, book_age, announce FROM users WHERE id = ?1")?
             .query_row([id], from_row)
             .optional()
     }).ok().flatten()
@@ -158,7 +165,7 @@ pub fn get(db: &Db, id: i64) -> Option<User> {
 
 pub fn by_control_ip(db: &Db, ip: IpAddr) -> Option<User> {
     db.read(|c| {
-        c.prepare_cached("SELECT u.id, u.name, u.role, u.profile, u.pin_hash, u.google, u.book_age
+        c.prepare_cached("SELECT u.id, u.name, u.role, u.profile, u.pin_hash, u.google, u.book_age, u.announce
                           FROM user_control_ips AS ip JOIN users AS u ON u.id = ip.user_id WHERE ip.ip = ?1")?
             .query_row([ip.to_canonical().to_string()], from_row)
             .optional()
@@ -191,6 +198,8 @@ pub struct UserEdit {
     pub pin: Option<String>,
     /// Replace the linked addresses. An empty list clears them.
     pub control_ips: Option<Vec<String>>,
+    /// Can make announcements.
+    pub announce: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -255,13 +264,16 @@ pub fn save(db: &Db, id: Option<i64>, e: &UserEdit) -> Result<i64, String> {
                 .map_err(|_| format!("Enter a valid IPv4 or IPv6 address for \"{address}\""))
         }).collect::<Result<BTreeSet<_>, _>>()
     }).transpose()?;
+    // Kept only where it differs from the role's default, so it follows a
+    // change of role.
+    let announce = e.announce.or(existing.as_ref().and_then(|u| u.announce)).filter(|yes| *yes != (role != Role::Child));
     let now = chrono::Utc::now().timestamp();
     db.write(|c| {
         let tx = c.transaction()?;
         let id = if let Some(id) = id {
             let changed = tx.execute(
-                "UPDATE users SET name = ?2, role = ?3, profile = ?4, pin_hash = ?5, book_age = ?6 WHERE id = ?1",
-                rusqlite::params![id, name, role.as_str(), profile, pin_hash, book_age],
+                "UPDATE users SET name = ?2, role = ?3, profile = ?4, pin_hash = ?5, book_age = ?6, announce = ?7 WHERE id = ?1",
+                rusqlite::params![id, name, role.as_str(), profile, pin_hash, book_age, announce],
             )?;
             if changed == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -273,8 +285,8 @@ pub fn save(db: &Db, id: Option<i64>, e: &UserEdit) -> Result<i64, String> {
             id
         } else {
             tx.execute(
-                "INSERT INTO users(name, role, profile, pin_hash, created, book_age) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![name, role.as_str(), profile, pin_hash, now, book_age],
+                "INSERT INTO users(name, role, profile, pin_hash, created, book_age, announce) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![name, role.as_str(), profile, pin_hash, now, book_age, announce],
             )?;
             tx.last_insert_rowid()
         };
@@ -412,7 +424,7 @@ pub fn session_user(db: &Db, token: &str) -> Option<User> {
     let key = session_key(token);
     let now = chrono::Utc::now().timestamp();
     let user = db.read(|c| c.query_row(
-        "SELECT u.id, u.name, u.role, u.profile, u.pin_hash, u.google, u.book_age
+        "SELECT u.id, u.name, u.role, u.profile, u.pin_hash, u.google, u.book_age, u.announce
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?1 AND s.created >= ?2",
         rusqlite::params![key, now - 31536000], from_row).optional()).ok().flatten()?;
     let _ = db.write(|c| c.execute("UPDATE sessions SET seen = ?2 WHERE token = ?1 AND seen < ?2 - 3600", rusqlite::params![key, now]));

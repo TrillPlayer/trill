@@ -75,7 +75,7 @@ async fn overview(server: &Arc<Server>) -> Value {
 
 /// `keys` as they are in the file and running now, and whether a restart is
 /// needed to apply them.
-async fn settings_of(server: &Arc<Server>, keys: &[&'static str]) -> Value {
+pub(super) async fn settings_of(server: &Arc<Server>, keys: &[&'static str]) -> Value {
     let cfg = &server.cfg;
     let running = serde_json::to_value(cfg).unwrap_or(Value::Null);
     let file = cfg.source.as_ref().and_then(|p| std::fs::read_to_string(p).ok())
@@ -107,9 +107,9 @@ async fn api_get(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, h
 }
 
 #[derive(Deserialize)]
-struct Change {
+pub(super) struct Change {
     /// Setting -> new value; null puts the default back.
-    set: serde_json::Map<String, Value>,
+    pub(super) set: serde_json::Map<String, Value>,
 }
 
 async fn api_put(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(change): Json<Change>) -> Response {
@@ -156,7 +156,7 @@ async fn casting_put(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr
 }
 
 /// Blank text and blank list entries mean "not set".
-fn tidy(v: Value) -> Value {
+pub(super) fn tidy(v: Value) -> Value {
     match v {
         Value::String(s) if s.trim().is_empty() => Value::Null,
         Value::String(s) => Value::String(s.trim().to_string()),

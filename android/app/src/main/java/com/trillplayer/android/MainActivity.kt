@@ -1,7 +1,9 @@
 package com.trillplayer.android
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioManager
@@ -12,6 +14,7 @@ import android.os.Bundle
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.ViewGroup
+import android.webkit.PermissionRequest
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.ValueCallback
@@ -74,6 +77,11 @@ class MainActivity : ComponentActivity() {
     private val chooseFile = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
         fileCallback = null
+    }
+    private var microphone: PermissionRequest? = null
+    private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphone?.let { if (granted) it.grant(MICROPHONE) else it.deny() }
+        microphone = null
     }
     @Volatile private var online = false
     private var refreshedAccount: Account? = null
@@ -218,6 +226,23 @@ class MainActivity : ComponentActivity() {
             allowContentAccess = false
         }
         web.webChromeClient = object : WebChromeClient() {
+            // Spoken announcements. Nothing but Trill's own page, and only the microphone.
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (!local(request.origin) || !request.resources.contentEquals(MICROPHONE)) {
+                    request.deny()
+                } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(MICROPHONE)
+                } else {
+                    microphone?.deny()
+                    microphone = request
+                    askMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (microphone == request) microphone = null
+            }
+
             override fun onShowFileChooser(
                 view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
             ): Boolean {
@@ -552,6 +577,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val OPEN_NOW_PLAYING = "com.trillplayer.android.NOW_PLAYING"
         private const val ORIGIN = "https://trill.invalid"
+        private val MICROPHONE = arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
         private val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
 
         private fun local(uri: Uri) = uri.scheme == "https" && uri.host == "trill.invalid" && uri.port in listOf(-1, 443)

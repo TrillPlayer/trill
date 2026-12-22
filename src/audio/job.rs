@@ -480,7 +480,7 @@ enum Sink {
 
 /// FLAC written as it's made, for a player: the stream info goes first,
 /// with the length and MD5 left unknown, as the format allows.
-struct FlacStream {
+pub struct FlacStream {
     bits: u8,
     info: flacenc::component::StreamInfo,
     config: flacenc::error::Verified<flacenc::config::Encoder>,
@@ -498,7 +498,7 @@ fn flac_bytes(write: &dyn Fn(&mut flacenc::bitsink::ByteSink) -> Result<(), Stri
 }
 
 impl FlacStream {
-    fn new(rate: u32, bits: u8, channels: usize) -> Result<FlacStream, Error> {
+    pub fn new(rate: u32, bits: u8, channels: usize) -> Result<FlacStream, Error> {
         use flacenc::error::Verify;
         let mut info = flacenc::component::StreamInfo::new(rate as usize, channels, bits as usize).map_err(|e| format!("{e:?}"))?;
         info.set_block_sizes(FLAC_BLOCK, FLAC_BLOCK).map_err(|e| format!("{e:?}"))?;
@@ -512,7 +512,7 @@ impl FlacStream {
         })
     }
 
-    fn push(&mut self, samples: &[f32], channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+    pub fn push(&mut self, samples: &[f32], channels: usize, out: &mut dyn Write) -> Result<(), Error> {
         use flacenc::component::BitRepr;
         if !self.started {
             // The stream info is the last (and only) metadata block.
@@ -544,7 +544,7 @@ impl FlacStream {
         Ok(())
     }
 
-    fn finish(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+    pub fn finish(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
         if !self.pending.is_empty() {
             let block = std::mem::take(&mut self.pending);
             self.encode(&block, channels, out)?;

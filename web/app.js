@@ -2405,6 +2405,250 @@ function grid(items, tile, emptyMsg) {
   return items.length ? h("div", { class: "grid" }, items.map(tile)) : empty(...emptyMsg);
 }
 // Small row button: icon and label; phones show just the icon.
+// ---------------------------------------------------------------- Announcements
+// Type or say something, hear it here, and send it to players. The server
+// decides who may (src/http/announce.rs) and mixes it over the music.
+const ANNOUNCE = { players: null };
+async function announceInit() {
+  const btn = $("#announce-btn");
+  const info = await webFetch("/api/announce", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  btn.hidden = !info?.allowed;
+}
+$("#announce-btn").addEventListener("click", () => act(openAnnounce)());
+
+const toBase64 = (bytes) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+/** Plays WAV sound (base64) on this device only. One at a time; returns how to stop it. */
+const listenHere = (() => {
+  let context = null, source = null;
+  const stop = () => { try { source?.stop(); } catch { /* ended */ } source = null; };
+  const play = async (audio, ended) => {
+    stop();
+    context ||= new AudioContext();
+    await context.resume();
+    const bytes = Uint8Array.from(atob(audio), (c) => c.charCodeAt(0));
+    const buffer = await context.decodeAudioData(bytes.buffer);
+    const mine = source = context.createBufferSource();
+    mine.buffer = buffer;
+    mine.connect(context.destination);
+    mine.onended = () => { if (source === mine) source = null; ended?.(); };
+    mine.start();
+  };
+  return { play, stop };
+})();
+
+/** A recording as 24 kHz mono WAV: { audio: base64, secs }. */
+async function recordingToWav(blob) {
+  const context = new AudioContext();
+  let sound;
+  try { sound = await context.decodeAudioData(await blob.arrayBuffer()); }
+  finally { context.close(); }
+  const rate = 24_000, offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(sound.duration * rate)), rate);
+  const source = offline.createBufferSource();
+  source.buffer = sound;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+  return { audio: toBase64(new Uint8Array(view.buffer)), secs: sound.duration };
+}
+
+/** The hold-to-talk button. `done({ audio, secs })` when something was said. */
+function talkButton(maxSecs, say, done) {
+  const label = h("b", {}, "Hold to talk");
+  const btn = h("button", { type: "button", class: "talk-btn", "aria-label": "Hold to talk", "aria-describedby": "talk-status" }, svgIcon("talkie"), label);
+  let turn = 0, recorder = null, stream = null, timer = 0, began = 0, from = null;
+  const release = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; };
+  const look = (state) => {
+    btn.dataset.state = state;
+    label.textContent = { on: "Talk now", drop: "Let go to discard" }[state] || "Hold to talk";
+  };
+  async function start() {
+    if (recorder || stream) return;
+    const mine = ++turn;
+    listenHere.stop();
+    say("Opening the microphone…");
+    let mic;
+    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    catch (e) {
+      if (mine === turn) say(e.name === "NotFoundError" ? "This device has no microphone." : "Trill needs permission to use the microphone. Allow it in this app's or site's settings.");
+      return;
+    }
+    // Let go before it opened, most likely to answer the permission question.
+    if (mine !== turn) { mic.getTracks().forEach((t) => t.stop()); return; }
+    stream = mic;
+    const chunks = [], rec = recorder = new MediaRecorder(mic);
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.onstart = () => {
+      if (recorder !== rec) return;
+      began = performance.now();
+      look("on");
+      say("Recording. Let go to finish, or slide away to discard.");
+      navigator.vibrate?.(30);
+    };
+    rec.onstop = act(async () => {
+      const kept = rec.keep;
+      release();
+      recorder = null;
+      look("");
+      if (!kept) { say("Discarded."); return; }
+      if (!began || performance.now() - began < 400) { say("Too short. Hold the button while you talk."); return; }
+      say("One moment…");
+      try { done(await recordingToWav(new Blob(chunks, { type: rec.mimeType }))); }
+      catch { say("That recording didn't work. Try again."); }
+    });
+    began = 0;
+    rec.start();
+    timer = setTimeout(() => finish(true), (maxSecs - 0.5) * 1000);
+  }
+  function finish(keep) {
+    turn++;
+    clearTimeout(timer);
+    from = null;
+    if (recorder?.state === "recording") { recorder.keep = keep; recorder.stop(); }
+    else if (!recorder) say("Hold the button while you talk.");
+  }
+  const outside = (e) => { const r = btn.getBoundingClientRect(), slack = 40; return e.clientX < r.left - slack || e.clientX > r.right + slack || e.clientY < r.top - slack || e.clientY > r.bottom + slack; };
+  btn.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    e.preventDefault();
+    btn.focus();
+    btn.setPointerCapture(e.pointerId);
+    from = e.pointerId;
+    start();
+  });
+  btn.addEventListener("pointermove", (e) => { if (from === e.pointerId && recorder && began) look(outside(e) ? "drop" : "on"); });
+  btn.addEventListener("pointerup", (e) => { if (from === e.pointerId) finish(!outside(e)); });
+  btn.addEventListener("pointercancel", (e) => { if (from === e.pointerId) finish(false); });
+  btn.addEventListener("contextmenu", (e) => e.preventDefault());
+  // Keyboard: hold Space or Enter; Escape discards.
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && recorder) { e.preventDefault(); e.stopPropagation(); finish(false); return; }
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    if (!e.repeat && from === null) { from = "key"; start(); }
+  });
+  btn.addEventListener("keyup", (e) => {
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    if (from === "key") finish(true);
+  });
+  btn.addEventListener("blur", () => { if (from === "key") finish(false); });
+  // A screen reader can only press: once to start, again to finish.
+  btn.addEventListener("click", (e) => { if (e.detail === 0) (recorder ? finish(true) : start()); });
+  return { btn, drop: () => { turn++; clearTimeout(timer); if (recorder?.state === "recording") recorder.stop(); release(); }, busy: () => !!recorder };
+}
+
+async function openAnnounce() {
+  const info = await api("GET", "/api/announce");
+  if (!info.allowed) { $("#announce-btn").hidden = true; throw new Error(info.reason || "You can't make announcements"); }
+  const players = info.players || [];
+  const all = h("input", { type: "checkbox", name: "all" });
+  const boxes = players.map((p) => h("input", { type: "checkbox", value: p.id }));
+  const remembered = (ANNOUNCE.players || [S.pid]).filter((id) => players.some((p) => p.id === id));
+  all.checked = ANNOUNCE.players === "all";
+  boxes.forEach((b) => { b.checked = !all.checked && remembered.includes(b.value); });
+  const chosen = () => (all.checked ? "all" : boxes.filter((b) => b.checked).map((b) => b.value));
+  let recording = null, busy = false, preview = { text: null, audio: null };
+
+  const status = h("p", { class: "announce-status", id: "talk-status", role: "status" });
+  const say = (text) => { status.textContent = text; };
+  const text = h("textarea", { class: "inp", rows: 3, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
+  const canTalk = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+  const talk = canTalk ? talkButton(info.max_secs, say, (made) => { recording = made; say(""); draw(); hear.focus(); }) : null;
+  const made = h("div", { class: "announce-made", hidden: true });
+  const write = h("div", { class: "announce-write" },
+    info.typed ? text : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
+    talk ? talk.btn : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
+      : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."));
+  const hear = h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+    if (hear.dataset.playing) { listenHere.stop(); return; }
+    await working(async () => {
+      let audio = recording?.audio;
+      if (!audio) {
+        const words = text.value.trim();
+        if (preview.text !== words) {
+          say("Asking Piper…");
+          const r = await api("POST", "/api/announce/preview", { text: words });
+          if (r.error) throw new Error(r.error);
+          preview = { text: words, audio: r.audio };
+        }
+        audio = preview.audio;
+      }
+      const over = () => { delete hear.dataset.playing; draw(); };
+      await listenHere.play(audio, over);
+      hear.dataset.playing = "1";
+      say("Playing on this device only.");
+    });
+  }) });
+  const send = h("button", { type: "button", class: "btn", onclick: act(() => deliver(chosen(), false)) }, "Send");
+  const left = h("ul", { class: "announce-left", hidden: true });
+  const working = async (job) => {
+    busy = true; draw();
+    try { await job(); } catch (e) { say(e.message); } finally { busy = false; draw(); }
+  };
+  const deliver = (to, force) => working(async () => {
+    listenHere.stop();
+    say("Sending…");
+    const message = recording ? { audio: recording.audio } : { text: text.value.trim() };
+    if (to !== "all") message.players = to;
+    const r = await api("POST", "/api/announce", { ...message, force });
+    if (r.error) throw new Error(r.error);
+    ANNOUNCE.players = chosen();
+    const sent = r.sent || [], skipped = r.skipped || [];
+    if (!skipped.length) {
+      if (!sent.length) { say("No players are on. Choose one by name to wake it."); return; }
+      dlg.close();
+      toast(`Announcing on ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}`);
+      return;
+    }
+    say(sent.length ? `Announcing on ${sent.join(", ")}. Left alone:` : "Not sent:");
+    const again = skipped.filter((s) => s.can_force);
+    left.hidden = false;
+    fill(left, skipped.map((s) => h("li", {}, `${s.name} ${s.reason}.`)),
+      again.length ? h("li", {}, h("button", { type: "button", class: "btn quiet", onclick: act(async () => { left.hidden = true; await deliver(again.map((s) => s.id), true); }) },
+        again.length === skipped.length ? "Announce anyway" : `Announce anyway on ${again.map((s) => s.name).join(", ")}`)) : null);
+    // Everyone else has heard it: Send shouldn't repeat it by accident.
+    if (sent.length) { recording = null; text.value = ""; if (!again.length) return; if (message.audio) recording = { audio: message.audio, secs: 0 }; else text.value = message.text; all.checked = false; boxes.forEach((b) => { b.checked = again.some((s) => s.id === b.value); }); }
+  });
+  const dlg = h("dialog", { class: "dlg announce-dlg", "aria-labelledby": "announce-title" },
+    h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement")),
+    h("div", { class: "dlg-body" },
+      h("fieldset", { class: "announce-players" }, h("legend", {}, "Players"),
+        h("label", {}, all, h("span", {}, "All players that are on")),
+        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name,
+          h("small", {}, [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null, p.note ? `It ${p.note}` : null].filter(Boolean).join(". ")))))),
+      write, made, status, left),
+    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Close"), hear, send));
+  function draw() {
+    const words = !recording && info.typed && text.value.trim();
+    write.hidden = !!recording;
+    made.hidden = !recording;
+    if (recording) fill(made, svgIcon("talkie"), h("span", {}, recording.secs ? `Your message, ${Math.max(1, Math.round(recording.secs))} seconds` : "Your message"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => { listenHere.stop(); recording = null; say("Discarded."); draw(); (talk?.btn || text).focus(); } }, "Discard"));
+    hear.textContent = hear.dataset.playing ? "Stop" : "Listen here";
+    hear.disabled = busy || !(recording || words);
+    send.disabled = busy || !(recording || words) || !chosen().length;
+    boxes.forEach((b) => { b.disabled = all.checked; });
+    if (!hear.dataset.playing && status.textContent === "Playing on this device only.") say("");
+  }
+  dlg.addEventListener("input", () => { left.hidden = true; draw(); });
+  dlg.addEventListener("close", () => { talk?.drop(); listenHere.stop(); dlg.remove(); });
+  draw();
+  document.body.append(dlg);
+  dlg.showModal();
+  if (info.typed && !mobile) text.focus();
+}
+
 // ------------------------------------------------------------------ Ask
 // The assistant panel: conversations with the agent Trill runs (DJ sets,
 // tours of discovery, library care). Admins only; the server says whether
@@ -4111,6 +4355,7 @@ function setAdmin(admin) {
   S.admin = !!admin;
   medicPoll();
   askInit();
+  announceInit();
 }
 
 async function whoIsListening(force) {
@@ -4192,7 +4437,10 @@ async function peopleTab(house) {
     const bookAgeField = field("Audiobook listening age", bookAge);
     const pin = h("input", { class: "inp", name: "pin", type: "password", inputmode: "numeric", autocomplete: "new-password",
       placeholder: u?.has_pin ? "Keep PIN" : "Optional" });
-    function updateRole() {
+    const announce = h("input", { type: "checkbox", name: "announce", checked: (u?.announce ?? true) ? true : null, onchange: () => { announce.dataset.set = "1"; } });
+    function updateRole(event) {
+      // Adults and admins can announce unless someone says otherwise.
+      if (event && !announce.dataset.set) announce.checked = role.value !== "child";
       profile.disabled = role.value !== "child";
       profile.required = !profile.disabled;
       bookAgeField.hidden = bookAge.disabled = profile.disabled;
@@ -4219,7 +4467,7 @@ async function peopleTab(house) {
       if (save.disabled) return;
       save.disabled = true;
       error.hidden = true;
-      const body = { name: name.value, role: role.value, profile: profile.disabled ? "" : profile.value, control_ips: splitAddresses() };
+      const body = { name: name.value, role: role.value, profile: profile.disabled ? "" : profile.value, control_ips: splitAddresses(), announce: announce.checked };
       if (!bookAge.disabled) body.books = { maximum_age: bookAge.value === "" ? null : Number(bookAge.value) };
       if (pin.value) body.pin = pin.value;
       try {
@@ -4238,6 +4486,7 @@ async function peopleTab(house) {
       route();
     }) },
     field("Name", name), field("Role", role), field("Rule set", profile), bookAgeField, field("PIN", pin),
+    h("label", { class: "switch person-announce" }, announce, "Can make announcements on players"),
     h("div", { class: "person-addresses" }, field("Control app IPs", addresses), recentClients),
     favorites, error, actions(save, button("Cancel", close)));
   };
@@ -7624,6 +7873,9 @@ async function playerView(id) {
       h("label", { class: "field" }, h("span", {}, "Sync delay", h("small", {}, "Milliseconds this player's speakers lag, e.g. Bluetooth.")), h("input", { type: "number", value: pr.sync_delay_ms ?? 0, step: 10, onchange: (e) => save({ sync_delay_ms: Number(e.target.value) }) })),
       h("label", { class: "field" }, h("span", {}, "Volume levelling"), h("select", { onchange: (e) => save({ replay_gain: Number(e.target.value) }) }, ["Off", "Per track", "Per album", "Smart"].map((n, i) => h("option", { value: i, selected: (pr.replay_gain ?? 3) === i ? true : null }, n)))),
       h("label", { class: "field" }, h("span", {}, "Crossfade"), h("select", { onchange: (e) => save({ crossfade_secs: Number(e.target.value) }) }, [0, 2, 4, 6, 8, 10].map((s) => h("option", { value: s, selected: (pr.crossfade_secs ?? 0) === s ? true : null }, s ? `${s} seconds` : "Off")))),
+      h("label", { class: "field" }, h("span", {}, "Announcement volume", h("small", {}, "Turns the player up for a message, then back. It never turns it down, or past a parental limit.")),
+        h("select", { onchange: (e) => save({ announce_volume: Number(e.target.value) }) }, [...new Set([0, 20, 30, 40, 50, 60, 70, 80, 90, 100, pr.announce_volume || 0])].sort((a, b) => a - b).map((v) =>
+          h("option", { value: v, selected: (pr.announce_volume || 0) === v ? true : null }, v ? `At least ${v}%` : "Same as the player")))),
       h("div", { class: "field" }, h("span", {}, "When the queue ends"), h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr.dstm ? true : null, onchange: (e) => save({ dstm: e.target.checked }) }), "Keep playing similar music")),
       offline ? null : h("label", { class: "field" }, h("span", {}, "Sleep timer"), h("select", { onchange: (e) => act(async () => { await rpc(id, ["sleep", e.target.value]); toast(e.target.value > 0 ? "Sleep timer set" : "Sleep timer off"); })() }, [0, 15, 30, 45, 60, 90].map((m) => h("option", { value: m * 60 }, m ? `In ${m} minutes` : "Off"))))),
     network?.native || network?.can_lower_bandwidth ? h("section", { class: "card" },
@@ -7679,7 +7931,7 @@ function configCard(house, title, intro, rows, section) {
     h("p", { class: "muted", style: "margin-top:12px" }, where),
     (house.config_warnings || []).length && !section ? h("div", { class: "card rules", style: "margin-top:12px" }, h("h2", {}, "Problems in the config file"), h("ul", {}, house.config_warnings.map((w) => h("li", {}, w)))) : null);
 }
-const SETTINGS_TABS = [["preferences", "Preferences"], ["devices", "Devices"], ["library", "Library"], ["agent", "Agent"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
+const SETTINGS_TABS = [["preferences", "Preferences"], ["devices", "Devices"], ["library", "Library"], ["announcements", "Announcements"], ["agent", "Agent"], ["plugins", "Plugins"], ["security", "Security"], ["activity", "Activity"]];
 // Library's own pages, shown as a second row of tabs.
 const LIBRARY_TABS = [["library", "Overview"]];
 async function settingsView(tab, player) {
@@ -7696,7 +7948,7 @@ async function settingsView(tab, player) {
   if (!S.admin && tab !== "devices") tab = "preferences";
   else if (!SETTINGS_TABS.some(([id]) => id === tab) && !["parental", "people", "intake", "issues"].includes(tab)) tab = "preferences";
   const libraryPage = LIBRARY_TABS.some(([id]) => id === tab) ? tab : tab === "intake" ? "issues" : null;
-  const house = ["preferences", "devices", "agent", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
+  const house = ["preferences", "devices", "announcements", "agent", "plugins", "activity"].includes(tab) ? null : await api("GET", "/api/state");
   let body;
   if (tab === "preferences") body = await preferencesView(player);
   else if (tab === "devices") {
@@ -7728,6 +7980,7 @@ async function settingsView(tab, player) {
     if (player === "scrobbling") requestAnimationFrame(() => $("#security-scrobbling", body)?.scrollIntoView({ block: "start" }));
     tab = "security";
   }
+  else if (tab === "announcements") body = await announceSettingsCard();
   else if (tab === "agent") body = await agentSettingsCard();
   else if (tab === "plugins") body = await pluginsView();
   else if (tab === "activity") body = await activityView();
@@ -8632,6 +8885,94 @@ const AGENT_FIELDS = [
   ["assistant.effort", "Effort", "choice", "How hard the model thinks: the Claude API and Codex, and Copilot when a model is set."],
   ["assistant.command", "Agent command", "text", "Blank or an agent's name: the chosen agent's own command. A full path picks a particular copy."],
 ];
+// ------------------------------------------------------------ announcement settings
+async function announceSettingsCard() {
+  const card = h("section", { class: "card library-settings announce-settings" });
+  let data = await api("GET", "/api/settings/announce");
+  let voices = null, problem = "";
+  const value = (key) => data.settings.find((s) => s.key === key)?.value;
+  const load = async (address) => {
+    voices = null; problem = "";
+    if (!address) return;
+    const r = await api("GET", `/api/settings/announce/voices?piper=${enc(address)}`).catch((e) => ({ error: e.message }));
+    if (r.error) problem = r.error; else voices = r.voices;
+  };
+  const language = (code) => {
+    try { return new Intl.DisplayNames(undefined, { type: "language" }).of(code.replace("_", "-")); } catch { return code; }
+  };
+  const draw = (edited = {}) => {
+    const fixed = (key) => data.settings.find((s) => s.key === key)?.set_by;
+    const address = h("input", { type: "text", value: edited.piper ?? value("announce.piper") ?? "", placeholder: "127.0.0.1:10200", spellcheck: "false", autocomplete: "off", "aria-label": "Piper address", disabled: !!fixed("announce.piper") });
+    const picked = edited.voice ?? value("announce.voice") ?? "";
+    const groups = new Map();
+    for (const v of voices || []) {
+      const name = v.languages.length ? language(v.languages[0]) : "Other";
+      groups.set(name, [...(groups.get(name) || []), v]);
+    }
+    const mine = (navigator.language || "en").split("-")[0];
+    const first = (list) => list[0].languages[0]?.startsWith(mine) ? 0 : 1;
+    const sorted = [...groups].sort((a, b) => first(a[1]) - first(b[1]) || a[0].localeCompare(b[0]));
+    const voice = h("select", { "aria-label": "Voice", disabled: !voices, onchange: () => drawSpeakers() },
+      h("option", { value: "" }, "Piper's own choice"),
+      picked && !(voices || []).some((v) => v.name === picked) ? h("option", { value: picked, selected: true }, picked) : null,
+      sorted.map(([name, list]) => h("optgroup", { label: name }, list.map((v) =>
+        h("option", { value: v.name, selected: v.name === picked ? true : null }, `${v.description || v.name}${v.installed ? "" : " (Piper downloads it on first use)"}`)))));
+    const speaker = h("select", { "aria-label": "Speaker" });
+    const speakerField = h("label", { class: "field" }, h("span", {}, "Speaker"), speaker);
+    const drawSpeakers = () => {
+      const names = (voices || []).find((v) => v.name === voice.value)?.speakers || [];
+      speakerField.hidden = names.length < 2;
+      const now = edited.speaker ?? value("announce.speaker") ?? "";
+      fill(speaker, h("option", { value: "" }, "The first"), names.map((n) => h("option", { value: n, selected: n === now ? true : null }, n)));
+    };
+    drawSpeakers();
+    const chime = h("input", { type: "checkbox", "aria-label": "Chime first", checked: (value("announce.chime") ?? true) ? true : null });
+    const status = h("p", { class: problem ? "warn" : "muted", role: "status" }, problem || (voices ? `Connected: ${voices.length} voices.` : "Enter the address of a Piper server for typed messages. Recorded messages work without it."));
+    const sample = h("input", { type: "text", maxlength: 200, value: edited.sample ?? "Dinner's ready. Come and get it!", "aria-label": "Words to try" });
+    const chosen = () => ({ piper: address.value.trim(), voice: voice.value, speaker: speakerField.hidden ? "" : speaker.value, sample: sample.value });
+    const during = (button, job) => act(async () => {
+      button.disabled = true;
+      try { await job(); } finally { button.disabled = false; }
+    });
+    const check = h("button", { type: "button", class: "btn quiet" }, "Check");
+    check.addEventListener("click", during(check, async () => { const now = chosen(); status.textContent = "Checking…"; await load(now.piper); draw(now); }));
+    const listen = h("button", { type: "button", class: "btn quiet", disabled: !voices }, "Listen here");
+    listen.addEventListener("click", during(listen, async () => {
+      const now = chosen();
+      const r = await api("POST", "/api/settings/announce/preview", { piper: now.piper, text: now.sample, voice: now.voice, speaker: now.speaker });
+      if (r.error) throw new Error(r.error);
+      await listenHere.play(r.audio);
+    }));
+    const save = h("button", { type: "submit", class: "btn" }, "Save");
+    const form = h("form", { onsubmit: act(async (e) => {
+      e.preventDefault();
+      const now = chosen(), set = {};
+      const want = { "announce.piper": now.piper || null, "announce.voice": now.voice || null, "announce.speaker": now.speaker || null, "announce.chime": chime.checked };
+      for (const [key, v] of Object.entries(want)) if (!fixed(key) && v !== (value(key) || (key === "announce.chime" ? value(key) ?? true : null))) set[key] = v;
+      if (!Object.keys(set).length) { toast("Nothing changed"); return; }
+      const r = await api("PUT", "/api/settings/announce", { set });
+      if (!r.ok) throw new Error(r.error || "Couldn't save the settings");
+      data = r;
+      if ("announce.piper" in set) await load(now.piper);
+      toast("Saved");
+      draw({ sample: now.sample });
+    }) },
+      h("div", { class: "field" }, h("span", {}, "Piper address", h("small", {}, "A Wyoming Piper server, such as the one Home Assistant uses.")), h("div", { class: "bar-row" }, address, check)),
+      status,
+      h("label", { class: "field" }, h("span", {}, "Voice"), voice), speakerField,
+      h("div", { class: "field" }, h("span", {}, "Try it", h("small", {}, "Plays on this device only.")), h("div", { class: "bar-row" }, sample, listen)),
+      h("div", { class: "field" }, h("span", {}, "Chime first"), h("label", { class: "switch" }, chime, "Two notes before each message")),
+      h("div", { class: "bar-row library-settings-save" }, h("span", { class: "muted" }, "Saved into ", h("code", {}, data.file || "the config file"), "."), h("span", { class: "grow" }), save));
+    fill(card, h("h2", {}, "Announcements"),
+      h("p", {}, "Send a typed or spoken message to your players from the walkie-talkie button. Music plays on quietly underneath; audiobooks and podcasts pause and carry on. Choose who can in ",
+        h("a", { href: "#/settings/security" }, "Security"), ", and how loud on each ", h("a", { href: "#/settings/devices" }, "player"), "."),
+      data.file ? form : h("p", {}, "Trill was started without --config, so there's no file to save settings in."));
+  };
+  await load(value("announce.piper"));
+  draw();
+  return card;
+}
+
 async function agentSettingsCard() {
   const card = h("section", { class: "card library-settings agent-settings" });
   let data = await api("GET", "/api/settings/assistant");

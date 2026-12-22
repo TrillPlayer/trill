@@ -135,6 +135,9 @@ pub struct PlayerPrefs {
     /// replacing what's queued (e.g. at a party).
     #[serde(default)]
     pub keep_queue: bool,
+    /// Announcements play at this volume if it's louder than the player's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub announce_volume: Option<u8>,
     /// Exclude explicit music when Trill chooses tracks for the queue.
     pub baby_mode: bool,
     /// None until explicitly set or imported from the original [cast] list.
@@ -226,6 +229,7 @@ impl Default for PlayerPrefs {
             bedtime_new_min: 100,
             bedtime_volume: None,
             assumed_user: None,
+            announce_volume: None,
             soften: 0,
             even_out: 0,
             balance: 0,

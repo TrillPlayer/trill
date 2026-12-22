@@ -165,7 +165,8 @@ jobs:
   # packaging/play-setup.sh sets up the access. Skipped until that's done.
   play:
     needs: [android, publish]
-    if: vars.PLAY_SERVICE_ACCOUNT != ''
+    # A release commit with [skip play] in its message isn't sent.
+    if: vars.PLAY_SERVICE_ACCOUNT != '' && !contains(github.event.head_commit.message, '[skip play]')
     permissions:
       contents: read
       id-token: write

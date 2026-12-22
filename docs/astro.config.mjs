@@ -14,7 +14,7 @@ export default defineConfig({
     customCss: ['./src/styles/trill.css'],
     sidebar: [
       { label: 'First listen', items: ['server', 'android', 'tv', 'opensubsonic'] },
-      { label: 'Around the house', items: ['rooms', 'books', 'classical', 'medic', 'preferences', 'home-assistant'] },
+      { label: 'Around the house', items: ['rooms', 'books', 'classical', 'announcements', 'medic', 'preferences', 'home-assistant'] },
       { label: 'Reference', items: ['releases', 'containers', 'troubleshooting'] },
     ],
   })],

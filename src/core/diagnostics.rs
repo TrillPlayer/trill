@@ -162,7 +162,7 @@ impl Core {
                 );
             }
             Plan::Direct { mime, .. } => input.as_deref().unwrap_or(mime),
-            Plan::FlacFrom { .. } | Plan::Pcm { flac: true, .. } => "FLAC",
+            Plan::FlacFrom { .. } | Plan::Pcm { flac: true, .. } | Plan::Mixed { flac: true, .. } => "FLAC",
             Plan::Adts { .. } | Plan::Aac { .. } => "AAC",
             Plan::LowBandwidth { .. } => "MP3",
             Plan::Shared { carry: Some(c), .. } | Plan::Passthrough { carry: c, .. } => match c {

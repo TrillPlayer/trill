@@ -42,6 +42,8 @@ pub struct Server {
     /// Recently seen API/CLI clients, for the household settings page.
     pub callers: Mutex<VecDeque<crate::access::Seen>>,
     pub songboard_write: tokio::sync::Mutex<()>,
+    /// The `[announce]` settings, which change without a restart.
+    pub announce: parking_lot::RwLock<crate::config::AnnounceConfig>,
     /// Songs just added to a queue that need lyrics looked up (see `prepare_lyrics`).
     lyrics_prep: mpsc::UnboundedSender<TrackId>,
     lyrics_prep_rx: Mutex<Option<mpsc::UnboundedReceiver<TrackId>>>,
@@ -71,7 +73,9 @@ impl Server {
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
         let (lyrics_prep, lyrics_prep_rx) = mpsc::unbounded_channel();
+        let announce = parking_lot::RwLock::new(cfg.announce.clone());
         let s = Arc::new(Server {
+            announce,
             uuid: cfg.uuid.clone().filter(|u| !u.trim().is_empty()).map(|u| u.trim().to_string()).unwrap_or_else(|| state.uuid.clone()),
             cfg,
             lib: Arc::new(lib),

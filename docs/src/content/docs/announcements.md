@@ -1,0 +1,76 @@
+---
+title: Announcements
+description: Type or say something and hear it on your players, over the music.
+---
+
+The walkie-talkie button at the top of Trill sends a message to one player,
+several or all of them. Choose the players, then type a message or hold the
+round button and talk. **Listen here** plays it on the device you're holding,
+and **Send** plays it on the players.
+
+Slide off the button before you let go to discard a recording. With a
+keyboard, hold Space or Enter to talk and press Escape to discard. A message
+can last up to 30 seconds, or 500 characters.
+
+## What happens to what's playing
+
+- **Music and live radio** fade out for about half a second, play on quietly
+  under the message, then come back up. The queue doesn't change.
+- **Audiobooks and podcasts** pause, then carry on from the same place.
+- **Players that are doing nothing** play the message and stop.
+- **Players that are off** switch on for it and off again, if you chose them
+  by name. **All players that are on** leaves them alone.
+
+Players in a group play the same thing, so a message to one is heard on all.
+Several messages play one after another.
+
+Chromecast and AirPlay speakers take longer to change over, and music on
+them stops without fading first. Their volume isn't changed.
+
+## Who can use it
+
+Announcements need a signed-in person on your home network. They don't work
+through remote access, and an app that's only linked to someone by its
+address can't send them.
+
+Adults and admins can announce. Children can't unless an admin edits them
+under **Settings → Security** and turns on **Can make announcements**. Turn it
+off there to stop an adult.
+
+Trill leaves out players with a bedtime book or a sleep timer running, and
+says so. An adult can choose **Announce anyway**. Only an admin can announce
+on a player during its off-times.
+
+Trill notes in **Activity** who announced and where, but not what they said.
+Recordings are kept in memory and dropped once the song they played over has
+finished.
+
+## Talking needs HTTPS
+
+Browsers only allow the microphone on a secure page. Open Trill at an
+`https://` address to talk, or use the Android app, which asks for the
+microphone the first time. Typed messages work either way.
+
+## Set up typed messages
+
+Trill speaks through [Piper](https://github.com/rhasspy/wyoming-piper), the
+same speech server Home Assistant uses. In **Settings → Announcements**, enter
+its address and port (usually 10200) and choose **Check**. Then pick a voice,
+try it with **Listen here** and save.
+
+Voices marked as downloads are fetched by Piper the first time they're used,
+which can take a while. The settings are also in `trill.toml`:
+
+```toml
+[announce]
+piper = "192.168.1.10:10200"
+voice = "en_GB-alba-medium"
+chime = true
+```
+
+## Louder messages
+
+To hear messages over quiet music, open the player under **Settings →
+Devices** and set **Announcement volume**. The player turns up for the
+message and back down afterwards. It never goes past a parental volume limit,
+and muted players stay muted.

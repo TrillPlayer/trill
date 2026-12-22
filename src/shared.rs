@@ -339,6 +339,15 @@ fn get_or_start(key: &str, url: &str, from_ms: u32, on_demand: bool, carry: Opti
     tee
 }
 
+/// Start fetching `key` ready for [`open`], decoded; how much there is, in ms.
+pub fn warm(key: &str, url: &str, on_demand: bool) -> u32 {
+    let tee = get_or_start(key, url, 0, on_demand, None);
+    // Nobody reads it yet: like one left behind, it stops if nobody does.
+    if tee.readers.load(Ordering::SeqCst) == 0 { *tee.idle_since.lock() = Some(Instant::now()); }
+    let end = tee.inner.lock().end;
+    (end as f64 / BYTES_PER_MS) as u32
+}
+
 /// End a shared stream whose provider has been disabled.
 pub fn close(key: &str) {
     if let Some(tee) = TEES.lock().remove(key) {

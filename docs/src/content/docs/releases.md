@@ -3,6 +3,21 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.13
+
+### Announcements
+
+- A walkie-talkie button sends a message to your players. Hold it to talk, or
+  type and let Piper say it. You can listen on your own device first.
+- Music and radio play on quietly under the message, then come back up.
+  Audiobooks and podcasts pause and carry on from the same place.
+- Only signed-in people at home can announce. Adults can by default, and an
+  admin chooses for each person.
+- Players with a bedtime book or sleep timer running are left alone unless an
+  adult says otherwise.
+- Set up Piper and choose a voice in **Settings → Announcements**. See
+  [Announcements](/docs/announcements/).
+
 ## v0.1.12
 
 ### Volume

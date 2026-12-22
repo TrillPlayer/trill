@@ -1839,6 +1839,31 @@ input[type=range] { accent-color: var(--phosphor); width: 100%; background: tran
 .dj-btn[aria-pressed="true"]::after { content: ""; position: absolute; top: 10px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--phosphor); box-shadow: 0 0 0 2px var(--card); }
 @media (max-width: 860px) { .top:has(.search:focus-within) .dj-btn { display: none; } .dj-btn { padding: 0 13px; } .dj-btn span { display: none; } }
 
+/* Announcements */
+#announce-btn { padding: 0 13px; }
+@media (max-width: 380px) { #announce-btn { padding: 0 9px; } }
+.announce-dlg { width: min(520px, calc(100vw - 24px)); }
+.announce-dlg .dlg-body { display: grid; gap: 14px; padding: 14px 20px; }
+.announce-players { display: grid; gap: 2px; max-height: 220px; overflow-y: auto; margin: 0; padding: 0; border: 0; }
+.announce-players legend { font-weight: 700; padding: 0 0 4px; }
+.announce-players label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.announce-players input { width: 20px; height: 20px; flex: none; }
+.announce-players small { display: block; color: var(--ink-2); }
+.announce-write { display: grid; gap: 14px; justify-items: center; }
+.announce-write[hidden], .announce-made[hidden], .announce-left[hidden] { display: none; }
+.announce-write textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+.announce-write p, .announce-status { margin: 0; }
+.announce-status { min-height: 1.5em; text-align: center; color: var(--ink-2); }
+.talk-btn { display: grid; justify-items: center; align-content: center; gap: 6px; width: 148px; height: 148px; border: 2px solid var(--line); border-radius: 50%; background: var(--signal); color: var(--signal-ink); font: inherit; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.talk-btn svg { width: 44px; height: 44px; }
+.talk-btn[data-state="on"] { background: var(--phosphor); color: var(--brand-night); box-shadow: 0 0 0 10px color-mix(in srgb, var(--phosphor) 35%, transparent); }
+.talk-btn[data-state="drop"] { background: var(--danger); color: var(--card); }
+.announce-made { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-s); }
+.announce-made svg { width: 26px; height: 26px; flex: none; }
+.announce-made span { flex: 1; }
+.announce-left { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.person-announce { align-self: center; }
+
 /* DJ steering panel */
 .dj-dlg .dlg-head { display: flex; align-items: flex-start; gap: 14px; }
 .dj-dlg .dlg-head > div { flex: 1; min-width: 0; }

@@ -10,6 +10,10 @@ to Trill on port 9000. Each player appears as a media player.
 
 ### Announcements
 
+Trill can [make announcements itself](/docs/announcements/), mixed over the music,
+using the same Piper server as Home Assistant. Messages sent from Home
+Assistant replace what's playing.
+
 Trill doesn't fetch audio from private addresses unless you allow them, so
 text-to-speech announcements from Home Assistant are silent at first. Add
 its IP address and port under `[network]` in `trill.toml`, then restart Trill:

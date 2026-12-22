@@ -29,7 +29,8 @@ GitHub, F-Droid and Google Play, so keep a protected backup.
 
 The bundle for Google Play isn't a download. The last job sends it to the
 internal testing track. If Google refuses it, the GitHub release still stands
-and you can re-run that job.
+and you can re-run that job. Put `[skip play]` in the message of the tagged
+commit to leave Google Play out.
 
 After the release is published, add it to
 [Trill's own F-Droid repository](android/README.md#publishing).

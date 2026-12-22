@@ -79,6 +79,8 @@ impl StartupRefresh {
 
 mod adopt;
 pub use adopt::Adoption;
+mod announce;
+pub use announce::Force;
 mod albums;
 mod requests;
 pub use requests::Placement;
@@ -176,6 +178,8 @@ impl Transport {
 #[derive(Clone, Debug)]
 pub struct Playing {
     input: Option<Arc<crate::casting::Input>>,
+    /// An announcement is mixed into it (see `core::announce`).
+    mix: Option<Arc<crate::announce::Mix>>,
     pub seq: u32,
     pub pos: usize,
     pub item: Item,
@@ -344,6 +348,11 @@ pub struct Core {
     dirty: HashSet<String>,
     ir_last: std::collections::HashMap<String, (u32, Instant)>,
     fades: std::collections::HashMap<String, Fade>,
+    /// Announcements under way or waiting, by group master.
+    announcing: BTreeMap<String, announce::Announcer>,
+    /// Finished ones whose song still plays.
+    announced: Vec<(String, Arc<crate::announce::Mix>)>,
+    announcements: u64,
 }
 
 /// Why a player has to stop, and how.
@@ -364,7 +373,8 @@ pub struct Fade {
 }
 
 pub async fn run(server: Arc<Server>, mut rx: mpsc::UnboundedReceiver<CoreMsg>) {
-    let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: fastrand::u32(1..1 << 20), dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default() };
+    let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: fastrand::u32(1..1 << 20), dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(),
+        announcing: Default::default(), announced: vec![], announcements: 0 };
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut n: u64 = 0;
@@ -769,6 +779,7 @@ impl Core {
     }
 
     fn playback_place(&self, id: &str) -> Option<crate::state::Resume> {
+        if self.announcing_alone(id) { return self.announce_displaced(id); }
         let p = &self.players[id];
         let cur = p.cur.as_ref()?;
         if !p.power || p.master.is_some() || p.mode == Mode::Stop || p.tr.network.ending
@@ -785,6 +796,7 @@ impl Core {
     /// Before the server stops: remember where each playing group is, so it
     /// carries on when its player reconnects.
     pub fn note_resume(&mut self) {
+        self.announce_stop();
         let ids: Vec<String> = self.players.keys().cloned().collect();
         let playing: Vec<&String> = ids.iter().filter(|id| self.players[*id].mode == Mode::Play).collect();
         tracing::info!("noting where players are before stopping: playing {playing:?}");
@@ -984,6 +996,7 @@ impl Core {
                 }
             }
             "STMn" => {
+                if self.announcing_alone(&m) { self.announce_ended(&m); return; }
                 if self.casting(&m) { self.stop_group(&m); return; }
                 tracing::warn!("{mac}: player could not decode stream");
                 if mac == m || !self.connected(&m) {
@@ -1118,6 +1131,7 @@ impl Core {
 
     fn advance_queue(&mut self, m: &str) {
         let Some(cur) = self.players[m].cur.as_ref() else { return };
+        if self.announcing_alone(m) { self.announce_ended(m); return; }
         if cur.input.is_some() { self.stop_group(m); return; }
         let finite = matches!(&cur.item, Item::Track(_)) || cur.recorded_listener.is_some();
         self.album_save(m, true);
@@ -1201,7 +1215,7 @@ impl Core {
         let offset_ms = if seek_ms == 0 {
             self.players.get(master).and_then(|p| p.queue.album_play(pos)).map_or(0, |entry| entry.seek_ms)
         } else { seek_ms };
-        Playing { input: None, seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
+        Playing { input: None, mix: None, seq, pos, item, offset_ms, duration_ms: recorded.unwrap_or(duration_ms), started: false,
             started_at: None, remote: None, book, from_ms, album_listener: None, recorded_listener, recorded_saved_position_ms: offset_ms, scrobble: None }
     }
 
@@ -1245,6 +1259,10 @@ impl Core {
         }
         let mut local = None;
         let (plan, fmt, gain) = match &playing.item {
+            _ if let Some(mix) = &playing.mix => {
+                let Some((plan, fmt)) = self.mixed_plan(id, playing, mix) else { return false };
+                (plan, fmt, 0)
+            }
             _ if let Some(input) = &playing.input => {
                 let rate = input.rate;
                 let start = (playing.offset_ms as u64 * rate as u64 / 1000) * 4;
@@ -1365,14 +1383,14 @@ impl Core {
         } else {
             String::new()
         };
-        let xfade = p.prefs.crossfade_secs;
+        let xfade = if playing.mix.is_some() { 0 } else { p.prefs.crossfade_secs };
         let strm = Strm {
             command: b's',
             autostart,
             fmt,
             // A player on a slow link gathers more before it starts, to
             // ride out the gaps.
-            threshold_kb: if matches!(plan, Plan::Shared { .. } | Plan::Live { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
+            threshold_kb: if matches!(plan, Plan::Mixed { base: None, .. }) { 32 } else if matches!(&plan, Plan::Mixed { base: Some(base), .. } if !base.resumable()) { 16 } else if matches!(plan, Plan::Shared { .. } | Plan::Live { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },
@@ -1961,8 +1979,9 @@ impl Core {
             let seq = cur.seq;
             // Which moment of the broadcast is being heard: exactly, from the
             // stream's own timestamps, else a fixed delay behind real time.
-            let heard_ms = match crate::shared::origin_ms(&format!("{id}/{}", cur.seq)) {
-                Some(origin) => origin + self.elapsed_ms(&id) as i64 - sync_ms,
+            let (key, from_ms) = cur.mix.as_ref().and_then(|mix| mix.fresh.clone()).unwrap_or_else(|| (format!("{id}/{}", cur.seq), 0));
+            let heard_ms = match crate::shared::origin_ms(&key) {
+                Some(origin) => origin + self.elapsed_ms(&id) as i64 - i64::from(from_ms) - sync_ms,
                 None => now_ms - delay_ms,
             };
             let (url, server) = (url.clone(), self.server.clone());
@@ -2007,7 +2026,7 @@ impl Core {
         let now32 = server_ms32(&self.server, now);
         for id in &ids {
             if let Some(input) = self.players[id].cur.as_ref().and_then(|c| c.input.as_ref())
-                && !self.input_allowed(id, input.signed_in) {
+                && !self.announcing_alone(id) && !self.input_allowed(id, input.signed_in) {
                 self.stop_group(id);
                 continue;
             }
@@ -2124,6 +2143,7 @@ impl Core {
         if !self.fades.is_empty() {
             self.step_fades();
         }
+        self.announce_tick();
         for id in &ids {
             self.paint_display(id);
         }
@@ -2143,13 +2163,15 @@ impl Core {
     fn parental_tick(&mut self) {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let ids: Vec<String> = self.players.keys().cloned().collect();
+        // An announcement isn't listening, and may be let past the rules.
+        let alone: Vec<String> = ids.iter().filter(|id| self.announcing_alone(id)).cloned().collect();
         for id in &ids {
             let m = self.master_of(id);
             let playing = self.players.get(&m).map(|p| p.mode == Mode::Play).unwrap_or(false);
             let p = self.players.get_mut(id).unwrap();
             let secs = p.last_account.elapsed().as_secs() as u32;
             p.last_account = Instant::now();
-            if !(playing && p.power && p.conn.is_some()) {
+            if !(playing && p.power && p.conn.is_some()) || alone.contains(&m) {
                 continue;
             }
             if p.prefs.listened.0 != today {
@@ -2189,7 +2211,7 @@ impl Core {
         // Enforce: per group, find members whose time is up.
         let masters: Vec<String> = ids.iter().filter(|id| self.master_of(id) == **id).cloned().collect();
         for m in masters {
-            if self.fades.contains_key(&m) {
+            if self.fades.contains_key(&m) || alone.contains(&m) {
                 continue;
             }
             let members = self.active_members(&m);
@@ -2391,6 +2413,7 @@ impl Core {
             p.prefs.balance = pr.balance;
             p.prefs.sound_all = pr.sound_all;
             p.prefs.keep_queue = pr.keep_queue;
+            p.prefs.announce_volume = pr.announce_volume;
             if p.prefs.baby_mode != pr.baby_mode {
                 baby_change = Some(pr.baby_mode);
             }
@@ -3102,6 +3125,9 @@ impl Core {
                 }
             }
             crate::shared::close(&format!("{id}/{seq}"));
+            if let Some((key, _)) = self.players.get(&id).and_then(|p| p.cur.as_ref()).and_then(|c| c.mix.as_ref()).and_then(|mix| mix.fresh.as_ref()) {
+                crate::shared::close(key);
+            }
             self.stop_group(&id);
         }
     }

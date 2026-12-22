@@ -139,6 +139,23 @@
 #explicit_words = ["fuck*", "motherfuck*", "f*ck*", "f**k*", "fck*", "shit*", "bullshit*", "sh*t*", "cunt*", "bitch*", "b*tch*", "nigga*", "nigger*", "whore*", "slut*", "twat*", "wank*", "faggot*", "dickhead*", "cocksuck*"]
 
 
+[announce]
+# Typed announcements are spoken by Piper, running as a Wyoming server (as
+# Home Assistant uses it). Its address, as host:port. Unset: only recorded
+# messages can be sent. These settings are also in Settings → Announcements.
+#piper = ""
+
+# The voice, such as "en_GB-alba-medium". Unset: Piper's own default. Piper may
+# download a voice the first time it is used.
+#voice = ""
+
+# The speaker, for a voice that has several. Unset: the first.
+#speaker = ""
+
+# Play two notes before each message.
+#chime = true
+
+
 [podcasts]
 # Two-letter country code for the podcast charts and search, e.g. "gb", "us",
 # "ie". Default: the country in this computer's locale (en_GB gives "gb").

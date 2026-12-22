@@ -377,6 +377,9 @@ impl Db {
         if !w.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'book_age'")?.exists([])? {
             w.execute_batch("ALTER TABLE users ADD COLUMN book_age INTEGER CHECK(book_age BETWEEN 0 AND 18)")?;
         }
+        if !w.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'announce'")?.exists([])? {
+            w.execute_batch("ALTER TABLE users ADD COLUMN announce INTEGER")?;
+        }
         let has_control_ip = w.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'control_ip'")?.exists([])?;
         if has_control_ip {
             let tx = w.transaction()?;

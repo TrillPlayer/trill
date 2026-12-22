@@ -33,6 +33,7 @@ mod fields;
 mod genres;
 mod http;
 mod agents;
+mod announce;
 mod assistant;
 mod medic;
 mod media_worker;
