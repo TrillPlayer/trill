@@ -3,6 +3,26 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.12
+
+### Volume
+
+- Volume sliders now change the sound while you drag, instead of waiting
+  until you stop.
+- Trill Player 0.1.11 for Home Assistant makes volume changes take effect
+  almost straight away. Some sound cards used to lag by several seconds.
+
+### On your phone and TV
+
+- The app is a much smaller download, because it no longer includes library
+  code it doesn’t use.
+
+### Players that stay in sync
+
+- If a Squeezebox Radio drops out while playing MP3s in a group, set
+  `squeezebox_pcm` to `true` under `[sync]`. Trill then sends that group
+  uncompressed audio, which uses more bandwidth.
+
 ## v0.1.9
 
 ### Squeezebox Radio

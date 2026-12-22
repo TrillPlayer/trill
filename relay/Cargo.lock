@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "trill-relay"
-version = "0.1.9"
+version = "0.1.12"
 dependencies = [
  "sha2",
  "tokio",

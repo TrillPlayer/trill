@@ -104,7 +104,8 @@ Pushing a version tag builds and signs both APKs and attaches them to the
   that's only created by name, keep it in [proguard-rules.pro](app/proguard-rules.pro)
   and try a release build.
 - The store text is in [fastlane](../fastlane/metadata/android/en-US). For each
-  release you can add `changelogs/<versionCode>.txt` (500 characters at most).
+  release, add `changelogs/<versionCode>.txt` (500 characters at most). F-Droid and
+  Google Play show it as what’s new.
   The screenshots show a demo library: the artists and albums are invented,
   and the covers use CC0 paintings from the Smithsonian American Art Museum.
 

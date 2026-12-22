@@ -1,0 +1,4 @@
+• The app is a much smaller download.
+• Volume sliders change the sound while you drag, instead of waiting until you stop.
+• The app says at the start that it’s a client and needs a Trill server.
+• Settings → Devices shows the battery level of players that report it, including your phone.
