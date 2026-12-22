@@ -59,7 +59,7 @@ jobs:
           test -x "$sdkmanager"
           "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          (cd android/rust-player && rustup toolchain install && cargo fetch --locked)
+          (cd android/rust-player && cargo fetch --locked)
           android/scripts/prepare-projectm.sh
       - name: Build the Google Cast and F-Droid versions
         run: android/gradlew -p android --no-daemon --max-workers=2 :app:assemblePlayRelease :app:assembleFossRelease
