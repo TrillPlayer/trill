@@ -324,11 +324,14 @@ pub struct SyncConfig {
     /// trimmed here, as FLAC. Players trim MP3s by different rules, so they
     /// would come out of step at each track change.
     pub decode_mp3: bool,
+    /// Send those decoded MP3s to Squeezeboxes uncompressed, not as FLAC: a
+    /// Radio's FLAC decoder has been seen to drop a few blocks.
+    pub squeezebox_pcm: bool,
 }
 
 impl Default for SyncConfig {
     fn default() -> Self {
-        SyncConfig { threshold_ms: 10, decode_mp3: true }
+        SyncConfig { threshold_ms: 10, decode_mp3: true, squeezebox_pcm: false }
     }
 }
 

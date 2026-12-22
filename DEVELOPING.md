@@ -153,6 +153,7 @@ writes that file and caps its size. It backs up its database once a day into
   Squeezebox firmware and Symphonia trim encoder padding from MP3s by
   different rules, up to 80 ms apart per track, so a group with a Squeezebox
   gets MP3s decoded here and sent as FLAC (`stream::level`, `sync.decode_mp3`).
+  `sync.squeezebox_pcm` sends the Squeezeboxes raw PCM instead.
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. The header's DJ button opens a panel that

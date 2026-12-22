@@ -179,15 +179,16 @@ pub fn sound_plan(path: &Path, src: SourceInfo, caps: &Caps, seek_ms: u32, sound
 
 /// The same audio for every player in a group: an MP3 that would go as it is
 /// gets decoded here instead, as players trim the silence that encoders add
-/// by different rules.
-pub fn level(plan: Plan, fmt: StrmFormat, src: SourceInfo, caps: &Caps) -> (Plan, StrmFormat) {
+/// by different rules. `raw`: uncompressed, even if the player takes FLAC.
+pub fn level(plan: Plan, fmt: StrmFormat, src: SourceInfo, caps: &Caps, raw: bool) -> (Plan, StrmFormat) {
     let (path, seek_ms) = match plan {
         Plan::Direct { path, mime } if mime == "audio/mpeg" => (path, 0),
         Plan::Passthrough { input: Input::File(path), seek_ms, carry: Carry::Mp3 } => (path, seek_ms),
         plan => return (plan, fmt),
     };
-    decoded(Plan::Pcm { path, seek_ms, out_rate: best_rate(src.sample_rate, caps.max_rate), bits: 16,
-        channels: src.channels.clamp(1, 2), sound: None, flac: false }, caps)
+    let (out_rate, bits, channels) = (best_rate(src.sample_rate, caps.max_rate), 16, src.channels.clamp(1, 2));
+    let plan = Plan::Pcm { path, seek_ms, out_rate, bits, channels, sound: None, flac: false };
+    if raw { (plan, StrmFormat::pcm(out_rate, bits, channels)) } else { decoded(plan, caps) }
 }
 
 /// Decoded audio as FLAC for a player that takes it, else raw PCM.
@@ -749,7 +750,10 @@ mod tests {
         for seek in [0, 5000] {
             let (pl, f) = plan(p, mp3, &c, seek).unwrap();
             assert!(!matches!(pl, Plan::Pcm { .. }));
-            let (pl, f) = level(pl, f, mp3, &c);
+            let (raw, rf) = level(pl.clone(), f, mp3, &c, true);
+            assert!(matches!(raw, Plan::Pcm { seek_ms, flac: false, .. } if seek_ms == seek));
+            assert_eq!(rf.format, b'p');
+            let (pl, f) = level(pl, f, mp3, &c, false);
             assert!(matches!(pl, Plan::Pcm { seek_ms, out_rate: 44100, flac: true, .. } if seek_ms == seek));
             assert_eq!(f.format, b'f');
             assert!(describe(&pl, Some(mp3), &c, false).1.unwrap().contains("trim"));
@@ -757,7 +761,7 @@ mod tests {
         // Lossless files already come out the same everywhere.
         let flac = SourceInfo { format: Format::Flac, ..mp3 };
         let (pl, f) = plan(Path::new("/x.flac"), flac, &c, 0).unwrap();
-        assert!(matches!(level(pl, f, flac, &c).0, Plan::Direct { .. }));
+        assert!(matches!(level(pl, f, flac, &c, true).0, Plan::Direct { .. }));
     }
     #[test]
     fn planning() {
