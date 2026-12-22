@@ -54,6 +54,7 @@ rustfft = "6"
 httpdate = "1"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "array"] }
+sha1 = "0.11"
 sha2 = "0.11.3"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 mdns-sd = "0.23.0"

@@ -911,6 +911,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         }
         // Popups are pushed to these subscribers as things happen (cometd.rs).
         "displaystatus" => Ok(json!({})),
+        "jiveapplets" => Ok(crate::applets::list(a.tag("target"))),
         // The Classical section: `classical home`, `classical composer
         // composer_id:N`, `classical work work_id:N`, `classical notes
         // track_id:N`, `classical intro work_id:N`, `classical about

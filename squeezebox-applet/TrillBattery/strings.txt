@@ -1,0 +1,2 @@
+TRILL_BATTERY
+	EN	Trill Battery

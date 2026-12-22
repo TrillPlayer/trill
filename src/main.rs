@@ -10,6 +10,7 @@ mod fuzz_server;
 use fuzz_server::exercise;
 
 mod access;
+mod applets;
 mod artfetch;
 mod audio;
 pub use artfetch::norm as artfetch_norm;

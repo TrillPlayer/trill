@@ -131,7 +131,10 @@ Beyond the LMS compatibility layer described in the README:
   their volume and power several times a second.
 * Players on battery can report it (`battery percent:62 charging:0`, on each
   change and every five minutes). Settings → Devices and the player status show
-  the level. The Android app reports the phone's; Squeezebox Radios don't yet.
+  the level. The Android app reports the phone's. Squeezebox Radios need the
+  TrillBattery applet (`squeezebox-applet/`), which Trill offers in the Radio's
+  own installer: Settings → Advanced → Applet Installer → Trill battery
+  reporting → Install. The Radio then restarts by itself.
 
 **Displays**
 * Boom and Squeezebox 2/3 use server-rendered VFD menus for the music library,

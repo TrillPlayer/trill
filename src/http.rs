@@ -30,6 +30,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/", get(ui_index))
         .route("/ui/{file}", get(ui_asset))
         .route("/icons/{file}", get(ui_icon))
+        .route(crate::applets::PATH, get(|| async { ([(header::CONTENT_TYPE, "application/zip")], crate::applets::ZIP.as_slice()) }))
         .route("/jsonrpc.js", post(jsonrpc))
         .merge(subsonic::routes())
         .route("/cometd", post(crate::cometd::handle))
