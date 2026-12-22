@@ -25,4 +25,10 @@ dest="${2:-$root/app/src/main/jniLibs/$abi/libtrill_rust_player.so}"
 mkdir -p "$(dirname "$dest")"
 "$clang" -shared -O2 -ffile-prefix-map="$root=/trill/android" -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--build-id=none \
   "$root/rust-player/jni.c" "$lib" -laaudio -llog -ldl -lm -o "$dest"
-"$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$dest"
+bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+# Google Play uses the symbol tables to name the functions in crash reports.
+if [[ -n ${TRILL_SYMBOLS:-} ]]; then
+  mkdir -p "$TRILL_SYMBOLS"
+  "$bin/llvm-objcopy" --strip-debug "$dest" "$TRILL_SYMBOLS/$(basename "$dest").sym"
+fi
+"$bin/llvm-strip" --strip-unneeded "$dest"

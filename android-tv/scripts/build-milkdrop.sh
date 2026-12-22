@@ -49,5 +49,12 @@ clang="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/${triple}28-clang"
 "$clang" -shared -O2 "$map" -Wl,-z,max-page-size=16384 -Wl,--no-undefined -Wl,--build-id=none \
   -I"$source/src/api/include" -I"$headers" -I"$build/src/api/include" \
   "$tv/milkdrop/milkdrop.c" -L"$out" -lprojectM-4 -lGLESv3 -llog -o "$out/libtrill_milkdrop.so"
-strip="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-"$strip" --strip-unneeded "$out/libprojectM-4.so" "$out/libtrill_milkdrop.so"
+bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+# Google Play uses the symbol tables to name the functions in crash reports.
+if [[ -n ${TRILL_SYMBOLS:-} ]]; then
+  mkdir -p "$TRILL_SYMBOLS"
+  for lib in libprojectM-4.so libtrill_milkdrop.so; do
+    "$bin/llvm-objcopy" --strip-debug "$out/$lib" "$TRILL_SYMBOLS/$lib.sym"
+  done
+fi
+"$bin/llvm-strip" --strip-unneeded "$out/libprojectM-4.so" "$out/libtrill_milkdrop.so"

@@ -95,6 +95,11 @@ Pushing a version tag builds and signs both APKs and attaches them to the
   protected backup: if it's lost, everyone has to add the repository again.
 - **Google Play** takes an app bundle. Run `./gradlew :app:bundlePlayRelease`,
   then sign it with `scripts/sign.sh`.
+  The bundle also holds R8's mapping file and the native libraries' symbol
+  tables, which Play uses to make crash reports readable. The APKs leave them out.
+- Release builds are shrunk by R8, and debug builds aren't. If you add a class
+  that's only created by name, keep it in [proguard-rules.pro](app/proguard-rules.pro)
+  and try a release build.
 - The store text is in [fastlane](../fastlane/metadata/android/en-US). For each
   release you can add `changelogs/<versionCode>.txt` (500 characters at most).
   The screenshots show a demo library: the artists and albums are invented,

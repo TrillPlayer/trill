@@ -14,6 +14,7 @@ val tvArt = generated.map { it.dir("art") }
 val presets = generated.map { it.dir("presets") }
 val presetSource = providers.gradleProperty("trillPresets").orNull?.let { file(it) } ?: tv.resolve("presets")
 val nativeLibs = layout.buildDirectory.dir("generated/native")
+val symbols = layout.buildDirectory.dir("generated/symbols")
 val notices = layout.buildDirectory.dir("generated/notices")
 val abis = listOf("armeabi-v7a", "arm64-v8a")
 // Written by packaging/version.py. F-Droid reads the same file.
@@ -168,13 +169,15 @@ val buildNative = abis.map { abi ->
     tasks.register<Exec>("buildPlayer_" + abi) {
         val script = rootProject.file("scripts/build-rust-player.sh")
         val dest = nativeLibs.map { it.file("$abi/libtrill_rust_player.so") }
+        val symbolDir = symbols.map { it.dir(abi) }
         commandLine(script, abi, dest.get().asFile)
+        environment("TRILL_SYMBOLS", symbolDir.get().asFile.path)
         inputs.file(script)
         for (dir in listOf("rust-player","../slimproto-player")) {
             inputs.files(rootProject.fileTree(dir) { include("Cargo.*", "rust-toolchain.toml", "src/**", "jni.c") })
         }
         inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
-        outputs.file(dest)
+        outputs.files(dest, symbolDir.map { it.file("libtrill_rust_player.so.sym") })
     }
 }
 // projectM's generator writes into its source directory. Build ABIs serially.
@@ -184,11 +187,13 @@ val buildMilkdrop by tasks.registering {
     inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
     for (abi in abis) {
         outputs.files(listOf("libprojectM-4.so", "libtrill_milkdrop.so").map { nativeLibs.get().file("$abi/$it") })
+        outputs.files(listOf("libprojectM-4.so", "libtrill_milkdrop.so").map { symbols.get().file("$abi/$it.sym") })
     }
     doLast {
         for (abi in abis) {
             providers.exec {
                 commandLine(script, nativeLibs.get().dir(abi).asFile, abi)
+                environment("TRILL_SYMBOLS", symbols.get().dir(abi).asFile.path)
             }.result.get().assertNormalExitValue()
         }
     }
@@ -254,6 +259,17 @@ abstract class BuildDetails : DefaultTask() {
 }
 val commitTime = providers.exec { commandLine("git", "-C", rootDir.path, "log", "-1", "--format=%ct") }.standardOutput.asText
 androidComponents.onVariants { variant ->
+    // Only the Play bundle carries the symbol tables. APKs don't change.
+    if (variant.flavorName == "play" && variant.buildType == "release") {
+        for (abi in abis) {
+            for (lib in listOf("libtrill_rust_player.so", "libprojectM-4.so", "libtrill_milkdrop.so")) {
+                variant.bundleConfig.addMetadataFile(
+                    "com.android.tools.build.debugsymbols/$abi",
+                    objects.fileProperty().fileProvider(symbols.map { it.file("$abi/$lib.sym").asFile }),
+                )
+            }
+        }
+    }
     val details = tasks.register<BuildDetails>("${variant.name}BuildDetails") {
         stamp.set(
             if (variant.buildType == "release") commitTime.map { Instant.ofEpochSecond(it.trim().toLong()).toString() }
