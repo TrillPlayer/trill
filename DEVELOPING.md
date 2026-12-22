@@ -5,11 +5,11 @@
 ## Tagged builds
 
 Initialise the shared engine with `git submodule update --init slimproto-player`.
-Use `python3 packaging/version.py --set 0.1.10` for the next patch, review
-the changed manifests and lockfiles, and add a `## v0.1.8` section of
+Use `python3 packaging/version.py --set 0.1.11` for the next patch, review
+the changed manifests and lockfiles, and add a `## v0.1.11` section of
 highlights and fixes to the [What's new](docs/src/content/docs/releases.md)
 page, which becomes the release notes. Then commit. Push the branch before
-pushing a matching tag such as `v0.1.8`. Only numeric vMAJOR.MINOR.PATCH
+pushing a matching tag such as `v0.1.11`. Only numeric vMAJOR.MINOR.PATCH
 tags start the release workflow. The top-level Cargo manifest supplies the
 version. Android versionCode is major × 1,000,000 + minor × 1,000 + patch.
 Player library and HAOS versions are independent.
@@ -26,6 +26,10 @@ password, set `TRILL_KEYSTORE_PASSWORD` too, as a secret here and in the
 environment for `push.sh`. The signing script checks the pinned certificate
 fingerprint and fails if the key changes. Every release uses this key, on
 GitHub, F-Droid and Google Play, so keep a protected backup.
+
+The bundle for Google Play isn't a download. The last job sends it to the
+internal testing track. If Google refuses it, the GitHub release still stands
+and you can re-run that job.
 
 After the release is published, add it to
 [Trill's own F-Droid repository](android/README.md#publishing).

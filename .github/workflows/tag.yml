@@ -33,10 +33,12 @@ jobs:
           echo "player=$(git rev-parse HEAD:slimproto-player)" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/release.json"; then
             jq -e '.isDraft' "$RUNNER_TEMP/release.json"
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
           else
-            gh release create "$TAG" --verify-tag --draft --prerelease --title "Trill $TAG" --notes "Building downloads"
+            # Take the id from the reply. GitHub's list can lag behind a new draft.
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f name="Trill $TAG" \
+              -f body="Building downloads" -F draft=true -F prerelease=true --jq .id)
           fi
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id")
           [[ "$release" =~ ^[0-9]+$ ]]
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
@@ -78,6 +80,7 @@ jobs:
           name: play-bundle
           path: trill-*-play.aab
           if-no-files-found: error
+          overwrite: true # so the job can be re-run
       - name: Verify and attach the APKs
         env:
           GH_TOKEN: ${{ github.token }}
