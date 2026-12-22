@@ -20,7 +20,7 @@ description: The main changes in each Trill release.
   drift apart less.
 - Players that paused at slightly different moments now resume level. Trill
   also learns how long each of its players takes to start.
-- Songs in MP3 no longer jump apart at track changes in a group with a
+- Songs in MP3 now stay closer together at track changes in a group with a
   Squeezebox. Trill sends that group FLAC. Set `decode_mp3` to `false` under
   `[sync]` to turn this off.
 - Switching a Squeezebox off no longer holds up the rest of its group.
