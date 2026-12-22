@@ -69,6 +69,13 @@ extra_players:
   hyphen. A name saved on the server may take precedence.
 - Players have independent queues. Group them in Trill for shared playback.
 
+## Volume
+
+Trill's volume sets the level of the player's own stream in Home Assistant's
+audio service. The output's volume in Home Assistant applies on top, so leave
+it at 100% and use Trill's. If you change the stream's own volume in Home
+Assistant, Trill's next volume change replaces it.
+
 ## Switching an amplifier with the player
 
 Set **Power switch** to a Home Assistant entity, such as `switch.amplifier`,

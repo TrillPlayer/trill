@@ -1,3 +1,8 @@
+# 0.1.11
+
+- Volume changes, mute and Trill's fades are heard almost at once. They used to wait for the audio already queued, about three seconds on a Raspberry Pi sound card.
+- The player now sets the volume of its own stream in Home Assistant's audio service, where it appears as Trill Player.
+
 # 0.1.10
 
 - Stay in sync in a group: the player now carries out Trill's corrections. Since 0.1.8 its longer buffer swallowed them, and the player could stay 400 ms or more out.
