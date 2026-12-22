@@ -8,6 +8,20 @@ description: Choose playback, remote control or a dashboard lyric display.
 Connect the [Squeezebox integration](https://www.home-assistant.io/integrations/squeezebox/)
 to Trill on port 9000. Each player appears as a media player.
 
+### Announcements
+
+Trill doesn't fetch audio from private addresses unless you allow them, so
+text-to-speech announcements from Home Assistant are silent at first. Add
+its IP address and port under `[network]` in `trill.toml`, then restart Trill:
+
+```toml
+private_media = ["192.168.1.10:8123"]
+```
+
+Use the address in Home Assistant's local network URL. Anyone who can start
+playback can then make Trill send GET requests to Home Assistant, but without
+your Home Assistant login.
+
 ## Play through the HAOS machine
 
 Add [Trill apps](https://github.com/TrillPlayer/home-assistant-apps) to the

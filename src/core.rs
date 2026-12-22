@@ -2777,6 +2777,15 @@ impl Core {
                 r.insert("playlist_loop".into(), Value::Array(loop_));
             }
         }
+        // Lyrion leaves the key out when there's no artwork. Home Assistant
+        // fails to update the player if it's null.
+        for key in ["remoteMeta", "playlist_loop"] {
+            match r.get_mut(key) {
+                Some(Value::Array(items)) => items.iter_mut().for_each(drop_null_artwork),
+                Some(meta) => drop_null_artwork(meta),
+                None => {}
+            }
+        }
         Value::Object(r)
     }
 
@@ -3689,6 +3698,14 @@ impl Core {
 }
 
 /// Resolve a remote URL: follow playlists (.pls/.m3u) and detect the format.
+fn drop_null_artwork(meta: &mut Value) {
+    if let Some(fields) = meta.as_object_mut()
+        && fields.get("artwork_url").is_some_and(Value::is_null)
+    {
+        fields.remove("artwork_url");
+    }
+}
+
 async fn resolve_remote_url(url: &str, restricted: Option<(&reqwest::Client, &crate::plugins::Plugin)>) -> Result<(String, StrmFormat), String> {
     let default;
     let client = if let Some((client, _)) = restricted { client } else {

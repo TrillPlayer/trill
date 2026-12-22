@@ -94,6 +94,22 @@ async fn opted_out_room_blocks_group_casting() {
     .await;
 }
 
+/// Home Assistant's Squeezebox library fails on a null artwork address.
+#[tokio::test]
+async fn a_stream_without_artwork_leaves_the_field_out() {
+    let f = Fixture::new();
+    f.0.call(|c| {
+        let item = Item::Url { title: "Announcement".into(), url: "http://10.0.0.5:8123/api/tts_proxy/a.mp3".into() };
+        c.players.get_mut(ROOM).unwrap().queue.append(vec![item]);
+        let status = c.status(ROOM, Some(0), 10, "", false);
+        assert_eq!(status["remoteMeta"]["title"], "Announcement");
+        assert!(status["remoteMeta"].get("artwork_url").is_none());
+        assert_eq!(status["playlist_loop"][0]["title"], "Announcement");
+        assert!(status["playlist_loop"][0].get("artwork_url").is_none());
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn session_policy_and_queue() {
     let f = Fixture::new();
