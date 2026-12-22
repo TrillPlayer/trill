@@ -725,6 +725,9 @@ function applyStatus(st) {
       || was?.album_id !== now_?.album_id || was?.url !== now_?.url || S.status?.player_connected !== st.player_connected
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
+    // An answer to an earlier step of a drag mustn't move the slider back.
+    if (volLatest.has(S.pid)) st["mixer volume"] = volLatest.get(S.pid);
+    else if (S.volDrag && S.status) st["mixer volume"] = S.status["mixer volume"];
     S.status = st; statusAt = performance.now();
     // Queue edits refresh the panel without rebuilding the lyrics or chapters.
     if (location.hash.startsWith("#/now") && !mobile?.local) { if (changed) renderNow(); else updateNow(); }
@@ -1231,7 +1234,8 @@ $("#bar-sub").addEventListener("keydown", (e) => {
   const l = e.target.closest("[data-href]"); if (!l || e.key !== "Enter") return;
   e.preventDefault(); e.stopPropagation(); location.hash = l.dataset.href;
 });
-let volTimer, volumeTrigger;
+let volSending = false, volumeTrigger;
+const volWaiting = new Map(), volLatest = new Map(), volSettle = new Map();
 function selectedVolume() {
   return Math.abs(S.status?.["mixer volume"] ?? 0);
 }
@@ -1239,8 +1243,27 @@ function paintVolumePopup(v) {
   $("#pv-range").value = v;
   $("#pv-num").textContent = v;
 }
-// Every volume control goes through here: sent shortly after the last
-// change, and the other sliders follow at once.
+// The newest volume for each player, sent at a steady rate while a slider
+// moves. One request at a time, so the last value sent is the last to arrive.
+async function sendVolume(player, v, failed = () => {}) {
+  volWaiting.set(player, { v, failed });
+  clearTimeout(volSettle.get(player));
+  volLatest.set(player, v);
+  if (volSending) return;
+  volSending = true;
+  while (volWaiting.size) {
+    const [id, next] = volWaiting.entries().next().value;
+    volWaiting.delete(id);
+    await Promise.all([
+      rpc(id, ["mixer", "volume", next.v], { signal: AbortSignal.timeout(3000) }).catch((e) => next.failed(e)),
+      new Promise((done) => setTimeout(done, 80)),
+    ]);
+    // Status events can trail the reply, so hold the last value a little longer.
+    if (!volWaiting.has(id)) volSettle.set(id, setTimeout(() => volLatest.delete(id), 1000));
+  }
+  volSending = false;
+}
+// The selected player's volume controls go through here, and follow each other.
 function setVol(v, done) {
   if (!volumeAvailable()) return;
   v = Math.max(0, Math.min(100, Math.round(v)));
@@ -1249,8 +1272,8 @@ function setVol(v, done) {
   if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
   const player = S.pid;
   if (S.status) S.status["mixer volume"] = v;
-  clearTimeout(volTimer); volTimer = setTimeout(() => rpc(player, ["mixer", "volume", v]).catch(() => {}), 80);
-  if (done) setTimeout(refreshStatus, 400);
+  sendVolume(player, v);
+  if (done) setTimeout(refreshStatus, 1200);
 }
 $("#b-vol").addEventListener("input", (e) => setVol(e.target.value));
 $("#b-vol").addEventListener("change", (e) => setVol(e.target.value, true));
@@ -7022,7 +7045,8 @@ async function playersView(remembered) {
       && (linked || canGroup(selected) && !state.power_blocked && !pstate[selected]?.power_blocked);
     const song = p.power && (mode === "play" || mode === "pause") ? info.playlist_loop?.[0] : null;
     const volume = h("input", { type: "range", min: 0, max: 100, value: Math.abs(info["mixer volume"] ?? 0), "aria-label": `${name} volume`,
-      onchange: act((event) => rpc(id, ["mixer", "volume", event.target.value])) });
+      oninput: (event) => sendVolume(id, Number(event.target.value)),
+      onchange: (event) => sendVolume(id, Number(event.target.value), (e) => toast(e.message, true)) });
     const power = nowButton("power", `Turn ${name} ${p.power ? "off" : "on"}`, act(async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
