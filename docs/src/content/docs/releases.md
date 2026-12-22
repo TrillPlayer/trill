@@ -3,6 +3,10 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## Next release
+
+- Announcements work through remote access too, not only on your home network.
+
 ## v0.1.13
 
 ### Announcements

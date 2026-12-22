@@ -1,7 +1,7 @@
 //! Sending announcements, and their settings.
 //!
-//! Sending needs a signed-in person who may announce, on the home network.
-//! An address linked to someone isn't enough: anyone holding the device
+//! Sending needs a signed-in person who may announce, at home or away. An
+//! address linked to someone isn't enough: anyone holding the device
 //! would be speaking as them.
 use super::settings::{Change, settings_of, tidy};
 use super::{S, check_admin, session_token};
@@ -42,15 +42,12 @@ fn refuse(status: StatusCode, error: impl Into<String>) -> Response {
     (status, Json(json!({"error": error.into()}))).into_response()
 }
 
-/// The person asking, if they may announce from here.
-fn sender(server: &Server, addr: SocketAddr, headers: &HeaderMap) -> Result<User, (StatusCode, &'static str)> {
-    if crate::remote::device_of(addr.ip()).is_some() || !crate::security::net_contains("home", addr.ip()) {
-        return Err((StatusCode::FORBIDDEN, "Announcements only work on your home network"));
-    }
+/// The person asking, if they may announce.
+fn sender(server: &Server, headers: &HeaderMap) -> Result<User, (StatusCode, &'static str)> {
     let user = session_token(headers).and_then(|t| crate::users::session_user(&server.lib.db, &t))
         .ok_or((StatusCode::UNAUTHORIZED, "Sign in to make announcements"))?;
     if !user.may_announce() {
-        return Err((StatusCode::FORBIDDEN, "An admin can let you make announcements, in Settings → People"));
+        return Err((StatusCode::FORBIDDEN, "An admin can let you make announcements, in Settings → Security"));
     }
     Ok(user)
 }
@@ -93,8 +90,8 @@ fn audio(wav: &[u8]) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({"audio": base64_encode(wav)}))).into_response()
 }
 
-async fn overview(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    let out = match sender(&server, addr, &headers) {
+async fn overview(State(server): S, headers: HeaderMap) -> Response {
+    let out = match sender(&server, &headers) {
         Err((_, reason)) => json!({"allowed": false, "reason": reason}),
         Ok(user) => {
             let force = may_force(&user);
@@ -120,8 +117,8 @@ struct Announcement {
     force: bool,
 }
 
-async fn send(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(a): Json<Announcement>) -> Response {
-    let user = match sender(&server, addr, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
+async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>) -> Response {
+    let user = match sender(&server, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
     if a.players.as_ref().is_some_and(|p| p.is_empty() || p.len() > 200) {
         return refuse(StatusCode::BAD_REQUEST, "Choose a player");
     }
@@ -164,8 +161,8 @@ struct Preview {
 }
 
 /// A typed message as it will sound, for the sender's own device.
-async fn preview(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(p): Json<Preview>) -> Response {
-    let user = match sender(&server, addr, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
+async fn preview(State(server): S, headers: HeaderMap, Json(p): Json<Preview>) -> Response {
+    let user = match sender(&server, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
     if !within_limit(user.id, "preview", SPOKEN) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "Try again in a minute");
     }
@@ -313,8 +310,15 @@ mod tests {
         let (status, said) = f.ask("POST", home, Some(f.1), message.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(said["error"].as_str().unwrap().contains("Piper"), "{said}");
-        // Not through the relay, or from outside.
-        assert_eq!(f.ask("POST", "127.77.0.1:5000", Some(f.1), message.clone()).await.0, StatusCode::FORBIDDEN);
+        // Away from home, through the relay, the same people can and can't.
+        let away = "127.77.0.1:5000";
+        assert!(crate::remote::device_of("127.77.0.1".parse().unwrap()).is_some());
+        assert_eq!(f.ask("GET", away, Some(f.1), json!(null)).await.1["allowed"], true);
+        let (status, said) = f.ask("POST", away, Some(f.1), message.clone()).await;
+        assert!(status == StatusCode::BAD_REQUEST && said["error"].as_str().unwrap().contains("Piper"), "{said}");
+        assert_eq!(f.ask("POST", away, None, message.clone()).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(f.ask("POST", away, Some(f.2), message.clone()).await.0, StatusCode::FORBIDDEN);
+        // Addresses the whole server refuses are still refused.
         assert_eq!(f.ask("POST", "8.8.8.8:5000", Some(f.1), message.clone()).await.0, StatusCode::FORBIDDEN);
         // A child can't, until an admin says so; and an adult can be stopped.
         assert_eq!(f.ask("POST", home, Some(f.2), message.clone()).await.0, StatusCode::FORBIDDEN);

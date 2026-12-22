@@ -29,9 +29,8 @@ them stops without fading first. Their volume isn't changed.
 
 ## Who can use it
 
-Announcements need a signed-in person on your home network. They don't work
-through remote access, and an app that's only linked to someone by its
-address can't send them.
+Announcements need a signed-in person. They work at home and through remote
+access. An app that's only linked to someone by its address can't send them.
 
 Adults and admins can announce. Children can't unless an admin edits them
 under **Settings → Security** and turns on **Can make announcements**. Turn it
