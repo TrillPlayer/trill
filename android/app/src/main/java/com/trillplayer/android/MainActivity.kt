@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (local(request.url)) return request.url.path != "/"
-                if (request.isForMainFrame && online && request.url.scheme in listOf("http", "https")) {
+                if (request.isForMainFrame && request.url.scheme in listOf("http", "https")) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                 }
                 return true
