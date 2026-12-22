@@ -41,7 +41,8 @@ Each Linux runner tests its native images before uploading them to GHCR.
 The publishing job checks the exact download set and both image architectures,
 then publishes a prerelease. Images use the numeric version without the
 leading v. Keep package visibility private until explicitly approved.
-Retry failed jobs against the existing draft. No deployment runs on a tag.
+Uploads are retried, since one failure would otherwise rebuild a whole job. If a
+job still fails, retry it against the existing draft. No deployment runs on a tag.
 
 For local packaging on Ubuntu 24.04, install Rust, build-essential, CMake,
 pkg-config, libpulse-dev, libasound2-dev, Python 3.11+, dpkg-dev and Docker.

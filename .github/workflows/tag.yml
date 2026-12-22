@@ -64,7 +64,7 @@ jobs:
           (cd android/rust-player && cargo fetch --locked)
           android/scripts/prepare-projectm.sh
       - name: Build the Google Cast and F-Droid versions
-        run: android/gradlew -p android --no-daemon --max-workers=2 :app:assemblePlayRelease :app:assembleFossRelease :app:bundlePlayRelease
+        run: android/gradlew -p android --no-daemon --max-workers=4 :app:assemblePlayRelease :app:assembleFossRelease :app:bundlePlayRelease
       - name: Sign with the Trill key
         env:
           TRILL_DEBUG_KEYSTORE_B64: ${{ secrets.TRILL_DEBUG_KEYSTORE_B64 }}
@@ -87,7 +87,7 @@ jobs:
         run: |
           android/scripts/verify-apk.sh "trill-$TAG-android.apk" play
           android/scripts/verify-apk.sh "trill-$TAG-android-foss.apk" foss
-          gh release upload "$TAG" --clobber "trill-$TAG-android.apk" "trill-$TAG-android-foss.apk"
+          packaging/retry.sh gh release upload "$TAG" --clobber "trill-$TAG-android.apk" "trill-$TAG-android-foss.apk"
 
   linux:
     needs: prepare
@@ -107,13 +107,13 @@ jobs:
           submodules: true
       - name: Fetch locked build inputs
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libpulse-dev libasound2-dev
+          packaging/ci-libs.sh "$RUNNER_TEMP/libs"
+          echo "LIBRARY_PATH=$RUNNER_TEMP/libs" >> "$GITHUB_ENV"
           for manifest in Cargo.toml relay/Cargo.toml slimproto-player/Cargo.toml; do
             cargo fetch --locked --manifest-path "$manifest"
           done
       - name: Build Debian packages and archives
-        run: packaging/build-debs.sh
+        run: CARGO_BUILD_JOBS=$(nproc) packaging/build-debs.sh
       - name: Build and check native Docker images
         run: packaging/linux-images.sh
       - name: Stage native images and attach Linux downloads
@@ -127,9 +127,9 @@ jobs:
           for name in trill trill-player trill-relay; do
             ref="ghcr.io/trillplayer/$name:sha-$GITHUB_SHA-$arch"
             docker tag "trillplayer/$name:$v" "$ref"
-            docker push "$ref"
+            packaging/retry.sh docker push "$ref"
           done
-          gh release upload "$TAG" --clobber packaging/out/*_"$v"_"$arch".deb "packaging/out/trill-$v-linux-$arch.tar.gz"
+          packaging/retry.sh gh release upload "$TAG" --clobber packaging/out/*_"$v"_"$arch".deb "packaging/out/trill-$v-linux-$arch.tar.gz"
 
   publish:
     needs: [prepare, android, linux]
@@ -155,7 +155,7 @@ jobs:
           for name in trill trill-player trill-relay; do
             image="ghcr.io/trillplayer/$name"
             ref="$image:${TAG#v}"
-            docker buildx imagetools create -t "$ref" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
+            packaging/retry.sh docker buildx imagetools create -t "$ref" "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
             docker buildx imagetools inspect --raw "$ref" |
               jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | unique == ["amd64","arm64"]'
           done
