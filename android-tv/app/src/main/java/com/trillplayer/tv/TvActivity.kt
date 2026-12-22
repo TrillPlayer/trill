@@ -1956,6 +1956,9 @@ class TvActivity : ComponentActivity() {
     private fun setupScreen() {
         frame(Screen.SETUP)
         body.addView(text("Connect to Trill", 39, ink, true))
+        body.addView(text("This app plays from a Trill server at home. If you don’t have one yet, set one up first: trillplayer.com", 19, muted).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        })
         val controls = row()
         val address = field("Server address", connection.address.orEmpty()).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI

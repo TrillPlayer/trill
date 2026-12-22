@@ -1,6 +1,6 @@
-Trill plays the music and audiobooks on your own Trill server. Use your phone as a player, or as a remote for the speakers in another room.
+Trill plays the music and audiobooks on your own Trill server. Use your phone as a player, or as a remote for your other players.
 
-You need a Trill server on your network. It's free, open source and runs on Linux. The app has no ads or trackers. It talks to your server, or to a relay you set up. Some radio and podcast pictures load from their own websites.
+<b>You need a Trill server on your network first.</b> It's free, open source and runs on Linux. The app has no ads or trackers. It talks to your server, or to a relay you set up. Some radio and podcast pictures load from their own websites.
 
 <b>On your phone</b>
 <ul>
