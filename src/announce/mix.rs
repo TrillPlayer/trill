@@ -149,12 +149,28 @@ pub enum Base {
     Live(Rx),
 }
 
-/// Start mixing. The output is FLAC, or raw 16-bit stereo PCM.
-pub fn open(mix: Arc<Mix>, rate: u32, start_ms: u32, song: f32, base: Base, flac: bool) -> std::io::Result<Rx> {
+/// What the mix is sent as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// Raw 16-bit stereo.
+    Pcm,
+    Flac,
+    /// At this many bits a second, for a player reached through the relay.
+    Aac(u32),
+}
+
+enum Encoder {
+    Pcm,
+    Flac(Box<crate::audio::job::FlacStream>),
+    Aac(Box<crate::audio::job::AacStream>),
+}
+
+/// Start mixing.
+pub fn open(mix: Arc<Mix>, rate: u32, start_ms: u32, song: f32, base: Base, out: Out) -> std::io::Result<Rx> {
     let (tx, rx) = mpsc::channel(4);
     // Encoding is steady work, for as long as the song takes to send.
     std::thread::Builder::new().name("announce-mix".into()).spawn(move || {
-        if let Err(e) = run(Mixer::new(mix, rate, start_ms, song), base, flac, &tx)
+        if let Err(e) = run(Mixer::new(mix, rate, start_ms, song), base, out, &tx)
             && !tx.is_closed()
         {
             tracing::warn!("announcement mix: {e}");
@@ -170,9 +186,13 @@ enum Next {
     End,
 }
 
-fn run(mut mixer: Mixer, base: Base, flac: bool, tx: &mpsc::Sender<Result<bytes::Bytes, std::io::Error>>) -> Result<(), String> {
+fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::Bytes, std::io::Error>>) -> Result<(), String> {
     use std::time::{Duration, Instant};
-    let mut encoder = flac.then(|| crate::audio::job::FlacStream::new(mixer.rate, 16, 2)).transpose().map_err(|e| e.to_string())?;
+    let mut encoder = match out {
+        Out::Pcm => Encoder::Pcm,
+        Out::Flac => Encoder::Flac(Box::new(crate::audio::job::FlacStream::new(mixer.rate, 16, 2).map_err(|e| e.to_string())?)),
+        Out::Aac(bitrate) => Encoder::Aac(Box::new(crate::audio::job::AacStream::new(mixer.rate, bitrate))),
+    };
     let (mut base, live) = match base {
         Base::None => (None, false),
         Base::File(rx) => (Some(rx), false),
@@ -224,11 +244,15 @@ fn run(mut mixer: Mixer, base: Base, flac: bool, tx: &mpsc::Sender<Result<bytes:
             }
         };
         match &mut encoder {
-            Some(encoder) => {
+            Encoder::Flac(encoder) => {
                 encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
                 if ended { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
             }
-            None => packet.extend(mixed.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())),
+            Encoder::Aac(encoder) => {
+                encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
+                if ended { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
+            }
+            Encoder::Pcm => packet.extend(mixed.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())),
         }
         if !packet.is_empty() && tx.blocking_send(Ok(std::mem::take(&mut packet).into())).is_err() {
             return Ok(());
@@ -271,7 +295,7 @@ mod tests {
     fn never_clips_and_gives_the_song_back_exactly() {
         let mix = Mix::over(Voice::test(2000), 60_000, false, None);
         let song = song(44_100 * 6);
-        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 65_533)), false).unwrap()));
+        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 65_533)), Out::Pcm).unwrap()));
         let song = samples(&song);
         assert_eq!(out.len(), song.len(), "the song keeps its length, so its position is unchanged");
         // A sum over full scale would have been cut off at 32767.
@@ -293,9 +317,9 @@ mod tests {
     fn starts_part_way_like_a_player_rejoining() {
         let mix = Mix::over(Voice::test(1000), 0, false, None);
         let song = song(48_000 * 4);
-        let whole = all(open(mix.clone(), 48_000, 0, 0.7, Base::File(base(&song, 4096)), false).unwrap());
+        let whole = all(open(mix.clone(), 48_000, 0, 0.7, Base::File(base(&song, 4096)), Out::Pcm).unwrap());
         let at = 48 * 700 * 4;
-        let part = all(open(mix, 48_000, 700, 0.7, Base::File(base(&song[at..], 1000)), false).unwrap());
+        let part = all(open(mix, 48_000, 700, 0.7, Base::File(base(&song[at..], 1000)), Out::Pcm).unwrap());
         assert_eq!(whole[at..], part);
     }
 
@@ -304,7 +328,7 @@ mod tests {
         let mix = Mix::over(Voice::test(500), 0, true, None);
         let (from, to) = mix.quiet_ms().unwrap();
         assert!(to - from >= 800);
-        let out = samples(&all(open(mix.clone(), 48_000, 0, 1.0, Base::File(base(&song(48_000 * 5), 9999)), false).unwrap()));
+        let out = samples(&all(open(mix.clone(), 48_000, 0, 1.0, Base::File(base(&song(48_000 * 5), 9999)), Out::Pcm).unwrap()));
         assert!(out[from as usize * 96..to as usize * 96].iter().all(|s| *s == 0));
         assert!(mix.full_ms() > to);
     }
@@ -312,14 +336,14 @@ mod tests {
     #[test]
     fn a_voice_outlasts_its_song_and_speaks_without_one() {
         let mix = Mix::over(Voice::test(1500), 0, false, None);
-        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song(4410), 4410)), false).unwrap()));
+        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song(4410), 4410)), Out::Pcm).unwrap()));
         assert!(out.len() / 2 > mix.voice_end_ms() as usize * 441 / 10);
         let mix = Mix::alone(Voice::test(300), 100);
-        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::None, false).unwrap()));
+        let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::None, Out::Pcm).unwrap()));
         assert!(out[..8000].iter().all(|s| *s == 0) && out.iter().any(|s| *s > 20_000));
         // Once forgotten, nothing is left to hear.
         mix.forget();
-        let out = samples(&all(open(mix, 44_100, 0, 1.0, Base::None, false).unwrap()));
+        let out = samples(&all(open(mix, 44_100, 0, 1.0, Base::None, Out::Pcm).unwrap()));
         assert!(out.iter().all(|s| *s == 0));
     }
 
@@ -327,7 +351,7 @@ mod tests {
     fn a_stalled_station_doesnt_hold_up_the_voice() {
         let (tx, rx) = mpsc::channel(4);
         let mix = Mix::over(Voice::test(200), 0, false, None);
-        let mut out = open(mix, 44_100, 0, 1.0, Base::Live(rx), false).unwrap();
+        let mut out = open(mix, 44_100, 0, 1.0, Base::Live(rx), Out::Pcm).unwrap();
         let mut heard = false;
         for _ in 0..5 { heard |= out.blocking_recv().unwrap().unwrap().iter().any(|b| *b != 0); }
         assert!(heard);
@@ -337,13 +361,15 @@ mod tests {
     }
 
     #[test]
-    fn flac_is_the_same_every_time() {
+    fn compressed_audio_is_the_same_every_time() {
         let mix = Mix::over(Voice::test(400), 0, false, None);
         let song = song(44_100 * 3);
-        let one = all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 4096)), true).unwrap());
-        let two = all(open(mix, 44_100, 0, 1.0, Base::File(base(&song, 777)), true).unwrap());
-        assert_eq!(&one[..4], b"fLaC");
-        // So a player that lost its connection can carry on from a byte offset.
-        assert!(one == two);
+        for (out, begins) in [(Out::Flac, &b"fLaC"[..]), (Out::Aac(192_000), &[0xff, 0xf1][..])] {
+            let one = all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 4096)), out).unwrap());
+            let two = all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 777)), out).unwrap());
+            assert_eq!(&one[..begins.len()], begins);
+            // So a player that lost its connection can carry on from a byte offset.
+            assert!(one == two, "{out:?}");
+        }
     }
 }

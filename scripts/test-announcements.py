@@ -12,7 +12,7 @@ sends announcements to one player and to a group, and checks the recorded
 output: how long the music is silent, how far it's turned down, and that it
 carries on in time and at full volume.
 """
-import argparse, array, base64, importlib.util, io, json, math, os, shutil, socket, subprocess, sys, tempfile, time, wave
+import argparse, array, base64, importlib.util, io, json, math, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.request, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from statistics import median
 from threading import Thread
@@ -66,6 +66,31 @@ def tone_wav(secs):
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
         w.writeframes(array.array("h", (int(math.sin(2 * math.pi * VOICE_HZ * i / 24000) * 9000) for i in range(int(24000 * secs)))).tobytes())
     return base64.b64encode(out.getvalue()).decode()
+
+
+def away_route(source="127.77.9.9", listen="127.0.0.2"):
+    """The server's ports as a device paired through the relay reaches them."""
+    links = []
+    def carry(a, b):
+        try:
+            while data := a.recv(65536): b.sendall(data)
+        except OSError: pass
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+    def serve(listener, port):
+        while True:
+            near = listener.accept()[0]
+            far = socket.create_connection(("127.0.0.1", port), source_address=(source, 0))
+            links.append(near)
+            for pair in ((near, far), (far, near)): Thread(target=carry, args=pair, daemon=True).start()
+    for port in (smoke.HTTP, SLIM):
+        Thread(target=serve, args=(socket.create_server((listen, port)), port), daemon=True).start()
+    def drop():
+        while links:
+            try: links.pop().shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+    return listen, drop
 
 
 def stand_in_piper():
@@ -267,6 +292,44 @@ def main():
             st = res(C, ["status"]); lost = st["time"] - time.monotonic() - before
             check("Trill player: and carries on", st["mode"] == "play" and -8 < lost < 0.3, round(lost, 2))
             rpc(C, ["stop"])
+
+        print("away from home")
+        host, drop = away_route()
+        # Trill's own player, as on a phone. It takes AAC but can't be recorded,
+        # so the stream it's sent is fetched and measured instead.
+        D = "02:18:92:00:00:24"
+        with open(os.path.join(tmp, "away.log"), "w") as log:
+            procs.append(subprocess.Popen([client, f"{host}:{SLIM}", "-m", D, "-n", "SyncTestD", "--clock"], stdout=log, stderr=log))
+        listed = lambda: {p["name"]: p for p in api("GET", "/api/announce", None, cookie)["players"]}
+        assert wait_for(lambda: "SyncTestD" in listed(), 15), "away player"
+        check("the picker says it's away", listed()["SyncTestD"]["away"] is True and "away" in listed()["SyncTestD"]["note"])
+        rpc(D, ["mixer", "volume", "100"]); play(D)
+        sent = api("POST", "/api/announce", {"audio": message["audio"]}, cookie)
+        check("all players leaves it out", "SyncTestD" not in sent.get("sent", ["SyncTestD"]), sent)
+        time.sleep(4); before = res(D, ["status"])["time"] - time.monotonic()
+        sent = api("POST", "/api/announce", {**message, "players": [D]}, cookie)
+        check("chosen by name, it's sent", sent.get("sent") == ["SyncTestD"], sent)
+        time.sleep(9); st = res(D, ["status"]); lost = st["time"] - time.monotonic() - before
+        check("the song carries on", st["mode"] == "play" and -1.5 < lost < 0.3, round(lost, 2))
+        seq = re.findall(rf"{D}: stream seq (\d+) -> Mixed .*out: Aac\(192000\)", open(log_path).read())
+        check("it's sent as AAC, like its music", bool(seq))
+        stream = urllib.request.urlopen(f"http://{host}:{smoke.HTTP}/stream.mp3?player={D}&seq={seq[-1]}", timeout=10).read()
+        raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "aac", "-i", "-", "-f", "s16le", "-ac", "2", "-ar", str(RATE), "-"], input=stream, capture_output=True, check=True).stdout
+        x = [v / 32768 for v in array.array("h", raw)[::2]]
+        song, voice = level(x, SONG_HZ), level(x, VOICE_HZ); begins = first(voice, -30)
+        full = median(song[-100:-10]); under = median(song[begins + 10:begins + 60]) - full
+        check("ducked under the voice", -18 < under < -12, round(under, 1))
+        check("nothing clips", max(map(abs, x)) < 0.999)
+        kbps = len(stream) * 8 / (len(x) / RATE) / 1000
+        check("within mobile data's means", kbps < 210, f"{kbps:.0f} kbps")
+        api("PUT", f"/api/players/{D}/prefs", {"announce_volume": 80}, cookie)
+        rpc(D, ["mixer", "volume", "40"])
+        api("POST", "/api/announce", {**message, "players": [D]}, cookie); time.sleep(1.5); drop()
+        back = wait_for(lambda: res(D, ["status"]).get("player_connected") and res(D, ["status"])["mode"] == "play" and "SyncTestD" in listed(), 40)
+        time.sleep(8)
+        st = res(D, ["status"])
+        check("a dropped link: it comes back at its own volume", bool(back) and st["mixer volume"] == 40, (back, st["mixer volume"]))
+        rpc(D, ["stop"])
 
         print("podcast")
         key = res(A, ["podcasts", "subscribe", f"url:{station}/feed.xml"]).get("key")

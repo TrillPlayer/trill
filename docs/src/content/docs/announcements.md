@@ -21,6 +21,12 @@ can last up to 30 seconds, or 500 characters.
 - **Players that are off** switch on for it and off again, if you chose them
   by name. **All players that are on** leaves them alone.
 
+- **Players away from home**, such as your phone on remote access, play a
+  message only if you choose them by name. The list says which are away, and
+  **All players that are on** leaves them out unless they're grouped with a
+  player at home. A phone playing a downloaded song streams the rest of that
+  song from Trill, at about the same data rate as other music away from home.
+
 Players in a group play the same thing, so a message to one is heard on all.
 Several messages play one after another.
 

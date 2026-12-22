@@ -6,6 +6,7 @@ description: The main changes in each Trill release.
 ## Next release
 
 - Announcements work through remote access too, not only on your home network.
+- You can send one to a phone that’s away from home by choosing it by name.
 
 ## v0.1.13
 

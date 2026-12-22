@@ -474,8 +474,41 @@ impl Resampler {
 
 enum Sink {
     Pcm { bits: u8, buf: Vec<u8> },
-    Aac { encoder: Box<rusty_aac::AacEncoder>, rate: u32 },
+    Aac(Box<AacStream>),
     Flac(Box<FlacStream>),
+}
+
+/// Stereo AAC in ADTS frames, written as it's made.
+pub struct AacStream {
+    encoder: rusty_aac::AacEncoder,
+    rate: u32,
+}
+
+impl AacStream {
+    pub fn new(rate: u32, bitrate: u32) -> AacStream {
+        let mut encoder = rusty_aac::AacEncoder::new(rusty_aac::AacEncoderConfig { bitrate_bps: bitrate.clamp(32_000, 320_000), ..Default::default() });
+        // Encode as audio arrives, holding only a few frames.
+        encoder.set_streaming(true);
+        AacStream { encoder, rate }
+    }
+
+    pub fn push(&mut self, samples: &[f32], channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        self.encoder.push_pcm(samples, channels as u16, self.rate).map_err(|e| format!("AAC encoder: {e:?}"))?;
+        self.packets(channels, out)
+    }
+
+    fn packets(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        while let Ok(packet) = self.encoder.next_packet() {
+            out.write_all(&adts_header(2, self.rate, channels as u8, packet.data.len())?)?;
+            out.write_all(&packet.data)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
+        self.encoder.finish();
+        self.packets(channels, out)
+    }
 }
 
 /// FLAC written as it's made, for a player: the stream info goes first,
@@ -571,19 +604,8 @@ impl Sink {
                     buf.clear();
                 }
             }
-            Sink::Aac { encoder, rate } => {
-                encoder.push_pcm(samples, channels as u16, *rate).map_err(|e| format!("AAC encoder: {e:?}"))?;
-                Self::packets(encoder, *rate, channels, out)?;
-            }
+            Sink::Aac(aac) => aac.push(samples, channels, out)?,
             Sink::Flac(flac) => flac.push(samples, channels, out)?,
-        }
-        Ok(())
-    }
-
-    fn packets(encoder: &mut rusty_aac::AacEncoder, rate: u32, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
-        while let Ok(packet) = encoder.next_packet() {
-            out.write_all(&adts_header(2, rate, channels as u8, packet.data.len())?)?;
-            out.write_all(&packet.data)?;
         }
         Ok(())
     }
@@ -591,10 +613,7 @@ impl Sink {
     fn finish(&mut self, channels: usize, out: &mut dyn Write) -> Result<(), Error> {
         match self {
             Sink::Pcm { buf, .. } => out.write_all(buf)?,
-            Sink::Aac { encoder, rate } => {
-                encoder.finish();
-                Self::packets(encoder, *rate, channels, out)?;
-            }
+            Sink::Aac(aac) => aac.finish(channels, out)?,
             Sink::Flac(flac) => flac.finish(channels, out)?,
         }
         Ok(())
@@ -616,12 +635,7 @@ pub fn render(src: &mut dyn Source, job: &Job, out: &mut dyn Write) -> Result<()
             let channels = if job.sound.is_some() { 2 } else { channels.clamp(1, 2) as usize };
             (rate, channels, Sink::Flac(Box::new(FlacStream::new(rate, bits, channels)?)))
         }
-        Output::Aac { rate, bitrate } => {
-            let mut encoder = rusty_aac::AacEncoder::new(rusty_aac::AacEncoderConfig { bitrate_bps: bitrate.clamp(32_000, 320_000), ..Default::default() });
-            // Encode as audio arrives, holding only a few frames.
-            encoder.set_streaming(true);
-            (rate, 2, Sink::Aac { encoder: Box::new(encoder), rate })
-        }
+        Output::Aac { rate, bitrate } => (rate, 2, Sink::Aac(Box::new(AacStream::new(rate, bitrate)))),
         _ => return Err("not a decoding job".into()),
     };
     if !(8000..=768_000).contains(&rate) {

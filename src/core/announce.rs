@@ -20,7 +20,7 @@
 //! player meanwhile, its volume goes back to where it was.
 
 use super::*;
-use crate::announce::{Mix, Voice};
+use crate::announce::{Mix, Voice, mix::Out};
 
 /// How long to wait for a song that is just starting, or a station.
 const SETTLE: Duration = Duration::from_secs(8);
@@ -107,10 +107,7 @@ impl Core {
     /// Why this player would be left out, and who may announce there anyway.
     fn announce_block(&self, id: &str) -> Option<(String, Force)> {
         let p = &self.players[id];
-        let Some(conn) = &p.conn else { return Some(("isn't connected".into(), Force::Nobody)) };
-        if crate::remote::device_of(conn.ip).is_some() {
-            return Some(("is away from home".into(), Force::Nobody));
-        }
+        if p.conn.is_none() { return Some(("isn't connected".into(), Force::Nobody)); }
         if self.player_time_check(id).is_err() {
             return Some(("is in its off-time".into(), Force::Admin));
         }
@@ -123,27 +120,37 @@ impl Core {
         None
     }
 
+    /// Is this player reached through the relay? Those are announced to only
+    /// when they're chosen.
+    fn announce_away(&self, id: &str) -> bool {
+        self.players[id].conn.as_ref().is_some_and(|c| crate::remote::device_of(c.ip).is_some())
+    }
+
     /// Every player someone could choose, for the picker.
     pub fn announce_players(&self, may_force: Force) -> Vec<Value> {
         let mut players: Vec<Value> = self.connected_ids().into_iter().filter_map(|id| {
             let block = self.announce_block(&id);
             if block.as_ref().is_some_and(|(_, who)| *who == Force::Nobody) { return None; }
             let p = &self.players[&id];
+            let away = self.announce_away(&id);
+            // The app shows this after "It".
+            let note = away.then(|| "is away from home, so “All players” leaves it out".to_string()).into_iter()
+                .chain(block.iter().map(|(reason, _)| reason.clone())).collect::<Vec<_>>().join(", and ");
             let others: Vec<&str> = self.active_members(&self.master_of(&id)).iter().filter(|o| **o != id && p.power)
                 .map(|o| self.players[o].name.as_str()).collect();
             Some(json!({"id": id, "name": p.name, "on": p.power, "with": others,
-                "note": block.as_ref().map(|(reason, _)| reason), "can_force": block.is_some_and(|(_, who)| who <= may_force)}))
+                "away": away, "note": (!note.is_empty()).then_some(note), "can_force": block.is_some_and(|(_, who)| who <= may_force)}))
         }).collect();
         players.sort_by_cached_key(|p| p["name"].as_str().unwrap_or_default().to_lowercase());
         players
     }
 
     /// Say `voice` on the chosen players, or with `None` on every player
-    /// that is switched on. `force`: how far past the listening rules the
+    /// that is at home and switched on. `force`: how far past the listening rules the
     /// sender has asked to go; `may_force`: how far they could.
     pub fn announce(&mut self, chosen: Option<Vec<String>>, force: Force, may_force: Force, voice: Arc<Voice>, title: String) -> Report {
         let everyone = chosen.is_none();
-        let chosen = chosen.unwrap_or_else(|| self.connected_ids().into_iter().filter(|id| self.players[id].power).collect());
+        let chosen = chosen.unwrap_or_else(|| self.connected_ids().into_iter().filter(|id| self.players[id].power && !self.announce_away(id)).collect());
         let mut report = Report::default();
         let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for id in chosen {
@@ -280,7 +287,7 @@ impl Core {
     fn can_mix(&self, m: &str, cur: &Playing) -> bool {
         if cur.book.is_some() || cur.recorded_listener.is_some() { return false; }
         // A slow connection gets less than the mix would take.
-        if self.active_members(m).iter().any(|id| self.low_bandwidth_kbps(id, 900).is_some()) { return false; }
+        if self.active_members(m).iter().any(|id| !self.tunnelled(id) && self.low_bandwidth_kbps(id, 900).is_some()) { return false; }
         if let Some(input) = &cur.input {
             return !self.announcing_alone(m) && matches!(input.rate, 44_100 | 48_000);
         }
@@ -644,9 +651,13 @@ impl Core {
             }
         };
         let (base, rate) = base.map_or((None, if p.model == "ariacast" { 48_000 } else { 44_100 }), |(plan, rate)| (Some(Box::new(plan)), rate));
-        let fmt = if flac { StrmFormat::auto(b'f') } else { StrmFormat::pcm(rate, 16, 2) };
+        let (out, fmt) = if self.tunnelled(id) {
+            // As its music goes: a phone may be on mobile data.
+            let kbps = self.low_bandwidth_kbps(id, 192).unwrap_or(192).max(64);
+            (Out::Aac(kbps * 1000), StrmFormat::auto(b'a'))
+        } else if flac { (Out::Flac, StrmFormat::auto(b'f')) } else { (Out::Pcm, StrmFormat::pcm(rate, 16, 2)) };
         let token = playing.input.as_ref().map(|i| i.token.clone());
-        Some((Plan::Mixed { mix: mix.clone(), base, start_ms, rate, song, flac, token }, fmt))
+        Some((Plan::Mixed { mix: mix.clone(), base, start_ms, rate, song, out, token }, fmt))
     }
 
     fn is_announcement(&self, playing: &Playing) -> bool {
@@ -771,7 +782,7 @@ mod tests {
         }).await;
         assert!(same, "still the same play of the same item");
         assert!((30_200..31_500).contains(&offset), "{offset}");
-        assert!(matches!(plan, Plan::Mixed { start_ms: 0, rate: 44_100, flac: true, token: None, .. }));
+        assert!(matches!(plan, Plan::Mixed { start_ms: 0, rate: 44_100, out: Out::Flac, token: None, .. }));
         // It reports where it is from there.
         f.stat(A, b"STMs", 0).await;
         assert!(f.0.call(|c| c.elapsed_ms(A)).await - offset < 200);
@@ -907,5 +918,58 @@ mod tests {
         for _ in 0..=QUEUE { assert_eq!(f.announce(Some(vec![A]), Force::Nobody).await.sent.len(), 1); }
         let report = f.announce(Some(vec![A]), Force::Admin).await;
         assert!(report.sent.is_empty() && !report.skipped[0].can_force);
+    }
+
+    /// Bring A back through the relay.
+    async fn away(f: &mut Fixture) {
+        let (tx, rx) = mpsc::channel(4096);
+        let caps = ["flc", "mp3", "aac", "pcm"].map(String::from).to_vec();
+        let helo = Helo { device_id: 12, mac: A.into(), caps, ..Default::default() };
+        f.0.call(move |c| c.on_connect(helo, 9, tx, "127.77.0.3".parse().unwrap())).await;
+        f.1.insert(A, rx);
+    }
+
+    #[tokio::test]
+    async fn away_from_home_only_when_chosen() {
+        let mut f = Fixture::new().await;
+        away(&mut f).await;
+        let listed = f.0.call(|c| c.announce_players(Force::Adult)).await;
+        let of = |id| listed.iter().find(|p| p["id"] == id).unwrap();
+        assert!(of(A)["away"] == true && of(A)["note"].as_str().unwrap().contains("All players"));
+        assert!(of(B)["away"] == false && of(B)["note"].is_null());
+        let everyone = f.announce(None, Force::Admin).await;
+        assert_eq!((everyone.sent.len(), everyone.skipped.len()), (1, 0));
+        assert!(!f.0.call(|c| c.announcing.contains_key(A)).await);
+
+        let seq = f.play(A, false, 30_000).await;
+        // Its own copy of the song was playing; the mix has to come from here.
+        f.0.call(move |c| {
+            let p = c.players.get_mut(A).unwrap();
+            p.tr.local.push_back(seq);
+            // And its connection is a slow one.
+            p.prefs.network_mode = 2;
+        }).await;
+        assert_eq!(f.announce(Some(vec![A]), Force::Nobody).await.sent.len(), 1);
+        f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
+        let (plan, local) = f.0.call(move |c| (c.plan_for(A, seq).unwrap(), c.players[A].tr.local.contains(&seq))).await;
+        assert!(!local);
+        assert!(matches!(plan, Plan::Mixed { base: Some(_), out: Out::Aac(64_000..=192_000), .. }), "{plan:?}");
+        // The rules still hold there.
+        f.0.call(|c| c.players.get_mut(A).unwrap().sleep_at = Some(Instant::now() + Duration::from_secs(60))).await;
+        assert_eq!(f.announce(Some(vec![A]), Force::Nobody).await.skipped.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn volume_survives_a_dropped_link() {
+        let mut f = Fixture::new().await;
+        away(&mut f).await;
+        f.0.call(|c| c.players.get_mut(A).unwrap().prefs.announce_volume = Some(70)).await;
+        f.play(A, false, 1_000).await;
+        f.announce(Some(vec![A]), Force::Nobody).await;
+        f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
+        f.0.call(|c| c.on_disconnect(A, 9, "gone")).await;
+        away(&mut f).await;
+        assert!(f.heard(A).contains(&"v40".into()), "told its own volume as it comes back");
+        assert_eq!(f.0.call(|c| c.players[A].volume).await, 40);
     }
 }

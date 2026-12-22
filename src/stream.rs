@@ -49,7 +49,7 @@ pub enum Plan {
     /// An announcement mixed over `base` (`None`: by itself), from `start_ms`
     /// into the mix. `token`: only for the live session that carries it.
     #[serde(skip)]
-    Mixed { mix: std::sync::Arc<crate::announce::Mix>, base: Option<Box<Plan>>, start_ms: u32, rate: u32, song: f32, flac: bool, token: Option<String> },
+    Mixed { mix: std::sync::Arc<crate::announce::Mix>, base: Option<Box<Plan>>, start_ms: u32, rate: u32, song: f32, out: crate::announce::mix::Out, token: Option<String> },
     Direct { path: PathBuf, mime: String },
     /// A FLAC file from part-way: its header, then the file from the frame
     /// at `offset` (as Lyrion does), so nothing is decoded.
@@ -480,7 +480,11 @@ pub fn estimated_kbps(plan: &Plan, file_kbps: u32) -> u32 {
         Plan::Pcm { out_rate, bits, channels, flac: true, .. } => (out_rate * u32::from(*bits) * u32::from(*channels) / 2000).max(file),
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => out_rate * u32::from(*bits) * u32::from(*channels) / 1000,
         Plan::Live { rate, .. } => rate * 32 / 1000,
-        Plan::Mixed { rate, flac, .. } => rate * 32 / if *flac { 1500 } else { 1000 },
+        Plan::Mixed { rate, out, .. } => match out {
+            crate::announce::mix::Out::Pcm => rate * 32 / 1000,
+            crate::announce::mix::Out::Flac => rate * 32 / 1500,
+            crate::announce::mix::Out::Aac(bitrate) => bitrate / 1000,
+        },
         Plan::Shared { .. } => 1411,
     }
 }
@@ -492,7 +496,7 @@ pub const LOW_BANDWIDTH_KBPS: [u32; 6] = [192, 128, 96, 64, 48, 32];
 pub fn pcm_format(plan: &Plan) -> Option<(u32, u8, u8)> {
     match plan {
         Plan::Pcm { out_rate, bits, channels, flac: false, .. } => Some((*out_rate, *bits, *channels)),
-        Plan::Live { rate, .. } | Plan::Mixed { rate, flac: false, .. } => Some((*rate,16,2)),
+        Plan::Live { rate, .. } | Plan::Mixed { rate, out: crate::announce::mix::Out::Pcm, .. } => Some((*rate,16,2)),
         Plan::Shared { carry: None, .. } => Some((crate::shared::RATE, 16, 2)),
         _ => None,
     }
@@ -564,15 +568,19 @@ pub fn pace_mp3(rx: ByteRx) -> impl futures_util::Stream<Item = Result<Bytes, st
 
 /// Start producing the bytes for a plan. Returns (mime, content-length, rx).
 pub async fn open(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> {
-    use crate::announce::mix::{Base, open as mixed};
-    let Plan::Mixed { mix, base, start_ms, rate, song, flac, .. } = plan else { return open_one(plan).await };
+    use crate::announce::mix::{Base, Out, open as mixed};
+    let Plan::Mixed { mix, base, start_ms, rate, song, out, .. } = plan else { return open_one(plan).await };
     let base = match base {
         None => Base::None,
         Some(plan) if matches!(*plan, Plan::Pcm { .. }) => Base::File(open_one(*plan).await?.2),
         Some(plan) => Base::Live(open_one(*plan).await?.2),
     };
-    let mime = if flac { "audio/flac".into() } else { format!("audio/L16;rate={rate};channels=2") };
-    Ok((mime, None, mixed(mix, rate, start_ms, song, base, flac)?))
+    let mime = match out {
+        Out::Pcm => format!("audio/L16;rate={rate};channels=2"),
+        Out::Flac => "audio/flac".into(),
+        Out::Aac(_) => "audio/aac".into(),
+    };
+    Ok((mime, None, mixed(mix, rate, start_ms, song, base, out)?))
 }
 
 async fn open_one(plan: Plan) -> std::io::Result<(String, Option<u64>, ByteRx)> {
