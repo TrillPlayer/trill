@@ -2462,90 +2462,121 @@ async function recordingToWav(blob) {
   return { audio: toBase64(new Uint8Array(view.buffer)), secs: sound.duration };
 }
 
-/** The hold-to-talk button. `done({ audio, secs })` when something was said. */
-function talkButton(maxSecs, say, done) {
+/** Hold to talk: records while held. Letting go hands over `send(blob)`;
+    letting go over the bin, or any interruption, drops the recording.
+    `ready()` says what's missing before recording, if anything. */
+function pushToTalk({ maxSecs, say, ready, send }) {
   const label = h("b", {}, "Hold to talk");
   const btn = h("button", { type: "button", class: "talk-btn", "aria-label": "Hold to talk", "aria-describedby": "talk-status" }, svgIcon("talkie"), label);
-  let turn = 0, recorder = null, stream = null, timer = 0, began = 0, from = null;
-  const release = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; };
-  const look = (state) => {
-    btn.dataset.state = state;
-    label.textContent = { on: "Talk now", drop: "Let go to discard" }[state] || "Hold to talk";
+  const bin = h("button", { type: "button", class: "talk-bin", "aria-label": "Discard recording", onclick: () => finish(false) }, svgIcon("bin"), h("span", {}, "Bin"));
+  const box = h("div", { class: "talk" }, btn, bin);
+  const HOLD = "Hold to talk, and let go to send.";
+  // `now`: the recording under way. `by`: the pointer id, "key" or "press"
+  // (a screen reader's activation, which can't hold).
+  let now = null, by = null, over = false;
+  const look = () => {
+    const on = !!now?.began;
+    box.dataset.state = !on ? "" : over ? "drop" : now.full ? "full" : "on";
+    label.textContent = !on ? "Hold to talk" : over ? "Let go to discard" : now.full ? "Time's up" : "Talk now";
+    btn.setAttribute("aria-label", on && by === "press" ? "Send recording" : "Hold to talk");
+    // Nothing on the page should scroll or be selected under a held thumb.
+    box.closest("dialog")?.classList.toggle("talking", by !== null && by !== "press");
   };
-  async function start() {
-    if (recorder || stream) return;
-    const mine = ++turn;
+  async function start(how) {
+    if (now) return;
+    const missing = ready();
+    if (missing) { say(missing); return; }
     listenHere.stop();
+    by = how; over = false;
+    const mine = now = { chunks: [], began: 0, full: false };
     say("Opening the microphone…");
-    let mic;
-    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    look();
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
     catch (e) {
-      if (mine === turn) say(e.name === "NotFoundError" ? "This device has no microphone." : "Trill needs permission to use the microphone. Allow it in this app's or site's settings.");
+      if (now !== mine) return;
+      now = by = null; look();
+      say(e.name === "NotFoundError" ? "This device has no microphone." : "Trill needs permission to use the microphone. Allow it in this app's or site's settings.");
       return;
     }
     // Let go before it opened, most likely to answer the permission question.
-    if (mine !== turn) { mic.getTracks().forEach((t) => t.stop()); return; }
-    stream = mic;
-    const chunks = [], rec = recorder = new MediaRecorder(mic);
-    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    if (now !== mine) { stream.getTracks().forEach((t) => t.stop()); return; }
+    mine.stream = stream;
+    // A call, or another app, taking the microphone.
+    stream.getTracks().forEach((t) => { t.onended = () => { if (now === mine && !mine.full) finish(false, "Discarded: something else took the microphone."); }; });
+    const rec = mine.rec = new MediaRecorder(stream);
+    rec.ondataavailable = (e) => { if (e.data.size) mine.chunks.push(e.data); };
+    mine.stopped = new Promise((done) => { rec.onstop = done; });
     rec.onstart = () => {
-      if (recorder !== rec) return;
-      began = performance.now();
-      look("on");
-      say("Recording. Let go to finish, or slide away to discard.");
+      if (now !== mine) return;
+      mine.began = performance.now();
+      look();
+      say(by === "press" ? "Recording. Press again to send, or press Discard recording." : by === "key" ? "Recording. Let go to send, or press Escape to discard." : "Recording. Let go to send, or drag to the bin.");
       navigator.vibrate?.(30);
+      mine.timer = setTimeout(() => {
+        mine.full = true;
+        halt(mine);
+        look();
+        say(`That's the longest a message can be. ${by === "press" ? "Press again" : "Let go"} to send it.`);
+        navigator.vibrate?.([30, 60, 30]);
+      }, (maxSecs - 0.5) * 1000);
     };
-    rec.onstop = act(async () => {
-      const kept = rec.keep;
-      release();
-      recorder = null;
-      look("");
-      if (!kept) { say("Discarded."); return; }
-      if (!began || performance.now() - began < 400) { say("Too short. Hold the button while you talk."); return; }
-      say("One moment…");
-      try { done(await recordingToWav(new Blob(chunks, { type: rec.mimeType }))); }
-      catch { say("That recording didn't work. Try again."); }
-    });
-    began = 0;
     rec.start();
-    timer = setTimeout(() => finish(true), (maxSecs - 0.5) * 1000);
   }
-  function finish(keep) {
-    turn++;
-    clearTimeout(timer);
-    from = null;
-    if (recorder?.state === "recording") { recorder.keep = keep; recorder.stop(); }
-    else if (!recorder) say("Hold the button while you talk.");
+  const halt = (one) => {
+    clearTimeout(one.timer);
+    if (one.rec?.state === "recording") one.rec.stop();
+    one.stream?.getTracks().forEach((t) => t.stop());
+  };
+  function finish(keep, why) {
+    const one = now;
+    if (!one) return;
+    const heard = one.began ? performance.now() - one.began : 0;
+    now = by = null; over = false;
+    halt(one);
+    look();
+    if (!keep) { say(why || "Discarded."); return; }
+    if (heard < 400) { say(HOLD); return; }
+    one.stopped.then(() => send(new Blob(one.chunks, { type: one.rec.mimeType })));
   }
-  const outside = (e) => { const r = btn.getBoundingClientRect(), slack = 40; return e.clientX < r.left - slack || e.clientX > r.right + slack || e.clientY < r.top - slack || e.clientY > r.bottom + slack; };
+  const overBin = (e) => { const r = bin.getBoundingClientRect(), slack = 16; return e.clientX > r.left - slack && e.clientX < r.right + slack && e.clientY > r.top - slack && e.clientY < r.bottom + slack; };
   btn.addEventListener("pointerdown", (e) => {
-    if (e.button) return;
+    if (e.button || by !== null) return;
     e.preventDefault();
-    btn.focus();
+    btn.focus({ preventScroll: true });
+    // Sliding off the button, or the dialog, doesn't let go of it.
     btn.setPointerCapture(e.pointerId);
-    from = e.pointerId;
-    start();
+    start(e.pointerId);
   });
-  btn.addEventListener("pointermove", (e) => { if (from === e.pointerId && recorder && began) look(outside(e) ? "drop" : "on"); });
-  btn.addEventListener("pointerup", (e) => { if (from === e.pointerId) finish(!outside(e)); });
-  btn.addEventListener("pointercancel", (e) => { if (from === e.pointerId) finish(false); });
+  btn.addEventListener("pointermove", (e) => {
+    if (by !== e.pointerId || !now?.began) return;
+    const was = over;
+    over = overBin(e);
+    if (over !== was) { look(); if (over) navigator.vibrate?.(10); }
+  });
+  btn.addEventListener("pointerup", (e) => { if (by === e.pointerId) finish(!overBin(e) || !now?.began); });
+  for (const lost of ["pointercancel", "lostpointercapture"]) {
+    btn.addEventListener(lost, (e) => { if (by === e.pointerId) finish(false, now?.began ? "Discarded: that was interrupted." : HOLD); });
+  }
   btn.addEventListener("contextmenu", (e) => e.preventDefault());
-  // Keyboard: hold Space or Enter; Escape discards.
   btn.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && recorder) { e.preventDefault(); e.stopPropagation(); finish(false); return; }
     if (e.key !== " " && e.key !== "Enter") return;
     e.preventDefault();
-    if (!e.repeat && from === null) { from = "key"; start(); }
+    if (!e.repeat && by === null) start("key");
+    else if (!e.repeat && by === "press") finish(true);
   });
   btn.addEventListener("keyup", (e) => {
     if (e.key !== " " && e.key !== "Enter") return;
     e.preventDefault();
-    if (from === "key") finish(true);
+    if (by === "key") finish(true);
   });
-  btn.addEventListener("blur", () => { if (from === "key") finish(false); });
-  // A screen reader can only press: once to start, again to finish.
-  btn.addEventListener("click", (e) => { if (e.detail === 0) (recorder ? finish(true) : start()); });
-  return { btn, drop: () => { turn++; clearTimeout(timer); if (recorder?.state === "recording") recorder.stop(); release(); }, busy: () => !!recorder };
+  btn.addEventListener("blur", () => { if (by === "key") finish(false); });
+  // A screen reader can only press: once to start, again to send.
+  btn.addEventListener("click", (e) => { if (e.detail === 0) (by === "press" ? finish(true) : start("press")); });
+  const away = () => { if (document.hidden) finish(false, "Discarded: Trill went into the background."); };
+  document.addEventListener("visibilitychange", away);
+  look();
+  return { box, busy: () => !!now, drop: (why) => finish(false, why), close: () => { finish(false); document.removeEventListener("visibilitychange", away); } };
 }
 
 async function openAnnounce() {
@@ -2554,95 +2585,119 @@ async function openAnnounce() {
   const players = info.players || [];
   const all = h("input", { type: "checkbox", name: "all" });
   const boxes = players.map((p) => h("input", { type: "checkbox", value: p.id }));
-  const remembered = (ANNOUNCE.players || [S.pid]).filter((id) => players.some((p) => p.id === id));
+  const remembered = (Array.isArray(ANNOUNCE.players) ? ANNOUNCE.players : [S.pid]).filter((id) => players.some((p) => p.id === id));
   all.checked = ANNOUNCE.players === "all";
   boxes.forEach((b) => { b.checked = !all.checked && remembered.includes(b.value); });
   const chosen = () => (all.checked ? "all" : boxes.filter((b) => b.checked).map((b) => b.value));
-  let recording = null, busy = false, preview = { text: null, audio: null };
+  let busy = false, preview = { text: null, audio: null };
 
   const status = h("p", { class: "announce-status", id: "talk-status", role: "status" });
   const say = (text) => { status.textContent = text; };
-  const text = h("textarea", { class: "inp", rows: 3, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
+  const left = h("ul", { class: "announce-left" });
+  const text = h("textarea", { class: "inp", rows: 2, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
+
+  // Send one message; true if it went. `what` is { text } or { audio }.
+  const deliver = async (what, to, force) => {
+    left.replaceChildren();
+    say("Sending…");
+    const r = await api("POST", "/api/announce", { ...what, ...(to === "all" ? {} : { players: to }), force });
+    if (r.error) throw new Error(r.error);
+    if (!force) ANNOUNCE.players = to;
+    const sent = r.sent || [], skipped = r.skipped || [];
+    say(sent.length ? `Sent to ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}.`
+      : skipped.length ? "Not sent." : "No players are on. Choose one by name to wake it.");
+    left.append(...skipped.map((s) => h("li", {}, `${s.name} ${s.reason}.`)));
+    const again = skipped.filter((s) => s.can_force);
+    if (again.length) {
+      const row = h("li", {}, h("button", { type: "button", class: "btn quiet", onclick: () => {
+        const ids = again.map((s) => s.id);
+        deliver(what, ids, true).catch((e) => failed(e, what, ids, true));
+      } }, again.length === skipped.length ? "Announce anyway" : `Announce anyway on ${again.map((s) => s.name).join(", ")}`));
+      left.append(row);
+    }
+    return sent.length > 0 || again.length > 0;
+  };
+  // What was said is kept until it's sent or thrown away.
+  const failed = (e, what, to, force) => {
+    say(`Not sent: ${e.message}`);
+    const row = h("li", { class: "announce-failed" }, h("span", {}, what.audio ? "Your recording wasn't sent." : "Your message wasn't sent."),
+      h("button", { type: "button", class: "btn", onclick: () => { row.remove(); deliver(what, to, force).catch((again) => failed(again, what, to, force)); } }, "Retry"),
+      h("button", { type: "button", class: "btn quiet", onclick: () => { row.remove(); say("Discarded."); } }, "Discard"));
+    kept.append(row);
+  };
+  const kept = h("ul", { class: "announce-left" });
+
   const canTalk = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
-  const talk = canTalk ? talkButton(info.max_secs, say, (made) => { recording = made; say(""); draw(); hear.focus(); }) : null;
-  const made = h("div", { class: "announce-made", hidden: true });
-  const write = h("div", { class: "announce-write" },
-    info.typed ? text : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
-    talk ? talk.btn : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
-      : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."));
-  const hear = h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
-    if (hear.dataset.playing) { listenHere.stop(); return; }
-    await working(async () => {
-      let audio = recording?.audio;
-      if (!audio) {
-        const words = text.value.trim();
-        if (preview.text !== words) {
-          say("Asking Piper…");
-          const r = await api("POST", "/api/announce/preview", { text: words });
-          if (r.error) throw new Error(r.error);
-          preview = { text: words, audio: r.audio };
-        }
-        audio = preview.audio;
-      }
-      const over = () => { delete hear.dataset.playing; draw(); };
-      await listenHere.play(audio, over);
-      hear.dataset.playing = "1";
-      say("Playing on this device only.");
-    });
-  }) });
-  const send = h("button", { type: "button", class: "btn", onclick: act(() => deliver(chosen(), false)) }, "Send");
-  const left = h("ul", { class: "announce-left", hidden: true });
+  // One at a time, in the order they were said.
+  let queue = Promise.resolve();
+  const talk = canTalk ? pushToTalk({
+    maxSecs: info.max_secs, say,
+    ready: () => (chosen().length ? "" : "Choose a player first."),
+    send: (blob) => {
+      const to = chosen();
+      say("Sending…");
+      queue = queue.then(async () => {
+        let what;
+        try { what = { audio: (await recordingToWav(blob)).audio }; }
+        catch { say("That recording didn't work. Try again."); return; }
+        try { await deliver(what, to, false); } catch (e) { failed(e, what, to, false); }
+      });
+    },
+  }) : null;
+
   const working = async (job) => {
     busy = true; draw();
     try { await job(); } catch (e) { say(e.message); } finally { busy = false; draw(); }
   };
-  const deliver = (to, force) => working(async () => {
+  const hear = h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
+    if (hear.dataset.playing) { listenHere.stop(); return; }
+    await working(async () => {
+      const words = text.value.trim();
+      if (preview.text !== words) {
+        say("Asking Piper…");
+        const r = await api("POST", "/api/announce/preview", { text: words });
+        if (r.error) throw new Error(r.error);
+        preview = { text: words, audio: r.audio };
+      }
+      await listenHere.play(preview.audio, () => { delete hear.dataset.playing; if (status.textContent === HERE) say(""); draw(); });
+      hear.dataset.playing = "1";
+      say(HERE);
+    });
+  }) });
+  const HERE = "Playing on this device only.";
+  const send = h("button", { type: "button", class: "btn", onclick: act(() => working(async () => {
     listenHere.stop();
-    say("Sending…");
-    const message = recording ? { audio: recording.audio } : { text: text.value.trim() };
-    if (to !== "all") message.players = to;
-    const r = await api("POST", "/api/announce", { ...message, force });
-    if (r.error) throw new Error(r.error);
-    ANNOUNCE.players = chosen();
-    const sent = r.sent || [], skipped = r.skipped || [];
-    if (!skipped.length) {
-      if (!sent.length) { say("No players are on. Choose one by name to wake it."); return; }
-      dlg.close();
-      toast(`Announcing on ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}`);
-      return;
-    }
-    say(sent.length ? `Announcing on ${sent.join(", ")}. Left alone:` : "Not sent:");
-    const again = skipped.filter((s) => s.can_force);
-    left.hidden = false;
-    fill(left, skipped.map((s) => h("li", {}, `${s.name} ${s.reason}.`)),
-      again.length ? h("li", {}, h("button", { type: "button", class: "btn quiet", onclick: act(async () => { left.hidden = true; await deliver(again.map((s) => s.id), true); }) },
-        again.length === skipped.length ? "Announce anyway" : `Announce anyway on ${again.map((s) => s.name).join(", ")}`)) : null);
-    // Everyone else has heard it: Send shouldn't repeat it by accident.
-    if (sent.length) { recording = null; text.value = ""; if (!again.length) return; if (message.audio) recording = { audio: message.audio, secs: 0 }; else text.value = message.text; all.checked = false; boxes.forEach((b) => { b.checked = again.some((s) => s.id === b.value); }); }
-  });
+    const words = text.value.trim();
+    // Kept in the box if it fails, so Send is the retry.
+    if (await deliver({ text: words }, chosen(), false).catch((e) => { throw new Error(`Not sent: ${e.message}`); }) && text.value.trim() === words) text.value = "";
+  })) }, "Send");
+
+  const small = (p) => [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null,
+    p.away ? "Away from home" : null, p.rule ? p.rule[0].toUpperCase() + p.rule.slice(1) : null].filter(Boolean).join(". ");
   const dlg = h("dialog", { class: "dlg announce-dlg", "aria-labelledby": "announce-title" },
     h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement")),
     h("div", { class: "dlg-body" },
       h("fieldset", { class: "announce-players" }, h("legend", {}, "Players"),
-        h("label", {}, all, h("span", {}, "All players that are on")),
-        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name,
-          h("small", {}, [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null, p.note ? `It ${p.note}` : null].filter(Boolean).join(". ")))))),
-      write, made, status, left),
-    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Close"), hear, send));
+        h("label", { class: "all" }, all, h("span", {}, "All players", h("small", {}, "Except any that are off or away from home"))),
+        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, h("small", {}, small(p)))))),
+      info.typed ? h("div", { class: "announce-write" }, text, h("div", { class: "announce-acts" }, hear, send))
+        : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
+      talk ? talk.box : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
+        : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."),
+      status, left, kept),
+    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Done")));
   function draw() {
-    const words = !recording && info.typed && text.value.trim();
-    write.hidden = !!recording;
-    made.hidden = !recording;
-    if (recording) fill(made, svgIcon("talkie"), h("span", {}, recording.secs ? `Your message, ${Math.max(1, Math.round(recording.secs))} seconds` : "Your message"),
-      h("button", { type: "button", class: "btn quiet", onclick: () => { listenHere.stop(); recording = null; say("Discarded."); draw(); (talk?.btn || text).focus(); } }, "Discard"));
+    const words = !!text.value.trim();
     hear.textContent = hear.dataset.playing ? "Stop" : "Listen here";
-    hear.disabled = busy || !(recording || words);
-    send.disabled = busy || !(recording || words) || !chosen().length;
+    hear.disabled = busy || !words;
+    send.disabled = busy || !words || !chosen().length;
     boxes.forEach((b) => { b.disabled = all.checked; });
-    if (!hear.dataset.playing && status.textContent === "Playing on this device only.") say("");
   }
-  dlg.addEventListener("input", () => { left.hidden = true; draw(); });
-  dlg.addEventListener("close", () => { talk?.drop(); listenHere.stop(); dlg.remove(); });
+  dlg.addEventListener("input", draw);
+  // Escape drops a recording before it closes anything.
+  dlg.addEventListener("keydown", (e) => { if (e.key === "Escape" && talk?.busy()) { e.preventDefault(); e.stopPropagation(); talk.drop(); } });
+  dlg.addEventListener("cancel", (e) => { if (talk?.busy()) { e.preventDefault(); talk.drop(); } });
+  dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
   document.body.append(dlg);
   dlg.showModal();

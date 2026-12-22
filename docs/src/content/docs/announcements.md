@@ -4,13 +4,21 @@ description: Type or say something and hear it on your players, over the music.
 ---
 
 The walkie-talkie button at the top of Trill sends a message to one player,
-several or all of them. Choose the players, then type a message or hold the
-round button and talk. **Listen here** plays it on the device you're holding,
-and **Send** plays it on the players.
+several or all of them. Choose the players first.
 
-Slide off the button before you let go to discard a recording. With a
-keyboard, hold Space or Enter to talk and press Escape to discard. A message
-can last up to 30 seconds, or 500 characters.
+- **To talk**, hold the round button, speak and let go. The message is sent as
+  you let go. To throw it away, drag to the bin before letting go. A quick tap
+  sends nothing, and neither does a recording that's interrupted.
+- **To type**, write the message and choose **Send**. **Listen here** plays it
+  on the device you're holding first.
+
+The window stays open for the next message and says who the last one went
+to. If one can't be sent, choose **Retry**, or **Send** again for typed
+messages.
+
+With a keyboard, hold Space or Enter to talk and press Escape to discard.
+With a screen reader, press the button once to start and again to send.
+Messages can last up to 30 seconds, or 500 characters.
 
 ## What happens to what's playing
 
@@ -19,11 +27,10 @@ can last up to 30 seconds, or 500 characters.
 - **Audiobooks and podcasts** pause, then carry on from the same place.
 - **Players that are doing nothing** play the message and stop.
 - **Players that are off** switch on for it and off again, if you chose them
-  by name. **All players that are on** leaves them alone.
-
+  by name. **All players** leaves them alone.
 - **Players away from home**, such as your phone on remote access, play a
   message only if you choose them by name. The list says which are away, and
-  **All players that are on** leaves them out unless they're grouped with a
+  **All players** leaves them out unless they're grouped with a
   player at home. A phone playing a downloaded song streams the rest of that
   song from Trill, at about the same data rate as other music away from home.
 

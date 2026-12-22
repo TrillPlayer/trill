@@ -133,13 +133,14 @@ impl Core {
             if block.as_ref().is_some_and(|(_, who)| *who == Force::Nobody) { return None; }
             let p = &self.players[&id];
             let away = self.announce_away(&id);
-            // The app shows this after "It".
+            // `rule` alone would do, but the app in v0.1.13 shows `note` after "It".
             let note = away.then(|| "is away from home, so “All players” leaves it out".to_string()).into_iter()
                 .chain(block.iter().map(|(reason, _)| reason.clone())).collect::<Vec<_>>().join(", and ");
             let others: Vec<&str> = self.active_members(&self.master_of(&id)).iter().filter(|o| **o != id && p.power)
                 .map(|o| self.players[o].name.as_str()).collect();
             Some(json!({"id": id, "name": p.name, "on": p.power, "with": others,
-                "away": away, "note": (!note.is_empty()).then_some(note), "can_force": block.is_some_and(|(_, who)| who <= may_force)}))
+                "away": away, "note": (!note.is_empty()).then_some(note),
+                "rule": block.as_ref().map(|(reason, _)| reason), "can_force": block.is_some_and(|(_, who)| who <= may_force)}))
         }).collect();
         players.sort_by_cached_key(|p| p["name"].as_str().unwrap_or_default().to_lowercase());
         players

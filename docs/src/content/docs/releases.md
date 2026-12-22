@@ -7,6 +7,8 @@ description: The main changes in each Trill release.
 
 - Announcements work through remote access too, not only on your home network.
 - You can send one to a phone that’s away from home by choosing it by name.
+- Push to talk sends as soon as you let go. Drag to the bin to discard.
+- The window stays open for your next message, and lists players in two columns.
 
 ## v0.1.13
 

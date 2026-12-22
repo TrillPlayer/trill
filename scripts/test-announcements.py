@@ -5,7 +5,7 @@ Needs: squeezelite, ffmpeg, a built Trill binary and a debug build of
 slimproto-player. Typed messages go to a stand-in for Piper unless you give
 one. Usage:
 
-  scripts/test-announcements.py [--piper HOST:PORT] [path/to/trill]
+  scripts/test-announcements.py [--browser] [--piper HOST:PORT] [path/to/trill]
 
 Starts a private server on spare ports with its own library and two players,
 sends announcements to one player and to a group, and checks the recorded
@@ -81,7 +81,9 @@ def away_route(source="127.77.9.9", listen="127.0.0.2"):
     def serve(listener, port):
         while True:
             near = listener.accept()[0]
-            far = socket.create_connection(("127.0.0.1", port), source_address=(source, 0))
+            try: far = socket.create_connection(("127.0.0.1", port), source_address=(source, 0))
+            except OSError:  # the server is restarting
+                near.close(); continue
             links.append(near)
             for pair in ((near, far), (far, near)): Thread(target=carry, args=pair, daemon=True).start()
     for port in (smoke.HTTP, SLIM):
@@ -167,6 +169,7 @@ def measure(label, path, since):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--piper")
+    parser.add_argument("--browser", action="store_true", help="try the dialog in Chromium instead (needs playwright-core on NODE_PATH)")
     parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
     args = parser.parse_args()
     tmp = tempfile.mkdtemp(prefix="trill-announce-")
@@ -202,6 +205,11 @@ def main():
         cookie = smoke.login_admin()
         album = res("", ["albums", 0, 10])["albums_loop"][0]["id"]
         for id in (A, B): rpc(id, ["mixer", "volume", "100"])
+        if args.browser:
+            api("PUT", f"/api/players/{B}/prefs", {"name": "SyncTestB in the upstairs study"}, cookie); rpc(B, ["sleep", "3000"])
+            code = subprocess.run(["node", os.path.join(ROOT, "scripts/test-announce-dialog.mjs"), f"http://127.0.0.1:{smoke.HTTP}", cookie, A, B]).returncode
+            done = code == 0
+            return code
 
         def play(id):
             rpc(id, ["playlistcontrol", "cmd:load", f"album_id:{album}"])
