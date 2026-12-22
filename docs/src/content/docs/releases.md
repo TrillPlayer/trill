@@ -3,6 +3,51 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.8
+
+### Classical has its own library
+
+Classical now sits beside Music and Audiobooks as a separate library. Add
+your classical folders as `classical_dirs` in `trill.toml`. The folder
+decides what is classical, so Trill no longer guesses from genres and
+ignores marks you set on albums before. Music’s shuffles and mixes leave
+classical out. The DJ stays in the library you started from.
+
+- Admins can choose **Move to Classical** on an album. Trill moves its
+  folder and keeps its history and analysis.
+- **Performers** lists the orchestras, conductors and soloists you have,
+  with the composers they play most. **Discover** shows your top performers.
+- Classical music dropped into your incoming folder goes to Classical.
+- **Christmas** gathers festive music from both libraries.
+
+### Bigger artwork
+
+Albums, books, podcasts, playlists, genres, years and BBC programmes now open
+under full-width artwork, as artist pages do. Composer pages lay out like
+artist pages, and works open under their composer’s portrait.
+
+### Better top tracks
+
+- Composers and bands have a **best known** list that links to the whole work
+  or the song in your library.
+- Top tracks match a composer’s pieces by work, catalogue number and
+  movement, and no longer show another composer’s music by mistake.
+
+### On your phone and TV
+
+- There are now two Android downloads. `trill-v0.1.8-android.apk` includes
+  Google Cast. `trill-v0.1.8-android-foss.apk` leaves out Google’s
+  proprietary library. Both install over the app you have.
+- Both are now release builds instead of debug builds.
+- The phone’s volume buttons show a volume slider when you control a room.
+
+### Licence and fixes
+
+- Trill is free software under the [GPL, version 3 or later](https://github.com/TrillPlayer/trill/blob/v0.1.8/LICENSING.md).
+- Artist and Christmas pages open faster on repeat visits.
+- If a library folder is missing or empty during a scan, Trill keeps its
+  songs instead of losing them.
+
 ## v0.1.7
 
 ### One work, every recording
