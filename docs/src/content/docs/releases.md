@@ -3,6 +3,38 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.9
+
+### Squeezebox Radio
+
+- The **+** button now works on every list, the queue and Now Playing, so you
+  can add to favourites or play something next.
+- Hold a preset button to save what you’re looking at or listening to.
+- The Favorites menu shows your favourites. It was always empty before.
+- The Radio’s Applet Installer offers **TrillBattery**, which tells Trill how
+  charged the Radio’s battery is.
+
+### Players that stay in sync
+
+- Trill steers its own players continuously instead of in steps, so they
+  drift apart less.
+- Players that paused at slightly different moments now resume level. Trill
+  also learns how long each of its players takes to start.
+- Songs in MP3 no longer jump apart at track changes in a group with a
+  Squeezebox. Trill sends that group FLAC. Set `decode_mp3` to `false` under
+  `[sync]` to turn this off.
+- Switching a Squeezebox off no longer holds up the rest of its group.
+
+### On your phone and TV
+
+- The app says at the start that it’s a client and needs a Trill server, and
+  the phone app links to the setup guide.
+- It links to the [privacy policy](https://trillplayer.com/privacy/).
+- **Share phone audio** explains more clearly where the sound goes.
+- You can get the app and its updates [through F-Droid](https://trillplayer.com/fdroid/).
+- **Settings → Devices** shows the battery level of players that report it,
+  including your phone.
+
 ## v0.1.8
 
 ### Classical has its own library

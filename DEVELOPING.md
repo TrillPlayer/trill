@@ -5,7 +5,7 @@
 ## Tagged builds
 
 Initialise the shared engine with `git submodule update --init slimproto-player`.
-Use `python3 packaging/version.py --set 0.1.8` for the next patch, review
+Use `python3 packaging/version.py --set 0.1.10` for the next patch, review
 the changed manifests and lockfiles, and add a `## v0.1.8` section of
 highlights and fixes to the [What's new](docs/src/content/docs/releases.md)
 page, which becomes the release notes. Then commit. Push the branch before
