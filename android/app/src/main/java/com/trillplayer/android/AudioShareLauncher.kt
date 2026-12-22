@@ -77,7 +77,7 @@ internal class AudioShareLauncher(private val activity: ComponentActivity) {
             })
             addView(TextView(context).apply {
                 setPadding(0, inset / 3, 0, 0)
-                text = "Android asks for recording and screen sharing permission. Trill sends only playback audio from compatible apps. Your microphone and screen stay private."
+                text = "Android asks for recording and screen sharing permission. Trill sends the sound compatible apps are playing to your Trill server, which plays it on the player you choose. Your microphone and screen stay private."
             })
         }
         chooser = AlertDialog.Builder(activity)
