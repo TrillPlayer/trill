@@ -25,8 +25,9 @@
 
 Trill serves your music and audiobooks from a Linux machine at home.
 Play through a browser, an Android phone or TV, or the Squeezeboxes you
-already own. Group players for album night and let everyone pick up their
-own bedtime story the next day.
+already own. Group them for multi-room audio on album night, with a phone or
+a portable Squeezebox Radio joining in wherever you carry it, and let everyone
+pick up their own bedtime story the next day.
 
 Each listener can [scrobble their music](docs/src/content/docs/preferences.md#scrobbling)
 to Last.fm, Libre.fm, ListenBrainz or a self-hosted server such as Maloja.

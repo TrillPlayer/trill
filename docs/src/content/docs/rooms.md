@@ -1,10 +1,14 @@
 ---
 title: One queue or several?
-description: Add a Linux player, select a player and synchronise playback.
+description: Set up multi-room audio across speakers, phones and portable players.
 ---
 
-A player is a destination for sound. The browser controlling it can be on a
-different machine. Start by playing an album on one player, then use the player
+A player is a destination for sound: speakers that stay in one room, or
+something you carry around, such as a phone or a Squeezebox Radio on its
+battery. The browser controlling it can be on a different machine.
+
+For multi-room audio, group players so they play the same queue in time with
+each other. Start by playing an album on one player, then use the player
 picker to group a second one with the one already playing. Adjust each
 speaker's level separately. Ungroup a player to give it its own queue again.
 
