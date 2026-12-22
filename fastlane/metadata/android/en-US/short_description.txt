@@ -1,1 +1,1 @@
-Player and remote for your own Trill music server, at home and offline
+Client for your own Trill music server. Needs a Trill server to connect to.

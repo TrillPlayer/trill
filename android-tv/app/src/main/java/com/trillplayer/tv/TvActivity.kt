@@ -1957,7 +1957,7 @@ class TvActivity : ComponentActivity() {
     private fun setupScreen() {
         frame(Screen.SETUP)
         body.addView(text("Connect to Trill", 39, ink, true))
-        body.addView(text("This app plays from a Trill server at home. If you don’t have one yet, set one up first: trillplayer.com", 19, muted).apply {
+        body.addView(text("This app is a client for the Trill music server. If you don’t have one yet, set one up first: trillplayer.com", 19, muted).apply {
             setPadding(0, dp(4), 0, dp(8))
         })
         val controls = row()
