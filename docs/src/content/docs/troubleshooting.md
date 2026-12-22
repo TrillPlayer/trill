@@ -25,7 +25,7 @@ Check the selected player, its mute state and the output device. On Linux,
 check `lame --version` (browser playback encodes MP3 with LAME) and the
 server's media isolation messages.
 
-## A room drops out or sounds out of sync
+## A player drops out or sounds out of sync
 
 Open **Settings → Devices** and select the connected player's name. Under
 **Playback diagnostics**, choose one, five or ten minutes. Move the pointer
@@ -33,9 +33,15 @@ over the graph to compare readings at the time you heard the problem.
 
 - If the buffer ran down, check whether throughput fell or latency rose
   just beforehand. Try the same track on a wired connection.
-- In a group, positive **Sync drift** means the room is ahead of the
+- In a group, positive **Sync drift** means the player is ahead of the
   reference player. Negative means it's behind. The reference itself
-  shows the difference from the room furthest out of sync.
+  shows the difference from the player furthest out of sync.
+- Drift can be a few hundred milliseconds just after a start or when a player
+  joins. Trill then makes one correction, which can take five seconds to be
+  heard on a player with a long buffer. From then on it keeps the player's
+  speed matched to the reference player's. Single readings can still be a
+  few milliseconds out either way. If a Trill player doesn't act on corrections, Trill changes
+  its speed by up to 5% until it's back in step. Update that player's app.
 - A gap means a reading is missing. Some players report only part of
   this information.
 

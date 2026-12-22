@@ -19,12 +19,18 @@
 //!    for ms, for a player that's ahead) and `strm a <ms>` (skip ahead, for one
 //!    that's behind). Each correction is verified; players that ignore them
 //!    stop receiving them and are re-joined instead when far out.
+//!    Trill's own players also take a small rate adjustment, which closes
+//!    ordinary drift inaudibly; a hold or skip is for larger errors. One that
+//!    doesn't take effect is given up in favour of the rate.
 //! 5. **Rejoin**: a member that isn't playing the group's track (joined late,
 //!    powered on, drifted badly) is streamed the current track from the
 //!    group's future position and started exactly when the group reaches it,
 //!    without interrupting the other rooms.
 
 use super::*;
+use steer::Steer;
+
+mod steer;
 
 const SAMPLES: usize = 7;
 const MIN_SAMPLES: usize = 3;
@@ -33,11 +39,14 @@ const REJOIN_LEAD_MS: u32 = 2500;
 #[derive(Default)]
 pub struct Clock {
     echo: VecDeque<(Instant, u32, u32)>,
+    /// The best round trip this connection manages, easing up over time.
+    floor: f32,
     arrival: VecDeque<(Instant, u32)>,
 }
 
 impl Clock {
     pub fn add_echo(&mut self, rtt: u32, offset: u32) {
+        self.floor = if self.echo.is_empty() { rtt as f32 } else { (self.floor + 0.02).min(rtt as f32) };
         self.echo.push_back((Instant::now(), rtt, offset));
         if self.echo.len() > 15 {
             self.echo.pop_front();
@@ -65,6 +74,12 @@ impl Clock {
     pub fn rtt(&self) -> Option<u32> {
         self.recent_echo().map(|e| e.1).min()
     }
+    /// How far to trust the clock estimate now, up to 1. Half of any extra
+    /// round trip may be error; a few ms are normal.
+    fn trust(&self) -> f64 {
+        let late = self.rtt().map_or(0.0, |rtt| f64::from(rtt as f32 - self.floor).max(0.0) / 2.0);
+        9.0 / (9.0 + late * late)
+    }
     pub fn samples(&self) -> usize {
         let e = self.recent_echo().count();
         if e > 0 { e } else { self.arrival.len() / 2 }
@@ -78,6 +93,23 @@ impl Clock {
             "none yet"
         }
     }
+}
+
+/// The most a player that ignores holds and skips is sped up or slowed.
+const MAX_TRIM_PPM: f64 = 50_000.0;
+/// How long a hold or skip may take to get through a player's audio queue.
+const QUEUE_LIMIT: Duration = Duration::from_millis(4500);
+/// No audio clock is this far out: a larger figure is a disturbed measurement.
+const MAX_CLOCK_PPM: i32 = 2000;
+
+#[derive(Debug, PartialEq)]
+enum NativeFix {
+    /// Adjust the speed.
+    Steer,
+    /// Leave the speed as it is until it's clear what's happening.
+    Wait,
+    Skip(i64),
+    Hold(i64),
 }
 
 struct Pending {
@@ -125,6 +157,15 @@ pub struct SyncState {
     drift_anchor: Option<NativeSample>,
     unstable_until: Option<Instant>,
     native_hold_until: Option<Instant>,
+    /// Recent errors since the last hold or skip.
+    native_errs: VecDeque<i64>,
+    /// The error a hold or skip was sent for, and when it must have worked.
+    native_try: Option<(i64, Instant)>,
+    native_fails: u8,
+    /// When the last hold or skip was sent, its length, and whether the
+    /// player has said it's under way.
+    native_sent: Option<(Instant, Duration, bool)>,
+    steer: Steer,
     native_grouped: bool,
     native_rate_ppm: i32,
     native_sent_seq: Option<u32>,
@@ -140,6 +181,10 @@ impl SyncState {
         self.drift_anchor = None;
         self.unstable_until = None;
         self.native_hold_until = None;
+        self.native_errs.clear();
+        self.native_try = None;
+        self.native_sent = None;
+        self.steer.restart();
         self.native_sent_seq = None;
     }
     fn observe_native(&mut self, sample: NativeSample) {
@@ -164,7 +209,7 @@ impl SyncState {
             if dt >= 8000 {
                 let played = i64::from(sample.output_ms) - i64::from(anchor.output_ms);
                 let ppm = ((played - i64::from(dt)) * 1_000_000 / i64::from(dt)) as i32;
-                if ppm.abs() <= 50_000 {
+                if ppm.abs() <= MAX_CLOCK_PPM {
                     self.clock_drift_ppm = Some(self.clock_drift_ppm.map_or(ppm, |old| (3 * old + ppm) / 4));
                 }
                 self.drift_anchor = Some(sample);
@@ -173,9 +218,44 @@ impl SyncState {
         self.native = Some(sample);
     }
 
-    fn clock_correction(&self) -> i32 {
-        let ppm = i64::from(self.clock_drift_ppm.unwrap_or(0));
-        (-ppm * 1_000_000 / (1_000_000 + ppm)) as i32
+    /// Choose the correction for one of Trill's own players that is `err` ms
+    /// ahead (or behind, if negative).
+    fn native_fix(&mut self, err: i64, threshold: i64, recovering: bool, can_skip: bool, at: Instant) -> NativeFix {
+        self.native_errs.push_back(err);
+        if self.native_errs.len() > 3 {
+            self.native_errs.pop_front();
+        }
+        if recovering {
+            self.native_try = None;
+        }
+        if let Some((was, until)) = self.native_try {
+            if err.abs() <= was.abs() / 2 {
+                self.native_try = None;
+                self.native_fails = 0;
+            } else if at < until {
+                return NativeFix::Wait;
+            } else {
+                self.native_try = None;
+                self.native_fails = self.native_fails.saturating_add(1);
+            }
+        }
+        let hard = threshold.max(if recovering { 35 } else { 60 });
+        // One late report mustn't cause an audible jump.
+        let steady = self.native_errs.len() == 3
+            && self.native_errs.iter().all(|e| e.abs() > hard && e.signum() == err.signum());
+        let size = if recovering { err } else { median(self.native_errs.make_contiguous()) };
+        let allowed = self.native_fails < 2 && (err > 0 || can_skip);
+        if err.abs() > hard && allowed {
+            if !recovering && !steady {
+                return NativeFix::Wait; // see whether it lasts
+            }
+            let size = size.clamp(-10_000, 3000);
+            let held = Duration::from_millis(size.max(0) as u64);
+            self.native_try = Some((size, at + held + QUEUE_LIMIT));
+            self.native_errs.clear();
+            return if size > 0 { NativeFix::Hold(size) } else { NativeFix::Skip(-size) };
+        }
+        NativeFix::Steer
     }
 
     fn native_unstable(&self) -> bool {
@@ -236,7 +316,7 @@ impl Core {
     pub(super) fn seed_native_sync(&self, id: &str, seq: u32) {
         if let Some(p) = self.players.get(id).filter(|p| Self::native_sync_capable(p)) {
             let grouped = self.active_members(&self.master_of(id)).len() > 1;
-            let ppm = if grouped { p.tr.sync.clock_correction().clamp(-50_000, 50_000) } else { 0 };
+            let ppm = if grouped { p.tr.sync.native_rate_ppm } else { 0 };
             self.send_native_sync(id, seq, grouped, ppm, 0);
         }
     }
@@ -262,7 +342,17 @@ impl Core {
         let grouped = members.len() > 1;
         let st = &mut self.players.get_mut(mac).unwrap().tr.sync;
         st.observe_native(sample);
-        let base_rate = if grouped { st.clock_correction().clamp(-50_000, 50_000) } else { 0 };
+        // How long a hold or skip took to be heard, from the player's reports.
+        if let Some((sent, length, under_way)) = &mut st.native_sent {
+            if sample.flags & 4 != 0 {
+                *under_way = true;
+            } else if *under_way {
+                let delay = sample.at.saturating_duration_since(*sent).saturating_sub(*length);
+                st.native_sent = None;
+                st.steer.learn_delay(delay);
+            }
+        }
+        let rate = st.native_rate_ppm;
         let mode_changed = st.native_grouped != grouped;
         st.native_grouped = grouped;
         let hold = st.native_hold_until.is_some_and(|until| until > sample.at);
@@ -283,49 +373,69 @@ impl Core {
                 (r.tr.jiffies.wrapping_sub(r.tr.clock.offset()?), r.tr.elapsed_ms)
             };
             let position = i64::from(Self::stream_offset(r, sample.seq)) + i64::from(elapsed);
-            Some((id, stamp, position - i64::from(r.prefs.sync_delay_ms)))
+            Some((id, stamp, position - i64::from(r.prefs.sync_delay_ms), r.tr.clock.trust()))
         });
 
-        let mut ppm = base_rate;
+        // The leader plays at its own speed; the others follow it.
+        let leads = reference.as_ref().is_some_and(|(id, ..)| id.as_str() == mac);
+        let trust = self.players[mac].tr.clock.trust();
+        let mut ppm = if grouped && !leads { rate } else { 0 };
         let mut seek_ms = 0;
         let mut pause_ms = 0;
         if grouped && !hold && sample.flags & (1 | 4) == 0
-            && let Some((reference, ref_stamp, ref_pos)) = reference.filter(|(id, _, _)| id.as_str() != mac)
+            && let Some((reference, ref_stamp, ref_pos, ref_trust)) = reference.filter(|_| !leads)
         {
             let dt = i64::from(stamp.wrapping_sub(ref_stamp) as i32);
             if dt.abs() < 1500 {
                 let err = pos - delay - ref_pos - dt;
                 let threshold = i64::from(self.server.cfg.sync.threshold_ms).clamp(12, 80);
-                let hard = if sample.flags & 2 != 0 { threshold.max(35) } else { threshold.max(160) };
                 let st = &mut self.players.get_mut(mac).unwrap().tr.sync;
-                tracing::trace!("{mac}: drift {err} ms vs {reference} (native, rate {base_rate:+} ppm)");
+                tracing::trace!("{mac}: drift {err} ms vs {reference} (native, rate {rate:+} ppm)");
                 st.last_err = Some(err);
                 st.comparison = Some((sample.at, sample.seq, reference.clone()));
                 st.threshold = threshold;
                 st.hist.push_back((unix_ms(), err));
                 if st.hist.len() > 120 { st.hist.pop_front(); }
-                if err < -hard && (duration == 0 || pos - err + 100 < i64::from(duration)) {
-                    seek_ms = sample.position_ms.saturating_add((-err) as u32).saturating_add((rtt / 2).min(40));
-                    st.native_hold_until = Some(sample.at + Duration::from_millis(400));
-                    st.corrections.push_back((unix_ms(), -err, "caught up"));
-                    tracing::info!("{mac}: sync catch-up of {} ms against {reference}", -err);
-                } else if err > hard {
-                    pause_ms = err.min(3000) as u32;
-                    st.native_hold_until = Some(sample.at + Duration::from_millis(u64::from(pause_ms) + 300));
-                    st.corrections.push_back((unix_ms(), i64::from(pause_ms), "held"));
-                } else {
-                    let adjust = (err.abs() - threshold / 2).max(0) * err.signum() * 350;
-                    ppm = (i64::from(base_rate) - adjust).clamp(-50_000, 50_000) as i32;
+                st.steer.follow(reference, sample.seq, st.clock_drift_ppm.unwrap_or(0));
+                let failed = st.native_fails;
+                let can_skip = duration == 0 || pos - err + 100 < i64::from(duration);
+                match st.native_fix(err, threshold, sample.flags & 2 != 0, can_skip, sample.at) {
+                    NativeFix::Skip(ms) => {
+                        seek_ms = sample.position_ms.saturating_add(ms as u32).saturating_add((rtt / 2).min(40));
+                        st.native_hold_until = Some(sample.at + Duration::from_millis(400));
+                        st.native_sent = Some((sample.at, Duration::ZERO, false));
+                        st.steer.restart();
+                        ppm = st.steer.steady_ppm();
+                        st.corrections.push_back((unix_ms(), ms, "caught up"));
+                        tracing::info!("{mac}: sync catch-up of {ms} ms against {reference}");
+                    }
+                    NativeFix::Hold(ms) => {
+                        pause_ms = ms as u32;
+                        st.native_hold_until = Some(sample.at + Duration::from_millis(u64::from(pause_ms) + 300));
+                        st.native_sent = Some((sample.at, Duration::from_millis(u64::from(pause_ms)), false));
+                        st.steer.restart();
+                        ppm = st.steer.steady_ppm();
+                        st.corrections.push_back((unix_ms(), ms, "held"));
+                        tracing::info!("{mac}: sync hold of {ms} ms against {reference}");
+                    }
+                    NativeFix::Steer => {
+                        let limit = if st.native_fails >= 2 { MAX_TRIM_PPM } else { steer::GENTLE_PPM };
+                        ppm = st.steer.update(err as f64, trust.min(ref_trust), limit, sample.at);
+                    }
+                    NativeFix::Wait => {}
+                }
+                if failed < 2 && st.native_fails >= 2 {
+                    tracing::info!("{mac}: holds and skips have no effect on this player; adjusting its speed instead");
                 }
                 if st.corrections.len() > 20 { st.corrections.pop_front(); }
             }
         }
         let st = &mut self.players.get_mut(mac).unwrap().tr.sync;
-        if hold { ppm = st.native_rate_ppm; }
         if mode_changed || st.native_sent_seq != Some(sample.seq)
-            || seek_ms > 0 || sample.flags & 2 != 0 || (ppm - st.native_rate_ppm).abs() >= 500
+            || seek_ms > 0 || sample.flags & 2 != 0 || (ppm - st.native_rate_ppm).abs() >= 5
         {
             st.native_rate_ppm = ppm;
+            st.steer.sent(ppm, sample.at);
             st.native_sent_seq = Some(sample.seq);
             self.send_native_sync(mac, sample.seq, grouped, ppm, seek_ms);
         }
@@ -502,6 +612,9 @@ impl Core {
         if let Some(p) = self.players.get_mut(id) {
             p.tr.reset_stream();
             p.tr.sync.last_rejoin = Some(Instant::now());
+            // Let it try fine corrections again on the new stream.
+            p.tr.sync.fine_ok = None;
+            p.tr.sync.fails = 0;
             p.tr.sync.clear_samples();
         }
         let mut playing = cur.clone();
@@ -586,6 +699,7 @@ impl Core {
                         "error_ms": st.last_err, "jitter_ms": st.jitter, "threshold_ms": st.threshold,
                         "fine_adjust": st.fine_ok, "sync_delay_ms": p.prefs.sync_delay_ms,
                         "clock_drift_ppm": st.clock_drift_ppm, "rate_adjust_ppm": st.native_rate_ppm,
+                        "steering": Self::native_sync_capable(p).then(|| st.steer.report()),
                         "corrections": st.corrections.iter().rev().take(10).map(|(t, ms, k)| json!({"ago_s": (now - t) / 1000, "ms": ms, "kind": k})).collect::<Vec<_>>(),
                         "history": st.hist.iter().rev().take(60).rev().map(|(_, e)| *e).collect::<Vec<_>>(),
                     })
@@ -595,5 +709,73 @@ impl Core {
             groups.push(json!({"master": id, "playing": playing, "members": ms}));
         }
         json!({"groups": groups})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Play against a reference for `seconds`, `err` ms ahead. Corrections
+    /// take effect 3 s late, as through a deep output queue. Returns the
+    /// error after each half second, and the holds and skips sent.
+    fn run(mut err: f64, seconds: usize, obeys: bool) -> (Vec<f64>, usize) {
+        let (mut st, start) = (SyncState::default(), Instant::now());
+        let (mut trims, mut hard) = (VecDeque::from([0; 6]), Vec::new());
+        let (mut errors, mut ppm) = (Vec::new(), 0);
+        for step in 0..seconds * 2 {
+            let at = start + Duration::from_millis(500 * step as u64);
+            match st.native_fix(err.round() as i64, 12, false, true, at) {
+                NativeFix::Steer => {
+                    let limit = if st.native_fails >= 2 { MAX_TRIM_PPM } else { steer::GENTLE_PPM };
+                    ppm = st.steer.update(err.round(), 1.0, limit, at);
+                }
+                NativeFix::Wait => {}
+                NativeFix::Hold(ms) => hard.push((step + 6, -ms)),
+                NativeFix::Skip(ms) => hard.push((step + 6, ms)),
+            }
+            st.steer.sent(ppm, at);
+            trims.push_back(ppm);
+            err += f64::from(trims.pop_front().unwrap()) / 2000.0;
+            if obeys {
+                err += hard.iter().filter(|(when, _)| *when == step).map(|(_, ms)| *ms as f64).sum::<f64>();
+            }
+            errors.push(err);
+        }
+        (errors, hard.len())
+    }
+
+    #[test]
+    fn a_large_error_is_corrected_once_through_a_deep_queue() {
+        for err in [410.0, -773.0] {
+            let (errors, sent) = run(err, 20, true);
+            assert_eq!(sent, 1, "{errors:?}");
+            assert!(errors[10..].iter().all(|e| e.abs() <= 12.0), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn a_player_that_ignores_holds_is_brought_in_by_its_speed() {
+        for err in [410.0, -410.0] {
+            let (errors, sent) = run(err, 60, false);
+            assert_eq!(sent, 2);
+            assert!(errors[100..].iter().all(|e| e.abs() <= 10.0), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_error_is_trimmed_without_overshoot() {
+        let (errors, sent) = run(50.0, 40, true);
+        assert_eq!(sent, 0);
+        assert!(errors.iter().all(|e| *e > -3.0), "{errors:?}");
+        assert!(errors[70..].iter().all(|e| e.abs() <= 3.0), "{errors:?}");
+    }
+
+    #[test]
+    fn one_late_report_causes_no_jump() {
+        let (mut st, at) = (SyncState::default(), Instant::now());
+        for err in [0, 2, 300, 1, 0] {
+            assert!(matches!(st.native_fix(err, 12, false, true, at), NativeFix::Steer | NativeFix::Wait));
+        }
     }
 }

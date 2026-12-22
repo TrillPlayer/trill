@@ -140,7 +140,13 @@ writes that file and caps its size. It backs up its database once a day into
 * **Multi-room sync** with lock-step starts, clock estimation from round
   trips, and drift correction. Groups persist across restarts, and there's a
   per-room delay for outputs with extra latency. Trill players report their
-  output cursor so the server can compensate for clock drift and stalls.
+  output cursor so the server can compensate for clock drift and stalls. The
+  first player in the group that can be timed leads. A following Trill player
+  is steered by its rate (`core/sync/steer.rs`): the server smooths the
+  comparisons, learns the difference between the two clocks and cancels it,
+  and allows for the seconds a change takes to be heard. Errors over 60 ms
+  get one hold or skip. Each is checked: if two have no effect, the rate does it all.
+  Holds and skips are logged at info level ("sync hold", "sync catch-up").
 * **Gapless playback**, crossfade, ReplayGain (track/album/smart), sleep timer.
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. The header's DJ button opens a panel that
