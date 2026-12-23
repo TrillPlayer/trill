@@ -1074,7 +1074,8 @@ class TvActivity : ComponentActivity() {
                 val cover = t.optJSONObject("cover")?.optString("url")?.takeIf(String::isNotBlank)
                     ?: t.optLong("cover_track", -1).takeIf { it >= 0 }?.let { "/music/$it/cover_144x144_m.jpg" }.orEmpty()
                 val have = t.optInt("have"); val total = t.optInt("total")
-                val detail = listOf(t.optString("subtitle"), if (have < total) "you have $have of $total songs" else "$total songs")
+                // The count goes first: a long subtitle is cut short.
+                val detail = listOf(if (have < total) "You have $have of $total songs" else "$total songs", t.optString("subtitle"))
                     .filter(String::isNotBlank).joinToString(" · ")
                 BrowseItem(t.optString("title"), detail, open = tourLevel(t.optString("id"), t.optString("title")), icon = cover)
             }.let { it to it.size }
@@ -1806,15 +1807,16 @@ class TvActivity : ComponentActivity() {
             ellipsize = null
             setLineSpacing(0f, .92f)
             contentDescription = "$name, $detail"
-            val small = textSize * .78f
+            // Whole pixels, so a line is measured at exactly the size it's drawn.
+            val small = (textSize * .78f).roundToInt()
             fun lines(width: Int) {
                 val room = (width - totalPaddingLeft - totalPaddingRight).toFloat().coerceAtLeast(1f)
                 val top = TextUtils.ellipsize(name, paint, room, TextUtils.TruncateAt.END)
-                val under = android.text.TextPaint(paint).apply { textSize = small; typeface = regular }
+                val under = android.text.TextPaint(paint).apply { textSize = small.toFloat(); typeface = regular }
                 val bottom = TextUtils.ellipsize(detail, under, room, TextUtils.TruncateAt.END)
                 text = android.text.SpannableStringBuilder(top).append('\n').append(bottom).apply {
                     val from = top.length + 1
-                    setSpan(android.text.style.TextAppearanceSpan(null, 0, small.roundToInt(), queueColors(muted), null), from, length, 0)
+                    setSpan(android.text.style.TextAppearanceSpan(null, 0, small, queueColors(muted), null), from, length, 0)
                     setSpan(android.text.style.TypefaceSpan(regular), from, length, 0)
                 }
             }

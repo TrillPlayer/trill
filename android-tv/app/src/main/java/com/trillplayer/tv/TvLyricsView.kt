@@ -1,5 +1,6 @@
 package com.trillplayer.tv
 
+import android.animation.ObjectAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -35,6 +36,7 @@ internal class TvLyricsView(
     private val lines = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var timestamps = emptyList<Long>()
     private var active = -1
+    private var glide: ObjectAnimator? = null
     /** A tour stop is showing: it scrolls through with the song until someone scrolls it themselves. */
     private var touring = false
 
@@ -157,7 +159,7 @@ internal class TvLyricsView(
             val story = lines.height - height
             if (story <= 0) return
             val through = ((positionMs.toDouble() / durationMs - .1) / .8).coerceIn(0.0, 1.0)
-            smoothScrollTo(0, (story * through).roundToInt())
+            move((story * through).roundToInt())
             return
         }
         if (timestamps.isEmpty()) return
@@ -177,14 +179,22 @@ internal class TvLyricsView(
         }
         val line = lines.getChildAt(next)
         if (line == null) {
-            scrollTo(0, 0)
+            move(0)
             return
         }
         line.doOnLayout {
             if (next != active || line.parent != lines) return@doOnLayout
             val y = (line.top + line.height / 2 - height * 2 / 5).coerceAtLeast(0)
-            if (smooth) smoothScrollTo(0, y) else scrollTo(0, y)
+            move(y, smooth)
         }
+    }
+
+    /** Not smoothScrollTo: after a jump, a ScrollView finishes the scroll it was
+     *  in the middle of, and leaves the words in the wrong place. */
+    private fun move(y: Int, smooth: Boolean = false) {
+        glide?.cancel()
+        glide = null
+        if (smooth) glide = ObjectAnimator.ofInt(this, "scrollY", y).apply { duration = 250; start() } else scrollTo(0, y)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -202,7 +212,7 @@ internal class TvLyricsView(
         timestamps = emptyList()
         active = -1
         lines.removeAllViews()
-        scrollTo(0, 0)
+        move(0)
         isFocusable = false
         isVerticalScrollBarEnabled = false
         padLastLine()
