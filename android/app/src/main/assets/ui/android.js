@@ -454,7 +454,7 @@ window.TrillAndroid = (() => {
     return false;
   }
 
-  return { get online() { return context.online; }, get local() { return local; }, get phoneId() { return context.phoneId; },
+  return { get online() { return context.online; }, get demo() { return !!context.demo; }, get local() { return local; }, get phoneId() { return context.phoneId; },
     request, init, setup, render, demoPage, isPhone, streamTo, selectMediaPlayer,
     setGridFullscreen: (enabled) => {
       if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);

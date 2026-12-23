@@ -4367,14 +4367,17 @@ function moreButton(title, items) {
 // A main button with a ▾ menu of related actions (a popover, so it closes
 // on outside clicks and Escape).
 function splitButton(label, main, items) {
+  items = items.filter(Boolean);
+  const play = h("button", { class: "btn", onclick: main }, svgIcon("play"), h("span", {}, label));
+  if (!items.length) return play;
   const menu = h("div", { class: "menu", popover: "" },
-    items.filter(Boolean).map((it) => h("button", { onclick: () => { menu.hidePopover(); it.run(); } }, h("b", {}, it.label), it.note ? h("small", {}, it.note) : null)));
+    items.map((it) => h("button", { onclick: () => { menu.hidePopover(); it.run(); } }, h("b", {}, it.label), it.note ? h("small", {}, it.note) : null)));
   const caret = h("button", { class: "btn split-caret", "aria-label": "More ways to play", "aria-haspopup": "menu", onclick: () => {
     const r = caret.getBoundingClientRect();
     menu.style.top = `${r.bottom + 6}px`; menu.style.left = `${Math.max(8, Math.min(r.left - 180, window.innerWidth - 300))}px`;
     menu.togglePopover();
   } }, svgIcon("down"));
-  return h("span", { class: "split" }, h("button", { class: "btn", onclick: main }, svgIcon("play"), h("span", {}, label)), caret, menu);
+  return h("span", { class: "split" }, play, caret, menu);
 }
 
 // A searchable multi-select dialog. Resolves to the chosen names, or null
@@ -5570,16 +5573,16 @@ async function bookView(id) {
     // One way in (Continue / Play); the other ways to start live under ▾.
     h("div", { class: "bar-row hero-acts" },
       splitButton(pos ? "Continue" : "Play", () => play([`album_id:${id}`, "book:1"]), [
-        b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
+        mobile?.demo ? null : b.bedtime_extend ? { label: "Extend bedtime", note: `Carries on for ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() }
           : { label: "Bedtime story", note: pos ? `Replays ${b.bedtime_recap_min} min, plays ${b.bedtime_new_min} more, then switches off` : `Plays ${b.bedtime_new_min} min, then switches off`, run: () => bedtime() },
-        b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
+        mobile?.demo || b.current_bedtime_book ? null : { label: "Make this my bedtime book", run: act(async () => {
           await rpc(P, ["bedtime", "select", `album_id:${id}`]);
           toast(`Set ${b.title} as your bedtime book`);
           route();
         }) },
         pos ? { label: "Start over", run: () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning") } : null,
         pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
-        S.me ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
+        S.me && !mobile?.demo ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
       ]),
       mobile?.downloadButton("album", id, b.title),
       pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
