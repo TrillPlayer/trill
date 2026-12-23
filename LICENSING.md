@@ -12,7 +12,7 @@ later version (`GPL-3.0-or-later`). It comes with no warranty.
 | `relay/`, `android/rust-player/`, `packaging/haos/` | Apache-2.0 |
 | `android-tv/presets/` | Apache-2.0 |
 | `android-tv/milkdrop/projectm-beat-sensitivity.patch` | LGPL-2.1, as projectM |
-| `branding/fonts/` (Nunito) | SIL Open Font License 1.1 |
+| `branding/fonts/` (Barlow, and the Trill Display fonts drawn from it) and `src/core/vfd-font.bin` | SIL Open Font License 1.1 |
 
 ## Google Cast exception
 

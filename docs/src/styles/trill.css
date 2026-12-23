@@ -1,35 +1,37 @@
-@font-face {
-  font-family: Nunito;
-  src: url('/docs/Nunito.ttf') format('truetype');
-  font-weight: 200 1000;
-  font-display: swap;
-}
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; font-display: swap; src: url('/docs/barlow-semi-condensed-500.woff2') format('woff2'); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap; src: url('/docs/barlow-semi-condensed-600.woff2') format('woff2'); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 700; font-display: swap; src: url('/docs/barlow-semi-condensed-700.woff2') format('woff2'); }
+/* Trill's colours: branding/README.md says what each is for. */
 :root {
-  --sl-font: Nunito, sans-serif;
-  --sl-color-accent-low: #563807;
-  --sl-color-accent: #fcae1f;
-  --sl-color-accent-high: #ffda90;
-  --sl-color-bg: #101d2a;
-  --sl-color-bg-nav: #122435;
-  --sl-color-bg-sidebar: #122435;
-  --sl-color-white: #fcf0df;
-  --sl-color-text: #dceff8;
-  --sl-color-text-invert: #101d2a;
+  --sl-font: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
+  --sl-text-body: 1.1875rem;
+  --sl-text-sm: 1rem;
+  --sl-text-xs: .9375rem;
+  --sl-color-accent-low: #4a130c;
+  --sl-color-accent: #df2d18;
+  --sl-color-accent-high: #ff8370;
+  --sl-color-bg: #151817;
+  --sl-color-bg-nav: #0a0c0b;
+  --sl-color-bg-sidebar: #0a0c0b;
+  --sl-color-white: #f0f3f1;
+  --sl-color-text: #d5dbd8;
+  --sl-color-text-invert: #fff;
 }
 :root[data-theme='light'] {
-  --sl-color-bg: #f8f5ef;
-  --sl-color-bg-nav: #fffaf1;
-  --sl-color-bg-sidebar: #f8f5ef;
-  --sl-color-white: #0d3654;
-  --sl-color-text: #193e57;
+  --sl-color-bg: #f3f5f4;
+  --sl-color-bg-nav: #c9cdcb;
+  --sl-color-bg-sidebar: #e3e6e4;
+  --sl-color-white: #111312;
+  --sl-color-text: #2b302e;
   --sl-color-text-invert: #fff;
-  --sl-color-accent-low: #fae9bd;
-  --sl-color-accent: #0d5077;
-  --sl-color-accent-high: #0d3654;
+  --sl-color-accent-low: #f6d5cf;
+  --sl-color-accent: #c81e0e;
+  --sl-color-accent-high: #8f1408;
 }
+body { font-weight: 500; }
 .site-title img { width: auto; height: 2.65rem; }
-main h1, main h2 { font-weight: 900; letter-spacing: -.035em; }
-.sl-markdown-content img, .hero img { border-radius: 1rem; box-shadow: 0 .75rem 2.5rem #031a2d20; }
+main h1, main h2 { font-weight: 700; letter-spacing: -.02em; }
+.sl-markdown-content img, .hero img { border-radius: .25rem; }
 .sl-markdown-content img[alt^='Phone'] { max-width: min(100%, 20rem); margin-inline:auto; }
 @media (min-width: 50rem) {
   .hero { grid-template-columns: 1fr 1.25fr; padding-block: 3rem; gap: 3rem; }

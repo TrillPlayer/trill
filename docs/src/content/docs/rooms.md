@@ -16,7 +16,7 @@ Switch a grouped player off and on again, or let it lose its connection, and
 it picks up at the group's place in the track within a few seconds, without
 interrupting the other players.
 
-![Artist page showing the available albums](../../assets/artist.webp)
+![The players list, with the kitchen and study playing together](../../assets/players.webp)
 
 ## Use desktop speakers
 
