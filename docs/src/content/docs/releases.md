@@ -5,6 +5,29 @@ description: The main changes in each Trill release.
 
 ## Next release
 
+### A new look
+
+Trill now matches its website: putty and black, with one red button. The
+player stays dark in both themes, and shows the song in the dotted letters of
+a Squeezebox’s display.
+
+- The Boom and Classic use the same letters. They now have accents, for names
+  such as Björk and Sigur Rós.
+- The wren, the menu icons and the app’s icon on your phone and TV have been
+  redrawn.
+- The **Maximum age** box in a rule set, which had been squeezed to nothing,
+  is back.
+
+### On your phone and TV
+
+- The TV app once again shades an album’s songs by how popular they are. The
+  shading disappeared in 0.1.9.
+- On the TV, long names end in “…” instead of losing their last word, and
+  lyrics go back to the right line when you skip.
+- Now Playing on your phone no longer overlaps itself while you’re offline.
+
+### Announcements
+
 - Typed announcements are spoken more slowly. Choose a **Speaking speed** in
   **Settings → Announcements**.
 - The quiet ends of words are no longer trimmed from announcements.
