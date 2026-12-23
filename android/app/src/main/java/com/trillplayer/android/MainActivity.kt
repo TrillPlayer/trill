@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
                     mapOf("Cache-Control" to "no-store"), file.inputStream()) else placeholder()
             } catch (_: IOException) { placeholder() }
         }
-        if (path == "/imageproxy/none" && !online) return placeholder()
+        if (path == "/imageproxy/none" && (!online || api.account?.demo == true)) return placeholder()
         if (!online || !(path == "/events" || path.startsWith("/music/") ||
                 path.startsWith("/imageproxy/") || path.startsWith("/icons/"))) return unavailable()
         val server = api.address ?: return unavailable()
@@ -370,14 +370,27 @@ class MainActivity : ComponentActivity() {
         "connect" -> {
             val address = api.verifyServer(data.getString("address"))
             withContext(Dispatchers.IO) { api.people(address) }
-            if (api.account?.server?.let { it != address } == true) {
-                audioShare.stop()
-                send(PlaybackService.SELECT_REMOTE)
-                send(PlaybackService.STOP_HOME)
-                withContext(Dispatchers.IO) { api.logout() }
-            }
+            if (api.account?.server?.let { it != address } == true) signOut()
             api.rememberAddress(address)
             contextState(connected = true)
+        }
+        "startDemo" -> {
+            withContext(Dispatchers.IO) { Demo.install(applicationContext) }
+            signOut()
+            api.useDemo()
+            contextState(connected = true)
+        }
+        "demoProgress" -> Demo.progress ?: JSONObject.NULL
+        "leaveDemo" -> {
+            api.account?.takeIf { it.demo }?.let { account ->
+                signOut()
+                api.rememberAddress(null)
+                withContext(Dispatchers.IO) {
+                    downloads.forget(account.key)
+                    Demo.remove(applicationContext)
+                }
+            }
+            contextState()
         }
         "request" -> request(data)
         "gridFullscreen" -> { setGridFullscreen(data.getBoolean("enabled")); true }
@@ -439,7 +452,19 @@ class MainActivity : ComponentActivity() {
         else -> error("Unknown Android action")
     }
 
+    private suspend fun signOut() {
+        audioShare.stop()
+        send(PlaybackService.SELECT_REMOTE)
+        send(PlaybackService.STOP_HOME)
+        withContext(Dispatchers.IO) { api.logout() }
+        refreshedAccount = null
+    }
+
     private suspend fun contextState(connected: Boolean = false): JSONObject {
+        if (api.account?.demo == true && !Demo.installed(this)) {
+            api.logout()
+            api.rememberAddress(null)
+        }
         val server = api.address
         online = connected || server != null && withContext(Dispatchers.IO) {
             try {
@@ -454,8 +479,12 @@ class MainActivity : ComponentActivity() {
         }
         if (online && account != null) withContext(Dispatchers.IO) { runCatching { api.ensureRemote(account) } }
         if (!online) refreshedAccount = null
+        val demo = online && account?.demo == true
+        // The demo has only this player, so it's always ready to use.
+        if (demo && PlaybackService.offlineDownloadId == null) send(PlaybackService.START_HOME)
         return JSONObject().put("online", online).put("address", server ?: JSONObject.NULL)
-            .put("canShareAudio", android.os.Build.VERSION.SDK_INT >= 29 && account?.guest == false)
+            .put("canShareAudio", android.os.Build.VERSION.SDK_INT >= 29 && account?.guest == false && !demo)
+            .put("demo", demo)
             .put("sharingAudio", AudioShareService.room ?: JSONObject.NULL)
             .put("phoneId", api.playerId).put("signedIn", account != null)
             .put("phoneName", phonePlayerName(this))
@@ -493,11 +522,7 @@ class MainActivity : ComponentActivity() {
         require(method in setOf("GET", "POST", "PUT", "DELETE")) { "Unsupported Trill request" }
         val body = data.optString("body")
         if (path == "/api/logout" && method == "POST") {
-            audioShare.stop()
-            send(PlaybackService.SELECT_REMOTE)
-            send(PlaybackService.STOP_HOME)
-            withContext(Dispatchers.IO) { api.logout() }
-            refreshedAccount = null
+            signOut()
             return result(200, """{"ok":true}""")
         }
         return withContext(Dispatchers.IO) {

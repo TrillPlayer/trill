@@ -81,6 +81,9 @@ internal interface DownloadsDao {
     @Query("DELETE FROM Download WHERE owner = :owner AND id = :id")
     suspend fun delete(owner: String, id: String)
 
+    @Query("DELETE FROM ListeningPosition WHERE owner = :owner")
+    suspend fun forgetPositions(owner: String)
+
     @Query("SELECT * FROM ListeningPosition WHERE owner = :owner AND book = :book")
     suspend fun position(owner: String, book: Long): ListeningPosition?
 
@@ -145,6 +148,15 @@ internal class Downloads(private val context: Context) {
         dao.delete(item.owner, item.id)
         work.cancelUniqueWork("download:${item.owner}:${item.id}")
         item.folder(context).deleteRecursively()
+    }
+
+    /** Remove everything kept for a listener who won't be back. */
+    suspend fun forget(owner: String) {
+        work.cancelUniqueWork("sync:$owner")
+        work.cancelUniqueWork("periodic:$owner")
+        dao.observe(owner).first().forEach { remove(it) }
+        dao.forgetPositions(owner)
+        preferences.edit().remove(owner).apply()
     }
 
     fun refresh(account: Account) {

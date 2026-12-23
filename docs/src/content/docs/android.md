@@ -20,6 +20,14 @@ player's volume and briefly show Trill's volume slider.
 
 ![Phone showing track progress, artwork and transport controls](../../assets/phone.webp)
 
+## Try it without a server
+
+Choose **Try the demo** on the connect screen. It downloads some free music
+and audiobooks (about 9 MB) from trillplayer.com, and everything then stays on
+the phone. You can browse, search, listen and download. Radio, settings and
+playing to other players need a server. Choose **Leave the demo** in the
+player picker to delete it and connect to your own.
+
 ## Before updating
 
 Tagged builds after v0.1.3 share one signing key. Install

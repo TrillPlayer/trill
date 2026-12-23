@@ -66,6 +66,7 @@ internal data class Account(val server: String, val id: Long, val name: String) 
     val key: String get() = digest("$server|$id")
     /** Nobody signed in (a TV used anonymously): the player's parental rules apply. */
     val guest: Boolean get() = id == GUEST
+    val demo: Boolean get() = server == Demo.SERVER
 }
 
 internal const val GUEST = 0L
@@ -110,7 +111,7 @@ internal class TrillConnection(private val context: Context) {
      */
     @Synchronized
     fun ensureRemote(account: Account, freshLogin: Boolean = false) {
-        if (account.guest || !atHome()) return
+        if (account.guest || account.demo || !atHome()) return
         remotePairing?.let { pairing ->
             // Keep the relay's address up to date (it can move); a server
             // with a different key means pairing again.
@@ -326,6 +327,7 @@ internal class TrillConnection(private val context: Context) {
     private fun request(server: String, path: String, cookie: String? = null, method: String = "GET",
                         body: JSONObject? = null, headers: Map<String, String> = emptyMap(),
                         requestBody: RequestBody? = body?.toString()?.toRequestBody(json)): Response {
+        if (server == Demo.SERVER) return Demo.answer(context, path, method, requestBody)
         val destination = server.toHttpUrl()
         val url = destination.resolve(path) ?: throw IOException("Invalid Trill request")
         require(url.scheme == destination.scheme && url.host == destination.host && url.port == destination.port) {
@@ -427,6 +429,13 @@ internal class TrillConnection(private val context: Context) {
         return Account(server, GUEST, "")
     }
 
+    /** Sign in to the demo, which [Demo.install] has put on this phone. */
+    fun useDemo() {
+        logout()
+        check(prefs.edit().putString("server", Demo.SERVER).putString("address", Demo.SERVER).putLong("id", 1).putString("name", "Demo")
+            .commit()) { "Couldn’t save the demo" }
+    }
+
     fun logout() {
         val current = account ?: return
         if (!current.guest) runCatching { request(current.server, "/api/logout", cookie(current), "POST", JSONObject()).close() }
@@ -435,7 +444,7 @@ internal class TrillConnection(private val context: Context) {
 
     private fun cookie(account: Account): String? {
         if (account != this.account) throw IOException("Listener changed")
-        if (account.guest) return null
+        if (account.guest || account.demo) return null
         val sealed = prefs.getString("session", null) ?: throw IOException("Sign in to Trill")
         // A session this install's key can't open (restored from a backup, or
         // copied from another install) means signing in again, not a crash.

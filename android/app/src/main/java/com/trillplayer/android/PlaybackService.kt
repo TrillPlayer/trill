@@ -70,6 +70,7 @@ class PlaybackService : MediaSessionService() {
     private var remoteRefresh: Job? = null
     private var remoteId: String? = null
     private var playingDownload: Download? = null
+    private var demo: DemoPlayback? = null
     private var positionJob: Job? = null
     private lateinit var audioManager: AudioManager
     private var focusHeld = false
@@ -153,6 +154,9 @@ class PlaybackService : MediaSessionService() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (!isPlaying) saveProgress()
                 }
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (demo != null) updateSessionPlayer()
+                }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                     if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) saveProgress()
                 }
@@ -168,7 +172,7 @@ class PlaybackService : MediaSessionService() {
         positionJob = scope.launch {
             while (true) {
                 delay(4_000)
-                if (local.isPlaying) saveProgress()
+                if (local.isPlaying) { saveProgress(); demo?.remember() }
             }
         }
     }
@@ -230,7 +234,7 @@ class PlaybackService : MediaSessionService() {
         useSpokenControls(when (active) {
             home -> home.hasSpokenControls()
             remote -> remote.hasSpokenControls()
-            else -> (playingDownload?.details()?.optLong("book_id") ?: 0L) > 0
+            else -> demo?.spoken == true || (playingDownload?.details()?.optLong("book_id") ?: 0L) > 0
         })
     }
 
@@ -256,6 +260,14 @@ class PlaybackService : MediaSessionService() {
 
     private suspend fun startHome() {
         val account = api.account ?: error("Sign in to Trill")
+        if (account.demo) {
+            if (demo != null) return
+            val server = withContext(Dispatchers.IO) { Demo.server(this@PlaybackService) }
+            stopHome()
+            stopLocal()
+            demo = DemoPlayback(this, server, local)
+            return
+        }
         val address = withContext(Dispatchers.IO) { api.homeAddress(account.server) }
         if (binding && homeAccount == account) { updateHomeRoute(address); return }
         stopHome()
@@ -359,6 +371,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun stopHome() {
+        demo?.release()
+        demo = null
         homeRefresh?.cancel()
         homeRefresh = null
         localFilesJob?.cancel()

@@ -12,13 +12,13 @@ window.TrillAndroid = (() => {
     if (reply.error) request.reject(new Error(reply.error));
     else request.resolve(reply.value);
   };
-  function call(action, args = {}) {
+  function call(action, args = {}, timeout = 25_000) {
     return new Promise((resolve, reject) => {
       const id = ++sequence;
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error("Trill is taking too long to respond"));
-      }, 25_000);
+      }, timeout);
       pending.set(id, { resolve, reject, timer });
       native.postMessage(JSON.stringify({ id, action, ...args }));
     });
@@ -68,6 +68,7 @@ window.TrillAndroid = (() => {
         share.textContent = next.sharingAudio ? `Stop sharing with ${next.sharingAudio}` : "Share phone audio";
       }
       root.classList.toggle("android-offline", !next.online);
+      showDemo();
       if (changed) {
         // Another server means someone else may be signed in there; the same
         // one reached another way (home or the relay) keeps who's listening.
@@ -77,6 +78,39 @@ window.TrillAndroid = (() => {
     } finally {
       checking = false;
     }
+  }
+
+  // The demo has one player and one listener, and pages of its own for what needs a server.
+  const DEMO_PAGES = new Set(["home", "music", "mix", "album", "artist", "search", "books", "book", "favourites", "now", "downloads"]);
+  const getTrill = () => h("a", { href: "https://trillplayer.com/get/" }, "Set up a Trill server");
+  function showDemo() {
+    root.classList.toggle("android-demo", !!context.demo);
+    const change = $(".android-change-server");
+    if (change) change.textContent = context.demo ? "Leave the demo" : "Change server";
+  }
+  async function connected(next) {
+    context = next;
+    pairing = false;
+    root.classList.remove("android-setup");
+    root.classList.toggle("android-offline", !context.online);
+    showDemo();
+    location.hash = "#/music";
+    await load();
+  }
+  function demoPage(page) {
+    if (!context.demo || DEMO_PAGES.has(page)) return null;
+    const what = { radio: "Radio and podcasts need", settings: "Settings need" }[page] || "This page needs";
+    return h("section", {}, h("div", { class: "head" }, h("h1", {}, page === "radio" ? "Radio" : page === "settings" ? "Settings" : "Trill")),
+      empty(`${what} a Trill server`, "The demo has music, audiobooks and downloads."),
+      h("div", { class: "bar-row android-demo-links" }, getTrill(),
+        h("button", { type: "button", class: "btn quiet", onclick: act(leaveDemo) }, "Leave the demo")));
+  }
+  async function leaveDemo() {
+    context = await call("leaveDemo");
+    S.me = null;
+    saved = null;
+    showDemo();
+    setup();
   }
 
   const privacyLink = () => h("a", { href: "https://trillplayer.com/privacy/" }, "Privacy policy");
@@ -111,18 +145,34 @@ window.TrillAndroid = (() => {
         retry.hidden = false;
       }
     }
+    const demoStatus = h("p", { class: "muted", role: "status" }, "Download some free music and audiobooks (about 9 MB) to see how Trill works. Everything stays on this phone.");
+    const demo = h("button", { type: "button", class: "btn quiet", onclick: async () => {
+      if (demo.disabled) return;
+      demo.disabled = submit.disabled = true;
+      const progress = setInterval(async () => {
+        const percent = await call("demoProgress").catch(() => null);
+        if (percent != null && demo.disabled) demoStatus.textContent = `Downloading the demo: ${percent}%`;
+      }, 400);
+      try {
+        const next = await call("startDemo", {}, 600_000);
+        S.me = null;
+        S.pid = next.phoneId;
+        store.set("player", next.phoneId);
+        await connected(next);
+      } catch (e) {
+        demoStatus.textContent = e.message;
+      } finally {
+        clearInterval(progress);
+        demo.disabled = submit.disabled = false;
+      }
+    } }, "Try the demo");
     const form = h("form", { class: "android-connect", onsubmit: async (event) => {
       event.preventDefault();
       if (submit.disabled) return;
       error.hidden = true;
       submit.disabled = true;
       try {
-        context = await call("connect", { address: field.value.trim() });
-        pairing = false;
-        root.classList.remove("android-setup");
-        root.classList.toggle("android-offline", !context.online);
-        location.hash = "#/music";
-        await load();
+        await connected(await call("connect", { address: field.value.trim() }));
       } catch (e) {
         error.textContent = e.message;
         error.hidden = false;
@@ -143,6 +193,7 @@ window.TrillAndroid = (() => {
       root.classList.remove("android-setup");
       load().catch((e) => toast(e.message, true));
     } }, "Back") : null,
+    h("section", { class: "android-try" }, h("h2", {}, "No server yet?"), demoStatus, demo),
     h("p", { class: "muted" }, privacyLink()));
     fill(view, form);
     scan();
@@ -171,7 +222,8 @@ window.TrillAndroid = (() => {
     foot.append(h("a", { href: "#/downloads", onclick: closePicker }, icon(), "Downloads"));
     foot.append(h("button", { type: "button", class: "linkish android-change-server", onclick: () => {
       closePicker();
-      setup();
+      if (context.demo) act(leaveDemo)();
+      else setup();
     } }, "Change server"));
     foot.append(privacyLink());
     await checkContext();
@@ -403,7 +455,7 @@ window.TrillAndroid = (() => {
   }
 
   return { get online() { return context.online; }, get local() { return local; }, get phoneId() { return context.phoneId; },
-    request, init, setup, render, isPhone, streamTo, selectMediaPlayer,
+    request, init, setup, render, demoPage, isPhone, streamTo, selectMediaPlayer,
     setGridFullscreen: (enabled) => {
       if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);
       call("gridFullscreen", { enabled }).catch(() => {});

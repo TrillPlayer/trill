@@ -1,0 +1,39 @@
+{
+  "albums": [
+    {
+      "kind": "music", "artist": "Loyalty Freak Music", "title": "Positive Attitude!", "year": 2017, "genre": "Pop", "cover": "positive-attitude.jpg",
+      "by": "Loyalty Freak Music", "licence": "CC0 1.0",
+      "source": "https://archive.org/details/LoyaltyFreakMusicPOSITIVEATTITUDE20170920175908839",
+      "art": "Watercolor no. 63, Road, Allen Tucker. https://americanart.si.edu/collections/search/artwork/?id=24275",
+      "tracks": [["loyalty-1.opus", "Love Train"], ["loyalty-2.opus", "Sweet Sun"], ["loyalty-3.opus", "Yippee!"]]
+    },
+    {
+      "kind": "music", "artist": "Komiku", "title": "Captain Glouglou’s Incredible Week Soundtrack", "year": 2018, "genre": "Soundtrack", "cover": "glouglou.jpg",
+      "by": "Komiku", "licence": "CC0 1.0",
+      "source": "https://loyaltyfreakmusic.com/",
+      "art": "Harbor Scene with Fishing Boats, George Elmer Browne. https://americanart.si.edu/collections/search/artwork/?id=2985",
+      "tracks": [["komiku-home.opus", "Home"], ["komiku-mushrooms.opus", "Mushrooms"], ["komiku-skate.opus", "Skate"], ["komiku-beach.opus", "Beach"], ["komiku-school.opus", "School"]]
+    },
+    {
+      "kind": "music", "artist": "Kimiko Ishizaka", "title": "The Open Goldberg Variations", "year": 2012, "genre": "Piano", "cover": "goldberg.jpg",
+      "by": "Bach, played by Kimiko Ishizaka", "licence": "CC0 1.0",
+      "source": "https://archive.org/details/OpenGoldbergVariations",
+      "art": "A Window in the Hall of Justice, Herbert W. Faulkner. https://americanart.si.edu/collections/search/artwork/?id=8187",
+      "tracks": [["goldberg-variation-1.opus", "Variation 1"], ["goldberg-variation-4.opus", "Variation 4"]]
+    },
+    {
+      "kind": "book", "artist": "Rudyard Kipling", "title": "Just So Stories", "year": 1902, "genre": "Audiobook", "cover": "just-so.jpg",
+      "by": "Read for LibriVox by Rachel, Kristin Gjerløw, Newgatenovelist and Bob Scott", "licence": "Public domain",
+      "source": "https://archive.org/details/justsostories_1602_librivox",
+      "art": "The Avon Gorge and Clifton Suspension Bridge, Bristol, England, Olivia C. Starring. https://americanart.si.edu/collections/search/artwork/?id=22868",
+      "tracks": [["justso-whale.opus", "How the Whale Got His Throat"], ["justso-rhinoceros.opus", "How the Rhinoceros Got His Skin"]]
+    },
+    {
+      "kind": "book", "artist": "Aesop", "title": "Aesop’s Fables", "year": 1912, "genre": "Audiobook", "cover": "aesop.jpg",
+      "by": "Read for LibriVox by Duncan Dewar, Marian Brown and Kara Shallenberg", "licence": "Public domain",
+      "source": "https://archive.org/details/aesop_fables_volume_three_librivox",
+      "art": "Old Southwold, John Robert Keitley Duff. https://americanart.si.edu/collections/search/artwork/?id=7593",
+      "tracks": [["aesop-farmer-and-sons.opus", "The Farmer and His Sons"], ["aesop-father-and-sons.opus", "Father and Sons"], ["aesop-ass-in-lions-skin.opus", "The Ass in the Lion’s Skin"], ["aesop-dog-in-manger.opus", "The Dog in the Manger"]]
+    }
+  ]
+}

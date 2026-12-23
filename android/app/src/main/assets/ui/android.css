@@ -3,7 +3,9 @@
 .android-app .picker .foot .linkish { width: auto; display: inline-block; padding: 0; color: var(--link); text-decoration: underline; }
 .android-app .picker .foot a { display: inline-flex; align-items: center; gap: 5px; }
 .android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; }
-.android-app:not(.android-offline) :is(.native-downloads, .android-change-server) { display: none; }
+.android-app:not(.android-offline, .android-demo) :is(.native-downloads, .android-change-server) { display: none; }
+.android-demo #picker .who .mini { display: none; }
+.android-demo-links { justify-content: center; }
 .android-offline .side > :not(.side-head, .native-downloads), .android-offline .tabs > :not(.native-downloads),
 .android-offline #picker .foot > a[href^="#"]:not([href="#/downloads"]) { display: none; }
 .android-offline #chip-name { font-size: 0; }
@@ -50,6 +52,8 @@
 .android-connect h1, .android-connect p { margin: 0; }
 .android-connect label { margin: 9px 0 -6px; }
 .android-connect .btn { justify-self: start; }
+.android-try { display: grid; gap: 8px; margin-top: 14px; padding-top: 16px; border-top: 1px solid var(--line); }
+.android-try h2 { margin: 0; }
 .android-servers { display: grid; gap: 6px; }
 .android-servers:empty { display: none; }
 .android-server { display: grid; gap: 2px; padding: 10px 14px; text-align: start; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--card); color: var(--ink); }

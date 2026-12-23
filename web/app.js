@@ -1564,6 +1564,12 @@ async function routeNow() {
     setSection("downloads");
     return mobile.render(top);
   }
+  const needsServer = mobile?.demoPage(top);
+  if (needsServer) {
+    setSection(["radio", "settings"].includes(top) ? top : "music");
+    view.replaceChildren(needsServer);
+    return;
+  }
   // Leaving the results clears the search box.
   if (top !== "search" && document.activeElement !== $("#search")) $("#search").value = "";
   const sec = { mix: "music", playlist: "music", album: "music", artist: "music", search: "music", book: "books", series: "books", favourites: "music", home: "music", christmas: "music", source: "radio", bbc: "radio", podcasts: "radio", now: "", tour: "music", tours: "music", guide: "music", guides: "music", composer: "classical", work: "classical" }[top] ?? top;

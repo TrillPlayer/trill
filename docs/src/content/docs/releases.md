@@ -8,6 +8,8 @@ description: The main changes in each Trill release.
 - Typed announcements are spoken more slowly. Choose a **Speaking speed** in
   **Settings → Announcements**.
 - The quiet ends of words are no longer trimmed from announcements.
+- The Android phone app has a demo. Choose **Try the demo** on the connect screen
+  to look round without a server.
 
 ## v0.1.14
 

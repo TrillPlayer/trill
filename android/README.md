@@ -76,6 +76,34 @@ A VPN route to the server needs TCP 9000 for app requests and TCP 3483 for
 live playback. Trill also needs to allow the address it sees from the VPN.
 Discovery uses the LAN.
 
+## The demo
+
+**Try the demo**, on the connect screen, shows Trill without a server. It
+fetches one file of free music and audiobooks (about 9 MB) from
+trillplayer.com, then works offline. App reviewers use it, and so can anyone
+wondering whether to set up a server. Browsing, search, playback, favourites
+and downloads work. Radio, settings and anything with other players say they
+need a server. **Leave the demo**, in the player menu, deletes it.
+
+The app signs in to an address that isn't on any network, and `Demo.kt` hands
+its requests to `DemoServer.kt` on the phone. The file holds the recordings and
+a real server's answers about them. `DemoServer.kt` works out only what changes
+with use, such as the queue and places in books. The Android TV app doesn't
+have the demo.
+
+[demo/catalogue.json](demo/catalogue.json) lists the recordings, with their
+licences and sources. To make a new file, build the server, unpack the current
+file for its recordings, then run:
+
+```bash
+android/demo/make-pack.py <recordings folder> ../trill-website/public/demo/1
+```
+
+Make a new one when the shared interface starts asking a server for something
+the recorded answers lack. Installed apps keep fetching the same address, so a
+new file has to work with them. If it can't, raise `FORMAT` in `DemoServer.kt`
+and `make-pack.py`, and publish it in a folder with that number.
+
 ## Publishing
 
 Pushing a version tag builds and signs both APKs and attaches them to the
