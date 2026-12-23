@@ -25,6 +25,9 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** How far the shade behind the chosen album's name reaches up over the covers. */
+private const val SHADE = 140
+
 /** A moving window onto a two-dimensional field of random albums. */
 internal class TvAlbumGrid(
     context: Context,
@@ -231,8 +234,9 @@ internal class TvAlbumGrid(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        glow = if (h > 0) LinearGradient(0f, h - 94 * density, 0f, h.toFloat(),
-            Color.TRANSPARENT, background, Shader.TileMode.CLAMP) else null
+        glow = if (h > 0) LinearGradient(0f, h - SHADE * density, 0f, h.toFloat(),
+            intArrayOf(Color.TRANSPARENT, Color.argb(225, 10, 13, 12), background), floatArrayOf(0f, .5f, 1f),
+            Shader.TileMode.CLAMP) else null
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -280,7 +284,7 @@ internal class TvAlbumGrid(
         canvas.restore()
 
         paint.shader = glow
-        canvas.drawRect(0f, height - 94 * density, width.toFloat(), height.toFloat(), paint)
+        canvas.drawRect(0f, height - SHADE * density, width.toFloat(), height.toFloat(), paint)
         paint.shader = null
         label.textSize = 29 * density
         val title = TextUtils.ellipsize(restingTitle, label, width * .83f, TextUtils.TruncateAt.END)

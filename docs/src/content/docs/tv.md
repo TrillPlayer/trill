@@ -13,8 +13,8 @@ playback controls to follow timed lyrics when available.
 
 ![TV playback with the current lyric highlighted](../../assets/tv.webp)
 
-If music trails other speakers, try **Settings → Speaker delay compensation**.
-Use **Settings → Audio output** to check the HDMI route. The lava lamp opens
+**Settings → Audio output** shows the HDMI route. If music trails other
+players, raise **Speaker delay compensation** there. The lava lamp opens
 the visualiser. The distributed build includes three Trill presets.
 
 ## Start from Chromecast

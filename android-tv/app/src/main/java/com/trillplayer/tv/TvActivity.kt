@@ -531,7 +531,9 @@ class TvActivity : ComponentActivity() {
             contentDescription = "Trill"
             addView(ImageView(this@TvActivity).apply {
                 setImageResource(R.drawable.trill_tv_wordmark_bird)
-                (drawable as? BitmapDrawable)?.isFilterBitmap = true
+                // A big picture drawn small: without this its edges come out ragged.
+                (drawable as? BitmapDrawable)?.setMipMap(true)
+                imageTintList = ColorStateList.valueOf(ink)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(49), dp(49)))
@@ -810,13 +812,16 @@ class TvActivity : ComponentActivity() {
             ?: track?.optString("artist").orEmpty()
         val secondary = if (book != null) track?.optString("title").orEmpty() else track?.optString("album").orEmpty()
         val year = track?.optInt("year", 0)?.takeIf { it > 0 && book == null }?.toString().orEmpty()
-        val credits = if (track == null) "Search your Trill library"
-            else listOf(artistName, secondary, year).filter(String::isNotBlank).distinct().joinToString(" · ")
-        subtitle?.show(credits)
+        val names = if (track == null) "" else listOf(artistName, secondary).filter(String::isNotBlank).distinct().joinToString(" · ")
+        subtitle?.show(when {
+            track == null -> "Search your Trill library"
+            year.isEmpty() || names.isEmpty() -> names + year
+            // No-break spaces keep the year with the end of the album's name.
+            else -> "$names\u00A0·\u00A0$year"
+        })
         if (nowCardTitle?.text?.contentEquals(heading) != true) nowCardTitle?.text = heading
-        val cardCredits = if (track == null) "" else listOf(artistName, secondary).filter(String::isNotBlank).distinct().joinToString(" · ")
-        if (nowCardArtist?.text?.contentEquals(cardCredits) != true) nowCardArtist?.text = cardCredits
-        val yearLabel = if (year.isEmpty() || cardCredits.isEmpty()) year else " · $year"
+        if (nowCardArtist?.text?.contentEquals(names) != true) nowCardArtist?.text = names
+        val yearLabel = if (year.isEmpty() || names.isEmpty()) year else " · $year"
         if (nowYear.text != yearLabel) nowYear.text = yearLabel
         paintQueueModes()
         val playing = status?.optString("mode") == "play"
@@ -1809,7 +1814,7 @@ class TvActivity : ComponentActivity() {
                 val bottom = TextUtils.ellipsize(detail, under, room, TextUtils.TruncateAt.END)
                 text = android.text.SpannableStringBuilder(top).append('\n').append(bottom).apply {
                     val from = top.length + 1
-                    setSpan(android.text.style.AbsoluteSizeSpan(small.roundToInt()), from, length, 0)
+                    setSpan(android.text.style.TextAppearanceSpan(null, 0, small.roundToInt(), queueColors(muted), null), from, length, 0)
                     setSpan(android.text.style.TypefaceSpan(regular), from, length, 0)
                 }
             }
@@ -1857,7 +1862,8 @@ class TvActivity : ComponentActivity() {
                 results.addView(text(formats.joinToString("  ·  "), 20, muted))
             }
         }
-        if (report.direct.isEmpty()) results.addView(text("Android reported no direct HDMI formats for this route.", 21, muted))
+        if (report.direct.isEmpty()) results.addView(text("Android reported no direct HDMI formats for this route.", 21, muted)
+            .apply { setPadding(0, dp(16), 0, dp(4)) })
         results.addView(button("Refresh audio output") { audioScreen() }, itemParams())
     }
 
@@ -1889,7 +1895,7 @@ class TvActivity : ComponentActivity() {
         val reset = button("Reset") { change(0) }
         buttons = listOf(minus, plus, reset)
         buttons.forEach { it.isEnabled = false }
-        controls spaced minus
+        controls.addView(minus, LinearLayout.LayoutParams(-2, dp(52)))
         controls.addView(value, LinearLayout.LayoutParams(dp(105), -2))
         controls spaced plus
         controls spaced reset
@@ -1983,6 +1989,8 @@ class TvActivity : ComponentActivity() {
                 results.addView(text(if (people.isEmpty()) "There are no adult listeners on this server." else "Choose a listener", 24, ink, true))
                 val pin = field("PIN", "").apply {
                     inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                    // A password's input type brings a typewriter face with it.
+                    typeface = regular
                     visibility = View.GONE
                 }
                 var selected: JSONObject? = null
@@ -2100,6 +2108,7 @@ class TvActivity : ComponentActivity() {
             text = label
             textSize = if (compact) 18f else 21f
             typeface = strong
+            includeFontPadding = false
             setAllCaps(false)
             setPadding(dp(if (compact) 9 else 17), 0, dp(if (compact) 9 else 17), 0)
             minWidth = dp(if (compact) 46 else 88)
