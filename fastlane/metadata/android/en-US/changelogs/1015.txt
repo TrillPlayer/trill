@@ -1,0 +1,4 @@
+• A new look to match the website. The player shows the song in the dotted letters of a Squeezebox.
+• No server yet? Try the demo from the connect screen: free music and audiobooks to look round with.
+• The TV app shades an album’s songs by popularity again.
+• The app opens on phones with an older Android System WebView.

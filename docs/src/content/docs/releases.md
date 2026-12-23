@@ -3,7 +3,7 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
-## Next release
+## v0.1.15
 
 ### A new look
 
@@ -20,6 +20,10 @@ a Squeezebox’s display.
 
 ### On your phone and TV
 
+- The Android phone app has a demo. Choose **Try the demo** on the connect screen
+  to look round without a server.
+- The Android phone app no longer opens to a blank screen where Android System
+  WebView is version 111 to 113. With anything older, it asks you to update it.
 - The TV app once again shades an album’s songs by how popular they are. The
   shading disappeared in 0.1.9.
 - On the TV, long names end in “…” instead of losing their last word, and
@@ -31,10 +35,6 @@ a Squeezebox’s display.
 - Typed announcements are spoken more slowly. Choose a **Speaking speed** in
   **Settings → Announcements**.
 - The quiet ends of words are no longer trimmed from announcements.
-- The Android phone app has a demo. Choose **Try the demo** on the connect screen
-  to look round without a server.
-- The Android phone app no longer opens to a blank screen where Android System
-  WebView is version 111 to 113. With anything older, it asks you to update it.
 
 ## v0.1.14
 
