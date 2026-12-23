@@ -144,6 +144,32 @@ class Media(BaseHTTPRequestHandler):
         except OSError: pass
 
 
+BEEPS = [1100 + 170 * i for i in range(16)]
+
+
+def numbered(n):
+    """A message of n beeps, each at its own pitch, to see which are heard."""
+    x = array.array("h", bytes(4410))
+    for hz in BEEPS[:n]:
+        x.extend(int(12000 * min(1, k / 200, (8820 - k) / 200) * math.sin(2 * math.pi * hz * k / RATE)) for k in range(8820))
+        x.extend(array.array("h", bytes(4410)))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(x.tobytes())
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def beeps_lost(x, n):
+    """Which of n beeps weren't heard in full, or were out of place."""
+    lost, first = [], None
+    for i, hz in enumerate(BEEPS[:n]):
+        on = [k for k, v in enumerate(level(x, hz)) if v > -22]
+        at = on[0] if on else 0
+        if i == 0: first = at
+        if len(on) * 20 < 150 or abs((at - first) * 20 - i * 250) > 60: lost.append(i + 1)
+    return lost
+
+
 def measure(label, path, since):
     x = record(path, since)
     song, voice = level(x, SONG_HZ), level(x, VOICE_HZ)
@@ -169,6 +195,8 @@ def measure(label, path, since):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--piper")
+    parser.add_argument("--pulse", metavar="SERVER:SINK", help="also record Trill's own player through this PulseAudio sink, such as a "
+        "module-null-sink of a private server, taking 0.1, 0.9 and 1.9 s of audio at a time")
     parser.add_argument("--browser", action="store_true", help="try the dialog in Chromium instead (needs playwright-core on NODE_PATH)")
     parser.add_argument("binary", nargs="?", default=os.path.join(ROOT, "target/release/trill"))
     args = parser.parse_args()
@@ -339,6 +367,38 @@ def main():
         st = res(D, ["status"])
         check("a dropped link: it comes back at its own volume", bool(back) and st["mixer volume"] == 40, (back, st["mixer volume"]))
         rpc(D, ["stop"])
+
+        print("every part of a message")
+        rpc(A, ["stop"]); rpc(A, ["mixer", "volume", "100"]); time.sleep(1)
+        for n in (1, 4, 12):
+            time.sleep(5); start = now(A)
+            api("POST", "/api/announce", {"audio": numbered(n), "players": [A]}, cookie); time.sleep(4 + n / 4)
+            lost = beeps_lost(record(files[A], start), n)
+            check(f"{n} beeps by themselves", not lost, lost)
+        if args.pulse:
+            at, sink_name = args.pulse.rsplit(":", 1)
+            env, E = {**os.environ, "PULSE_SERVER": at}, "02:18:92:00:00:25"
+            for gulp in (100, 900, 1900):
+                hold = subprocess.Popen(["parec", "-d", f"{sink_name}.monitor", f"--latency-msec={gulp}", "--raw"], stdout=subprocess.DEVNULL, env=env)
+                player = subprocess.Popen([client, f"127.0.0.1:{SLIM}", "-m", E, "-n", "SyncTestE", "--pulse", sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                procs += [hold, player]
+                assert wait_for(lambda: res(E, ["status"]).get("player_connected"), 15), "PulseAudio player"
+                rpc(E, ["mixer", "volume", "100"])
+                for over in ("nothing", "a song"):
+                    if over == "a song": play(E)
+                    for n in (1, 4, 12):
+                        path = os.path.join(tmp, "e.pcm")
+                        with open(path, "wb") as out:
+                            tape = subprocess.Popen(["parec", "-d", f"{sink_name}.monitor", "--format=s16le", f"--rate={RATE}", "--channels=2", f"--latency-msec={gulp}", "--raw"], stdout=out, env=env)
+                            time.sleep(2)
+                            api("POST", "/api/announce", {"audio": numbered(n), "players": [E]}, cookie); time.sleep(9 + n / 4)
+                            tape.terminate(); tape.wait()
+                        lost = beeps_lost(record(path), n)
+                        check(f"{n} beeps over {over}, {gulp} ms at a time", not lost, lost)
+                        time.sleep(3)
+                rpc(E, ["stop"])
+                for p in (player, hold): p.terminate(); p.wait()
+                time.sleep(2)
 
         print("podcast")
         key = res(A, ["podcasts", "subscribe", f"url:{station}/feed.xml"]).get("key")

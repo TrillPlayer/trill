@@ -90,6 +90,9 @@ async fn decode(clip: bytes::Bytes, rate: u32, max_secs: u32) -> Result<Vec<f32>
         .collect())
 }
 
+/// Kept after the last of the sound, for the end of a quiet consonant.
+const AFTER_MS: u32 = 120;
+
 /// Where the sound is in a clip, in ms, and its peak: silence at either end
 /// of a recording is dead air on the player.
 fn extent(samples: &[f32], rate: u32) -> Option<(u32, u32, f32)> {
@@ -98,11 +101,11 @@ fn extent(samples: &[f32], rate: u32) -> Option<(u32, u32, f32)> {
     if peak < 0.005 {
         return None;
     }
-    let loud = |w: &[f32]| w.iter().any(|s| s.abs() > (peak * 0.03).max(0.003));
+    let loud = |w: &[f32]| w.iter().any(|s| s.abs() > (peak * 0.01).max(0.002));
     let windows: Vec<_> = samples.chunks(window).collect();
     let first = windows.iter().position(|w| loud(w))?;
     let last = windows.iter().rposition(|w| loud(w))?;
-    Some((first.saturating_sub(5) as u32 * 10, (last as u32 + 8) * 10, peak))
+    Some((first.saturating_sub(5) as u32 * 10, last as u32 * 10 + AFTER_MS, peak))
 }
 
 /// Two soft notes, so people know to listen.
@@ -175,7 +178,7 @@ mod tests {
         clip.extend((0..rate).map(|i| 0.1 * (i as f32 * 0.05).sin()));
         clip.extend(vec![0.0; rate as usize]);
         let found = extent(&clip, rate).unwrap();
-        assert!((900..1000).contains(&found.0) && (2000..2100).contains(&found.1), "{found:?}");
+        assert!((900..1000).contains(&found.0) && (2000..2150).contains(&found.1), "{found:?}");
         let out = assemble(&clip, rate, found, true);
         let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((peak - VOICE_PEAK).abs() < 0.01, "{peak}");

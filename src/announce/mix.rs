@@ -16,6 +16,9 @@ pub const DUCK: f32 = 0.178;
 const LEAD_MS: u32 = 300;
 /// After the voice, the music waits this long...
 const HOLD_MS: u32 = 200;
+/// A voice by itself is followed by this much silence, for players that stop
+/// a little early.
+const TAIL_MS: u32 = 400;
 /// ...then rises over this long.
 const RISE_MS: u32 = 1200;
 /// When a player's volume was turned up for the voice, the music drops out
@@ -113,8 +116,9 @@ impl Mixer {
         Mixer { voice, rate, song, frame: frames(start_ms), voice_from: frames(mix.lead_ms), full_from: frames(mix.full_ms()) + 1, mix }
     }
 
-    fn voice_over(&self) -> bool {
-        self.frame > u64::from(self.mix.voice_end_ms() + 50) * u64::from(self.rate) / 1000
+    /// Did the voice end more than `ms` ago?
+    fn voice_over(&self, ms: u32) -> bool {
+        self.frame > u64::from(self.mix.voice_end_ms() + ms) * u64::from(self.rate) / 1000
     }
 
     /// Mix the voice over `music` (interleaved stereo), adding to `out`.
@@ -206,7 +210,7 @@ fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::B
     loop {
         let next = match &mut base {
             None => Next::End,
-            Some(rx) if live && !mixer.voice_over() => {
+            Some(rx) if live && !mixer.voice_over(50) => {
                 let until = Instant::now() + patience;
                 loop {
                     match rx.try_recv() {
@@ -238,7 +242,7 @@ fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::B
             Next::Late => { mixer.push(std::iter::repeat_n((0.0, 0.0), silence), &mut mixed); false }
             Next::End => {
                 base = None;
-                let over = mixer.voice_over();
+                let over = mixer.voice_over(TAIL_MS);
                 if !over { mixer.push(std::iter::repeat_n((0.0, 0.0), silence), &mut mixed); }
                 over
             }

@@ -46,7 +46,7 @@ async fn natural(address: &str, voice: &str, speaker: &str) -> Result<f32, Strin
     }
     let (samples, rate) = mono(&piper::speak(address, SENTENCE, voice, speaker).await?);
     let (from, to, _) = super::extent(&samples.iter().map(|s| s / 32_768.0).collect::<Vec<_>>(), rate).ok_or("it was silent")?;
-    let speed = SENTENCE.split(' ').count() as f32 * 60_000.0 / (to - from).max(1) as f32;
+    let speed = SENTENCE.split(' ').count() as f32 * 60_000.0 / to.saturating_sub(from + super::AFTER_MS).max(1) as f32;
     tracing::info!("{} speaks at {speed:.0} words a minute", if voice.is_empty() { "Piper's own voice" } else { voice });
     let mut timed = TIMED.lock();
     let timed = timed.get_or_insert_default();
