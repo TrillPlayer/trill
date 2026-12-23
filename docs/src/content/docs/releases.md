@@ -33,6 +33,8 @@ a Squeezebox’s display.
 - The quiet ends of words are no longer trimmed from announcements.
 - The Android phone app has a demo. Choose **Try the demo** on the connect screen
   to look round without a server.
+- The Android phone app no longer opens to a blank screen where Android System
+  WebView is version 111 to 113. With anything older, it asks you to update it.
 
 ## v0.1.14
 

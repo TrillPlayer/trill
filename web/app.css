@@ -1425,6 +1425,12 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .toast { position: fixed; inset: auto auto 104px 50%; margin: 0; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; border: 0; border-radius: var(--r-s); background: var(--ink); color: var(--panel); box-shadow: 0 8px 22px rgb(17 19 18 / .28); font-size: 16.5px; overflow-wrap: anywhere; touch-action: none; user-select: none; cursor: grab; }
 .toast.err { background: var(--red); color: #FFF; }
 .toast.act:popover-open { display: flex; align-items: center; gap: 12px; }
+/* Browsers from before popovers: app.js gives them a class instead. */
+@supports not selector(:popover-open) {
+  [popover] { position: fixed; z-index: 2147483647; }
+  [popover]:not(.popover-open) { display: none; }
+  :is(.volpop, .toast.act).popover-open { display: flex; }
+}
 .toast.act button { border: 1px solid currentColor; border-radius: var(--r-s); background: none; color: inherit; font: inherit; font-weight: 600; padding: 2px 10px; cursor: pointer; }
 .toast.act button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
 

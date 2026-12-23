@@ -105,7 +105,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        val webView = WebViewCompat.getCurrentWebViewPackage(this)?.versionName?.substringBefore('.')?.toIntOrNull()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || webView != null && webView < OLDEST_WEBVIEW) {
             setContentView(TextView(this).apply {
                 text = "Update Android System WebView to open Trill."
                 gravity = Gravity.CENTER
@@ -609,6 +610,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Trill's colours need color-mix(). Popovers came later, and app.js stands in for them. */
+        private const val OLDEST_WEBVIEW = 111
         const val OPEN_NOW_PLAYING = "com.trillplayer.android.NOW_PLAYING"
         private const val ORIGIN = "https://trill.invalid"
         private val MICROPHONE = arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)

@@ -81,6 +81,51 @@ function addedDate(seconds) {
   return (today.getFullYear() === date.getFullYear() ? addedThisYear : addedEarlier).format(date);
 }
 const toastBox = $("#toast");
+// Browsers from before popovers (Chrome and Android WebView up to 113) get a
+// stand-in, with a class where others have :popover-open. app.css has its half.
+if (!HTMLElement.prototype.showPopover) {
+  const OPEN = "popover-open", proto = HTMLElement.prototype;
+  const known = (selector) => String(selector).replaceAll(`:${OPEN}`, `.${OPEN}`);
+  for (const [type, names] of [[Element, ["matches", "querySelector", "querySelectorAll"]], [Document, ["querySelector", "querySelectorAll"]]]) {
+    for (const name of names) {
+      const native = type.prototype[name];
+      type.prototype[name] = function (selector) { return native.call(this, known(selector)); };
+    }
+  }
+  const auto = (except) => [...document.querySelectorAll(`.${OPEN}:not([popover=manual])`)].filter((p) => !except || !p.contains(except));
+  const tell = (popup, name, newState) => popup.dispatchEvent(Object.assign(new Event(name), { newState }));
+  proto.showPopover = function ({ source } = {}) {
+    if (this.classList.contains(OPEN)) return;
+    if (this.getAttribute("popover") !== "manual") for (const p of auto(this)) p.hidePopover();
+    tell(this, "beforetoggle", "open");
+    this.popoverSource = source;
+    // There's no top layer to lift it to, so take it out of anything that clips it.
+    const layer = this.closest("dialog") || document.body;
+    this.popoverHome = this.parentNode === layer ? null : this.parentNode;
+    if (this.popoverHome) layer.append(this);
+    this.classList.add(OPEN);
+    tell(this, "toggle", "open");
+  };
+  proto.hidePopover = function () {
+    if (!this.classList.contains(OPEN)) return;
+    tell(this, "beforetoggle", "closed");
+    this.classList.remove(OPEN);
+    if (this.popoverHome) this.popoverHome.append(this);
+    tell(this, "toggle", "closed");
+  };
+  proto.togglePopover = function (options) {
+    this.classList.contains(OPEN) ? this.hidePopover() : this.showPopover(options);
+  };
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[popovertarget]");
+    for (const p of auto(event.target)) if (!p.popoverSource?.contains(event.target)) p.hidePopover();
+    if (button) document.getElementById(button.getAttribute("popovertarget"))?.togglePopover({ source: button });
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") for (const p of auto()) p.hidePopover();
+  });
+}
+
 let toastTimer;
 function raiseToast() {
   const modals = document.querySelectorAll("dialog:modal");
@@ -3081,7 +3126,7 @@ function albumExtras(a) {
     a.artist_id && menuChoice(`Go to ${a.artist || "Artist"}`, close, () => { location.hash = `#/artist/${a.artist_id}`; }),
     favouriteOption("album", [`album_id:${a.id}`], a.album)(close),
     mobile?.downloadButton("album", a.id, a.album),
-    !a.singletons && menuChoice("Edit album details", close, () => editAlbum(a.id)),
+    !a.singletons && !mobile?.demo && menuChoice("Edit album details", close, () => editAlbum(a.id)),
   ];
 }
 function trackRow(t, start, lead, opts = {}) {
@@ -5016,7 +5061,7 @@ async function albumView(id, onlyArtist, showAll) {
             queueActions([`album_id:${id}`], close),
             favouriteOption("album", [`album_id:${id}`], a.album)(close),
             mobile?.downloadButton("album", id, a.album),
-            !a.singletons && h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
+            !a.singletons && !mobile?.demo && h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
             !a.singletons ? await classicalMarkChoices(id, close) : null,
             S.admin && !a.singletons && !filtered && h("button", { onclick: act(async () => {
               close();
