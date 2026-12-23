@@ -7779,7 +7779,7 @@ function playerDiagnostics(id) {
     canvas.height = height * scale;
     const ctx = canvas.getContext("2d"), style = getComputedStyle(panel);
     ctx.scale(scale, scale);
-    ctx.font = "12px system-ui";
+    ctx.font = `500 14px ${style.fontFamily}`;
     const duration = Number(period.value) * 60000;
     const points = samples.filter(s => s[0] >= now - duration);
     const x = t => 1 + (w - 2) * (1 - (now - t) / duration);
@@ -9754,7 +9754,7 @@ function stopTimer(pr, id) {
   })();
   const keep = h("input", { type: "time", value: "06:00", "aria-label": "Can play again from" });
   const at = h("input", { type: "time", value: "20:00", "aria-label": "Stop at" });
-  const timeStyle = "padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--alloy)";
+  const timeStyle = "padding:6px 8px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--card)";
   keep.style.cssText = at.style.cssText = timeStyle;
   if (pr.stop_at) {
     return h("div", { class: "field" }, h("span", {}, "Stop playing", h("small", {}, "Set by a parent. The player switches off and stays off until then.")),

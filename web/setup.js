@@ -31,16 +31,16 @@ async function call(method, path, body) {
 const CSS = `
 .setup { width: min(760px, calc(100vw - 24px)); max-height: min(92vh, 900px); }
 .setup .dlg-body { padding: 12px 24px 20px; }
-.setup-steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
-.setup-steps li { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); }
-.setup-steps li.on { background: var(--signal); color: var(--signal-ink); border-color: var(--signal); }
+.setup-steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; padding: 0; list-style: none; font-size: 15.5px; }
+.setup-steps li { padding: 2px 10px; border-radius: var(--r-m); border: 1px solid var(--line); color: var(--ink-2); }
+.setup-steps li.on { background: var(--chosen); color: var(--chosen-ink); border-color: var(--chosen); }
 .setup-steps li.done { border-color: var(--success); color: var(--success); }
 .setup label.row { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; }
 .setup .field { display: grid; gap: 4px; margin: 12px 0; }
 .setup .field .inp { max-width: none; width: 100%; box-sizing: border-box; }
 .setup .choice { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-s); margin: 8px 0; cursor: pointer; }
 .setup .choice:has(input:checked) { border-color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); }
-.setup .before { border-left: 4px solid var(--phosphor); padding: 4px 14px; margin: 12px 0; }
+.setup .before { border-left: 4px solid var(--signal); padding: 4px 14px; margin: 12px 0; }
 .setup .before li { margin: 6px 0; }
 .setup .err { color: var(--danger); }
 .setup .ok { color: var(--success); }

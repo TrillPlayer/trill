@@ -1392,7 +1392,11 @@ async fn ui_asset(State(server): S, headers: HeaderMap, Path(file): Path<String>
         "setup.js" => return ui_file(&server, &headers, "setup.js", "text/javascript; charset=utf-8", SETUP_JS).await,
         "songboard-install.js" => return ui_file(&server, &headers, "songboard-install.js", "text/javascript; charset=utf-8", SONGBOARD_JS).await,
         "fonts.css" => ("text/css; charset=utf-8", include_bytes!("../branding/fonts/fonts.css")),
-        "Nunito.ttf" => ("font/ttf", include_bytes!("../branding/fonts/Nunito.ttf")),
+        "BarlowSemiCondensed-Medium.ttf" => ("font/ttf", include_bytes!("../branding/fonts/BarlowSemiCondensed-Medium.ttf")),
+        "BarlowSemiCondensed-SemiBold.ttf" => ("font/ttf", include_bytes!("../branding/fonts/BarlowSemiCondensed-SemiBold.ttf")),
+        "BarlowSemiCondensed-Bold.ttf" => ("font/ttf", include_bytes!("../branding/fonts/BarlowSemiCondensed-Bold.ttf")),
+        "trill-display.woff2" => ("font/woff2", include_bytes!("../branding/fonts/trill-display.woff2")),
+        "trill-display-small.woff2" => ("font/woff2", include_bytes!("../branding/fonts/trill-display-small.woff2")),
         "OFL.txt" => ("text/plain; charset=utf-8", include_bytes!("../branding/fonts/OFL.txt")),
         "trill-bird-light.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-light.svg")),
         "trill-bird-dark.svg" => ("image/svg+xml", include_bytes!("../branding/svg/trill-bird-dark.svg")),
@@ -2326,7 +2330,7 @@ async fn board_cover(State(server): S, Path(player): Path<String>, Query(q): Que
 }
 
 fn placeholder() -> Response {
-    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#103B5C"/><g opacity=".48"><circle cx="50" cy="50" r="30" fill="none" stroke="#DCEFF8" stroke-width="4"/><circle cx="50" cy="50" r="6" fill="#DCEFF8"/></g></svg>"##;
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#212523"/><g opacity=".48"><circle cx="50" cy="50" r="30" fill="none" stroke="#C9CDCB" stroke-width="4"/><circle cx="50" cy="50" r="6" fill="#C9CDCB"/></g></svg>"##;
     // Not cached: an album that gets its first cover should show it at once.
     ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-cache")], SVG).into_response()
 }

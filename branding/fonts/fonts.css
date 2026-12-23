@@ -1,7 +1,6 @@
-@font-face {
-  font-family: 'Nunito';
-  src: url('./Nunito.ttf') format('truetype');
-  font-weight: 200 1000;
-  font-style: normal;
-  font-display: swap;
-}
+@font-face { font-family: 'Barlow Semi Condensed'; font-weight: 500; font-display: swap; src: url('./BarlowSemiCondensed-Medium.ttf') format('truetype'); }
+@font-face { font-family: 'Barlow Semi Condensed'; font-weight: 600; font-display: swap; src: url('./BarlowSemiCondensed-SemiBold.ttf') format('truetype'); }
+@font-face { font-family: 'Barlow Semi Condensed'; font-weight: 700; font-display: swap; src: url('./BarlowSemiCondensed-Bold.ttf') format('truetype'); }
+/* The dots of a Squeezebox's display, drawn from Barlow by scripts/update-vfd-font.py. */
+@font-face { font-family: 'Trill Display'; font-display: swap; src: url('./trill-display.woff2') format('woff2'); }
+@font-face { font-family: 'Trill Display Small'; font-display: swap; src: url('./trill-display-small.woff2') format('woff2'); }

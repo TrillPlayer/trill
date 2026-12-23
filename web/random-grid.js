@@ -244,12 +244,12 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
 
   function draw() {
     context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.fillStyle = "#101d2a";
+    context.fillStyle = "#0A0C0B";
     context.fillRect(0, 0, width, height);
     context.save();
     context.translate(width / 2, height / 2);
     context.rotate(ANGLE);
-    context.fillStyle = "#203545";
+    context.fillStyle = "#212523";
     for (const tile of visible) {
       const x = (tile.x - session.x - .5) * size;
       const y = (tile.y - session.y - .5) * size;
@@ -258,7 +258,7 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
       if (image) context.drawImage(image, x, y, size + .5, size + .5);
       else context.fillRect(x, y, size + .5, size + .5);
     }
-    context.strokeStyle = "#ffc34b";
+    context.strokeStyle = "#7CFFE6";
     context.lineWidth = 3;
     context.strokeRect(-size / 2, -size / 2, size, size);
     context.restore();
