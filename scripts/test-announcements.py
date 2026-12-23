@@ -186,6 +186,7 @@ def main():
     with open(config, "w") as f:
         f.write(f'[cast]\nenabled = false\n[network]\nprivate_media = ["127.0.0.1:{media.server_port}"]\n')
         f.write(f'[announce]\npiper = "{args.piper or stand_in_piper()}"\n')
+        if not args.piper: f.write("speed = 0\n")  # its one tone isn't words to time
     server = [args.binary, "--config", config, "--bind", "127.0.0.1", "-m", os.path.dirname(music), "-d", os.path.join(tmp, "data"),
         "--http-port", str(smoke.HTTP), "--cli-port", str(CLI), "--slimproto-port", str(SLIM), "-n", "Announce test", "--log", "trill=debug"]
     procs, files = [], {A: os.path.join(tmp, "a.pcm"), B: os.path.join(tmp, "b.pcm")}

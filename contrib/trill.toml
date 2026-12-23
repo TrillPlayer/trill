@@ -152,6 +152,10 @@
 # The speaker, for a voice that has several. Unset: the first.
 #speaker = ""
 
+# How fast messages are spoken, in words a minute: 100 to 300, or 0 for as fast
+# as Piper says them.
+#speed = 155
+
 # Play two notes before each message.
 #chime = true
 

@@ -5,20 +5,24 @@
 //!   audio worker, levelled, and given a chime.
 //! * [`mix`] plays a voice over a turned-down song, in one continuous stream.
 //! * [`piper`] speaks typed messages, through a Wyoming server such as Piper.
+//! * [`pace`] has them spoken at a comfortable speed.
 //! * `core::announce` decides when, and moves players on and off the mix.
 //!
 //! Clips are only ever in memory, and go when the song they were mixed into
 //! does.
 
 pub mod mix;
+pub mod pace;
 pub mod piper;
 
 pub use mix::Mix;
 
 use std::sync::Arc;
 
-/// The longest message, spoken or recorded.
+/// The longest recording.
 pub const MAX_SECS: u32 = 30;
+/// The longest typed message, spoken: enough for all of `MAX_TEXT`, slowly.
+pub const MAX_SPOKEN_SECS: u32 = 75;
 /// The longest typed message, in characters.
 pub const MAX_TEXT: usize = 500;
 /// The largest recording accepted: 30 s of 48 kHz stereo WAV, and a little.
@@ -54,7 +58,7 @@ impl Voice {
 
 /// Decode a clip of any audio format to stereo at `rate`, folded to mono.
 /// The clip came from outside, so only the sandboxed worker reads it.
-async fn decode(clip: bytes::Bytes, rate: u32) -> Result<Vec<f32>, String> {
+async fn decode(clip: bytes::Bytes, rate: u32, max_secs: u32) -> Result<Vec<f32>, String> {
     use crate::audio::job::{Input, Job, Output, spawn};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let failed = |_| "Trill couldn't read that recording".to_string();
@@ -64,7 +68,7 @@ async fn decode(clip: bytes::Bytes, rate: u32) -> Result<Vec<f32>, String> {
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("Trill couldn't read that recording".into());
     };
-    let max = u64::from(rate) * 4 * u64::from(MAX_SECS + 1);
+    let max = u64::from(rate) * 4 * u64::from(max_secs + 1);
     let mut pcm = Vec::new();
     let work = async {
         let feed = async {
@@ -79,7 +83,7 @@ async fn decode(clip: bytes::Bytes, rate: u32) -> Result<Vec<f32>, String> {
     let _ = child.start_kill();
     read.map_err(|_| "That recording took too long to read".to_string())?.map_err(failed)?;
     if pcm.len() as u64 > max {
-        return Err(format!("Messages can be up to {MAX_SECS} seconds"));
+        return Err(format!("Messages can be up to {max_secs} seconds"));
     }
     Ok(pcm.chunks_exact(4)
         .map(|f| (f32::from(i16::from_le_bytes([f[0], f[1]])) + f32::from(i16::from_le_bytes([f[2], f[3]]))) / 65_536.0)
@@ -133,8 +137,8 @@ fn assemble(samples: &[f32], rate: u32, (from, to, peak): (u32, u32, f32), with_
 }
 
 /// Get a clip ready to play.
-pub async fn prepare(clip: bytes::Bytes, with_chime: bool) -> Result<Arc<Voice>, String> {
-    let (a, b) = tokio::join!(decode(clip.clone(), 44_100), decode(clip, 48_000));
+pub async fn prepare(clip: bytes::Bytes, with_chime: bool, max_secs: u32) -> Result<Arc<Voice>, String> {
+    let (a, b) = tokio::join!(decode(clip.clone(), 44_100, max_secs), decode(clip, 48_000, max_secs));
     let (a, b) = (a?, b?);
     // Both are cut at the same moments, so players in a group stay together.
     let extent = extent(&b, 48_000).ok_or("There was nothing to hear in that recording")?;

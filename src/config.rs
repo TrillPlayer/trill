@@ -298,13 +298,15 @@ pub struct AnnounceConfig {
     /// Empty: the server's own choice.
     pub voice: String,
     pub speaker: String,
+    /// Words a minute, or 0 for as fast as Piper says them.
+    pub speed: u32,
     /// Two notes before each message.
     pub chime: bool,
 }
 
 impl Default for AnnounceConfig {
     fn default() -> Self {
-        AnnounceConfig { piper: String::new(), voice: String::new(), speaker: String::new(), chime: true }
+        AnnounceConfig { piper: String::new(), voice: String::new(), speaker: String::new(), speed: 155, chime: true }
     }
 }
 

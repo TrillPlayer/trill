@@ -3,6 +3,11 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## Next release
+
+- Typed announcements are spoken more slowly. Choose a **Speaking speed** in
+  **Settings → Announcements**.
+
 ## v0.1.14
 
 ### Announcements

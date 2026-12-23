@@ -5,7 +5,7 @@
 //! would be speaking as them.
 use super::settings::{Change, settings_of, tidy};
 use super::{S, check_admin, session_token};
-use crate::announce::{self, piper};
+use crate::announce::{self, pace, piper};
 use crate::core::Force;
 use crate::server::Server;
 use crate::tours::{base64_decode, base64_encode};
@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::{net::SocketAddr, sync::Arc, time::{Duration, Instant}};
 
-const SETTINGS: &[&str] = &["announce.piper", "announce.voice", "announce.speaker", "announce.chime"];
+const SETTINGS: &[&str] = &["announce.piper", "announce.voice", "announce.speaker", "announce.speed", "announce.chime"];
+/// Words a minute someone can choose, besides 0 for Piper's own speed.
+const SPEEDS: std::ops::RangeInclusive<u64> = 100..=300;
 /// Messages one person can send, and have spoken for them to check, a minute.
 const SENDS: usize = 10;
 const SPOKEN: usize = 30;
@@ -83,7 +85,7 @@ async fn speak(server: &Server, text: &str) -> Result<Vec<u8>, String> {
     let cfg = server.announce.read().clone();
     if cfg.piper.is_empty() { return Err("Typed messages need Piper. An admin can set it up in Settings → Announcements.".into()); }
     let _turn = BUSY.acquire().await;
-    piper::speak(&cfg.piper, &text, &cfg.voice, &cfg.speaker).await
+    pace::speak(&cfg.piper, &text, &cfg.voice, &cfg.speaker, cfg.speed).await
 }
 
 fn audio(wav: &[u8]) -> Response {
@@ -125,13 +127,13 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
     if !within_limit(user.id, "send", SENDS) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "That's a lot of announcements. Try again in a minute.");
     }
-    let (clip, kind) = match (a.text, a.audio) {
+    let (clip, kind, max_secs) = match (a.text, a.audio) {
         (Some(text), None) => match speak(&server, &text).await {
-            Ok(clip) => (clip, "typed"),
+            Ok(clip) => (clip, "typed", announce::MAX_SPOKEN_SECS),
             Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
         },
         (None, Some(audio)) => match base64_decode(&audio) {
-            Some(clip) if clip.len() <= announce::MAX_CLIP => (clip, "spoken"),
+            Some(clip) if clip.len() <= announce::MAX_CLIP => (clip, "spoken", announce::MAX_SECS),
             _ => return refuse(StatusCode::BAD_REQUEST, "Trill couldn't read that recording"),
         },
         _ => return refuse(StatusCode::BAD_REQUEST, "Type a message or record one"),
@@ -139,7 +141,7 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
     let chime = server.announce.read().chime;
     let voice = {
         let _turn = BUSY.acquire().await;
-        match announce::prepare(clip.into(), chime).await {
+        match announce::prepare(clip.into(), chime, max_secs).await {
             Ok(voice) => voice,
             Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
         }
@@ -198,6 +200,7 @@ async fn save_settings(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
             (_, Value::Null) => Ok(()),
             ("announce.piper", Value::String(v)) => address(v),
             ("announce.voice" | "announce.speaker", Value::String(v)) if v.len() <= 200 => Ok(()),
+            ("announce.speed", Value::Number(v)) if v.as_u64().is_some_and(|v| v == 0 || SPEEDS.contains(&v)) => Ok(()),
             ("announce.chime", Value::Bool(_)) => Ok(()),
             _ => Err(format!("{key} can't be set to that")),
         };
@@ -243,6 +246,8 @@ struct VoicePreview {
     voice: String,
     #[serde(default)]
     speaker: String,
+    /// Absent: the saved one.
+    speed: Option<u32>,
 }
 
 /// How a voice sounds, before choosing it.
@@ -251,8 +256,9 @@ async fn preview_voice(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
     let spoken = async {
         address(p.piper.trim())?;
         let text = message_text(&p.text)?;
+        let speed = p.speed.unwrap_or(server.announce.read().speed);
         let _turn = BUSY.acquire().await;
-        piper::speak(p.piper.trim(), &text, &p.voice, &p.speaker).await
+        pace::speak(p.piper.trim(), &text, &p.voice, &p.speaker, speed).await
     };
     match spoken.await {
         Ok(wav) => audio(&wav),

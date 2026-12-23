@@ -134,8 +134,8 @@ pub async fn speak(address: &str, text: &str, voice: &str, speaker: &str) -> Res
                         return Err("Piper sent audio Trill can't use".into());
                     }
                     pcm.extend_from_slice(&event.payload);
-                    if pcm.len() as u32 / (rate * u32::from(channels) * 2) > super::MAX_SECS {
-                        return Err(format!("That takes more than {} seconds to say. Try a shorter message.", super::MAX_SECS));
+                    if pcm.len() as u32 / (rate * u32::from(channels) * 2) > super::MAX_SPOKEN_SECS {
+                        return Err(format!("That takes more than {} seconds to say. Try a shorter message.", super::MAX_SPOKEN_SECS));
                     }
                 }
                 "audio-stop" => break,

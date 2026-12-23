@@ -8981,10 +8981,15 @@ async function announceSettingsCard() {
       fill(speaker, h("option", { value: "" }, "The first"), names.map((n) => h("option", { value: n, selected: n === now ? true : null }, n)));
     };
     drawSpeakers();
+    const pace = String(edited.speed ?? value("announce.speed") ?? 155);
+    const paces = [["120", "Very slow"], ["140", "Slow"], ["155", "Normal"], ["175", "Brisk"], ["200", "Fast"], ["0", "As fast as Piper says it"]];
+    if (!paces.some(([v]) => v === pace)) paces.unshift([pace, "Custom"]);
+    const speed = h("select", { "aria-label": "Speaking speed", disabled: !!fixed("announce.speed") }, paces.map(([v, name]) =>
+      h("option", { value: v, selected: v === pace ? true : null }, v === "0" ? name : `${name} (${v} words a minute)`)));
     const chime = h("input", { type: "checkbox", "aria-label": "Chime first", checked: (value("announce.chime") ?? true) ? true : null });
     const status = h("p", { class: problem ? "warn" : "muted", role: "status" }, problem || (voices ? `Connected: ${voices.length} voices.` : "Enter the address of a Piper server for typed messages. Recorded messages work without it."));
     const sample = h("input", { type: "text", maxlength: 200, value: edited.sample ?? "Dinner's ready. Come and get it!", "aria-label": "Words to try" });
-    const chosen = () => ({ piper: address.value.trim(), voice: voice.value, speaker: speakerField.hidden ? "" : speaker.value, sample: sample.value });
+    const chosen = () => ({ piper: address.value.trim(), voice: voice.value, speaker: speakerField.hidden ? "" : speaker.value, speed: Number(speed.value), sample: sample.value });
     const during = (button, job) => act(async () => {
       button.disabled = true;
       try { await job(); } finally { button.disabled = false; }
@@ -8994,7 +8999,7 @@ async function announceSettingsCard() {
     const listen = h("button", { type: "button", class: "btn quiet", disabled: !voices }, "Listen here");
     listen.addEventListener("click", during(listen, async () => {
       const now = chosen();
-      const r = await api("POST", "/api/settings/announce/preview", { piper: now.piper, text: now.sample, voice: now.voice, speaker: now.speaker });
+      const r = await api("POST", "/api/settings/announce/preview", { piper: now.piper, text: now.sample, voice: now.voice, speaker: now.speaker, speed: now.speed });
       if (r.error) throw new Error(r.error);
       await listenHere.play(r.audio);
     }));
@@ -9002,8 +9007,8 @@ async function announceSettingsCard() {
     const form = h("form", { onsubmit: act(async (e) => {
       e.preventDefault();
       const now = chosen(), set = {};
-      const want = { "announce.piper": now.piper || null, "announce.voice": now.voice || null, "announce.speaker": now.speaker || null, "announce.chime": chime.checked };
-      for (const [key, v] of Object.entries(want)) if (!fixed(key) && v !== (value(key) || (key === "announce.chime" ? value(key) ?? true : null))) set[key] = v;
+      const want = { "announce.piper": now.piper || null, "announce.voice": now.voice || null, "announce.speaker": now.speaker || null, "announce.speed": now.speed, "announce.chime": chime.checked };
+      for (const [key, v] of Object.entries(want)) if (!fixed(key) && v !== (key === "announce.chime" ? value(key) ?? true : key === "announce.speed" ? value(key) ?? 155 : value(key) || null)) set[key] = v;
       if (!Object.keys(set).length) { toast("Nothing changed"); return; }
       const r = await api("PUT", "/api/settings/announce", { set });
       if (!r.ok) throw new Error(r.error || "Couldn't save the settings");
@@ -9015,6 +9020,7 @@ async function announceSettingsCard() {
       h("div", { class: "field" }, h("span", {}, "Piper address", h("small", {}, "A Wyoming Piper server, such as the one Home Assistant uses.")), h("div", { class: "bar-row" }, address, check)),
       status,
       h("label", { class: "field" }, h("span", {}, "Voice"), voice), speakerField,
+      h("label", { class: "field" }, h("span", {}, "Speaking speed"), speed),
       h("div", { class: "field" }, h("span", {}, "Try it", h("small", {}, "Plays on this device only.")), h("div", { class: "bar-row" }, sample, listen)),
       h("div", { class: "field" }, h("span", {}, "Chime first"), h("label", { class: "switch" }, chime, "Two notes before each message")),
       h("div", { class: "bar-row library-settings-save" }, h("span", { class: "muted" }, "Saved into ", h("code", {}, data.file || "the config file"), "."), h("span", { class: "grow" }), save));

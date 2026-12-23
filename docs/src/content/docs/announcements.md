@@ -18,7 +18,8 @@ messages.
 
 With a keyboard, hold Space or Enter to talk and press Escape to discard.
 With a screen reader, press the button once to start and again to send.
-Messages can last up to 30 seconds, or 500 characters.
+Recordings can last up to 30 seconds, and typed messages can be up to 500
+characters.
 
 ## What happens to what's playing
 
@@ -70,6 +71,11 @@ same speech server Home Assistant uses. In **Settings → Announcements**, enter
 its address and port (usually 10200) and choose **Check**. Then pick a voice,
 try it with **Listen here** and save.
 
+**Speaking speed** sets how fast messages are spoken, whichever voice you
+choose. Trill times the voice and slows it down or speeds it up without
+changing its pitch. Normal is about 155 words a minute. Recordings always play
+as you said them.
+
 Voices marked as downloads are fetched by Piper the first time they're used,
 which can take a while. The settings are also in `trill.toml`:
 
@@ -77,6 +83,7 @@ which can take a while. The settings are also in `trill.toml`:
 [announce]
 piper = "192.168.1.10:10200"
 voice = "en_GB-alba-medium"
+speed = 155
 chime = true
 ```
 

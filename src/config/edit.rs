@@ -24,7 +24,7 @@ const BACKUPS: usize = 10;
 
 /// Settings the running server applies as soon as they're saved. Everything
 /// else is saved and takes effect when Trill restarts.
-const LIVE: &[&str] = &["lyrics.explicit_words", "announce.piper", "announce.voice", "announce.speaker", "announce.chime"];
+const LIVE: &[&str] = &["lyrics.explicit_words", "announce.piper", "announce.voice", "announce.speaker", "announce.speed", "announce.chime"];
 
 /// Edits are written one at a time.
 static WRITING: Mutex<()> = Mutex::new(());
