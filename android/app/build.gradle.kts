@@ -137,11 +137,13 @@ val syncWeb by tasks.registering(Sync::class) {
 val iconRes = layout.buildDirectory.dir("generated/trillIcon")
 val syncIcon by tasks.registering(Sync::class) {
     into(iconRes)
-    from(rootProject.file("../branding/light")) {
-        include("app-icon-512.png", "app-icon-192.png")
-        eachFile {
-            path = if (name == "app-icon-512.png") "drawable-nodpi/trill_icon_round.png" else "mipmap-xxxhdpi/trill_icon.png"
-        }
+    from(branding.resolve("app-icon-android.png")) {
+        rename { "trill_icon_foreground.png" }
+        into("drawable-nodpi")
+    }
+    from(branding.resolve("light/app-icon-192.png")) {
+        rename { "trill_icon.png" }
+        into("mipmap-xxxhdpi")
     }
     includeEmptyDirs = false
 }

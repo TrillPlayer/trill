@@ -13,7 +13,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 
 /** Songboard's four-row layout. Wrapped rows share a timestamp and highlight. */
-internal class VisualLyricsView(context: Context, face: Typeface, private val ink: Int, private val gold: Int) : View(context) {
+internal class VisualLyricsView(context: Context, face: Typeface, private val ink: Int, private val accent: Int) : View(context) {
     private val scale = resources.displayMetrics.density
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = face
@@ -110,7 +110,7 @@ internal class VisualLyricsView(context: Context, face: Typeface, private val in
         canvas.clipRect(0f, centre - 2f * pitch, width.toFloat(), centre + 2f * pitch)
         for (i in maxOf(0, start)..minOf(rows.lastIndex, end + 3)) {
             val row = rows[i]
-            paint.color = if (row.cue == highlight) gold else ink
+            paint.color = if (row.cue == highlight) accent else ink
             paint.alpha = if (row.cue == highlight) 255 else 175
             canvas.drawText(row.text, row.x, centre + (i - offset - 1.5f) * pitch + baseline, paint)
         }

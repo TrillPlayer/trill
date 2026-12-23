@@ -1,13 +1,13 @@
 .android-app .picker > .foot { flex: none; }
 .android-app .picker .foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid var(--line-2); margin-top: 6px; padding: 8px 12px 4px; }
-.android-app .picker .foot .linkish { width: auto; display: inline-block; padding: 0; color: var(--signal); text-decoration: underline; }
+.android-app .picker .foot .linkish { width: auto; display: inline-block; padding: 0; color: var(--link); text-decoration: underline; }
 .android-app .picker .foot a { display: inline-flex; align-items: center; gap: 5px; }
 .android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; }
 .android-app:not(.android-offline) :is(.native-downloads, .android-change-server) { display: none; }
 .android-offline .side > :not(.side-head, .native-downloads), .android-offline .tabs > :not(.native-downloads),
 .android-offline #picker .foot > a[href^="#"]:not([href="#/downloads"]) { display: none; }
 .android-offline #chip-name { font-size: 0; }
-.android-offline #chip-name::after { content: "This phone"; font-size: 14px; }
+.android-offline #chip-name::after { content: "This phone"; font-size: 18px; }
 .android-offline:not(.download-playing) .bar { display: none; }
 .download-playing :is(.extras, .transport .progress, .bar .skip-seconds) { display: none; }
 .android-offline .app:not(:has(.bar:not([hidden]))) { background: var(--alloy); }
@@ -28,6 +28,13 @@
 .android-offline-controls .book-chapter { margin-top: 12px; }
 .android-offline-controls .book-transport { justify-content: center; margin-bottom: 8px; }
 .android-offline-controls .buttons { justify-content: center; }
+/* On a phone it takes the places the player has online. The Downloads tab stands in for the link. */
+@media (max-width: 860px) {
+  .android-offline-controls { display: contents; }
+  .android-offline-controls > .linkish { display: none; }
+  .android-offline-controls .book-chapter { grid-area: player; }
+  .android-offline-controls .book-transport { grid-area: actions; }
+}
 @media (min-width: 861px) {
   .android-app .app:not(.queue-docked):has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
   .android-app .app:not(.queue-docked):has(.view.now) .bar { display: none; }

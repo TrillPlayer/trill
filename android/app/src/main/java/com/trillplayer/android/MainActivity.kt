@@ -6,12 +6,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
@@ -105,7 +108,7 @@ class MainActivity : ComponentActivity() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             setContentView(TextView(this).apply {
                 text = "Update Android System WebView to open Trill."
-                gravity = android.view.Gravity.CENTER
+                gravity = Gravity.CENTER
             })
             return
         }
@@ -115,10 +118,16 @@ class MainActivity : ComponentActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         web = WebView(this)
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val surface = Color.parseColor(if (dark) "#101D2A" else "#F8F5EF")
-        web.setBackgroundColor(surface)
+        web.setBackgroundColor(Color.parseColor(if (dark) "#151817" else "#E3E6E4"))
         webFrame = FrameLayout(this).apply {
-            setBackgroundColor(surface)
+            // Behind the system's bars: the colour of Trill's header above, and of its tabs below.
+            background = LayerDrawable(arrayOf(
+                ColorDrawable(Color.parseColor(if (dark) "#232826" else "#FFFFFF")),
+                ColorDrawable(Color.parseColor(if (dark) "#1C201E" else "#F3F5F4")),
+            )).apply {
+                setLayerGravity(1, Gravity.BOTTOM)
+                setLayerHeight(1, (96 * resources.displayMetrics.density).toInt())
+            }
             addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         setContentView(webFrame)

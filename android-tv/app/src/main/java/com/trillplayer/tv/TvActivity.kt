@@ -45,7 +45,6 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -80,14 +79,17 @@ private const val HOLD_MS = 1_200L
 private const val STEP_MS = 350L
 
 class TvActivity : ComponentActivity() {
-    private val navy = Color.rgb(16, 29, 42)
-    private val panel = Color.rgb(28, 49, 65)
-    private val ink = Color.rgb(220, 239, 248)
-    private val gold = Color.rgb(255, 188, 37)
-    private val muted = Color.rgb(164, 194, 210)
-    private val regular by lazy { font(500) }
-    private val strong by lazy { font(800) }
-    private val wordmark by lazy { font(760) }
+    private val black = Color.rgb(17, 19, 18)
+    private val panel = Color.rgb(38, 43, 40)
+    private val ink = Color.rgb(243, 246, 244)
+    private val muted = Color.rgb(192, 199, 195)
+    /** The control the remote is on. */
+    private val signal = Color.rgb(200, 30, 14)
+    /** What's playing: the position, the line being sung, the row in the queue. */
+    private val phosphor = Color.rgb(124, 255, 230)
+    private val regular by lazy { font("Medium") }
+    private val lyricFace by lazy { font("SemiBold") }
+    private val strong by lazy { font("Bold") }
     private val buildTime by lazy {
         val stamp = assets.open("trill-build-time.txt").bufferedReader().use { Instant.parse(it.readText().trim()) }
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z", Locale.ROOT)
@@ -174,6 +176,7 @@ class TvActivity : ComponentActivity() {
     ) {
         fun mark(current: Boolean) {
             marker.alpha = if (current) 1f else 0f
+            row.isActivated = current
             row.contentDescription = if (current) "$label, current track" else label
             if (!current) fill.level = 0
         }
@@ -386,7 +389,7 @@ class TvActivity : ComponentActivity() {
         val dialog = Dialog(this)
         val box = column().apply {
             setPadding(dp(26), dp(22), dp(26), dp(20))
-            background = surface(navy, 18, panel)
+            background = surface(black, 8, panel)
         }
         box.contentDescription = actions.title
         val options = ArrayList<View>()
@@ -485,8 +488,7 @@ class TvActivity : ComponentActivity() {
         }
     }
 
-    private fun rootBackground() = if (visualOn) ColorDrawable(Color.argb(150, 10, 19, 29))
-        else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(21, 49, 69), navy, Color.rgb(10, 19, 29)))
+    private fun rootBackground() = ColorDrawable(if (visualOn) Color.argb(150, 10, 13, 12) else black)
 
     private fun runMediaCommand(media: TvMediaKey, delta: Double?) {
         act {
@@ -533,9 +535,8 @@ class TvActivity : ComponentActivity() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(49), dp(49)))
-            addView(text("Trill", 38, ink).apply {
-                typeface = wordmark
-                letterSpacing = -.045f
+            addView(text("Trill", 39, ink, true).apply {
+                letterSpacing = -.03f
                 setSingleLine(true)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(7) })
@@ -572,16 +573,15 @@ class TvActivity : ComponentActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         stage.addView(nowOverlay, FrameLayout.LayoutParams(-1, -1))
-        visualLyrics = VisualLyricsView(this, strong, ink, gold)
+        visualLyrics = VisualLyricsView(this, strong, ink, phosphor)
         nowOverlay.addView(visualLyrics, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(12) })
         val card = row().apply {
             setPadding(dp(12), dp(12), dp(20), dp(12))
-            background = surface(Color.argb(170, 10, 19, 29), 16)
+            background = surface(Color.argb(170, 10, 13, 12), 8)
         }
         val cover = ImageView(this).apply {
             setImageResource(R.drawable.trill_tv_wren)
-            background = surface(navy, 10)
-            clipToOutline = true
+            setBackgroundColor(black)
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
         val words = column().apply { setPadding(dp(18), 0, 0, 0) }
@@ -621,10 +621,7 @@ class TvActivity : ComponentActivity() {
         body.addView(layout, LinearLayout.LayoutParams(-1, 0, 1f))
         val details = column()
         layout.addView(details, LinearLayout.LayoutParams(0, -1))
-        val cover = FrameLayout(this).apply {
-            background = surface(panel, 18)
-            clipToOutline = true
-        }
+        val cover = FrameLayout(this).apply { setBackgroundColor(panel) }
         art = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Artwork"
@@ -634,17 +631,17 @@ class TvActivity : ComponentActivity() {
         val overlay = column().apply {
             setPadding(dp(18), dp(24), dp(18), dp(13))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.TRANSPARENT, Color.argb(230, 10, 19, 29)))
+                intArrayOf(Color.TRANSPARENT, Color.argb(235, 5, 10, 9)))
         }
         progressOverlay = overlay
         cover.addView(overlay, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         timeline = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1_000
-            progressTintList = ColorStateList.valueOf(gold)
-            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(115, 220, 239, 248))
+            progressTintList = ColorStateList.valueOf(phosphor)
+            progressBackgroundTintList = ColorStateList.valueOf(Color.argb(71, 255, 255, 255))
             contentDescription = "Playback position"
         }
-        times = text("", 16, ink).apply { gravity = Gravity.END }
+        times = text("", 18, ink).apply { gravity = Gravity.END }
         overlay.addView(times, LinearLayout.LayoutParams(-1, -2))
         overlay.addView(timeline, LinearLayout.LayoutParams(-1, dp(9)).apply { topMargin = dp(5) })
 
@@ -654,7 +651,7 @@ class TvActivity : ComponentActivity() {
             marqueeRepeatLimit = -1
             isSelected = true
         }
-        val trackSubtitle = TvCreditsView(this, text("", 19, muted))
+        val trackSubtitle = TvCreditsView(this, text("", 20, muted))
         title = trackTitle
         subtitle = trackSubtitle
         details.addView(trackTitle, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
@@ -683,7 +680,7 @@ class TvActivity : ComponentActivity() {
         val panel = FrameLayout(this)
         playerPanel = panel
         layout.addView(panel, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(32) })
-        lyrics = TvLyricsView(this, regular, ink, muted, gold).apply { visibility = View.GONE }
+        lyrics = TvLyricsView(this, regular, lyricFace, ink, muted, phosphor).apply { visibility = View.GONE }
 
         paintPlayer()
         showPane(initial)
@@ -749,7 +746,7 @@ class TvActivity : ComponentActivity() {
             if (visualOn) contentDescription = "Visualiser on. Turn off"
             imageTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_activated), intArrayOf()),
-                intArrayOf(navy, gold, ink),
+                intArrayOf(ink, phosphor, ink),
             )
         }
         val previous = transportButton("Previous track", R.drawable.trill_tv_previous) { command("playlist", "index", "-1") }
@@ -1130,7 +1127,7 @@ class TvActivity : ComponentActivity() {
         val dialog = Dialog(this)
         val box = column().apply {
             setPadding(dp(26), dp(22), dp(26), dp(20))
-            background = surface(navy, 18, panel)
+            background = surface(black, 8, panel)
         }
         box.addView(text(question, 21, ink).apply { setPadding(dp(4), 0, dp(4), dp(14)) })
         val options = answers.map { (label, run) ->
@@ -1299,9 +1296,9 @@ class TvActivity : ComponentActivity() {
         content.addView(heading, LinearLayout.LayoutParams(-1, dp(52)))
         val results = list(content)
         val scroller = results.parent as ScrollView
-        val badge = text("", 64, navy, true).apply {
+        val badge = text("", 64, ink, true).apply {
             gravity = Gravity.CENTER
-            background = surface(gold, 24)
+            background = surface(signal, 8)
             visibility = View.GONE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -1423,8 +1420,8 @@ class TvActivity : ComponentActivity() {
 
     private fun addPopularityBar(entry: Button, level: Int) {
         val fill = ClipDrawable(StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), surface(Color.argb(40, 82, 52, 0), 11))
-            addState(intArrayOf(), surface(Color.argb(43, 255, 188, 37), 11))
+            addState(intArrayOf(android.R.attr.state_focused), surface(Color.argb(56, 0, 0, 0), 7))
+            addState(intArrayOf(), surface(Color.argb(31, 243, 246, 244), 7))
         }, Gravity.START, ClipDrawable.HORIZONTAL).apply { this.level = level }
         val padding = intArrayOf(entry.paddingStart, entry.paddingTop, entry.paddingEnd, entry.paddingBottom)
         entry.background = LayerDrawable(arrayOf(entry.background, fill))
@@ -1634,8 +1631,8 @@ class TvActivity : ComponentActivity() {
         val duration = item.optDouble("duration", 0.0).takeIf { it > 0 }?.let(::clock).orEmpty()
         val label = listOf(title, artist, duration).filter(String::isNotBlank).joinToString(", ")
         val fill = ClipDrawable(StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), ColorDrawable(Color.argb(50, 82, 52, 0)))
-            addState(intArrayOf(), ColorDrawable(Color.argb(53, 255, 188, 37)))
+            addState(intArrayOf(android.R.attr.state_focused), ColorDrawable(Color.argb(56, 0, 0, 0)))
+            addState(intArrayOf(), ColorDrawable(Color.argb(51, 124, 255, 230)))
         }, Gravity.START, ClipDrawable.HORIZONTAL)
         val row = FrameLayout(this).apply {
             background = focusSurface(primary = false)
@@ -1654,8 +1651,7 @@ class TvActivity : ComponentActivity() {
         }
         val cover = ImageView(this).apply {
             setImageResource(R.drawable.trill_tv_wren)
-            background = surface(navy, 5)
-            clipToOutline = true
+            setBackgroundColor(black)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         content.addView(cover, LinearLayout.LayoutParams(dp(53), dp(53)))
@@ -1663,14 +1659,14 @@ class TvActivity : ComponentActivity() {
             isDuplicateParentStateEnabled = true
             setPadding(dp(14), 0, dp(14), 0)
         }
-        details.addView(text(title, 21, ink, bold = true).queueText(ink))
-        if (artist.isNotEmpty()) details.addView(text(artist, 16, muted).queueText(muted))
+        details.addView(text(title, 23, ink, bold = true).queueText(ink, playing = phosphor))
+        if (artist.isNotEmpty()) details.addView(text(artist, 17, muted).queueText(muted))
         content.addView(details, LinearLayout.LayoutParams(0, -2, 1f))
-        content.addView(text(duration, 18, muted).queueText(muted).apply { gravity = Gravity.END },
+        content.addView(text(duration, 19, muted).queueText(muted).apply { gravity = Gravity.END },
             LinearLayout.LayoutParams(dp(76), -2))
         val marker = ImageView(this).apply {
             setImageResource(R.drawable.trill_tv_play)
-            imageTintList = queueColors(gold)
+            imageTintList = queueColors(phosphor)
             isDuplicateParentStateEnabled = true
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             alpha = 0f
@@ -1684,15 +1680,16 @@ class TvActivity : ComponentActivity() {
         return QueueRow(row, cover, fill, marker, label, artSource, artKey).apply { mark(false) }
     }
 
-    private fun TextView.queueText(color: Int): TextView = apply {
+    private fun TextView.queueText(color: Int, playing: Int = color): TextView = apply {
         isDuplicateParentStateEnabled = true
-        setTextColor(queueColors(color))
+        setTextColor(queueColors(color, playing))
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
 
-    private fun queueColors(color: Int) = ColorStateList(
-        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(navy, color),
+    private fun queueColors(color: Int, playing: Int = color) = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_activated), intArrayOf()),
+        intArrayOf(ink, playing, color),
     )
 
     private fun paintQueue() {
@@ -1782,10 +1779,7 @@ class TvActivity : ComponentActivity() {
         entry.tag = actions
         entry.compoundDrawablePadding = dp(14)
         entry.setPadding(dp(8), 0, dp(17), 0)
-        fun picture(bitmap: Bitmap) = RoundedBitmapDrawableFactory.create(resources, bitmap).apply {
-            cornerRadius = dp(6).toFloat()
-            setBounds(0, 0, side, side)
-        }
+        fun picture(bitmap: Bitmap) = BitmapDrawable(resources, bitmap).apply { setBounds(0, 0, side, side) }
         val initial = if (iconResource != 0) BitmapFactory.decodeResource(resources, iconResource) else initialTile(name)
         entry.setCompoundDrawablesRelative(picture(initial), null, null, null)
         if (icon.isNotBlank()) slots += ArtSlot(entry, icon, icon) { bitmap ->
@@ -1833,7 +1827,7 @@ class TvActivity : ComponentActivity() {
         val size = dp(41)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val shades = intArrayOf(Color.rgb(44, 82, 107), Color.rgb(70, 62, 110), Color.rgb(36, 94, 84), Color.rgb(108, 72, 48), Color.rgb(96, 50, 74))
+        val shades = intArrayOf(Color.rgb(74, 82, 78), Color.rgb(91, 14, 60), Color.rgb(20, 78, 70), Color.rgb(122, 22, 11))
         canvas.drawColor(shades[(letter.hashCode() and 0x7fffffff) % shades.size])
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink
@@ -1851,7 +1845,7 @@ class TvActivity : ComponentActivity() {
         body.addView(text("Audio output", 36, ink, true))
         val results = list(body)
         val report = TvAudio.inspect(getSystemService(AudioManager::class.java), TvPlaybackService.audioDevice)
-        results.addView(text(report.route, 27, gold, true))
+        results.addView(text(report.route, 27, phosphor, true))
         results.addView(text("Trill playback · Stereo PCM up to 48 kHz", 21, muted))
         speakerDelayControls(results)
         listOf("HDMI formats supported for direct playback" to report.direct,
@@ -2089,8 +2083,8 @@ class TvActivity : ComponentActivity() {
         notice.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
     }
 
-    private fun font(weight: Int): Typeface = Typeface.Builder(assets, "ui/Nunito.ttf")
-        .setFontVariationSettings("'wght' $weight").build() ?: Typeface.DEFAULT
+    private fun font(weight: String): Typeface =
+        Typeface.Builder(assets, "ui/BarlowSemiCondensed-$weight.ttf").build() ?: Typeface.DEFAULT
 
     private fun text(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = value
@@ -2103,7 +2097,7 @@ class TvActivity : ComponentActivity() {
     private fun button(label: String, compact: Boolean = false, primary: Boolean = false, action: () -> Unit) =
         Button(this).apply {
             text = label
-            textSize = if (compact) 17f else 20f
+            textSize = if (compact) 18f else 21f
             typeface = strong
             setAllCaps(false)
             setPadding(dp(if (compact) 9 else 17), 0, dp(if (compact) 9 else 17), 0)
@@ -2114,8 +2108,8 @@ class TvActivity : ComponentActivity() {
             ellipsize = TextUtils.TruncateAt.END
             background = focusSurface(primary)
             defaultFocusHighlightEnabled = false
-            setTextColor(if (primary) ColorStateList.valueOf(navy) else ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(navy, ink),
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(ink, if (primary) black else ink),
             ))
             setOnClickListener { action() }
         }
@@ -2129,8 +2123,7 @@ class TvActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(width), dp(if (large) 54 else 46))
             background = focusSurface(primary = false)
             defaultFocusHighlightEnabled = false
-            imageTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                intArrayOf(navy, ink))
+            imageTintList = ColorStateList.valueOf(ink)
             setOnClickListener { action() }
         }
 
@@ -2147,20 +2140,20 @@ class TvActivity : ComponentActivity() {
         typeface = regular
         setPadding(dp(15), 0, dp(15), 0)
         background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), surface(panel, 11, gold))
-            addState(intArrayOf(), surface(panel, 11))
+            addState(intArrayOf(android.R.attr.state_focused), surface(panel, 7, signal))
+            addState(intArrayOf(), surface(panel, 7))
         }
     }
 
     private fun focusSurface(primary: Boolean): StateListDrawable = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), surface(if (primary) ink else gold, 11))
-        addState(intArrayOf(), surface(if (primary) gold else panel, 11))
+        addState(intArrayOf(android.R.attr.state_focused), surface(signal, 7))
+        addState(intArrayOf(), surface(if (primary) ink else panel, 7))
     }
 
     private fun surface(color: Int, radius: Int, border: Int? = null) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
-        border?.let { setStroke(dp(2), it) }
+        border?.let { setStroke(dp(3), it) }
     }
 
     private fun list(parent: LinearLayout): LinearLayout {

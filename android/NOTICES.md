@@ -7,7 +7,7 @@ https://github.com/TrillPlayer/trill.
 The Trill SlimProto engine (LGPL-2.1-only) and projectM 4.1.8 (LGPL 2.1)
 are free software provided without warranty. Trill modifies projectM's beat
 response. The Android Rust wrapper is Apache-2.0. The original Trill presets
-are supplied under Apache-2.0. Nunito uses the SIL Open Font License.
+are supplied under Apache-2.0. Barlow uses the SIL Open Font License.
 
 The APK includes both libraries' corresponding source, native wrappers,
 build scripts and the projectM patch in assets/licenses/relink.tar.

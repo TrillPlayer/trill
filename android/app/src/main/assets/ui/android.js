@@ -134,7 +134,7 @@ window.TrillAndroid = (() => {
       h("img", { src: "/ui/trill-logo-horizontal-light.svg", alt: "Trill" })),
     h("h1", {}, "Connect to Trill"),
     h("p", {}, "This app is a client for the Trill music server. If you don’t have one yet, ",
-      h("a", { href: "https://trillplayer.com/#start" }, "set up a Trill server"), " first."),
+      h("a", { href: "https://trillplayer.com/get/" }, "set up a Trill server"), " first."),
     scanStatus, results, retry,
     h("label", { for: "trill-address" }, "Server address"),
     field, error, submit,

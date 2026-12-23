@@ -37,10 +37,10 @@ internal class TvAlbumGrid(
     data class Album(val id: Long, val title: String, val artist: String, val cover: String)
     private data class Cell(val x: Int, val y: Int)
 
-    private val background = Color.rgb(16, 29, 42)
-    private val placeholder = Color.rgb(28, 49, 65)
-    private val gold = Color.rgb(255, 188, 37)
-    private val ink = Color.rgb(220, 239, 248)
+    private val background = Color.rgb(10, 13, 12)
+    private val placeholder = Color.rgb(38, 43, 40)
+    private val signal = Color.rgb(200, 30, 14)
+    private val ink = Color.rgb(243, 246, 244)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val label = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink
@@ -270,9 +270,9 @@ internal class TvAlbumGrid(
         }
         if (cells[center] != null) {
             rect.set(midX - half, midY - half, midX + half, midY + half)
-            paint.color = gold
+            paint.color = signal
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3 * density
+            paint.strokeWidth = 5 * density
             canvas.drawRect(rect, paint)
             paint.style = Paint.Style.FILL
         }
@@ -282,11 +282,11 @@ internal class TvAlbumGrid(
         paint.shader = glow
         canvas.drawRect(0f, height - 94 * density, width.toFloat(), height.toFloat(), paint)
         paint.shader = null
-        label.textSize = 24 * density
+        label.textSize = 29 * density
         val title = TextUtils.ellipsize(restingTitle, label, width * .83f, TextUtils.TruncateAt.END)
-        canvas.drawText(title, 0, title.length, midX, height - (if (restingArtist.isBlank()) 24 else 39) * density, label)
+        canvas.drawText(title, 0, title.length, midX, height - (if (restingArtist.isBlank()) 24 else 41) * density, label)
         if (restingArtist.isNotBlank()) {
-            label.textSize = 15 * density
+            label.textSize = 18 * density
             val artist = TextUtils.ellipsize(restingArtist, label, width * .83f, TextUtils.TruncateAt.END)
             canvas.drawText(artist, 0, artist.length, midX, height - 17 * density, label)
         }

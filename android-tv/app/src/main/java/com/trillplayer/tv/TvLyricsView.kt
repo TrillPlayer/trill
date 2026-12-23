@@ -2,6 +2,7 @@ package com.trillplayer.tv
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Typeface
 import android.widget.ImageView
 import android.view.View
@@ -14,10 +15,15 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Lines already sung fall back, and the ones to come wait a little brighter. */
+private val SUNG = Color.rgb(126, 135, 131)
+private val TO_COME = Color.rgb(169, 177, 173)
+
 /** Displays one song's lyrics and keeps the current line in view. */
 internal class TvLyricsView(
     context: Context,
     private val face: Typeface,
+    private val timedFace: Typeface,
     private val ink: Int,
     private val muted: Int,
     private val accent: Int,
@@ -68,7 +74,7 @@ internal class TvLyricsView(
             lines.addView(label(plain, 26f, ink).apply { setLineSpacing(dp(6).toFloat(), 1f) })
         } else {
             timestamps = timed.map { it.startMs }
-            timed.forEach { lines.addView(label(it.text, 28f, ink)) }
+            timed.forEach { lines.addView(label(it.text, 35f, TO_COME).apply { typeface = timedFace }) }
             padLastLine()
         }
     }
@@ -164,8 +170,8 @@ internal class TvLyricsView(
             (lines.getChildAt(index) as TextView).setTextColor(
                 when {
                     cue != null && at == cue -> accent
-                    index < next -> muted
-                    else -> ink
+                    index < next -> SUNG
+                    else -> TO_COME
                 },
             )
         }
