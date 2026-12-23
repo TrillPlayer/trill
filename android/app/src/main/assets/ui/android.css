@@ -5,6 +5,7 @@
 .android-app .picker .foot svg, .android-download-icon svg { width: 18px; height: 18px; }
 .android-app:not(.android-offline, .android-demo) :is(.native-downloads, .android-change-server) { display: none; }
 .android-demo #picker .who .mini { display: none; }
+.android-demo :is(#dj-btn, a[href="#/christmas"]) { display: none; }
 .android-demo-links { justify-content: center; }
 .android-offline .side > :not(.side-head, .native-downloads), .android-offline .tabs > :not(.native-downloads),
 .android-offline #picker .foot > a[href^="#"]:not([href="#/downloads"]) { display: none; }
