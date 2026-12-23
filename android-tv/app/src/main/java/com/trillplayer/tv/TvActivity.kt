@@ -1179,7 +1179,8 @@ class TvActivity : ComponentActivity() {
         val params = go?.optJSONObject("params")
         val albumId = params?.takeIf { it.optString("mode") == "tracks" && it.optString("library_id") != "audiobooks" }
             ?.optLong("album_id", -1)?.takeIf { it >= 0 }
-        val trackId = actions?.optJSONObject("more")?.optJSONObject("params")
+        // The item says what it is; servers before 0.1.9 said so in its + menu.
+        val trackId = (item.optJSONObject("params") ?: actions?.optJSONObject("more")?.optJSONObject("params"))
             ?.optString("track_id")?.takeIf(String::isNotBlank)
         val next = actions?.optJSONObject("add-hold")?.let { menuCommand(it) }
         val add = actions?.optJSONObject("add")?.let { menuCommand(it) }
