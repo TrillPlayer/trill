@@ -303,6 +303,74 @@ function setPickerStates(states) {
     id, { ...state, sleepUntil: deadline(state.sleep_in), bedtimeUntil: deadline(state.bedtime_in) },
   ]));
 }
+// Bedtime mode: while a bedtime story runs on the chosen player, Trill is
+// only Now Playing, always dark and without navigation, until someone exits.
+// It outlasts the story, so the screen doesn't turn bright on a sleeper, and
+// a reload, for as long as a night might last.
+const BEDTIME_LINGER = 8 * 3600_000;
+const bedtimeSaved = () => { try { return JSON.parse(store.get("bedtime_mode")) || {}; } catch { return {}; } };
+const bedtimeMode = { on: false, ends: 0, from: null };
+{
+  const { player, ends, left } = bedtimeSaved();
+  if (!left && player && player === S.pid && Date.now() < ends + BEDTIME_LINGER) Object.assign(bedtimeMode, { on: true, ends });
+}
+const saveBedtime = (left) => store.set("bedtime_mode", JSON.stringify({ player: S.pid, ends: bedtimeMode.ends, left }));
+// When the chosen player's story ends, by this device's clock.
+function bedtimeEnds() {
+  const until = pstate[S.pid]?.bedtimeUntil;
+  return until == null || mobile?.local ? null : Date.now() + until - performance.now();
+}
+function followBedtime() {
+  const ends = bedtimeEnds();
+  if (ends != null && bedtimeMode.on) {
+    if (Math.abs(bedtimeMode.ends - ends) > 5000) { bedtimeMode.ends = ends; saveBedtime(false); }
+  } else if (ends != null) {
+    // Having exited, stay out until this player starts or extends a story.
+    const last = bedtimeSaved();
+    if (!last.left || last.player !== S.pid || Math.abs(last.ends - ends) > 60_000) whenIdle("bedtime", enterBedtime);
+  }
+  paintBedtime();
+}
+function enterBedtime() {
+  const ends = bedtimeEnds();
+  if (bedtimeMode.on || ends == null) return;
+  Object.assign(bedtimeMode, { on: true, ends, from: location.hash || "#/music" });
+  saveBedtime(false);
+  showBedtime();
+  if (location.hash === "#/now") route();
+  else location.hash = "#/now";
+}
+function exitBedtime() {
+  const { from } = bedtimeMode;
+  Object.assign(bedtimeMode, { on: false, from: null });
+  saveBedtime(true);
+  showBedtime();
+  if (from && from !== location.hash) location.hash = from;
+  else route();
+}
+function showBedtime() {
+  const { on } = bedtimeMode;
+  document.documentElement.toggleAttribute("data-bedtime", on);
+  applyTheme();
+  mobile?.setDarkBars?.(on);
+  $(".bedtime-bar")?.remove();
+  if (on) {
+    $(".app").prepend(h("header", { class: "bedtime-bar" }, svgIcon("moon"),
+      h("div", { class: "bedtime-copy" }, h("b", {}, "Bedtime"), h("small", {})),
+      h("button", { type: "button", class: "btn", "aria-label": "Exit bedtime mode", onclick: exitBedtime }, "Exit")));
+    paintBedtime();
+  }
+  syncQueue();
+}
+function paintBedtime() {
+  const label = $(".bedtime-bar small");
+  if (!label) return;
+  const ends = bedtimeEnds(), minutes = Math.max(1, Math.ceil((ends - Date.now()) / 60_000));
+  const when = ends != null ? `Switches off in ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`}`
+    : waitingForPlayer ? "Reconnecting" : S.players.length ? "Story finished" : "";
+  const text = [S.pid ? playerName(S.pid) : "", when].filter(Boolean).join(" · ");
+  if (label.textContent !== text) label.textContent = text;
+}
 const playerName = (id) => mobile?.isPhone(id) ? "This phone" : S.players.find((p) => p.playerid === id)?.name
   || (id === store.get("player") ? store.get("player_name") : null) || id;
 function receivePlayers(players, states, local) {
@@ -335,6 +403,7 @@ function receivePlayers(players, states, local) {
   if (wasWaiting && !waitingForPlayer) refreshStatus();
   if (!wasWaiting && waitingForPlayer) S.bookPage?.();
   if (wasWaiting !== waitingForPlayer) S.refreshListening?.();
+  followBedtime();
   return before !== S.pid;
 }
 let playersInFlight = null;
@@ -392,6 +461,7 @@ function choosePlayer(id) {
   closePicker();
   connectEvents();
   refreshStatus().then(route);
+  followBedtime();
 }
 // ---------------------------------------------------------------- this browser as a player
 // "Play in this browser": the server makes this browser a player and
@@ -943,6 +1013,7 @@ setInterval(() => {
   if (pickerOpen()) updatePickerTimers($(".picker-players"));
   const rooms = $(".rooms", view);
   if (rooms) updatePickerTimers(rooms);
+  paintBedtime();
   if (mobile?.local) return;
   if (S.status?.mode !== "play") return;
   if (!S.seeking) paintClock();
@@ -1555,6 +1626,10 @@ async function showRandomGrid() {
 }
 
 async function route() {
+  if (bedtimeMode.on && location.hash !== "#/now") {
+    history.replaceState(null, "", "#/now");
+    lastHash = location.hash;
+  }
   if (location.hash === RANDOM_GRID_HASH && (!mobile || mobile.online)) {
     try { await showRandomGrid(); } catch (error) {
       if (location.hash === RANDOM_GRID_HASH) {
@@ -1740,6 +1815,7 @@ window.addEventListener("hashchange", () => {
   route();
 });
 function closeNowPlaying() {
+  if (bedtimeMode.on) return;
   clearTimeout(searchTimer);
   if (history.state?.nowHasBack) history.back();
   else location.replace(mobile?.local ? "#/downloads" : "#/music");
@@ -6638,7 +6714,7 @@ const bookLeft = (ms) => {
 function listeningPane() {
   const pane = store.get("listeningPane");
   if (pane === "chapters" && S.status?.audiobook) return pane;
-  if (pane === "queue" && !$(".app").classList.contains("queue-docked")) return pane;
+  if (pane === "queue" && !bedtimeMode.on && !$(".app").classList.contains("queue-docked")) return pane;
   return "";
 }
 function showListeningPane(pane) {
@@ -6659,7 +6735,7 @@ function paintListeningPane() {
   title.hidden = pane !== "chapters";
   for (const button of view.querySelectorAll("[data-pane]")) {
     button.setAttribute("aria-pressed", String(button.dataset.pane === pane));
-    if (button.dataset.pane === "queue") button.hidden = $(".app").classList.contains("queue-docked");
+    if (button.dataset.pane === "queue") button.hidden = bedtimeMode.on || $(".app").classList.contains("queue-docked");
   }
   if (pane === "chapters" && nav.dataset.shown !== "chapters") requestAnimationFrame(() => $("#book-now")?.updateChapters?.(S.status?.audiobook?.chapter, true));
   nav.dataset.shown = pane;
@@ -6814,7 +6890,7 @@ const queuePanel = h("aside", { class: "queue", id: "queue", "aria-label": "Queu
 // A single queue follows the player. Moving it at the breakpoint keeps the
 // loaded pages and doesn't require re-routing the main view or reloading lyrics.
 function syncQueue() {
-  const docked = widePlayer.matches && (!mobile || mobile.online && !mobile.local);
+  const docked = widePlayer.matches && !bedtimeMode.on && (!mobile || mobile.online && !mobile.local);
   const app = $(".app");
   app.classList.toggle("queue-docked", docked);
   const now = view.classList.contains("now") && !mobile?.local && !!S.status;
@@ -8122,10 +8198,12 @@ async function loadPrefs() {
 function applyTheme() {
   const theme = S.prefs?.theme ?? store.get("theme") ?? "auto";
   store.set("theme", theme);
-  if (theme === "auto") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme;
+  const shown = bedtimeMode.on ? "dark" : theme;
+  if (shown === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = shown;
 }
 applyTheme();
+if (bedtimeMode.on) showBedtime();
 async function savePrefs(change, message = "Saved") {
   const r = await api("PUT", "/api/me/prefs", change);
   if (!r.ok) throw new Error(r.error || "Couldn't save that");
@@ -9989,7 +10067,7 @@ function profileEditor(house, name) {
     // Their preferences: the player to control and the page to open at.
     await loadPrefs();
     const home = S.prefs?.home_player;
-    if (home && home !== S.pid && !new URLSearchParams(location.search).get("player") && !mobile?.local
+    if (home && home !== S.pid && !bedtimeMode.on && !new URLSearchParams(location.search).get("player") && !mobile?.local
       && S.players.some((p) => p.playerid === home)) {
       S.pid = home; store.set("player", home); store.set("player_name", playerName(home));
     }

@@ -121,14 +121,7 @@ class MainActivity : ComponentActivity() {
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         web.setBackgroundColor(Color.parseColor(if (dark) "#151817" else "#E3E6E4"))
         webFrame = FrameLayout(this).apply {
-            // Behind the system's bars: the colour of Trill's header above, and of its tabs below.
-            background = LayerDrawable(arrayOf(
-                ColorDrawable(Color.parseColor(if (dark) "#232826" else "#FFFFFF")),
-                ColorDrawable(Color.parseColor(if (dark) "#1C201E" else "#F3F5F4")),
-            )).apply {
-                setLayerGravity(1, Gravity.BOTTOM)
-                setLayerHeight(1, (96 * resources.displayMetrics.density).toInt())
-            }
+            background = barColours(if (dark) "#232826" else "#FFFFFF", if (dark) "#1C201E" else "#F3F5F4")
             addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         setContentView(webFrame)
@@ -208,6 +201,26 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (::web.isInitialized && intent.action == OPEN_NOW_PLAYING) {
             web.evaluateJavascript("location.hash = '#/now'", null)
+        }
+    }
+
+    // Behind the system's bars: the colour of Trill's header above, and of its tabs below.
+    private fun barColours(top: String, bottom: String) = LayerDrawable(arrayOf(
+        ColorDrawable(Color.parseColor(top)),
+        ColorDrawable(Color.parseColor(bottom)),
+    )).apply {
+        setLayerGravity(1, Gravity.BOTTOM)
+        setLayerHeight(1, (96 * resources.displayMetrics.density).toInt())
+    }
+
+    // Bedtime mode is dark to the edges, whatever the phone's own theme.
+    private fun setDarkBars(enabled: Boolean) {
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        webFrame.background = if (enabled) barColours("#0A0C0B", "#0A0C0B")
+            else barColours(if (dark) "#232826" else "#FFFFFF", if (dark) "#1C201E" else "#F3F5F4")
+        WindowCompat.getInsetsController(window, webFrame).run {
+            isAppearanceLightStatusBars = !enabled && !dark
+            isAppearanceLightNavigationBars = !enabled && !dark
         }
     }
 
@@ -394,6 +407,7 @@ class MainActivity : ComponentActivity() {
             contextState()
         }
         "request" -> request(data)
+        "darkBars" -> { setDarkBars(data.getBoolean("enabled")); true }
         "gridFullscreen" -> { setGridFullscreen(data.getBoolean("enabled")); true }
         "shareFile" -> shareFile(data)
         "shareAudio" -> { audioShare.choose(api, requireAccount()); true }

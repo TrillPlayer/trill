@@ -441,6 +441,8 @@ window.TrillAndroid = (() => {
     }
     const popup = $(":popover-open:not(#toast)");
     if (popup) { popup.hidePopover(); return true; }
+    // Bedtime mode has no page to go back to: Back leaves the app, still in it.
+    if (root.hasAttribute("data-bedtime")) return false;
     if (pairing && context.signedIn) {
       pairing = false;
       load().catch((e) => toast(e.message, true));
@@ -460,6 +462,7 @@ window.TrillAndroid = (() => {
       if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);
       call("gridFullscreen", { enabled }).catch(() => {});
     },
+    setDarkBars: (enabled) => { call("darkBars", { enabled }).catch(() => {}); },
     setGridInsets: (top, right, bottom) => {
       for (const [edge, inset] of Object.entries({ top, right, bottom })) {
         root.style.setProperty(`--grid-cutout-${edge}`, `${inset}px`);
