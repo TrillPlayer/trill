@@ -182,6 +182,21 @@ fn keep(table: &str, key_col: &str, key: &str, value: &Value, days: i64) {
     ));
 }
 
+/// Keep an answer for `days`. When a provider failed while it was put together
+/// (`since`: when that began), ask again in an hour instead, and leave what
+/// was kept before as it was.
+fn keep_answer(table: &str, key_col: &str, key: &str, value: &Value, days: i64, kinds: &[&str], since: i64) {
+    if !crate::plugins::failed_since(kinds, since) {
+        return keep(table, key_col, key, value, days);
+    }
+    let t = now();
+    with(|c| c.execute(
+        &format!("INSERT INTO {table}({key_col}, fetched, refresh_after, info) VALUES(?1, ?2, ?3, ?4)
+                  ON CONFLICT({key_col}) DO UPDATE SET refresh_after = excluded.refresh_after"),
+        rusqlite::params![key, t, t + RETRY, value.to_string()],
+    ));
+}
+
 /// A genre lookup's result for an album: `Some(None)` when it found nothing
 /// (in the last month), `None` when it hasn't been looked up.
 pub fn suggestion(album_key: &str) -> Option<Option<Value>> {
@@ -1004,9 +1019,10 @@ pub async fn artist_info(lib: std::sync::Arc<Library>, artist_id: u32, author: b
     let fetch = {
         let (lib, who, key) = (lib.clone(), who.clone(), cache_name.clone());
         move |need_bio: bool| async move {
+            let since = now();
             let mut fresh = fetch_info(&who, author, need_bio).await;
             fresh.v = INFO_VERSION;
-            keep("artist_info", "artist_fold", &key, &json!(fresh), 30);
+            keep_answer("artist_info", "artist_fold", &key, &json!(fresh), 30, &["artist_bio", "artist_photo", "related_artists"], since);
             if fresh.bio.is_some() {
                 let (name, f2) = (who.name.clone(), fresh.clone());
                 let _ = tokio::task::spawn_blocking(move || save_bio(artist_dir(&lib, artist_id).as_deref(), &name, &f2)).await;
@@ -1099,12 +1115,13 @@ pub async fn artist_albums(lib: std::sync::Arc<Library>, name: &str, artist_id: 
     };
     let key = who.key.clone();
     let fetch = |who: Who, key: String| async move {
+        let since = now();
         let found = crate::plugins::ask("artist_albums", who.input()).await;
         let v = match &found {
             Some((source, a)) => json!({"source": source, "albums": a["albums"]}),
             None => json!({}),
         };
-        keep("artist_albums", "artist_fold", &key, &v, if found.is_some() { 14 } else { 3 });
+        keep_answer("artist_albums", "artist_fold", &key, &v, if found.is_some() { 14 } else { 3 }, &["artist_albums"], since);
         v
     };
     let v = match cached("artist_albums", "artist_fold", &key) {
@@ -1194,12 +1211,13 @@ async fn album_intro(lib: std::sync::Arc<Library>, album: AlbumId, key: String) 
             let (key, intro_key) = (key.clone(), intro_key.clone());
             move || async move {
                 let _busy = crate::activity::begin("lookup", "Looking up an album", al.title.clone());
+                let since = now();
                 let found = crate::plugins::ask("album_info", json!({"artist": al.artist, "album": al.title})).await;
                 let v = match &found {
                     Some((source, a)) => json!({"text": a["text"], "url": a["url"], "source": source}),
                     None => json!({}),
                 };
-                keep("album_article", "album_key", &key, &v, if found.is_some() { 365 } else { 30 });
+                keep_answer("album_article", "album_key", &key, &v, if found.is_some() { 365 } else { 30 }, &["album_info"], since);
                 keep("intros", "key", &intro_key, &v, 0);
                 if let (Some(dir), Some(text)) = (dir, v["text"].as_str()) {
                     let source = nfo::Source { field: "review".into(), from: v["source"].as_str().unwrap_or_default().into(), url: v["url"].as_str().unwrap_or_default().into(), fetched: nfo::now() };
@@ -1239,9 +1257,10 @@ pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Opti
         let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());
         move || async move {
             let _busy = crate::activity::begin("lookup", "Looking up an album's credits", title.clone());
+            let since = now();
             let found = crate::plugins::ask_merged("album_details", json!({"artist": artist, "album": title})).await;
             let v = found.unwrap_or_else(|| json!({}));
-            keep("album_details", "album_key", &key, &v, if v.as_object().is_some_and(|o| !o.is_empty()) { 365 } else { 7 });
+            keep_answer("album_details", "album_key", &key, &v, if v.as_object().is_some_and(|o| !o.is_empty()) { 365 } else { 7 }, &["album_details"], since);
             v
         }
     };

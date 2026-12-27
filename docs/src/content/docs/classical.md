@@ -84,7 +84,7 @@ three tabs:
   chart that you have plays whole, every part in order, even when your copy
   names it differently ("Preludes, Op. 28" finds your Raindrop Prelude).
   Charts are fetched the first time you open an artist, which can take a few
-  seconds. To have them ready, turn on **Look up top tracks ahead of time**
+  seconds. To have them ready, turn on **Look things up ahead of time**
   in **Settings → Plugins**.
 * A **work's page** opens under its composer's portrait and gathers its
   recordings across albums, with notes on the work beside them. Each has its

@@ -8865,8 +8865,8 @@ function dataProvidersCard(data, plugins, onChange) {
           h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
           h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))),
       h("label", { class: "field" },
-        h("span", {}, "Look up top tracks ahead of time", h("small", {}, "Fetches the charts for every artist and album in your library in the background, and keeps them up to date. Artist pages then open without waiting, and Best of mixes know which songs are popular. Sends the names of all your artists and albums to the plugins above."),
-          charts.albums ? h("small", {}, `So far: ${charts.artists_done} of ${charts.artists} artists and ${charts.albums_done} of ${charts.albums} albums.`) : null),
+        h("span", {}, "Look things up ahead of time", h("small", {}, "Fetches similar artists, top tracks, records, credits, introductions and book descriptions for your whole library in the background, and keeps them up to date. Pages then open without waiting, and Best of mixes know which songs are popular. Introductions and biographies are saved beside the music as NFO files. Sends the names of all your artists, albums and books to the plugins above."),
+          charts.albums ? h("small", {}, `So far: similar artists for ${charts.similar_done} and top tracks for ${charts.artists_done} of ${charts.artists} artists, and song popularity for ${charts.albums_done} of ${charts.albums} albums.`) : null),
         h("input", { type: "checkbox", checked: settings.charts_ahead ? true : null, onchange: (e) => { settings.charts_ahead = e.target.checked; save(); } })));
   }
   draw();

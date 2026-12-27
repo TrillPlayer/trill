@@ -171,13 +171,16 @@ from a few of their songs in the library (`titles` in the input), falling
 back to a MusicBrainz name search. ListenBrainz needs a free user token, entered in the provider's
 settings. Without one, the page shows the Deezer chart alone.
 
-**Look up top tracks ahead of time** (`charts_ahead`, off by default, as it
-sends every artist and album name to these providers) fetches both charts for the
-whole library in the background, and each album's `album_popularity`. Guests with
-fewer than five songs only get Popular now. A pass runs hourly for whatever is
-new or due, one lookup at a time, and stops asking for a kind of chart after five
-failures in a row. A lookup that fails is tried again after an hour; one that
-finds nothing, after a week (artists) or a month (albums). `GET /api/charts` reports the coverage.
+**Look things up ahead of time** (`charts_ahead`, off by default, as it sends
+every artist, album and book name to these providers) fetches all of this for the
+whole library in the background. Similar artists come first (with biographies and
+photos), then both charts and each album's `album_popularity`, then records,
+credits, album introductions and book descriptions. Guests with fewer than five
+songs don't get Best known. A pass runs hourly for whatever is new or due, one
+lookup every two seconds. When a service fails it waits a minute, then two,
+then four, and leaves the rest for the next pass after five failures in a row.
+An answer a provider failed on is asked for again after an hour.
+`GET /api/charts` reports the coverage.
 The Best of mixes for a year or decade rank songs with these charts.
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when

@@ -1153,6 +1153,12 @@ pub fn providers(kind: &str) -> Vec<Arc<Plugin>> {
     data.order.get(kind).into_iter().flatten().filter_map(|id| server.plugins.get(id).filter(|p| p.active()).cloned()).collect()
 }
 
+/// Whether a provider of any of `kinds` has failed (busy, offline) since `at`
+/// (Unix seconds), so an answer from then may be missing something.
+pub fn failed_since(kinds: &[&str], at: i64) -> bool {
+    kinds.iter().flat_map(|k| providers(k)).any(|p| p.last_error.lock().as_ref().is_some_and(|(_, when)| *when >= at))
+}
+
 /// Whether the library's charts are looked up ahead of time.
 pub fn charts_ahead() -> bool {
     SERVER.get().and_then(|s| s.upgrade()).is_some_and(|s| {
