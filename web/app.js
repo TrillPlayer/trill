@@ -6622,6 +6622,9 @@ function renderNow() {
   const podcast = podcastOf(st);
   if (st?.audiobook || podcast) { renderListeningNow(st.audiobook, podcast); return; }
   view.classList.remove("now-listening", "listening-pane", "show-words", "show-queue");
+  // A station: on a phone its art goes large, as for a book, unless there are lyrics.
+  const radio = !!stationProvider || !!(cur?.remote && !(st?.duration > 0));
+  view.classList.toggle("now-radio", radio);
   if (!st) { view.replaceChildren(h("div", { class: "now-main" }, h("p", {}, "Choose a player to see what's playing."))); return; }
   const pane = store.get("nowPane") === "queue" ? "queue" : "words";
   view.classList.add(`show-${pane}`);
@@ -6639,7 +6642,7 @@ function renderNow() {
   fill(view,
     h("section", { class: "now-main" },
       h("div", { class: "now-art" }, h("img", { src: artOf(cur, 600), alt: "" }),
-        h("div", { class: "now-text", style: `--now-art: url("${artOf(cur, 200)}")` },
+        h("div", { class: "now-text", style: `--now-art: url("${artOf(cur, radio ? 600 : 200)}")` },
         h("div", { class: "now-heading" }, h("h1", {}, cur ? cur.title : "Nothing playing"),
           stationProvider
             ? favouriteToggle("station", [`id:${cur.url.slice(stationProvider.prefix.length)}`,
@@ -6768,6 +6771,7 @@ function renderListeningNow(book, podcast) {
   const player = S.pid;
   const key = JSON.stringify([player, book?.album_id, podcast?.url, podcast?.title, podcast?.artist, podcast?.artwork_url]);
   view.classList.remove("show-words", "show-queue");
+  view.classList.remove("now-radio");
   view.classList.add("now-listening");
   const current = $("#book-now");
   if (current?.dataset.book === key) {
