@@ -1,0 +1,6 @@
+• Uses less battery: power-saving audio when your phone plays by itself, and less work in the background.
+• Albums show their place in your Listening Guides, with a link to the entry.
+• Bedtime stories show only Now Playing, in the dark, until you exit.
+• Search for “best of” an artist, genre or decade to get a mix.
+• Larger art for radio, audiobooks and podcasts.
+• Next and Previous start a player that has stopped.

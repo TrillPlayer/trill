@@ -12,6 +12,33 @@ description: The main changes in each Trill release.
 - The album’s page gives its position and links to that entry in the guide. It
   also links to guides that include songs from the album.
 
+### The phone app uses less battery
+
+- Playing by itself, your phone uses Android’s power-saving audio and talks to
+  Trill less often. In a group it still keeps close time with the other players.
+- Pausing lets go of the phone’s audio output, and the app rests while its
+  screen is out of sight.
+- There can be a short gap in the sound when the phone joins or leaves a group.
+
+### Bedtime
+
+- While a bedtime story runs, Trill shows only Now Playing, in the dark theme,
+  until you exit.
+
+### Finding something to play
+
+- Search for “best of” and part of an artist, a genre, a year or a decade to
+  get a mix. They combine, as in “best of 80s rock”.
+- The DJ leans towards artists similar to the ones in the queue.
+- Trill can look up popular songs and similar artists for your whole library
+  in the background. Turn it on in **Settings → Plugins**.
+
+### Now Playing on your phone
+
+- Radio stations, audiobooks and podcasts have large, centred art. With lyrics,
+  music shows a small cover beside the title.
+- **Next** and **Previous** start a player that has stopped.
+
 ## v0.1.15
 
 ### A new look
