@@ -1558,16 +1558,10 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .now-main, .now-art { display: contents; }
   .now-art > img { display: none; }
   .now-text { grid-row: 1; display: grid; grid-template-columns: 84px minmax(0, 1fr); column-gap: 14px; padding: 14px 16px 6px; align-items: center; }
-  /* With the lyrics: the cover, title and artist centred. With the queue,
-     they're a compact row (.show-queue). */
-  .show-words .now-text { display: flex; flex-direction: column; align-items: center; padding-top: 16px; text-align: center; }
-  .show-words .now-text::before { flex: none; width: 128px; height: 128px; margin-bottom: 12px; align-self: center; }
-  .show-words .now-text > * { max-width: 100%; }
-  /* The favourite button sits beside the title without pushing it off centre. */
-  .show-words .now-heading, .now-listening:not(.listening-pane) .now-heading { display: grid; grid-template-columns: minmax(38px, 1fr) minmax(0, auto) minmax(min-content, 1fr); width: 100%; }
-  :is(.show-words, .now-listening:not(.listening-pane)) .now-heading > h1 { grid-column: 2; }
-  :is(.show-words, .now-listening:not(.listening-pane)) .now-heading > button { grid-column: 3; justify-self: start; }
-  .show-words .dj-note { text-align: start; }
+  /* The favourite button sits beside a book's centred title without pushing it off centre. */
+  .now-listening:not(.listening-pane) .now-heading { display: grid; grid-template-columns: minmax(38px, 1fr) minmax(0, auto) minmax(min-content, 1fr); width: 100%; }
+  .now-listening:not(.listening-pane) .now-heading > h1 { grid-column: 2; }
+  .now-listening:not(.listening-pane) .now-heading > button { grid-column: 3; justify-self: start; }
   .now-text, .book-cover, .now-listening .book-identity { touch-action: pan-x pinch-zoom; }
   .lyrics, .queue-items { touch-action: pan-y pinch-zoom; }
   .now-text::before { content: ""; grid-row: 1 / span 5; width: 84px; height: 84px; background: var(--now-art) center / cover, var(--glass-2); align-self: start; }
@@ -1582,6 +1576,8 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .lyrics:not(.plain)::before, .lyrics:not(.plain)::after { display: block; height: 25dvh; content: ""; }
   .lyrics.plain { padding: 8px 16px 24px; }
   .lyrics p { font-size: 27px; margin-bottom: 16px; }
+  /* Lyrics are centred; notes and tours read from the left. */
+  .lyrics:not(.notes, .tour-stop) { text-align: center; }
   .lyrics.plain p { font-size: 20px; }
   .lyrics.notes p { font-size: 18px; }
   .queue { border-left: 0; background: none; }
