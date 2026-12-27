@@ -63,6 +63,11 @@ pub fn status() -> Status {
 /// art are looked at again.
 static HAS_ART: LazyLock<Mutex<std::collections::HashSet<AlbumId>>> = LazyLock::new(Default::default);
 
+/// An album may have lost its cover (a new one was given up).
+pub fn look_again(id: AlbumId) {
+    HAS_ART.lock().remove(&id);
+}
+
 /// Albums with no cover at all (no folder image, nothing embedded):
 /// (id, title, artist, kind, year). Blocking.
 pub fn missing(lib: &Library) -> Vec<(AlbumId, String, String, Kind, u32)> {
@@ -225,6 +230,10 @@ pub fn start(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) -> bool {
     CANCEL.store(false, Ordering::SeqCst);
     tokio::spawn(async move {
         run(lib.clone(), cache_dir, upgrade).await;
+        // Open pages show the new covers.
+        if { let st = STATUS.lock(); st.added + st.upgraded > 0 } {
+            lib.bump_generation();
+        }
         // Albums that gained a cover leave the Medic's list now.
         let _ = tokio::task::spawn_blocking(move || crate::medic::recheck_covers(&lib)).await;
         let mut st = STATUS.lock();
@@ -303,18 +312,24 @@ async fn run(lib: Arc<Library>, cache_dir: PathBuf, upgrade: bool) {
                     out.result = "no bigger art found".into();
                     STATUS.lock().not_found += 1;
                 } else {
-                    let saved = album_dir(&lib, id).map(|d| save(&d, &bytes, have.is_some()));
+                    let l2 = lib.clone();
+                    let saved = tokio::task::spawn_blocking(move || {
+                        let _writing = crate::library::tagqueue::writing();
+                        // Someone chose a cover while this one was looked for: theirs stays.
+                        let now = art.and_then(|t| crate::library::artwork::original(&l2, t)).and_then(|(b, _)| dimensions(&b));
+                        if now != have {
+                            return Err(());
+                        }
+                        Ok(album_dir(&l2, id).map(|d| save(&d, &bytes, have.is_some())))
+                    })
+                    .await
+                    .unwrap_or(Ok(None));
+                    let Ok(saved) = saved else { continue };
                     match saved {
                         Some(Ok(())) => {
                             // Drop resized copies of the old art.
-                            if let Ok(rd) = std::fs::read_dir(&cache_dir) {
-                                let prefix = format!("{id}_");
-                                for e in rd.flatten() {
-                                    if e.file_name().to_string_lossy().starts_with(&prefix) {
-                                        let _ = std::fs::remove_file(e.path());
-                                    }
-                                }
-                            }
+                            crate::library::artwork::forget(&cache_dir, id);
+                            crate::library::coverqueue::changed(&lib);
                             let mut st = STATUS.lock();
                             if have.is_some() {
                                 out.result = "upgraded".into();

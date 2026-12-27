@@ -27,7 +27,7 @@ On an album page administrators see a closed **Files** section under the credits
 
 ## Edits not in the files yet
 
-Changes made in the album or book editor show in Trill at once. Trill then writes them into the files in the background, and picks up where it left off after a restart. If a file can't be written, because the disk is full, read-only or not connected for example, Trill keeps your changes and tries again, at least once an hour. The album's page and Medic say what went wrong. **Try again** retries straight away. **Discard changes** goes back to the details in the files.
+Changes made in the album or book editor, new covers included, show in Trill at once. Trill then writes them into the files (or saves the cover in the album's folder) in the background, and picks up where it left off after a restart. If a file can't be written, because the disk is full, read-only or not connected for example, Trill keeps your changes and tries again, at least once an hour. The album's page and Medic say what went wrong. **Try again** retries straight away. **Discard changes** goes back to the details and cover in the files.
 
 ## Library checks
 

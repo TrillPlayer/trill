@@ -11,6 +11,7 @@ pub mod dj;
 pub mod artwork;
 pub mod best;
 pub mod books;
+pub mod coverqueue;
 pub mod explicit;
 pub mod lyrics;
 mod listening;
@@ -361,6 +362,7 @@ impl Db {
         w.execute_batch(SCHEMA)?;
         w.execute_batch(analysis::SCHEMA)?;
         w.execute_batch(tagqueue::SCHEMA)?;
+        w.execute_batch(coverqueue::SCHEMA)?;
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
         w.execute_batch(crate::scrobble::SCHEMA)?;

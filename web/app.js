@@ -30,7 +30,18 @@ const fmtMs = (ms) => fmt((ms || 0) / 1000);
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
 const phoneLayout = matchMedia("(max-width: 860px)");
 const phone = () => phoneLayout.matches;
-const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${S.coverBust ? `?v=${S.coverBust}` : ""}` : "/imageproxy/none");
+// Browsers keep covers a while, so their addresses change when any cover does.
+const coverBust = () => (S.coverBust ? `?v=${S.coverBust}` : "");
+const cover = (id, size = 300) => (id != null ? `/music/${id}/cover_${size}x${size}_m.jpg${coverBust()}` : "/imageproxy/none");
+function coversChanged(version) {
+  if (!version || String(version) === String(S.coverBust)) return;
+  S.coverBust = version; store.set("covers", version);
+  const renew = (s) => s.replace(/(\/music\/\d+\/cover_[^\s?]+)(\?v=\d+)?/g, `$1?v=${version}`);
+  for (const img of document.querySelectorAll('img[src^="/music/"]')) {
+    if (img.srcset) img.srcset = renew(img.srcset);
+    img.src = renew(img.getAttribute("src"));
+  }
+}
 // Tile artwork at 1x and 2x, so HiDPI screens get a sharp cover. Only two sizes
 // per tile keep the server's resized-cover cache small.
 const coverSrcset = (id, base = 300) => (id != null ? `${cover(id, base)} ${base}w, ${cover(id, base * 2)} ${base * 2}w` : null);
@@ -43,7 +54,7 @@ const artOf = (it, size) => !it ? NOTHING_PLAYING : it.artwork_url
   : (Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
 const enc = encodeURIComponent;
 
-const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, lyrics: { id: null, data: null } };
+const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, coverBust: store.get("covers"), lyrics: { id: null, data: null } };
 
 async function rpc(player, cmd, { signal } = {}) {
   const headers = { "content-type": "application/json" };
@@ -757,7 +768,7 @@ function renderPicker() {
     h("span", {}, sleepLabel), svgIcon("chevron")) : null,
     ...(pickerShowAsleep ? sleeping.map(cluster) : []),
     subsonicPlaying.map((item) => h("div", { class: "pick-row subsonic-playing" },
-      h("img", { src: `/music/${item.track}/cover_80.jpg`, width: 40, height: 40, alt: "" }),
+      h("img", { src: `/music/${item.track}/cover_80.jpg${coverBust()}`, width: 40, height: 40, alt: "" }),
       h("div", {}, h("b", {}, `${item.client} · ${item.listener}`),
         h("div", {}, [item.artist, item.title].filter(Boolean).join(" — ")),
         h("small", { class: "muted" }, `OpenSubsonic · ${item.state} · ${fmt(item.position)} / ${fmt(item.duration)} · read only`)))),
@@ -894,11 +905,13 @@ function connectEvents() {
     if (d.note) loadDjNote(); else askChanged(d.session);
   });
   es.addEventListener("hello", (e) => {
-    const { build } = JSON.parse(e.data);
+    const { build, covers } = JSON.parse(e.data);
+    coversChanged(covers);
     if (S.build && build !== S.build) whenIdle("reload", () => { saveScroll(); location.reload(); });
     S.build = build;
   });
-  es.addEventListener("library", () => {
+  es.addEventListener("library", (e) => {
+    coversChanged(JSON.parse(e.data).covers);
     refreshClassical();
     whenIdle("album-guides", refreshAlbumGuides, 2000);
     const top = (location.hash || "#/music").split("/")[1] || "music";
@@ -1921,7 +1934,7 @@ function openDjPanel() {
   }
   const btn = (label, action, tag, title) => h("button", { class: "dj-act", type: "button", title, disabled: !editable, onclick: act(() => steer(action, tag)) }, label);
   const trackRow = (t, { tag, off, action } = {}) => h("li", { class: off ? "off" : null },
-    h("img", { src: `/music/${t.id}/cover_80.jpg`, alt: "", loading: "lazy" }),
+    h("img", { src: `/music/${t.id}/cover_80.jpg${coverBust()}`, alt: "", loading: "lazy" }),
     h("span", { class: "t" }, h("b", {}, t.title), h("small", {}, tag ? h("span", { class: "tag" }, tag, " · ") : null, t.artist || "")),
     action);
   const section = (title, intro, ...kids) => h("section", { class: "dj-sec" }, h("h3", {}, title), intro ? h("p", {}, intro) : null, ...kids);
@@ -4865,7 +4878,11 @@ function explicitBox(t) {
 
 // Album edits the server couldn't write to the files. The library has them
 // already, and the server keeps trying.
-const unsavedText = (f) => `${f.paths.length === 1 ? "One file still has" : `${f.paths.length} files still have`} the old details. ${f.error}. Trill keeps your changes and will try again.`;
+const unsavedText = (f) => {
+  const what = !f.cover ? "the old details" : f.details ? "the old details or cover" : "the old cover";
+  const where = f.cover && !f.details && f.paths.length === 1 ? "The music folder still has" : f.paths.length === 1 ? "One file still has" : `${f.paths.length} files still have`;
+  return `${where} ${what}. ${f.error}. Trill keeps your changes and will try again.`;
+};
 function unsavedButtons(f, then) {
   const send = (action) => act(async () => {
     const r = await api("POST", `/api/tag-edits/${action}`, { paths: f.paths });
@@ -4875,7 +4892,7 @@ function unsavedButtons(f, then) {
   });
   return h("span", { class: "bar-row" },
     h("button", { type: "button", class: "mini", onclick: send("retry") }, "Try again"),
-    h("button", { type: "button", class: "mini", onclick: (e) => confirm(`Discard your changes to “${f.title}”? Trill goes back to the details in the files.`) && send("discard")(e) }, "Discard changes"));
+    h("button", { type: "button", class: "mini", onclick: (e) => confirm(`Discard your changes to “${f.title}”? Trill goes back to what the files have.`) && send("discard")(e) }, "Discard changes"));
 }
 // The same, on the album's or book's own page. Looks again while files are
 // still being written, so a failure just after saving shows here too.
@@ -5010,7 +5027,7 @@ async function editAlbum(id, onSaved) {
   const field = (name, label, value, attrs = {}) => h("label", { class: "ed-field" }, h("span", {}, label), h("input", { class: "inp", name, value: value ?? "", ...attrs }));
   // The cover: click it to change it (its own dialog, saved straight away).
   const preview = h("img", { src: cover(d.tracks[0]?.id, 300), alt: "" });
-  const refreshCover = () => { S.coverBust = Date.now(); preview.src = cover(d.tracks[0]?.id, 300); };
+  const refreshCover = () => { preview.src = cover(d.tracks[0]?.id, 300); };
   const coverBtn = h("button", { type: "button", class: "ed-cover-btn", title: "Change the cover", "aria-label": "Change the cover", onclick: () => coverDialog(id, a, refreshCover) }, preview, h("span", {}, "Change"));
   const rows = d.tracks.map((t) => h("tr", { "data-id": t.id },
     h("td", {}, h("input", { class: "inp num", name: "track", value: t.track || "", inputmode: "numeric", "aria-label": "Track number" })),
@@ -5143,7 +5160,7 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
       else if (chosen.file) r = await webFetch(`/api/albums/${id}/cover`, { method: "POST", headers: { "content-type": chosen.file.type || "application/octet-stream" }, body: chosen.file }).then((x) => x.json());
       else r = await webFetch(`/api/albums/${id}/cover`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: chosen.url }) }).then((x) => x.json());
       if (r.error || r.ok === false) throw new Error(r.error || "Couldn't save the cover");
-      saved = true; toast("Cover changed"); onSaved();
+      saved = true; toast("Cover changed"); coversChanged(r.covers); onSaved();
   };
   use.onclick = act(async () => {
     use.disabled = true; status.textContent = "Saving…";
@@ -5278,7 +5295,7 @@ async function albumView(id, onlyArtist, showAll) {
   if (S.admin && !a.singletons) hero.append(h("button", { type: "button", class: "btn quiet hero-cover-edit", onclick: act(async () => {
     const d = await api("GET", `/api/albums/${id}/details`);
     if (d.error) throw new Error(d.error);
-    coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
+    coverDialog(id, d.album, showCover);
   }) }, "Change cover"));
   return h("div", { class: "hero-wrap" }, hero, splitPage("album-page", [
     unsavedNote(id),
@@ -5837,7 +5854,7 @@ async function bookView(id) {
   if (S.admin) hero.append(h("button", { type: "button", class: "btn quiet hero-cover-edit", onclick: act(async () => {
     const d = await api("GET", `/api/albums/${id}/details`);
     if (d.error) throw new Error(d.error);
-    coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
+    coverDialog(id, d.album, showCover);
   }) }, "Change cover"));
   return h("div", { class: "hero-wrap" }, hero, splitPage("book-page", [unsavedNote(id), synopsisBox,
     b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Earlier listening"),
@@ -7749,7 +7766,7 @@ function subsonicDevices() {
       row.device = d;
       if (!old || old.label !== d.label || old.listener !== d.listener || old.client !== d.client || old.address !== d.address ||
           old.playback?.track !== playing?.track) {
-        fill(row.firstChild, playing ? h("img", { src: `/music/${playing.track}/cover_100.jpg`, alt: "", width: 44, height: 44 })
+        fill(row.firstChild, playing ? h("img", { src: `/music/${playing.track}/cover_100.jpg${coverBust()}`, alt: "", width: 44, height: 44 })
           : h("span", { class: "sonic-icon" }, svgIcon("speaker")),
           h("div", {}, h("b", {}, d.label), h("small", {}, [d.listener, d.client, d.address].filter(Boolean).join(" · "))));
         if (row.lastChild.tagName === "BUTTON") row.lastChild.setAttribute("aria-label", `Manage ${d.label}`);

@@ -66,6 +66,10 @@ pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)
         }
     }
     for d in &dirs {
+        // A cover just chosen, on its way to the folder.
+        if let Some(bytes) = coverqueue::waiting(lib, &d.join("cover.jpg")) {
+            return Some((bytes, "image/jpeg"));
+        }
         if let Some(img) = folder_image(d)
             && let Some(bytes) = read_cover(&img) {
                 let mime = if img.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false) {
@@ -75,6 +79,9 @@ pub fn original(lib: &Library, track: TrackId) -> Option<(Vec<u8>, &'static str)
                 };
                 return Some((bytes, mime));
             }
+    }
+    if let Some(bytes) = coverqueue::waiting(lib, &path) {
+        return Some((bytes, "image/jpeg"));
     }
     // Embedded art
     let tf = Probe::open(&path).ok()?.options(ParseOptions::new().read_properties(false)).read().ok()?;
@@ -167,6 +174,22 @@ fn artwork_key(lib: &Library, t: &TrackInfo) -> String {
     }
 }
 
+/// Counts covers changed. Held while a resized copy is saved, so one made
+/// from the old cover can't be saved after `forget` cleared them.
+static CHANGES: Mutex<u64> = Mutex::new(0);
+
+/// Drop the resized copies of an album's cover, after it has changed.
+pub fn forget(cache_dir: &Path, album: AlbumId) {
+    let mut changes = CHANGES.lock();
+    *changes += 1;
+    let prefix = format!("{album}_");
+    for e in std::fs::read_dir(cache_dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Fetch artwork, resized per spec, using `cache_dir` for resized results.
 /// The cover at this size if it has been resized before (or the original,
 /// which needs no resizing): what `get` returns without decoding anything.
@@ -191,6 +214,7 @@ pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Optio
     if let Some(b) = read_cover(&cache) {
         return Some((b, if spec.png { "image/png" } else { "image/jpeg" }));
     }
+    let changes = *CHANGES.lock();
     let (orig, _) = original(lib, track)?;
     let img = decode_scaled(&orig, spec.w, spec.h.max(1))?;
     let (ow, oh) = (img.width(), img.height());
@@ -210,7 +234,11 @@ pub fn get(lib: &Library, track: TrackId, spec: Spec, cache_dir: &Path) -> Optio
     }
     let bytes = buf.into_inner();
     let _ = std::fs::create_dir_all(cache_dir);
-    let _ = std::fs::write(&cache, &bytes);
+    let now = CHANGES.lock();
+    if *now == changes {
+        let _ = std::fs::write(&cache, &bytes);
+    }
+    drop(now);
     Some((bytes, if spec.png { "image/png" } else { "image/jpeg" }))
 }
 

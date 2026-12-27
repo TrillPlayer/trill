@@ -138,7 +138,7 @@ fn explain(error: &str) -> String {
 }
 
 /// Errors from the disk rather than the tags, in the same plain words.
-fn disk_trouble(error: &str) -> Option<String> {
+pub(super) fn disk_trouble(error: &str) -> Option<String> {
     Some(if error.contains("Permission denied") || error.contains("Operation not permitted") {
         "Trill isn't allowed to change it (check the permissions of the file and its folder)".into()
     } else if error.contains("No space left") || error.contains("quota exceeded") {

@@ -50,7 +50,7 @@ Beyond the LMS compatibility layer described in the README:
   has a synopsis, narrators, an author photo and bio, and a series page with a
   Wikipedia summary.
 * An album/book editor that saves to the library at once and writes the tags
-  into the files in the background, with a cover
+  and covers into the files in the background, with a cover
   window: online covers (Apple, Cover Art Archive) with an editable search,
   the previous cover, or a pasted, dropped or chosen image. Only files whose
   tags change are rewritten (temp file + rename), with no library rescan.

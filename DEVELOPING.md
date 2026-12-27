@@ -295,7 +295,8 @@ delete the other, then reload.
 src/
   library/      SQLite library (WAL, pooled readers, FTS5 search), parallel scanner
                 (lofty), parental views, audiobooks and series (books.rs), lyrics,
-                artwork, tag editing (tagedit.rs, tagqueue.rs), album removal (removal.rs)
+                artwork, tag and cover editing (tagedit.rs, tagqueue.rs,
+                coverqueue.rs), album removal (removal.rs)
   main.rs       startup and shutdown
   shutdown.rs   ending requests that blocking threads wait for (plugins' web
                 requests) before the runtime goes
@@ -396,8 +397,17 @@ file has its edit, anything read from it (a scan, the watcher, Medic) has the
 edit laid over it. A write that fails is tried again after 30 seconds, then
 2 minutes, 10 minutes and every hour, and at each start. `GET /api/tag-edits`
 lists what is waiting and what failed; `POST /api/tag-edits/retry` and
-`/discard` take `{"paths": [...]}`. Cover changes, the genre tool and Medic
-still write to files before they return.
+`/discard` take `{"paths": [...]}`. The genre tool and Medic still write to
+files before they return.
+
+A new cover goes the same way (`library/coverqueue.rs`). The picture is kept
+in the database (`cover_images`, with a row in `cover_edits` for each file to
+write) and shown from there until the worker has saved it as `cover.jpg`,
+with the old one kept as `cover.previous.jpg`, or inside each song when other
+albums share the folder. "Previous cover" is the one still on disk while a
+new one waits. Changing a cover drops its resized copies and moves the
+`covers` version in the `meta` table. Web pages get that in the `hello` and
+`library` events and add it to cover addresses, so browsers ask again.
 
 Trill skips files whose tags are already correct, writes each change to a
 hidden temporary file, syncs it and renames it into place. It then re-reads

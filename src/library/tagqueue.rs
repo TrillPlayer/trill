@@ -9,6 +9,7 @@
 //! waiting edit laid over it (`overlay`, inside `scan::apply_in`), so a scan
 //! can't bring the old tags back. A write that fails is tried again, less and
 //! less often, and is listed in Medic and on the album's page meanwhile.
+//! New covers (`coverqueue`) go through the same worker.
 
 use super::scan::{self, RawTrack, ScanProgress};
 use super::tagedit::{self, TagChanges};
@@ -33,6 +34,11 @@ const RETRY: &[i64] = &[30, 120, 600, 3600];
 /// Taken after `ScanProgress::file_changes` where both are needed.
 static WRITING: Mutex<()> = Mutex::new(());
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Something new is waiting to be written.
+pub(super) fn wake() {
+    WAKE.notify_one();
+}
 
 pub(crate) fn writing() -> parking_lot::MutexGuard<'static, ()> {
     WRITING.lock()
@@ -162,14 +168,11 @@ pub(super) fn overlay(tx: &Transaction, raws: &mut [RawTrack], removed: &[TrackI
             .collect()
     };
     let mut edits = load()?;
-    if edits.is_empty() {
-        return Ok(());
-    }
     if !removed.is_empty() {
         let removed: HashSet<TrackId> = removed.iter().copied().collect();
-        for path in edits.keys() {
-            let old = Path::new(path);
-            let (Some(dir), Some(file)) = (old.parent(), old.file_name()) else { continue };
+        // Where a removed song is now, if that is plain.
+        let moved = |old: &Path| -> DbResult<Option<PathBuf>> {
+            let (Some(dir), Some(file)) = (old.parent(), old.file_name()) else { return Ok(None) };
             let gone: Option<(TrackId, i64, i64)> = tx
                 .query_row(
                     "SELECT t.id, t.size, t.mtime FROM tracks t JOIN dirs d ON d.id = t.dir_id WHERE d.path = ?1 AND t.file = ?2",
@@ -177,12 +180,22 @@ pub(super) fn overlay(tx: &Transaction, raws: &mut [RawTrack], removed: &[TrackI
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((id, size, mtime)) = gone.filter(|g| removed.contains(&g.0)) else { continue };
+            let Some((id, size, mtime)) = gone.filter(|g| removed.contains(&g.0)) else { return Ok(None) };
             let mut found = raws.iter().filter(|r| {
                 r.path != old && (r.id == Some(id) || (r.id.is_none() && r.size as i64 == size && r.mtime == mtime && r.path.file_name() == Some(file)))
             });
-            if let (Some(new), None) = (found.next(), found.next()) {
-                tx.execute("UPDATE OR IGNORE tag_edits SET path = ?2 WHERE path = ?1", params![path, new.path.to_string_lossy()])?;
+            Ok(match (found.next(), found.next()) {
+                (Some(new), None) => Some(new.path.clone()),
+                _ => None,
+            })
+        };
+        coverqueue::follow(tx, &removed, moved)?;
+        if edits.is_empty() {
+            return Ok(());
+        }
+        for path in edits.keys() {
+            if let Some(new) = moved(Path::new(path))? {
+                tx.execute("UPDATE OR IGNORE tag_edits SET path = ?2 WHERE path = ?1", params![path, new.to_string_lossy()])?;
             }
         }
         edits = load()?;
@@ -201,15 +214,16 @@ pub struct Round {
     pub failed: usize,
 }
 
-/// Write the edits that are due into their files (up to a batch of them),
-/// then read those files into the library. Nothing due: an empty round.
+/// Write the edits and covers that are due into their files (up to a batch
+/// of each), then read those files into the library. Nothing due: an empty round.
 pub fn write_due(lib: &Library, roots: &[(PathBuf, Kind)], scan: &ScanProgress, at: i64) -> DbResult<Round> {
     let due = |c: &Connection| -> DbResult<Vec<(String, TagChanges, i64, u32)>> {
         c.prepare_cached("SELECT path, changes, rev, attempts FROM tag_edits WHERE retry <= ?1 ORDER BY retry, rowid LIMIT ?2")?
             .query_map(params![at, BATCH as i64], |r| Ok((r.get(0)?, parse(&r.get::<_, String>(1)?)?, r.get(2)?, r.get(3)?)))?
             .collect()
     };
-    if lib.db.read(due)?.is_empty() {
+    let covers_due = |c: &Connection| coverqueue::due(c, at, BATCH);
+    if lib.db.read(due)?.is_empty() && lib.db.read(covers_due)?.is_empty() {
         return Ok(Round::default());
     }
     // A scan that has already read the old tags finishes first.
@@ -234,8 +248,26 @@ pub fn write_due(lib: &Library, roots: &[(PathBuf, Kind)], scan: &ScanProgress, 
         }
         results.push((path, rev, attempts, result.err()));
     }
+    let mut covers = Vec::new();
+    for cover in lib.db.read(covers_due)? {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cover.write(lib))).unwrap_or_else(|_| Err("The song's tags are in a form Trill can't change".into()));
+        let error = match result {
+            Ok(song) => {
+                round.written += 1;
+                paths.extend(song.filter(|s| !paths.contains(s)));
+                None
+            }
+            Err(e) => {
+                round.failed += 1;
+                tracing::warn!("couldn't save a cover at {}: {e}", cover.path);
+                Some(e)
+            }
+        };
+        covers.push((cover, error));
+    }
     // An edit made meanwhile is still waiting, and is laid over this.
     scan::refresh(lib, roots, &paths);
+    let again = |attempts: u32| at + RETRY[(attempts as usize).min(RETRY.len() - 1)];
     lib.db.write(|c| {
         let tx = c.transaction()?;
         for (path, rev, attempts, error) in &results {
@@ -244,9 +276,12 @@ pub fn write_due(lib: &Library, roots: &[(PathBuf, Kind)], scan: &ScanProgress, 
                 None => tx.execute("DELETE FROM tag_edits WHERE path = ?1 AND rev = ?2", params![path, rev])?,
                 Some(e) => tx.execute(
                     "UPDATE tag_edits SET attempts = attempts + 1, retry = ?3, error = ?4 WHERE path = ?1 AND rev = ?2",
-                    params![path, rev, at + RETRY[(*attempts as usize).min(RETRY.len() - 1)], e],
+                    params![path, rev, again(*attempts), e],
                 )?,
             };
+        }
+        for (cover, error) in &covers {
+            coverqueue::finish(&tx, cover, again(cover.attempts), error.as_deref())?;
         }
         tx.commit()
     })?;
@@ -284,6 +319,7 @@ pub fn settle(lib: &Library, paths: &[PathBuf]) {
         {
             tracing::warn!("couldn't write an edit before the file was moved away: {e}");
         }
+        coverqueue::settle(lib, path);
     }
 }
 
@@ -296,10 +332,13 @@ pub struct Failure {
     pub error: String,
     /// When it is tried again (Unix seconds).
     pub retry: i64,
+    /// Whether the details, the cover or both are waiting.
+    pub details: bool,
+    pub cover: bool,
     pub paths: Vec<String>,
 }
 
-/// Edits that couldn't be written, by album.
+/// Edits and covers that couldn't be written, by album.
 pub fn failures(lib: &Library) -> Vec<Failure> {
     let rows: Vec<(String, String, i64)> = lib
         .db
@@ -309,21 +348,33 @@ pub fn failures(lib: &Library) -> Vec<Failure> {
                 .collect()
         })
         .unwrap_or_default();
+    let details = rows.into_iter().map(|(path, error, retry)| {
+        let album = lib.find_track_by_path(Path::new(&path)).and_then(|t| lib.track(t)).and_then(|t| t.album_id);
+        let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        (false, (path, error, retry, album, name))
+    });
+    let covers = lib.db.read(coverqueue::failures).unwrap_or_default();
     let mut out: Vec<Failure> = Vec::new();
-    for (path, error, retry) in rows {
-        let album = lib.find_track_by_path(Path::new(&path)).and_then(|t| lib.track(t)).and_then(|t| t.album_id).and_then(|a| lib.album(a));
+    for (cover, (path, error, retry, album, name)) in details.chain(covers.into_iter().map(|c| (true, c))) {
+        let album = album.and_then(|a| lib.album(a));
         let id = album.as_ref().map(|a| a.id);
-        match out.iter_mut().find(|f| id.is_some() && f.album_id == id) {
+        match out.iter_mut().find(|f| (id.is_some() && f.album_id == id) || f.paths.contains(&path)) {
             Some(f) => {
                 f.retry = f.retry.min(retry);
-                f.paths.push(path);
+                f.cover |= cover;
+                f.details |= !cover;
+                if !f.paths.contains(&path) {
+                    f.paths.push(path);
+                }
             }
             None => out.push(Failure {
                 album_id: id,
-                title: album.as_ref().map_or_else(|| Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned(), |a| a.title.clone()),
+                title: album.as_ref().map_or(name, |a| a.title.clone()),
                 book: album.is_some_and(|a| a.kind == Kind::Audiobook),
                 error,
                 retry,
+                details: !cover,
+                cover,
                 paths: vec![path],
             }),
         }
@@ -331,9 +382,9 @@ pub fn failures(lib: &Library) -> Vec<Failure> {
     out
 }
 
-/// How many files still have edits to come, failed ones included.
+/// How many files still have edits or covers to come, failed ones included.
 pub fn count(lib: &Library) -> usize {
-    lib.db.read(|c| c.query_row("SELECT COUNT(*) FROM tag_edits", [], |r| r.get::<_, i64>(0))).unwrap_or(0) as usize
+    lib.db.read(|c| c.query_row("SELECT (SELECT COUNT(*) FROM tag_edits) + (SELECT COUNT(*) FROM cover_edits)", [], |r| r.get::<_, i64>(0))).unwrap_or(0) as usize
 }
 
 /// Try these files again now.
@@ -341,6 +392,7 @@ pub fn retry(lib: &Library, paths: &[String]) -> DbResult<()> {
     lib.db.write(|c| {
         for p in paths {
             c.execute("UPDATE tag_edits SET retry = 0 WHERE path = ?1", [p])?;
+            c.execute("UPDATE cover_edits SET retry = 0 WHERE path = ?1", [p])?;
         }
         Ok(())
     })?;
@@ -357,12 +409,17 @@ pub fn forget(lib: &Library, paths: &[String]) -> DbResult<()> {
             c.execute("DELETE FROM tag_edits WHERE path = ?1", [p])?;
         }
         Ok(())
-    })
+    })?;
+    coverqueue::forget(lib, paths)
 }
 
 /// Write edits as they are made, starting with any left from last time.
 pub fn start(server: Arc<crate::server::Server>) {
-    let _ = server.lib.db.write(|c| c.execute("UPDATE tag_edits SET retry = 0", []));
+    let _ = server.lib.db.write(|c| c.execute_batch("UPDATE tag_edits SET retry = 0; UPDATE cover_edits SET retry = 0;"));
+    // In case Trill stopped between saving a cover and dropping old copies.
+    for id in coverqueue::albums(&server.lib, None) {
+        artwork::forget(&server.cfg.artwork_cache(), id);
+    }
     tokio::spawn(async move {
         loop {
             let s = server.clone();
@@ -377,7 +434,7 @@ pub fn start(server: Arc<crate::server::Server>) {
             let wait = match round {
                 Ok(Ok(r)) if r != Round::default() => continue,
                 Ok(Ok(_)) => {
-                    let next: Option<i64> = server.lib.db.read(|c| c.query_row("SELECT MIN(retry) FROM tag_edits", [], |r| r.get(0))).ok().flatten();
+                    let next: Option<i64> = server.lib.db.read(|c| c.query_row("SELECT MIN(retry) FROM (SELECT retry FROM tag_edits UNION ALL SELECT retry FROM cover_edits)", [], |r| r.get(0))).ok().flatten();
                     next.map_or(3600, |t| (t - now()).clamp(1, 3600))
                 }
                 Ok(Err(e)) => {
@@ -395,15 +452,15 @@ pub fn start(server: Arc<crate::server::Server>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::medic::tests::tagged;
     use crate::server::Server;
 
-    struct Scratch {
-        dir: PathBuf,
-        roots: Vec<(PathBuf, Kind)>,
-        scan: ScanProgress,
+    pub struct Scratch {
+        pub dir: PathBuf,
+        pub roots: Vec<(PathBuf, Kind)>,
+        pub scan: ScanProgress,
     }
 
     impl Drop for Scratch {
@@ -414,7 +471,7 @@ mod tests {
 
     impl Scratch {
         /// A library of one album, "Before", with two songs.
-        fn new() -> (Self, Library) {
+        pub fn new() -> (Self, Library) {
             let dir = std::env::temp_dir().join(format!("trill-tagqueue-{}", crate::security::random_hex(8)));
             let music = dir.join("music");
             tagged(&music.join("Album/01.flac"), 200, "One", "Before", 1, Some(1), true, true);
@@ -424,33 +481,33 @@ mod tests {
             s.rescan(&lib);
             (s, lib)
         }
-        fn open(&self) -> Library {
+        pub fn open(&self) -> Library {
             Library::open(&self.dir.join("trill.db")).unwrap()
         }
-        fn rescan(&self, lib: &Library) {
+        pub fn rescan(&self, lib: &Library) {
             scan::scan(lib, &self.roots, &[], true, false, &self.scan);
         }
-        fn song(&self, n: u32) -> PathBuf {
+        pub fn song(&self, n: u32) -> PathBuf {
             self.roots[0].0.join(format!("Album/0{n}.flac"))
         }
-        fn write(&self, lib: &Library, at: i64) -> Round {
+        pub fn write(&self, lib: &Library, at: i64) -> Round {
             write_due(lib, &self.roots, &self.scan, at).unwrap()
         }
     }
 
-    fn read(path: &Path) -> RawTrack {
+    pub fn read(path: &Path) -> RawTrack {
         scan::read_file(path, path.metadata().unwrap().len(), 0)
     }
     fn album_title(lib: &Library, song: &Path) -> String {
         lib.track(lib.find_track_by_path(song).unwrap()).unwrap().album
     }
-    fn rename(lib: &Library, title: &str) -> usize {
+    pub fn rename(lib: &Library, title: &str) -> usize {
         let id = lib.albums_of_test();
         let edits: Vec<_> = lib.album_track_ids(id).into_iter().map(|t| (t, TagChanges { album: Some(title.into()), ..Default::default() })).collect();
         edit(lib, &edits).unwrap()
     }
     impl Library {
-        fn albums_of_test(&self) -> AlbumId {
+        pub fn albums_of_test(&self) -> AlbumId {
             self.db.read(|c| c.query_row("SELECT id FROM albums WHERE tracks > 0", [], |r| r.get(0))).unwrap()
         }
     }

@@ -765,7 +765,8 @@ async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
     let me = match check_admin(&server, addr, &headers).await { Ok(me) => me, Err(response) => return response };
     let host = server.clone();
     let result = tokio::task::spawn_blocking(move || {
-            let paths: Vec<_> = host.lib.tracks_info(&host.lib.album_track_ids(id)).into_iter().map(|t| t.path).collect();
+            let mut paths: Vec<_> = host.lib.tracks_info(&host.lib.album_track_ids(id)).into_iter().map(|t| t.path).collect();
+            paths.extend(crate::library::coverqueue::folder_cover(&host.lib, id));
             crate::library::tagqueue::settle(&host.lib, &paths);
             let moved = crate::library::removal::move_album(&host.lib, &host.cfg, id);
             if moved.is_ok() {
@@ -812,7 +813,7 @@ async fn api_album_details(State(server): S, Path(id): Path<u32>) -> Response {
             "series": series, "series_part": series_part,
             "compilation": al.compilation, "kind": if book { "audiobook" } else { "music" },
             "shared_folder": lib.album_folder_shared(id),
-            "has_previous_cover": album_cover_path(&lib, id).map(|c| c.with_file_name("cover.previous.jpg").exists()).unwrap_or(false)});
+            "has_previous_cover": crate::library::coverqueue::folder_cover(&lib, id).is_some_and(|c| crate::library::coverqueue::has_previous(&lib, &c))});
         if book {
             album["age_rating"] = json!(lib.book_age_rating(id));
             album["child_safe"] = json!(lib.book_child_safe(id));
@@ -921,8 +922,8 @@ struct TagEditPaths {
     paths: Vec<String>,
 }
 
-/// Try the edits to these files again, or give up on them and go back to
-/// the tags the files have.
+/// Try the edits (and covers) for these files again, or give up on them and
+/// go back to what the files have.
 async fn api_tag_edits_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(action): Path<String>, axum::Json(e): axum::Json<TagEditPaths>) -> Response {
     let me = match check_admin(&server, addr, &headers).await {
         Ok(me) => me,
@@ -933,9 +934,16 @@ async fn api_tag_edits_act(State(server): S, ConnectInfo(addr): ConnectInfo<Sock
         match action.as_str() {
             "retry" => crate::library::tagqueue::retry(&host.lib, &e.paths).map_err(|e| e.to_string()),
             "discard" => {
+                let covers = crate::library::coverqueue::albums(&host.lib, Some(&e.paths));
                 crate::library::tagqueue::forget(&host.lib, &e.paths).map_err(|e| e.to_string())?;
+                if !covers.is_empty() {
+                    crate::library::coverqueue::changed(&host.lib);
+                    host.lib.bump_generation();
+                    cover_changed(&host, &covers);
+                }
                 host.audit("tags.discard", me.user.as_ref(), None, format!("Gave up writing edits to {} files", e.paths.len()));
-                host.refresh_files(&e.paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
+                // Songs only: a folder's cover isn't one.
+                host.refresh_files(&e.paths.iter().map(std::path::PathBuf::from).filter(|p| host.lib.find_track_by_path(p).is_some()).collect::<Vec<_>>());
                 Ok(())
             }
             _ => Err("Unknown action".into()),
@@ -947,74 +955,15 @@ async fn api_tag_edits_act(State(server): S, ConnectInfo(addr): ConnectInfo<Sock
     }
 }
 
-/// Where an album's folder cover lives (None when the folder holds other
-/// albums too).
-fn album_cover_path(lib: &crate::library::Library, id: u32) -> Option<std::path::PathBuf> {
-    if lib.album_folder_shared(id) {
-        return None;
+/// After an album's cover changed: drop resized copies, and let Medic look
+/// again without keeping anyone waiting (it opens files).
+fn cover_changed(server: &Arc<Server>, albums: &[u32]) {
+    for id in albums {
+        crate::library::artwork::forget(&server.cfg.artwork_cache(), *id);
+        crate::artfetch::look_again(*id);
     }
-    let al = lib.album(id)?;
-    let first = *lib.album_track_ids(id).first()?;
-    let dir = al.dir_id.and_then(|d| lib.dir(d)).map(|d| d.path).or_else(|| lib.track_path(first).and_then(|p| p.parent().map(|p| p.to_path_buf())))?;
-    Some(dir.join("cover.jpg"))
-}
-
-fn clear_art_cache(cache: &std::path::Path, id: u32) {
-    if let Ok(rd) = std::fs::read_dir(cache) {
-        let prefix = format!("{id}_");
-        for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&prefix) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
-}
-
-/// Save a cover: cover.jpg in the album's folder (the old one kept as
-/// cover.previous.jpg), or inside each file when the folder holds other
-/// albums too.
-fn save_cover(server: &Server, cache: &std::path::Path, id: u32, bytes: &[u8]) -> Result<&'static str, String> {
-    let lib = &server.lib;
-    let jpeg = crate::library::tagedit::to_jpeg(bytes)?;
-    let ids = lib.album_track_ids(id);
-    if ids.is_empty() {
-        return Err("unknown album".into());
-    }
-    let how = match album_cover_path(lib, id) {
-        None => {
-            let mut written = Vec::new();
-            let mut result = Ok(());
-            for t in &ids {
-                let Some(path) = lib.track_path(*t) else { result = Err("track missing".to_string()); break };
-                let embedded = {
-                    let _writing = crate::library::tagqueue::writing();
-                    crate::library::tagedit::embed_cover(&path, &jpeg)
-                };
-                match embedded {
-                    Ok(true) => written.push(path),
-                    Ok(false) => {}
-                    Err(e) => {
-                        result = Err(e);
-                        break;
-                    }
-                }
-            }
-            server.refresh_files(&written);
-            result?;
-            "embedded"
-        }
-        Some(cover) => {
-            let prev = cover.with_file_name("cover.previous.jpg");
-            if cover.exists() {
-                std::fs::rename(&cover, &prev).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&cover, &jpeg).map_err(|e| format!("couldn't save {}: {e}", cover.display()))?;
-            "folder"
-        }
-    };
-    clear_art_cache(cache, id);
-    crate::medic::recheck_covers(lib);
-    Ok(how)
+    let lib = server.lib.clone();
+    tokio::task::spawn_blocking(move || crate::medic::recheck_covers(&lib));
 }
 
 #[derive(Deserialize)]
@@ -1023,6 +972,9 @@ struct CoverUrl {
 }
 
 /// Upload a cover (image bytes), or pick one found online (JSON {"url"}).
+/// It shows at once; `coverqueue` saves it in the album's folder (the old one
+/// kept as cover.previous.jpg), or inside each file when the folder holds
+/// other albums too.
 async fn api_album_cover(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, body: axum::body::Bytes) -> Response {
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
@@ -1042,12 +994,14 @@ async fn api_album_cover(State(server): S, ConnectInfo(addr): ConnectInfo<Socket
     } else {
         body
     };
-    let (host, cache) = (server.clone(), server.cfg.artwork_cache());
-    let res = tokio::task::spawn_blocking(move || save_cover(&host, &cache, id, &bytes)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let host = server.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let how = crate::library::coverqueue::save(&host.lib, id, &bytes)?;
+        cover_changed(&host, &[id]);
+        Ok((how, crate::library::coverqueue::version(&host.lib)))
+    }).await.unwrap_or_else(|e| Err(e.to_string()));
     match res {
-        Ok(how) => {
-            axum::Json(json!({"ok": true, "saved": how})).into_response()
-        }
+        Ok((how, covers)) => axum::Json(json!({"ok": true, "saved": how, "covers": covers})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
@@ -1074,40 +1028,24 @@ async fn api_album_cover_restore(State(server): S, ConnectInfo(addr): ConnectInf
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
     }
-    let (lib, cache) = (server.lib.clone(), server.cfg.artwork_cache());
-    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let cover = album_cover_path(&lib, id).ok_or("this album's cover is stored in its files; there's no earlier cover to restore")?;
-        let prev = cover.with_file_name("cover.previous.jpg");
-        if !prev.exists() {
-            return Err("there's no earlier cover to restore".into());
-        }
-        let tmp = cover.with_file_name("cover.swap.jpg");
-        if cover.exists() {
-            std::fs::rename(&cover, &tmp).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&prev, &cover).map_err(|e| e.to_string())?;
-        // The newest cover.* wins, and a rename keeps the old time.
-        if let Ok(f) = std::fs::File::options().write(true).open(&cover) {
-            let _ = f.set_modified(std::time::SystemTime::now());
-        }
-        if tmp.exists() {
-            std::fs::rename(&tmp, &prev).map_err(|e| e.to_string())?;
-        }
-        clear_art_cache(&cache, id);
-        Ok(())
+    let host = server.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::library::coverqueue::restore(&host.lib, id)?;
+        cover_changed(&host, &[id]);
+        Ok(crate::library::coverqueue::version(&host.lib))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     match res {
-        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Ok(covers) => axum::Json(json!({"ok": true, "covers": covers})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
 
-/// The cover that was replaced (cover.previous.jpg), to look at before restoring.
+/// The cover that was replaced (see `coverqueue::previous`), to look at before restoring.
 async fn api_album_cover_previous(State(server): S, headers: HeaderMap, Path(id): Path<u32>) -> Response {
     let lib = server.lib.clone();
-    let bytes = tokio::task::spawn_blocking(move || album_cover_path(&lib, id).and_then(|c| std::fs::read(c.with_file_name("cover.previous.jpg")).ok())).await.ok().flatten();
+    let bytes = tokio::task::spawn_blocking(move || crate::library::coverqueue::folder_cover(&lib, id).and_then(|c| crate::library::coverqueue::previous(&lib, &c))).await.ok().flatten();
     match bytes {
         Some(b) => image_response(&headers, b, "image/jpeg", NO_CACHE),
         None => (StatusCode::NOT_FOUND, "no previous cover").into_response(),
@@ -2006,7 +1944,7 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
         };
         let send = |name: &'static str, v: Value| SseEvent::default().event(name).data(v.to_string());
         // Which build of Trill this is, so open pages reload after an upgrade.
-        if tx.send(send("hello", json!({"build": build_id()}))).await.is_err() {
+        if tx.send(send("hello", json!({"build": build_id(), "covers": crate::library::coverqueue::version(&server.lib)}))).await.is_err() {
             return;
         }
         let mut generation = server.lib.generation();
@@ -2077,7 +2015,7 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                     let now = server.lib.generation();
                     if now != generation {
                         generation = now;
-                        if tx.send(send("library", json!({"generation": now}))).await.is_err() { return; }
+                        if tx.send(send("library", json!({"generation": now, "covers": crate::library::coverqueue::version(&server.lib)}))).await.is_err() { return; }
                     }
                     // Progress of a scan or the artwork job.
                     let busy = server.scan.running.load(std::sync::atomic::Ordering::Relaxed) || crate::artfetch::status().running;
