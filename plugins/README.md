@@ -152,6 +152,15 @@ Kinds of data, and what each answer looks like:
 service has several with similar names: Deezer, for example, holds a little
 known "Korn" beside the band.
 
+`titles` holds up to three of the artist's songs in the library, and
+`artist_ids` the id Trill has kept for them on each service, by plugin id: use
+yours instead of searching. A `top_tracks` provider can return `artist_id` with
+its `tracks` to have it kept. When a chart has next to none of the songs the
+library has by the artist, Trill asks once more with `"by_songs": true`. Find
+the artist by `titles` then, and return the page's own `artist_name` too, or
+null when the songs don't agree. That finds artists who were renamed or are
+filed under another name ("Prince & The Revolution" under "Prince").
+
 Return null when there is nothing. Trill decides which covers and editions
 match; a provider only reports what its service found. Image URLs must be on
 the manifest's `media_hosts`. `request_gap_ms` in the manifest spaces out

@@ -34,6 +34,8 @@ pub mod ahead;
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artist_top(artist_fold TEXT PRIMARY KEY, source TEXT NOT NULL, fetched INTEGER NOT NULL,
   refresh_after INTEGER NOT NULL, tracks TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS artist_pages(source TEXT NOT NULL, artist_fold TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+  by_songs INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(source, artist_fold)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS artist_info(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS artist_albums(artist_fold TEXT PRIMARY KEY, fetched INTEGER NOT NULL, refresh_after INTEGER NOT NULL, info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS book_extra(album_key TEXT PRIMARY KEY, synopsis TEXT, source TEXT, fetched INTEGER NOT NULL);
@@ -423,16 +425,91 @@ struct Who {
     /// A few of their songs in the library, which some services can find an
     /// artist by more surely than by name.
     titles: Vec<String>,
+    /// All their songs in the library, by `norm_title`.
+    songs: std::collections::HashSet<String>,
+}
+
+/// The page a service keeps an artist on.
+struct Page {
+    source: String,
+    id: String,
+    name: String,
+    /// Looked for by their songs, as the name led nowhere or to the wrong
+    /// one (`id` is empty when that found nothing either).
+    by_songs: bool,
+}
+
+fn pages(key: &str) -> Vec<Page> {
+    read(|c| {
+        let mut st = c.prepare_cached("SELECT source, id, name, by_songs FROM artist_pages WHERE artist_fold = ?1")?;
+        st.query_map([key], |r| Ok(Page { source: r.get(0)?, id: r.get(1)?, name: r.get(2)?, by_songs: r.get(3)? }))?.collect()
+    }).unwrap_or_default()
+}
+
+fn keep_page(key: &str, page: &Page) {
+    with(|c| c.execute(
+        "INSERT OR REPLACE INTO artist_pages(source, artist_fold, id, name, by_songs) VALUES(?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![page.source, key, page.id, page.name, page.by_songs],
+    ));
+}
+
+/// The library's performers that are this artist under another name, this one
+/// first: by the aliases of either, or a service having both on one page
+/// ("Prince" and "Prince & The Revolution").
+fn same_act(lib: &Library, artist_id: u32) -> Vec<u32> {
+    let mut found = vec![artist_id];
+    let Some(who) = Who::artist(lib, artist_id) else { return found };
+    let own = fold(&who.name);
+    let mine = pages(&who.key);
+    let mut folds: Vec<String> = who.aliases.iter().chain(mine.iter().map(|p| &p.name)).map(|n| fold(n)).collect();
+    read(|c| {
+        let mut st = c.prepare("SELECT artist_fold, source, id, name FROM artist_pages WHERE id <> ''")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
+            let (key, source, id, name) = row?;
+            if mine.iter().any(|p| p.source == source && p.id == id) || !name.is_empty() && fold(&name) == own {
+                folds.push(key.split('|').next().unwrap_or_default().to_string());
+            }
+        }
+        Ok(())
+    });
+    folds.retain(|f| !f.is_empty());
+    let _ = lib.db.read(|c| {
+        let mut named = c.prepare("SELECT id FROM artists WHERE fold = ?1 AND (roles & 1) != 0")?;
+        let mut known_as = c.prepare("SELECT a.id FROM artist_aliases x JOIN artists a ON a.fold = x.artist_fold WHERE x.key = ?1 AND (a.roles & 1) != 0")?;
+        for f in &folds {
+            for id in named.query_map([f], |r| r.get(0))? { found.push(id?); }
+        }
+        for id in known_as.query_map([crate::library::aliases::match_key(&who.name)], |r| r.get(0))? { found.push(id?); }
+        Ok(())
+    });
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|id| seen.insert(*id));
+    found
+}
+
+/// How many of a chart's songs the library has by them, not counting live
+/// versions of studio songs.
+fn known(songs: &std::collections::HashSet<String>, titles: impl Iterator<Item = String>) -> usize {
+    titles.filter(|t| !t.to_lowercase().contains("(live") && !t.to_lowercase().contains("- live"))
+        .map(|t| norm_title(&t)).filter(|t| songs.contains(t)).collect::<std::collections::HashSet<_>>().len()
+}
+
+/// Whether a chart may be someone else's: it has next to nothing by them that
+/// the library has. A few songs prove nothing.
+fn doubtful(songs: &std::collections::HashSet<String>, titles: impl Iterator<Item = String>) -> bool {
+    songs.len() >= 3 && known(songs, titles) < if songs.len() >= 6 { 2 } else { 1 }
 }
 
 impl Who {
     fn named(name: &str) -> Who {
-        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name), titles: Vec::new() }
+        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name), titles: Vec::new(), songs: Default::default() }
     }
 
     fn artist(lib: &Library, artist_id: u32) -> Option<Who> {
         let name: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0)).optional()).ok().flatten()?;
-        let aliases: Vec<String> = crate::library::aliases::aliases(lib, artist_id).into_iter().map(|a| a.name).collect();
+        let mut aliases = crate::library::aliases::aliases(lib, artist_id);
+        aliases.sort_by_key(|a| !a.source.is_empty()); // those set by hand first
+        let aliases: Vec<String> = aliases.into_iter().map(|a| a.name).collect();
         let mut key = fold(&name);
         let mut folded: Vec<String> = aliases.iter().map(|a| fold(a)).collect();
         folded.sort();
@@ -440,18 +517,28 @@ impl Who {
             key.push('|');
             key.push_str(&a);
         }
-        let titles: Vec<String> = lib.db.read(|c| {
+        // Their own albums first, then guest spots and compilations.
+        let all: Vec<String> = lib.db.read(|c| {
             let mut st = c.prepare(
                 "SELECT t.title FROM tracks t JOIN albums al ON al.id = t.album_id
-                 WHERE t.kind IN (0, 2) AND al.artist_id = ?1 AND NOT al.compilation ORDER BY al.year, t.disc, t.track_no LIMIT 3",
+                 WHERE t.kind IN (0, 2) AND t.id IN (SELECT id FROM tracks WHERE album_id IN (SELECT id FROM albums WHERE artist_id = ?1)
+                   UNION SELECT track_id FROM track_artists WHERE artist_id = ?1 AND role = 0)
+                 ORDER BY al.artist_id <> ?1, al.compilation, al.year, t.disc, t.track_no",
             )?;
             st.query_map([artist_id], |r| r.get(0))?.collect()
         }).unwrap_or_default();
-        Some(Who { name, aliases, key, titles })
+        // Names that tell an artist's song from anyone else's: no "Intro".
+        let mut seen = std::collections::HashSet::new();
+        let (plain, other): (Vec<&String>, Vec<&String>) = all.iter().filter(|t| seen.insert(norm_title(t)))
+            .partition(|t| t.chars().count() >= 5 && !t.contains(['(', '[']) && !["intro", "outro", "interlude", "prelude", "overture"].iter().any(|w| t.to_lowercase().starts_with(w)));
+        let titles = plain.into_iter().chain(other).take(3).cloned().collect();
+        let songs = all.iter().map(|t| norm_title(t)).filter(|t| !t.is_empty()).collect();
+        Some(Who { name, aliases, key, titles, songs })
     }
 
     fn input(&self) -> Value {
-        json!({"artist": self.name, "aliases": self.aliases, "titles": self.titles})
+        let ids: serde_json::Map<String, Value> = pages(&self.key).into_iter().filter(|p| !p.id.is_empty()).map(|p| (p.source, json!(p.id))).collect();
+        json!({"artist": self.name, "aliases": self.aliases, "titles": self.titles, "artist_ids": ids})
     }
 }
 
@@ -476,6 +563,59 @@ async fn ask_patiently(kind: &str, input: Value) -> Result<Option<(String, Value
     failed.map_or(Ok(None), Err)
 }
 
+fn chart_titles(answer: &Value) -> impl Iterator<Item = String> + '_ {
+    answer["tracks"].as_array().into_iter().flatten().filter_map(|t| t["title"].as_str().map(str::to_string))
+}
+
+/// Keep the page a chart came from. When it has none of the songs the library
+/// has by this artist, look for them by those songs, once, and use that page
+/// from then on if it fits better.
+async fn right_page(who: &Who, answer: Option<(String, Value)>) -> Option<(String, Value)> {
+    let had = pages(&who.key);
+    let score = answer.as_ref().map_or(0, |(_, a)| known(&who.songs, chart_titles(a)));
+    let doubt = who.titles.len() >= 3 && doubtful(&who.songs, answer.iter().flat_map(|(_, a)| chart_titles(a)));
+    for provider in crate::plugins::providers("top_tracks") {
+        let source = provider.manifest.id.clone();
+        if !doubt {
+            if let Some((_, a)) = answer.as_ref().filter(|(name, _)| *name == provider.manifest.name)
+                && let Some(id) = a["artist_id"].as_str() && had.iter().all(|p| p.source != source)
+            {
+                keep_page(&who.key, &Page { source, id: id.into(), name: String::new(), by_songs: false });
+            }
+            continue;
+        }
+        if had.iter().any(|p| p.source == source && p.by_songs) { continue; }
+        let mut input = who.input();
+        input["by_songs"] = json!(true);
+        let Ok(found) = provider.provide("top_tracks", input).await else { continue };
+        let found = found.filter(|a| a["artist_id"].is_string() && known(&who.songs, chart_titles(a)) > score);
+        let text = |k: &str| found.as_ref().and_then(|a| a[k].as_str()).unwrap_or_default().to_string();
+        keep_page(&who.key, &Page { source, id: text("artist_id"), name: text("artist_name"), by_songs: true });
+        let Some(found) = found else { continue };
+        tracing::info!("{}: found by their songs as {:?} on {}", who.name, text_of(&found), provider.manifest.name);
+        // What came from the wrong page is asked for again.
+        with(|c| {
+            c.execute("UPDATE artist_info SET refresh_after = 0 WHERE artist_fold = ?1", [&who.key])?;
+            c.execute("UPDATE artist_albums SET refresh_after = 0 WHERE artist_fold = ?1", [&who.key])
+        });
+        return Some((provider.manifest.name.clone(), found));
+    }
+    answer
+}
+
+/// Whether the chart kept for this artist may be someone else's, and their
+/// songs haven't been used to look for the right page yet.
+fn unsettled(who: &Who) -> bool {
+    who.titles.len() >= 3 && pages(&who.key).iter().all(|p| !p.by_songs)
+        && read(|c| c.query_row("SELECT tracks FROM artist_top WHERE artist_fold = ?1", [&who.key], |r| r.get::<_, String>(0)).optional()).flatten()
+            .and_then(|j| serde_json::from_str::<Vec<TopTrack>>(&j).ok())
+            .is_some_and(|list| doubtful(&who.songs, list.into_iter().map(|t| t.title)))
+}
+
+fn text_of(found: &Value) -> &str {
+    found["artist_name"].as_str().unwrap_or_default()
+}
+
 /// Ask the providers and cache. `recent`: the artist has a release in the
 /// last two years (refresh weekly rather than monthly).
 async fn refresh_top(who: &Who, recent: bool, best: bool) -> Result<Option<(String, Vec<TopTrack>)>, String> {
@@ -484,7 +624,10 @@ async fn refresh_top(who: &Who, recent: bool, best: bool) -> Result<Option<(Stri
         return Ok(None);
     }
     let _busy = crate::activity::begin("lookup", if best { "Fetching best-known tracks" } else { "Fetching top tracks" }, who.name.clone());
-    let answer = ask_patiently(kind, who.input()).await;
+    let mut answer = ask_patiently(kind, who.input()).await;
+    if !best && answer.is_ok() {
+        answer = Ok(right_page(who, answer.ok().flatten()).await);
+    }
     let Ok(Some((source, answer))) = answer else {
         // Nobody had a list: remember that for a week rather than asking on
         // every visit, or for an hour if a provider failed (a list found
@@ -602,6 +745,7 @@ struct Mine {
 /// Pair each top track with the library's best copy by this artist.
 fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item> {
     let artist: String = lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?1", [artist_id], |r| r.get(0))).unwrap_or_default();
+    let acts = same_act(lib, artist_id);
     // Every track by the artist (as performer, or on their albums), and the
     // pieces they composed, which count as lesser copies when someone else's
     // song (a composer's music is mostly played by others).
@@ -619,12 +763,17 @@ fn match_library(lib: &Library, artist_id: u32, list: Vec<TopTrack>) -> Vec<Item
                    OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1 AND ta.role IN (0, 1))
                    OR EXISTS(SELECT 1 FROM classical_composers cc WHERE cc.id = ct.composer_id AND cc.artist_id = ?1))",
             )?;
-            st.query_map([artist_id], |r| {
+            let mut seen = std::collections::HashSet::new();
+            let mut mine = Vec::new();
+            for id in &acts { mine.extend(st.query_map([id], |r| {
                 Ok(Mine { id: r.get(0)?, title: r.get(1)?, album_id: r.get(2)?, album: r.get(3)?, lesser: r.get(4)?, year: r.get::<_, i64>(5)? as u32, duration: r.get(6)?,
                     work: r.get::<_, Option<String>>(7)?.map(|w| crate::classical::parse::work_key(&w)), catalogue: r.get(8)?,
                     part: r.get::<_, Option<String>>(9)?.map(|p| part_key(&p)), part_no: r.get(10)?, work_id: r.get(11)?, order: r.get(12)? })
-            })?
-            .collect()
+            })?.collect::<Result<Vec<_>, _>>()?); }
+            // One of a song's two names may count it as a lesser copy.
+            mine.sort_by_key(|m: &Mine| m.lesser);
+            mine.retain(|m| seen.insert(m.id));
+            Ok(mine)
         })
         .unwrap_or_default();
     let keys: Vec<(TitleKeys, String)> = mine.iter().map(|m| (TitleKeys::new(&m.title), norm_title(&m.album))).collect();
@@ -1436,6 +1585,17 @@ mod tests {
         }
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
+    #[test]
+    fn charts_of_someone_else_are_doubted() {
+        let songs: std::collections::HashSet<String> = ["Purple Rain", "Kiss", "Darling Nikki", "When Doves Cry", "Computer Blue", "I Would Die 4 U"].iter().map(|t| norm_title(t)).collect();
+        let list = |l: &[&str]| l.iter().map(|t| t.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(!doubtful(&songs, list(&["Purple Rain (2015 Paisley Park Remaster)", "Kiss", "1999"])));
+        assert!(doubtful(&songs, list(&["Purple Rain (Live In Syracuse, March 30, 1985 - 2022 Remaster)", "Kiss (Live in Paris)", "Darling Nikki (Live)"])));
+        assert!(doubtful(&songs, list(&["Super Candy"])));
+        // Two songs on a compilation say nothing either way.
+        assert!(!doubtful(&songs.into_iter().take(2).collect(), list(&["Super Candy"])));
+    }
+
     #[test]
     fn titles() {
         assert_eq!(norm_title("Dreams - 2004 Remaster"), "dreams");

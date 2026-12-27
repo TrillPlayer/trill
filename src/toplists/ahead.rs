@@ -103,7 +103,7 @@ async fn pass(lib: &Arc<Library>) {
             if pace.over() { break; }
             let (l2, id) = (lib.clone(), artist.id);
             let Ok(Some((who, recent))) = tokio::task::spawn_blocking(move || Some((Who::artist(&l2, id)?, has_recent(&l2, id)))).await else { continue };
-            if due.get(&cache_key(&who, matches!(job, Job::Best))).is_some_and(|at| now() < *at) { continue; }
+            if due.get(&cache_key(&who, matches!(job, Job::Best))).is_some_and(|at| now() < *at) && !(matches!(job, Job::Top) && super::unsettled(&who)) { continue; }
             let since = now();
             let kinds: &[&str] = match job {
                 Job::Similar => { super::artist_info(lib.clone(), id, false).await; &["artist_bio", "artist_photo", "related_artists"] }

@@ -19,12 +19,18 @@ fn deezer(url: &str) -> Result<Option<Value>, String> {
 /// a tiny namesake ("Korn", 108 fans) beside the band itself ("KoЯn").
 /// Else the most popular result.
 fn artist_id(input: &Value) -> Result<Option<i64>, String> {
+    // The page Trill settled on before (see `by_songs`).
+    if let Some(id) = input["artist_ids"]["deezer"].as_str().and_then(|id| id.parse().ok()) {
+        return Ok(Some(id));
+    }
     let name = input_text(input, "artist");
     let aliases: Vec<String> = input["aliases"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(str::to_string).collect();
     let wanted: Vec<String> = std::iter::once(&name).chain(&aliases).map(|n| loose(n)).filter(|n| !n.is_empty()).collect();
     let mut first = None;
-    // Search by the artist's name, then by each other name until one is found.
-    for q in std::iter::once(&name).chain(&aliases) {
+    let mut named: Option<(u64, i64)> = None;
+    // Search by the artist's name and their first other name (a call may make
+    // four requests): the page with the most fans is the one people mean.
+    for q in std::iter::once(&name).chain(aliases.iter().take(1)) {
         let Some(found) = deezer(&format!("https://api.deezer.com/search/artist?q={}&limit=10", enc(q)))? else { continue };
         let hits = found["data"].as_array().cloned().unwrap_or_default();
         // Without an exact name, fall back to the top hit only when one name
@@ -34,11 +40,12 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
             .is_some_and(|n| !n.is_empty() && wanted.iter().any(|w| w.contains(&n) || n.contains(w.as_str())))).and_then(|a| a["id"].as_i64()));
         let best = hits.iter()
             .filter(|a| a["name"].as_str().is_some_and(|n| wanted.contains(&loose(n))))
-            .max_by_key(|a| a["nb_fan"].as_u64().unwrap_or(0))
-            .and_then(|a| a["id"].as_i64());
-        if best.is_some() {
-            return Ok(best);
-        }
+            .filter_map(|a| Some((a["nb_fan"].as_u64().unwrap_or(0), a["id"].as_i64()?)))
+            .max_by_key(|a| a.0);
+        named = named.max(best);
+    }
+    if let Some((_, id)) = named {
+        return Ok(Some(id));
     }
     // Deezer files some composers under the surname alone ("Grieg" for
     // "Edvard Grieg", whose full name finds Schubert first): search by it and
@@ -70,13 +77,70 @@ fn loose(name: &str) -> String {
     fold(&name)
 }
 
+/// A song's title without brackets or a "- 2015 Remaster", folded.
+fn song(title: &str) -> String {
+    let cut = title.split(['(', '[']).next().filter(|t| !t.trim().is_empty()).unwrap_or(title);
+    fold(cut.split(" - ").next().unwrap_or(cut))
+}
+
+/// Whether two artist names have a word in common ("Prince & The Revolution"
+/// and "Prince"), or are the same but for spaces.
+fn akin(a: &str, b: &str) -> bool {
+    let (a, b) = (loose(a), loose(b));
+    let words = |s: &str| s.split(' ').filter(|w| w.chars().count() >= 3 && !["the", "and", "his", "her", "with", "feat", "orchestra", "band"].contains(w)).map(str::to_string).collect::<Vec<_>>();
+    let wb = words(&b);
+    a.replace(' ', "") == b.replace(' ', "") || words(&a).iter().any(|w| wb.contains(w))
+}
+
+/// The page an artist's songs are on, for one whose name leads nowhere or to
+/// the wrong page: renamed ("Lady Antebellum"), spelled another way ("Ke$ha"),
+/// filed under the leader ("Prince & The Revolution") or sharing a name. Each
+/// of three songs votes for the artists Deezer has it by.
+fn page_by_songs(input: &Value) -> Result<Option<(i64, String)>, String> {
+    let name = input_text(input, "artist");
+    let titles: Vec<&str> = input["titles"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).take(3).collect();
+    let mut votes: Vec<(usize, i64, String)> = Vec::new();
+    for title in &titles {
+        let Some(found) = deezer(&format!("https://api.deezer.com/search/track?q={}&limit=10", enc(&format!("{name} {title}"))))? else { continue };
+        let mut seen = Vec::new();
+        for hit in found["data"].as_array().into_iter().flatten() {
+            let (Some(id), Some(by)) = (hit["artist"]["id"].as_i64(), hit["artist"]["name"].as_str()) else { continue };
+            if seen.contains(&id) || hit["title"].as_str().map(song) != Some(song(title)) || ["karaoke", "tribute", "made famous"].iter().any(|w| by.to_lowercase().contains(w)) {
+                continue;
+            }
+            seen.push(id);
+            match votes.iter_mut().find(|v| v.1 == id) {
+                Some(v) => v.0 += 1,
+                None => votes.push((1, id, by.to_string())),
+            }
+        }
+    }
+    Ok(elect(&name, votes))
+}
+
+/// The artist two songs or more agree on, if one stands out. Someone whose
+/// name has nothing in common needs all three.
+fn elect(name: &str, mut votes: Vec<(usize, i64, String)>) -> Option<(i64, String)> {
+    votes.sort_by_key(|v| std::cmp::Reverse((v.0, loose(&v.2) == loose(name))));
+    let (count, id, by) = votes.first()?.clone();
+    let next = votes.get(1).filter(|v| loose(&by) != loose(name) || loose(&v.2) == loose(name)).map_or(0, |v| v.0);
+    let sure = if akin(name, &by) { count >= 2 && count > next } else { count >= 3 && next <= 1 };
+    sure.then_some((id, by))
+}
+
 fn top_tracks(input: &Value) -> Result<Value, String> {
-    let Some(id) = artist_id(input)? else { return Ok(Value::Null) };
+    let (id, page) = if input["by_songs"].as_bool() == Some(true) {
+        let Some((id, page)) = page_by_songs(input)? else { return Ok(Value::Null) };
+        (id, page)
+    } else {
+        let Some(id) = artist_id(input)? else { return Ok(Value::Null) };
+        (id, String::new())
+    };
     let Some(top) = deezer(&format!("https://api.deezer.com/artist/{id}/top?limit=40"))? else { return Ok(Value::Null) };
     let tracks: Vec<Value> = top["data"].as_array().into_iter().flatten().filter_map(|t| {
         Some(json!({"title": t["title"].as_str()?, "plays": t["rank"].as_u64(), "album": t["album"]["title"].as_str(), "explicit": t["explicit_lyrics"].as_bool()}))
     }).collect();
-    Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks}) })
+    Ok(if tracks.is_empty() { Value::Null } else { json!({"tracks": tracks, "artist_id": id.to_string(), "artist_name": page}) })
 }
 
 fn related(input: &Value) -> Result<Value, String> {
@@ -167,3 +231,24 @@ fn run(input: Value) -> Result<Value, String> {
 }
 
 include!("../../common/guest.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn elected(name: &str, votes: &[(usize, &str)]) -> Option<String> {
+        elect(name, votes.iter().enumerate().map(|(i, v)| (v.0, i as i64, v.1.to_string())).collect()).map(|x| x.1)
+    }
+
+    #[test]
+    fn songs_choose_the_page() {
+        assert_eq!(elected("Prince & The Revolution", &[(1, "Ginuwine"), (3, "Prince")]).as_deref(), Some("Prince"));
+        assert_eq!(elected("Years & Years", &[(3, "Olly Alexander"), (1, "Blank & Jones")]).as_deref(), Some("Olly Alexander"));
+        assert_eq!(elected("Phil Spector", &[(3, "Studio Musicians"), (2, "Holly Day Singers")]), None);
+        assert_eq!(elected("Dire Straits & Mark Knopfler", &[(2, "Mark Knopfler"), (2, "Dire Straits")]), None);
+        assert_eq!(elected("Charles Mingus", &[(3, "Charlie Mingus"), (3, "Charles Mingus")]).as_deref(), Some("Charles Mingus"));
+        assert_eq!(elected("Stockholm", &[(1, "The Doors")]), None);
+        assert!(akin("Ke$ha", "KE$HA") && !akin("The Band", "The Beatles"));
+        assert_eq!(song("Purple Rain (2015 Paisley Park Remaster)"), song("Purple Rain - Live"));
+    }
+}
