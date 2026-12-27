@@ -39,7 +39,13 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
         first = first.or_else(|| hits.first().filter(|a| a["name"].as_str().map(loose)
             .is_some_and(|n| !n.is_empty() && wanted.iter().any(|w| w.contains(&n) || n.contains(w.as_str())))).and_then(|a| a["id"].as_i64()));
         let best = hits.iter()
-            .filter_map(|a| Some((weight(&loose(a["name"].as_str()?), &wanted, a["nb_fan"].as_u64().unwrap_or(0))?, a["id"].as_i64()?)))
+            .filter_map(|a| {
+                let page = a["name"].as_str()?;
+                let fans = a["nb_fan"].as_u64().unwrap_or(0);
+                // Zoë isn't Zoé, however many more fans Zoé has.
+                let accents = std::iter::once(&name).chain(&aliases).any(|n| fold(n) == fold(page));
+                Some((weight(&loose(page), &wanted, if accents { fans.saturating_mul(1000) } else { fans })?, a["id"].as_i64()?))
+            })
             .max_by_key(|a| a.0);
         named = named.max(best);
     }
