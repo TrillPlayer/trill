@@ -16,8 +16,7 @@ use wasmi::{
     Caller, Engine, Error, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
 
-// About half a second of work: enough to read a famous artist's whole chart.
-const FUEL: u64 = 1_000_000_000;
+const FUEL: u64 = 250_000_000;
 const MAX_MEMORY: usize = 32 << 20;
 // Some BBC archives publish thousands of episodes in one RSS feed.
 const MAX_FETCH: usize = 12 << 20;
@@ -511,10 +510,10 @@ fn http_copy(mut caller: Caller<'_, Call>, offset: i32, length: i32) -> Result<(
         .reply
         .as_ref()
         .ok_or_else(|| Error::new("Missing HTTP response"))?;
-    if length as usize != reply.data.len() {
-        return Err(Error::new("Unexpected plugin response size"));
-    }
-    let data = reply.data.clone();
+    // A guest may ask for only the start of a long reply.
+    let data = reply.data.get(..length as u32 as usize)
+        .ok_or_else(|| Error::new("Unexpected plugin response size"))?
+        .to_vec();
     memory(&caller)?
         .write(&mut caller, offset as u32 as usize, &data)
         .map_err(|e| Error::new(e.to_string()))

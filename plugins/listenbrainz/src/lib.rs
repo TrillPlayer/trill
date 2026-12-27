@@ -37,8 +37,7 @@ fn artist_mbid(name: &str) -> Result<Option<String>, String> {
         .and_then(|a| a["id"].as_str().map(str::to_string)))
 }
 
-/// One line of an artist's chart. Only these fields are read: the list of a
-/// famous artist is too long to read whole.
+/// One line of an artist's chart.
 #[derive(serde::Deserialize)]
 struct Recording {
     total_listen_count: Option<u64>,
@@ -47,9 +46,39 @@ struct Recording {
     release_name: Option<String>,
 }
 
+/// The top of an artist's chart. It comes most played first, and a famous
+/// artist's runs to several megabytes, so only the start of it is read.
 fn recordings(mbid: &str) -> Result<Option<Vec<Recording>>, String> {
-    let Some(text) = get_text(&format!("https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{mbid}"), MONTH)? else { return Ok(None) };
-    serde_json::from_str(&text).map(Some).map_err(|_| "Invalid ListenBrainz response".into())
+    let url = format!("https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{mbid}");
+    let Some(text) = get_start(&url, MONTH, 600_000)? else { return Ok(None) };
+    chart(&text).map(Some).ok_or_else(|| "Invalid ListenBrainz response".into())
+}
+
+/// The whole lines in the start of a chart, which may stop partway through one.
+fn chart(text: &str) -> Option<Vec<Recording>> {
+    let mut rest = text.trim_start().strip_prefix('[')?;
+    let mut list = Vec::new();
+    loop {
+        let mut lines = serde_json::Deserializer::from_str(rest).into_iter::<Recording>();
+        let Some(Ok(line)) = lines.next() else { break };
+        list.push(line);
+        let Some(next) = rest[lines.byte_offset()..].trim_start().strip_prefix(',') else { break };
+        rest = next;
+    }
+    (!list.is_empty() || rest.trim_start().starts_with(']')).then_some(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chart_cut_short_keeps_its_whole_lines() {
+        let names = |t| chart(t).map(|l| l.into_iter().filter_map(|r| r.recording_name).collect::<Vec<_>>());
+        assert_eq!(names(r#"[{"recording_name": "Let It Be", "tags": [{}]}, {"recording_name": "Help!"}, {"recording_na"#).unwrap(), ["Let It Be", "Help!"]);
+        assert_eq!(names(r#"[{"recording_name": "Help!"}]"#).unwrap(), ["Help!"]);
+        assert!(names("[]").unwrap().is_empty() && names("<html>").is_none());
+    }
 }
 
 fn best_tracks(input: &Value) -> Result<Value, String> {
@@ -76,7 +105,6 @@ fn best_tracks(input: &Value) -> Result<Value, String> {
             r.total_listen_count.unwrap_or(0), r.total_user_count.unwrap_or(0), r.recording_name?, r.release_name.unwrap_or_default(),
         ))).collect();
         tracks.sort_by(|a, b| b.0.cmp(&a.0));
-        // Only as far as it's needed: a famous artist has tens of thousands.
         let tracks: Vec<_> = tracks.into_iter().filter(|t| seen.insert(fold(&t.2))).take(50).collect();
         if tracks.is_empty() {
             continue;

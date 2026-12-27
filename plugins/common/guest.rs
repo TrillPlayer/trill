@@ -26,6 +26,12 @@ fn get_json(url: &str, cache_secs: u32) -> Result<Option<Value>, String> {
 /// A page of plain text (`None` when it isn't there).
 #[allow(dead_code)]
 fn get_text(url: &str, cache_secs: u32) -> Result<Option<String>, String> {
+    get_start(url, cache_secs, usize::MAX)
+}
+
+/// Only the first `most` bytes of a page, for one too long to read whole.
+#[allow(dead_code)]
+fn get_start(url: &str, cache_secs: u32, most: usize) -> Result<Option<String>, String> {
     let size = unsafe { http_get(url.as_ptr(), url.len(), cache_secs) };
     if size == -404 {
         return Ok(None);
@@ -33,7 +39,7 @@ fn get_text(url: &str, cache_secs: u32) -> Result<Option<String>, String> {
     if size < 0 {
         return Err(format!("{SERVICE} returned {}", -size));
     }
-    let mut data = vec![0; size as usize];
+    let mut data = vec![0; (size as usize).min(most)];
     unsafe { http_copy(data.as_mut_ptr(), data.len()) };
     Ok(Some(String::from_utf8_lossy(&data).into_owned()))
 }

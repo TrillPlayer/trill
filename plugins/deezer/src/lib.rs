@@ -73,13 +73,33 @@ fn weight(page: &str, wanted: &[String], fans: u64) -> Option<u64> {
     wanted.iter().any(|w| bare(w) == bare(page)).then_some(fans)
 }
 
-/// A name folded for comparison. In a Latin name, Cyrillic letters used for
+/// A name folded for comparison, without accents (Deezer has "Anais Mitchell"
+/// for Anaïs Mitchell). In a Latin name, Cyrillic letters used for
 /// their looks count as the letter they stand for ("KoЯn" is "Korn").
 fn loose(name: &str) -> String {
     let latin = name.chars().any(|c| c.is_ascii_alphabetic());
-    let name: String = name.chars().map(|c| match c {
-        'Я' | 'я' if latin => 'r',
-        'И' | 'и' if latin => 'n',
+    let name: String = name.to_lowercase().chars().map(|c| match c {
+        'я' if latin => 'r',
+        'и' if latin => 'n',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' | 'ø' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
         c => c,
     }).collect();
     fold(&name)
@@ -264,6 +284,8 @@ mod tests {
         assert_eq!(elected("Charles Mingus", &[(3, "Charlie Mingus"), (3, "Charles Mingus")]).as_deref(), Some("Charles Mingus"));
         assert_eq!(elected("Lady Antebellum", &[(3, "Tune Robbers"), (2, "Lady A")]).as_deref(), Some("Lady A"));
         assert_eq!(elect("Snoop Dogg", true, vec![(3, 763, "Dr. Dre".into())]), None);
+        assert_eq!(loose("Anaïs Mitchell"), loose("Anais Mitchell"));
+        assert_eq!(loose("BLØF"), "blof");
         let fugees = [loose("The Fugees")];
         assert!(weight("fugees", &fugees, 458_639) > weight("the fugees", &fugees, 68) && weight("the fugues", &fugees, 9).is_none());
         assert_eq!(elected("Stockholm", &[(1, "The Doors")]), None);
