@@ -48,6 +48,11 @@ none, and **Reset steering** clears them.
 * **Genres** shows the genres of the songs it follows, which score higher.
   **+** leans further towards one, **✕** keeps one out entirely, and **Add a
   genre** does either for any genre in the library.
+* **Similar artists** lists the artists in your library closest to the ones it
+  follows, whose songs score higher too. Trill works them out from genres,
+  records they share and what you play together, and from the lists plugins
+  provide. **Look things up ahead of time** (Settings → Plugins) fetches those
+  lists for the whole library.
 * **Energy** nudges the DJ calmer or livelier than your picks, and shows the
   sound it aims for. It needs audio analysis (**Settings → Library →
   Analyse audio**).

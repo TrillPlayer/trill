@@ -1951,6 +1951,9 @@ function openDjPanel() {
         h("button", { class: "dj-act", type: "submit", disabled: !editable }, "More"),
         h("button", { class: "dj-act", type: "button", disabled: !editable, onclick: pick("avoid") }, "Keep out")));
 
+    const similar = d.similar?.length ? section("Similar artists", "Songs by artists like the ones it follows score higher. The closest here:",
+      h("div", { class: "dj-chips" }, d.similar.map((a) => h("a", { class: "chip", href: `#/artist/${a.id}`, onclick: () => dialog.close() }, a.name)))) : null;
+
     const analysed = d.energy != null;
     const energy = section("Energy", analysed
       ? `Your picks average ${Math.round(d.energy * 100)}% energy. Nudge the DJ calmer or livelier.`
@@ -1975,7 +1978,7 @@ function openDjPanel() {
     ].filter(Boolean);
     const rules = section("Also", null, h("ul", { class: "muted" }, also.map((x) => h("li", {}, x))));
     fill(body, editable ? null : h("p", { class: "muted" }, "An admin has locked this player’s settings, so you can see the steering but not change it."),
-      anchors, suggestions, genres, energy, rejected, rules);
+      anchors, suggestions, genres, similar, energy, rejected, rules);
   }
   djPanel = {
     dialog,

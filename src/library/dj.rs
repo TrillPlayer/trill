@@ -4,7 +4,7 @@ use super::query::Where;
 use super::*;
 use crate::library::query::View;
 use rusqlite::types::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// A long track alone could just be a mix. Require a book marker too.
 /// Shared with Medic. All callers use the tracks alias t.
@@ -79,6 +79,8 @@ pub struct Seeds<'a> {
     pub prefer: &'a [GenreId],
     pub avoid: &'a [GenreId],
     pub energy: i8,
+    /// Artists similar to the anchors', each 0 to 1 (see `similar::ready`).
+    pub similar: &'a [(ArtistId, f32)],
 }
 
 /// What steers the DJ right now, for the steering panel.
@@ -93,6 +95,9 @@ pub struct Explain {
     /// Artists just played, held back for variety.
     pub held_artists: Vec<String>,
 }
+
+/// What a song by the most similar artist gains: a little more than a shared genre.
+const SIMILAR: f64 = 2.0;
 
 /// Energy moves this far per step of the listener's nudge.
 const NUDGE: f64 = 0.15;
@@ -212,6 +217,7 @@ impl Library {
             format!("EXISTS(SELECT 1 FROM track_genres g WHERE g.track_id=t.id AND g.genre_id IN ({}))", ids(seeds.prefer))
         };
         let target = self.nudged(&seeds);
+        let similar: HashMap<ArtistId, f64> = seeds.similar.iter().map(|(id, s)| (*id, f64::from(*s))).collect();
         let mut candidates=self.db.read(|db|{
             let mut profiles=db.prepare(&format!("SELECT {cols} FROM track_analysis a WHERE track_id=?"))?;
             let mut read=|id:&u32|profiles.query_row([id],|r|Ok(Profile::read(r,0))).ok();
@@ -219,18 +225,28 @@ impl Library {
             let dislikes=seeds.rejected.iter().rev().take(5).filter_map(&mut read).collect::<Vec<_>>();
             // Bound work on the playback thread. Include a random sample of the
             // whole collection as well as same-genre tracks, regardless of year.
-            let sql=format!("SELECT t.id,coalesce((SELECT artist_id FROM track_artists ta WHERE ta.track_id=t.id AND ta.role=0 ORDER BY pos LIMIT 1), al.artist_id,0),
-            t.year,{related},{cols},{preferred} FROM tracks t LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN track_analysis a ON a.track_id=t.id WHERE 1{} AND ({} OR (SELECT count(*) FROM tracks)<1500 OR abs(random() % 25)=0) ORDER BY random() LIMIT 900",w.sql,if genres.is_empty(){"1"}else{&related});
-            let mut q=db.prepare(&sql)?;
-            q.query_map(rusqlite::params_from_iter(w.vals.iter()),|r|{
+            let any=format!("({} OR (SELECT count(*) FROM tracks)<1500 OR abs(random() % 25)=0)",if genres.is_empty(){"1"}else{&related});
+            // Songs by similar artists get places of their own, or a big genre would crowd them out.
+            let by_similar=format!("t.id IN (SELECT track_id FROM track_artists WHERE role=0 AND artist_id IN ({}))",ids(&seeds.similar.iter().map(|s|s.0).collect::<Vec<_>>()));
+            let sql=|pool:&str,limit:u32|format!("SELECT t.id,coalesce((SELECT artist_id FROM track_artists ta WHERE ta.track_id=t.id AND ta.role=0 ORDER BY pos LIMIT 1), al.artist_id,0),
+            t.year,{related},{cols},{preferred} FROM tracks t LEFT JOIN albums al ON al.id=t.album_id LEFT JOIN track_analysis a ON a.track_id=t.id WHERE 1{} AND {pool} ORDER BY random() LIMIT {limit}",w.sql);
+            let mut score=|r:&rusqlite::Row<'_>|{
                 let artist=r.get::<_,u32>(1)?;
                 let mut score=Profile::read(r,4).score(&target,&last,&dislikes);
                 if r.get::<_,bool>(3)?{score+=1.7;}
                 if r.get::<_,bool>(13)?{score+=1.5;}
                 if year!=0 && r.get::<_,u16>(2)?.abs_diff(year)<=7{score+=0.3;}
                 if artists.contains(&artist){score-=1.8;}
+                score+=SIMILAR*similar.get(&artist).copied().unwrap_or(0.);
                 Ok((r.get::<_,u32>(0)?,artist,score+fastrand::f64()*0.65))
-            })?.collect::<DbResult<Vec<_>>>()
+            };
+            let mut found=db.prepare(&sql(&any,900))?.query_map(rusqlite::params_from_iter(w.vals.iter()),&mut score)?.collect::<DbResult<Vec<_>>>()?;
+            if !similar.is_empty(){
+                let have=found.iter().map(|x|x.0).collect::<HashSet<_>>();
+                let more=db.prepare(&sql(&by_similar,300))?.query_map(rusqlite::params_from_iter(w.vals.iter()),&mut score)?.collect::<DbResult<Vec<_>>>()?;
+                found.extend(more.into_iter().filter(|x|!have.contains(&x.0)));
+            }
+            Ok(found)
         }).unwrap_or_else(|e|{tracing::error!("Choosing DJ tracks: {e}");vec![]});
         candidates.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));
         let mut picked = HashSet::new();
@@ -298,6 +314,15 @@ mod tests {
             },
         );
         assert_eq!(r, vec![ids[2], ids[5]]);
+        // A similar artist outweighs a better match in energy, but not the rules.
+        let artist = |i: usize| l.tracks_info(&ids[i..=i])[0].artists[0].0;
+        for i in 0..5 {
+            l.db.write(|c| c.execute("UPDATE track_analysis SET energy = ? WHERE track_id = ?", rusqlite::params![if i == 4 { 0.2 } else { 0.1 }, ids[i]])).unwrap();
+        }
+        let similar = [(artist(4), 1.0), (artist(3), 1.0), (artist(1), 1.0)];
+        let r = l.dj_tracks(&[], Seeds { manual: &ids[..1], recent: &ids[..1], rejected: &ids[1..2], exclude: &ids[..1], clean: true, similar: &similar, ..Default::default() });
+        assert_eq!(r[0], ids[4]);
+        assert!(!r.contains(&ids[3]) && !r.contains(&ids[1]));
         // Keeping the anchors' genre out leaves nothing here.
         let folk = l.tracks_info(&ids[..1])[0].genres[0].0;
         let none = l.dj_tracks(&[&v], Seeds { manual: &ids[..1], recent: &ids[..1], avoid: &[folk], ..Default::default() });

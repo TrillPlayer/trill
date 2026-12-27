@@ -265,3 +265,56 @@ pub fn similar(lib: &Library, artist_id: u32, provider: &[String], limit: usize)
     out.truncate(limit);
     out
 }
+
+/// How long the DJ's similar artists are kept before looking again (new
+/// provider lists may have arrived).
+const READY_FOR: Duration = Duration::from_secs(3600);
+
+/// An artist's similar artists as the DJ uses them, each 0 to 1.
+struct Near {
+    generation: u64,
+    at: Instant,
+    artists: Arc<Vec<(u32, f32)>>,
+}
+
+static NEAR: Mutex<Option<HashMap<u32, Near>>> = Mutex::new(None);
+static PREPARING: Mutex<()> = Mutex::new(());
+
+fn near(lib: &Library, artist: u32) -> Option<Arc<Vec<(u32, f32)>>> {
+    NEAR.lock().as_ref()?.get(&artist)
+        .filter(|n| n.generation == lib.generation() && n.at.elapsed() < READY_FOR)
+        .map(|n| n.artists.clone())
+}
+
+/// Work out the similar artists `ready` gives for these. It can take a few
+/// hundred milliseconds, so never call it on the playback thread. Uses the
+/// lists already fetched from providers and looks nothing up.
+pub fn prepare(lib: &Library, artists: &[u32]) {
+    let _one_at_a_time = PREPARING.lock();
+    for &artist in artists {
+        if near(lib, artist).is_some() { continue; }
+        let generation = lib.generation();
+        let online = crate::toplists::cached_related(lib, artist);
+        let found = similar(lib, artist, &online, 30).into_iter().map(|s| (s.artist_id, (s.score / 0.5).min(1.0))).collect();
+        let mut kept = NEAR.lock();
+        let kept = kept.get_or_insert_default();
+        if kept.len() > 2000 { kept.clear(); }
+        kept.insert(artist, Near { generation, at: Instant::now(), artists: Arc::new(found) });
+    }
+}
+
+/// Artists similar to any of these (the first counts most), best first, each
+/// 0 to 1. Never waits: None until `prepare` has been through them all.
+pub fn ready(lib: &Library, artists: &[u32]) -> Option<Vec<(u32, f32)>> {
+    let mut best: HashMap<u32, f32> = HashMap::new();
+    for (i, &artist) in artists.iter().enumerate() {
+        let weight = if i == 0 { 1.0 } else { 0.6 };
+        for &(id, score) in near(lib, artist)?.iter() {
+            let slot = best.entry(id).or_default();
+            *slot = slot.max(score * weight);
+        }
+    }
+    let mut out: Vec<_> = best.into_iter().filter(|(id, _)| !artists.contains(id)).collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    Some(out)
+}

@@ -164,7 +164,9 @@ writes that file and caps its size. It backs up its database once a day into
 * **DJ Mode** adds similar songs as the queue runs low. Each queue can
   override the player default. The header's DJ button opens a panel that
   explains and corrects the steering (`djsteer ?` explains it; pin, drop,
-  genre and energy corrections live in the queue context as `queue::Steer`). Baby Mode removes explicit songs from the
+  genre and energy corrections live in the queue context as `queue::Steer`).
+  Similar artists come from `similar::prepare`, off the playback thread; a
+  queue waits up to five seconds for them before the DJ adds songs. Baby Mode removes explicit songs from the
   current queue when enabled and keeps them out of automatic selections.
   Asking to play or queue an explicit song is refused with an error (the web
   UI shows it as a toast); explicit songs among others, such as on an album,

@@ -3,7 +3,7 @@
 //! first and edits the second.
 
 use super::*;
-use crate::library::{GenreId, dj::Seeds};
+use crate::library::{ArtistId, GenreId, dj::Seeds};
 use crate::queue::Steer;
 
 /// Requests the DJ steers from at most.
@@ -16,6 +16,9 @@ pub(crate) struct DjSeeds {
     pub rejected: Vec<TrackId>,
     pub steer: Steer,
     pub clean: bool,
+    /// Artists the DJ steers from, and those similar to them once worked out.
+    pub artists: Vec<ArtistId>,
+    pub similar: Option<Vec<(ArtistId, f32)>>,
 }
 
 impl DjSeeds {
@@ -29,6 +32,7 @@ impl DjSeeds {
             prefer: &self.steer.prefer,
             avoid: &self.steer.avoid,
             energy: self.steer.energy,
+            similar: self.similar.as_deref().unwrap_or_default(),
         }
     }
 }
@@ -55,14 +59,26 @@ impl Core {
         let q = &mp.queue;
         let steer = q.context.steer.clone();
         let track = |i: &Item| if let Item::Track(t) = i { Some(*t) } else { None };
-        let recent = q.iter().rev().take(12).filter_map(track).collect();
+        let recent: Vec<TrackId> = q.iter().rev().take(12).filter_map(track).collect();
         let exclude = q.iter().filter_map(track).collect();
-        let manual = q.iter().enumerate().rev().filter_map(|(i, item)| {
+        let manual: Vec<TrackId> = q.iter().enumerate().rev().filter_map(|(i, item)| {
             let t = track(item)?;
             let steers = if q.role(i) == Role::Auto { steer.pinned.contains(&t) } else { !steer.dropped.contains(&t) };
             steers.then_some(t)
         }).take(ANCHORS).collect();
-        Some(DjSeeds { manual, recent, exclude, rejected: q.rejected.clone(), steer, clean: self.baby_mode(m) })
+        let lib = self.lib();
+        let from = if manual.is_empty() { &recent[..recent.len().min(ANCHORS)] } else { &manual };
+        let mut artists = Vec::new();
+        for (id, _) in lib.tracks_info(from).into_iter().flat_map(|t| t.artists) {
+            if !artists.contains(&id) { artists.push(id); }
+        }
+        let similar = crate::similar::ready(&lib, &artists);
+        Some(DjSeeds { manual, recent, exclude, rejected: q.rejected.clone(), steer, clean: self.baby_mode(m), artists, similar })
+    }
+
+    /// The artists the DJ steers from, to `similar::prepare` before showing the panel.
+    pub fn dj_artists(&self, id: &str) -> Vec<ArtistId> {
+        self.dj_seeds(&self.master_of(id)).map(|s| s.artists).unwrap_or_default()
     }
 
     /// Everything steering the DJ in this player's queue, for the DJ panel.
@@ -96,6 +112,10 @@ impl Core {
         let named = |ids: &[GenreId]| -> Vec<Value> {
             ids.iter().map(|g| json!({"id": g, "name": all.iter().find(|x| x.0 == *g).map_or("Genre", |x| x.1.as_str())})).collect()
         };
+        // Only artists with something this player may play.
+        let similar: Vec<Value> = s.similar.iter().flatten().filter(|(a, _)| {
+            lib.tracks(view.as_deref(), &crate::library::query::TrackQuery { artist: Some(*a), kind: Some(crate::library::Kind::Music), ..Default::default() }, 0, 0).0 > 0
+        }).take(12).filter_map(|(a, _)| Some(json!({"id": a, "name": lib.db.read(|c| c.query_row("SELECT name FROM artists WHERE id = ?", [a], |r| r.get::<_, String>(0))).ok()?}))).collect();
         json!({
             "on": self.queue_dj(&m),
             "from": if !s.manual.is_empty() { "requests" } else if !s.recent.is_empty() { "recent" } else { "none" },
@@ -107,6 +127,7 @@ impl Core {
             "genres": explain.genres.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "prefer": named(&s.steer.prefer),
             "avoid": named(&s.steer.avoid),
+            "similar": similar,
             "year": explain.year,
             "target": explain.target.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
             "energy": explain.energy,

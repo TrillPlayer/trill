@@ -221,6 +221,8 @@ pub struct PlayerRt {
     pub repeat: u8,
     pub shuffle: u8,
     dj_last_attempt: Option<(u32, Instant)>,
+    /// The DJ is waiting for similar artists since then, before adding songs.
+    dj_waiting: Option<Instant>,
     pub cur: Option<Playing>,
     pub next: Option<Playing>,
     pub sync_wait: Option<Instant>,
@@ -632,6 +634,7 @@ impl Core {
                 repeat: prefs.repeat,
                 shuffle: prefs.shuffle,
                 dj_last_attempt: None,
+                dj_waiting: None,
                 cur: None,
                 next: None,
                 sync_wait: None,
@@ -1137,7 +1140,7 @@ impl Core {
         self.album_save(m, true);
         self.recorded_save(m, true);
         if finite {
-            self.fill_dj_queue(m, false);
+            self.fill_dj_queue(m, false, false);
             if let Some(pos) = self.next_queue_position(m) {
                 let resume = if self.players[m].repeat == 1 { 0 } else { self.recorded_queue_resume(m, pos) };
                 let _ = self.start_item(m, pos, resume);
@@ -1787,15 +1790,18 @@ impl Core {
     fn dj_mode_changed(&mut self, master: &str) {
         let on = self.queue_dj(master);
         if on {
-            self.fill_dj_queue(master, true);
+            self.fill_dj_queue(master, true, true);
         }
         for member in self.group(master) {
             self.notify(&member, &["playlist", "mode", if on { "on" } else { "off" }]);
         }
     }
 
-    /// Add a short run of music when the DJ queue is about to run out.
-    fn fill_dj_queue(&mut self, m: &str, prefetch: bool) {
+    /// Add a short run of music when the DJ queue is about to run out. With
+    /// `wait`, give similar artists a moment to be worked out first: the tick
+    /// calls again.
+    fn fill_dj_queue(&mut self, m: &str, prefetch: bool, wait: bool) {
+        let waiting = self.players.get_mut(m).and_then(|p| p.dj_waiting.take());
         let Some(mp) = self.players.get(m) else { return };
         let Some(cur) = mp.cur.as_ref() else { return };
         let Item::Track(track) = cur.item else { return };
@@ -1813,6 +1819,16 @@ impl Core {
         let views: Vec<_> = members.iter().filter_map(|id| self.server.view_for_player(id)).collect();
         if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){return;}
         let Some(seeds) = self.dj_seeds(m) else { return };
+        if seeds.similar.is_none() {
+            if waiting.is_none() {
+                let (lib, artists) = (lib.clone(), seeds.artists.clone());
+                std::thread::spawn(move || crate::similar::prepare(&lib, &artists));
+            }
+            if wait && waiting.is_none_or(|since| since.elapsed() < Duration::from_secs(5)) {
+                self.players.get_mut(m).unwrap().dj_waiting = waiting.or_else(|| Some(Instant::now()));
+                return;
+            }
+        }
         let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), seeds.seeds());
         self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
         if picks.is_empty() {
@@ -2130,9 +2146,9 @@ impl Core {
                 }
                 let player = &self.players[id];
                 if player.prefs.queue_dj.unwrap_or(player.prefs.dstm) && self.master_of(id) == *id
-                    && player.cur.as_ref().is_some_and(|c| c.started && c.duration_ms.saturating_sub(self.elapsed_ms(id)) <= 60_000)
+                    && player.cur.as_ref().is_some_and(|c| c.started && player.dj_waiting.is_some() || c.duration_ms.saturating_sub(self.elapsed_ms(id)) <= 60_000)
                 {
-                    self.fill_dj_queue(id, true);
+                    self.fill_dj_queue(id, true, true);
                 }
             }
         }
@@ -2994,7 +3010,7 @@ impl Core {
             self.players.get_mut(master).unwrap().queue.regroup(pos + 1);
             self.touch_playlist(master);
         }
-        self.fill_dj_queue(master, false);
+        self.fill_dj_queue(master, false, true);
         Ok(())
     }
 

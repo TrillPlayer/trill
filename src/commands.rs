@@ -1872,6 +1872,16 @@ fn need_admin(server: &Server, caller: &Caller, pid: &str) -> Result<(), String>
     Ok(())
 }
 
+/// What steers the DJ in this player's queue. Similar artists are worked out
+/// first, off the playback thread.
+async fn dj_steering(server: &Arc<Server>, pid: String) -> Value {
+    let id = pid.clone();
+    let artists = server.call(move |c| c.dj_artists(&id)).await;
+    let lib = server.lib.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::similar::prepare(&lib, &artists)).await;
+    server.call(move |c| c.dj_steering(&pid)).await
+}
+
 async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library>, view: Option<Arc<View>>, pid: String, who: Option<String>, a: Args) -> Result<Value, String> {
     let v = view.as_deref();
     let c0 = a.p(0).to_string();
@@ -2092,7 +2102,7 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             let track = || a.tag("track_id").and_then(|t| t.parse().ok()).ok_or("missing track_id");
             let genre = || a.tag("genre_id").and_then(|t| t.parse().ok()).ok_or("missing genre_id");
             let edit = match c1.as_str() {
-                "" | "?" => return Ok(server.call(move |c| c.dj_steering(&pid)).await),
+                "" | "?" => return Ok(dj_steering(server, pid).await),
                 "pin" => E::Pin(track()?),
                 "unpin" => E::Unpin(track()?),
                 "drop" => E::Drop(track()?),
@@ -2105,7 +2115,9 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 "reset" => E::Reset,
                 _ => return err("Unknown DJ steering change"),
             };
-            Ok(server.call(move |c| { c.dj_steer(&pid, edit); c.dj_steering(&pid) }).await)
+            let id = pid.clone();
+            server.call(move |c| c.dj_steer(&id, edit)).await;
+            Ok(dj_steering(server, pid).await)
         }
         // Earlier queues: `queuehistory items` | `queuehistory restore id:<id> [play:1]`
         "queuehistory" => {
