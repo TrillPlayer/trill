@@ -12,7 +12,8 @@
 //! time). Kept introductions are checked against their NFO in the
 //! background at most every ten minutes, so edits to an NFO still show.
 //! Found articles and credits are kept a year before a refresh, misses a
-//! week to a month, popularity lists a week or a month.
+//! week to a month, popularity lists a week or a month. `ahead` can fetch the
+//! whole library's charts in the background, and scores songs for mixes.
 //!
 //! Top tracks are matched to the library by title, ignoring edition notes
 //! ("Remastered", "Live", "feat. …"), then more loosely: spacing and
@@ -27,6 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+pub mod ahead;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS artist_top(artist_fold TEXT PRIMARY KEY, source TEXT NOT NULL, fetched INTEGER NOT NULL,
@@ -437,20 +440,48 @@ impl Who {
     }
 }
 
+/// How long until a lookup that failed (as opposed to finding nothing) is
+/// tried again.
+const RETRY: i64 = 3600;
+
+/// Ask the providers for `kind` in order. `Err` when none answered and one
+/// failed (busy, offline), so it's worth asking again soon.
+async fn ask_patiently(kind: &str, input: Value) -> Result<Option<(String, Value)>, String> {
+    let mut failed = None;
+    for provider in crate::plugins::providers(kind) {
+        match provider.provide(kind, input.clone()).await {
+            Ok(Some(answer)) => return Ok(Some((provider.manifest.name.clone(), answer))),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!("{}: no {kind}: {error}", provider.manifest.id);
+                failed = Some(error);
+            }
+        }
+    }
+    failed.map_or(Ok(None), Err)
+}
+
 /// Ask the providers and cache. `recent`: the artist has a release in the
 /// last two years (refresh weekly rather than monthly).
-async fn refresh_top(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<TopTrack>)> {
+async fn refresh_top(who: &Who, recent: bool, best: bool) -> Result<Option<(String, Vec<TopTrack>)>, String> {
+    let kind = if best { "best_tracks" } else { "top_tracks" };
+    if crate::plugins::providers(kind).is_empty() {
+        return Ok(None);
+    }
     let _busy = crate::activity::begin("lookup", if best { "Fetching best-known tracks" } else { "Fetching top tracks" }, who.name.clone());
-    let Some((source, answer)) = crate::plugins::ask(if best { "best_tracks" } else { "top_tracks" }, who.input()).await else {
+    let answer = ask_patiently(kind, who.input()).await;
+    let Ok(Some((source, answer))) = answer else {
         // Nobody had a list: remember that for a week rather than asking on
-        // every visit (a list found before is kept, and asked for again then).
+        // every visit, or for an hour if a provider failed (a list found
+        // before is kept, and asked for again then).
         let t = now();
+        let wait = if answer.is_err() { RETRY } else { 7 * 86400 };
         with(|c| c.execute(
             "INSERT INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, '', ?2, ?3, '[]')
              ON CONFLICT(artist_fold) DO UPDATE SET refresh_after = excluded.refresh_after",
-            rusqlite::params![cache_key(who, best), t, t + 7 * 86400],
+            rusqlite::params![cache_key(who, best), t, t + wait],
         ));
-        return None;
+        return answer.map(|_| None);
     };
     let tracks: Vec<TopTrack> = answer["tracks"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| Some(TopTrack {
         rank: i + 1,
@@ -466,7 +497,7 @@ async fn refresh_top(who: &Who, recent: bool, best: bool) -> Option<(String, Vec
         "INSERT OR REPLACE INTO artist_top(artist_fold, source, fetched, refresh_after, tracks) VALUES(?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![cache_key(who, best), source, t, t + days * 86400, serde_json::to_string(&tracks).unwrap_or_default()],
     ));
-    Some((source, tracks))
+    Ok(Some((source, tracks)))
 }
 
 /// The artist's top tracks: cached if fresh; stale ones are returned and
@@ -480,12 +511,17 @@ pub async fn top_tracks(lib: std::sync::Arc<Library>, artist_id: u32) -> Option<
 pub async fn chart(lib: std::sync::Arc<Library>, artist_id: u32, best: bool) -> Option<(String, Vec<Item>)> {
     let l2 = lib.clone();
     let who = tokio::task::spawn_blocking(move || Who::artist(&l2, artist_id)).await.ok()??;
-    let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
-    let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
-    let recent = newest >= this_year - 2;
+    let recent = has_recent(&lib, artist_id);
     let (source, list) = top_list(&who, recent, best).await?;
     let matched = tokio::task::spawn_blocking(move || match_library(&lib, artist_id, list)).await.ok()?;
     Some((source, matched))
+}
+
+/// Whether the artist has a release in the last two years.
+fn has_recent(lib: &Library, artist_id: u32) -> bool {
+    let this_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
+    let newest: i64 = lib.db.read(|c| c.query_row("SELECT COALESCE(MAX(year), 0) FROM albums WHERE artist_id = ?1", [artist_id], |r| r.get(0))).unwrap_or(0);
+    newest >= this_year - 2
 }
 
 /// Top tracks of an artist the library doesn't have (none of them matched).
@@ -514,11 +550,11 @@ async fn top_list(who: &Who, recent: bool, best: bool) -> Option<(String, Vec<To
         Some((src, list, stale)) => {
             if stale {
                 let w2 = who.clone();
-                refresh(format!("top:{key}"), async move { refresh_top(&w2, recent, best).await; });
+                refresh(format!("top:{key}"), async move { let _ = refresh_top(&w2, recent, best).await; });
             }
             (src, list)
         }
-        None => refresh_top(who, recent, best).await?,
+        None => refresh_top(who, recent, best).await.ok()??,
     };
     // A remembered miss.
     if source.is_empty() {
@@ -1219,27 +1255,45 @@ pub async fn album_details(lib: std::sync::Arc<Library>, album: AlbumId) -> Opti
     v.as_object().is_some_and(|o| !o.is_empty()).then_some(v)
 }
 
+/// Ask how popular an album's songs are, and keep the answer for a month (a
+/// failed lookup is tried again in an hour, keeping what was found before).
+async fn refresh_popularity(key: &str, artist: &str, title: &str) -> Result<Value, String> {
+    if crate::plugins::providers("album_popularity").is_empty() {
+        return Ok(json!({}));
+    }
+    match ask_patiently("album_popularity", json!({"artist": artist, "album": title})).await {
+        Ok(found) => {
+            let v = found.map(|(source, a)| json!({"source": source, "tracks": a["tracks"]})).unwrap_or_else(|| json!({}));
+            keep("album_pop", "album_key", key, &v, 30);
+            Ok(v)
+        }
+        Err(error) => {
+            let t = now();
+            with(|c| c.execute(
+                "INSERT INTO album_pop(album_key, fetched, refresh_after, info) VALUES(?1, ?2, ?3, '{}')
+                 ON CONFLICT(album_key) DO UPDATE SET refresh_after = excluded.refresh_after",
+                rusqlite::params![key, t, t + RETRY],
+            ));
+            Err(error)
+        }
+    }
+}
+
 /// How popular each song on an album is, as the provider's score per track
 /// in the library (higher is more popular). Cached for a month, and misses
 /// too; a stale answer is used at once and refreshed in the background.
 pub async fn album_popularity(lib: std::sync::Arc<Library>, album: AlbumId) -> Vec<(TrackId, u64)> {
     let Some(al) = lib.album(album).filter(|al| al.kind.is_music()) else { return vec![] };
     let Some(key): Option<String> = lib.db.read(|c| c.query_row("SELECT key FROM albums WHERE id = ?1", [album], |r| r.get(0)).optional()).ok().flatten() else { return vec![] };
-    let fetch = {
-        let (key, artist, title) = (key.clone(), al.artist.clone(), al.title.clone());
-        move || async move {
-            let found = crate::plugins::ask("album_popularity", json!({"artist": artist, "album": title})).await;
-            let v = found.map(|(source, a)| json!({"source": source, "tracks": a["tracks"]})).unwrap_or_else(|| json!({}));
-            keep("album_pop", "album_key", &key, &v, 30);
-            v
-        }
-    };
     let v = match cached("album_pop", "album_key", &key) {
         Some((v, stale)) => {
-            if stale { refresh(format!("pop:{key}"), async move { fetch().await; }); }
+            if stale {
+                let (artist, title) = (al.artist.clone(), al.title.clone());
+                refresh(format!("pop:{key}"), async move { let _ = refresh_popularity(&key, &artist, &title).await; });
+            }
             v
         }
-        None => fetch().await,
+        None => refresh_popularity(&key, &al.artist, &al.title).await.unwrap_or_default(),
     };
     let scores: Vec<(String, u64, Option<u64>, Option<u64>)> = v["tracks"].as_array().into_iter().flatten()
         .filter_map(|t| Some((norm_title(t["title"].as_str()?), t["plays"].as_u64()?, t["disc"].as_u64(), t["track"].as_u64())))

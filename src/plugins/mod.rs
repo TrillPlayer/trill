@@ -859,11 +859,14 @@ pub struct DataSettings {
     pub order: std::collections::BTreeMap<String, Vec<String>>,
     /// Where downloaded lyrics for library songs go: "sidecar" or "database".
     pub lyrics_storage: String,
+    /// Look up the charts of every artist and album in the library in the
+    /// background, rather than when someone opens their page.
+    pub charts_ahead: bool,
 }
 
 impl Default for DataSettings {
     fn default() -> Self {
-        Self { online: true, order: Default::default(), lyrics_storage: "sidecar".into() }
+        Self { online: true, order: Default::default(), lyrics_storage: "sidecar".into(), charts_ahead: false }
     }
 }
 
@@ -1148,6 +1151,14 @@ pub fn providers(kind: &str) -> Vec<Arc<Plugin>> {
         return Vec::new();
     }
     data.order.get(kind).into_iter().flatten().filter_map(|id| server.plugins.get(id).filter(|p| p.active()).cloned()).collect()
+}
+
+/// Whether the library's charts are looked up ahead of time.
+pub fn charts_ahead() -> bool {
+    SERVER.get().and_then(|s| s.upgrade()).is_some_and(|s| {
+        let data = s.plugins.data_settings();
+        data.online && data.charts_ahead
+    })
 }
 
 /// Every provider's answer for `kind`, in the chosen order.

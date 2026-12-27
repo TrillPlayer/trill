@@ -456,8 +456,8 @@ class MainActivity : ComponentActivity() {
             check(PlaybackService.offlineDownloadId != null) { "Choose a downloaded item" }
             when (data.getString("control")) {
                 "toggle" -> if (player.playWhenReady) player.pause() else player.play()
-                "previous" -> player.seekToPreviousMediaItem()
-                "next" -> player.seekToNextMediaItem()
+                "previous" -> { player.seekToPreviousMediaItem(); player.play() }
+                "next" -> { player.seekToNextMediaItem(); player.play() }
                 "seek" -> player.seekTo(data.getLong("position").coerceAtLeast(0))
                 "stop" -> send(PlaybackService.STOP_HOME)
                 else -> error("Unknown playback control")

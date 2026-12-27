@@ -521,9 +521,11 @@ impl Library {
         self.music_previews(&sql, w.vals, 1, seed)
     }
 
-    /// Rank music from release tags and local listening signals, then mix
-    /// among the highest-ranked candidates without repeating a recording.
-    pub fn era_mix(&self, view: Option<&View>, first: u16, last: u16, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
+    /// Rank music from release tags, how well known each song is (`popular`,
+    /// 0 to 1) and local listening signals, then mix among the highest-ranked
+    /// candidates without repeating a recording. Songs that really belong to an
+    /// earlier year (on a later compilation or reissue) come last.
+    pub fn era_mix(&self, popular: &HashMap<TrackId, f32>, view: Option<&View>, first: u16, last: u16, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
         use std::collections::HashSet;
         let mut w = Where::default();
         w.and("t.kind = 0 AND COALESCE(NULLIF(t.year, 0), al.year) BETWEEN ? AND ?", [Value::from(first), Value::from(last)]);
@@ -536,18 +538,33 @@ impl Library {
                 "SELECT t.id, t.title, COALESCE((SELECT ta.artist_id FROM track_artists ta
                     WHERE ta.track_id = t.id AND ta.role = 0 ORDER BY ta.pos LIMIT 1), al.artist_id, 0),
                     al.id, COALESCE(al.compilation, 0), d.path || '/' || t.file,
-                    COALESCE(stats.plays, 0), COALESCE(stats.rating, 0)
+                    COALESCE(stats.plays, 0), COALESCE(stats.rating, 0), COALESCE(al.title, '')
                  FROM tracks t JOIN dirs d ON d.id = t.dir_id LEFT JOIN albums al ON al.id = t.album_id
                  LEFT JOIN stats ON stats.path = (d.path || '/' || t.file) WHERE 1{}", w.sql))?;
             query.query_map(rusqlite::params_from_iter(w.vals.iter()), |r| {
                 Ok((r.get::<_, TrackId>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, Option<u32>>(3)?,
-                    r.get::<_, bool>(4)?, r.get::<_, String>(5)?, r.get::<_, u32>(6)?, r.get::<_, u32>(7)?))
+                    r.get::<_, bool>(4)?, r.get::<_, String>(5)?, r.get::<_, u32>(6)?, r.get::<_, u32>(7)?, r.get::<_, String>(8)?))
             })?.collect::<DbResult<Vec<_>>>()
         })?;
+        let name = |title: &str| fold(title.split(['(', '[']).next().filter(|s| !s.trim().is_empty()).unwrap_or(title));
+        let earlier: HashSet<(u32, String)> = self.db.read(|db| {
+            let mut query = db.prepare(
+                "SELECT ta.artist_id, t.title FROM tracks t JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 0
+                 WHERE t.kind = 0 AND t.year > 0 AND t.year < ?1")?;
+            query.query_map([first], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.map(|row| row.map(|(artist, title)| (artist, name(&title)))).collect()
+        })?;
+        // A reissue or retrospective carries its own year, not the songs'.
+        let reissue = |title: &str, album: &str| {
+            let (title, album) = (title.to_lowercase(), album.to_lowercase());
+            title.contains("remaster") || ["remaster", "best of", "greatest hits", "anthology", "the collection"].iter().any(|w| album.contains(w))
+        };
         let mut songs = HashMap::<_, (i32, TrackId, u32, HashSet<u32>)>::new();
-        for (id, title, artist, album, compilation, path, plays, rating) in candidates {
-            let title = fold(title.split(['(', '[']).next().filter(|s| !s.trim().is_empty()).unwrap_or(&title));
-            let signature = (artist, title);
+        let mut known = HashMap::<_, f32>::new();
+        for (id, title, artist, album, compilation, path, plays, rating, album_title) in candidates {
+            let signature = (artist, name(&title));
+            // Any copy's popularity is the song's.
+            let best_known = known.entry(signature.clone()).or_default();
+            *best_known = best_known.max(popular.get(&id).copied().unwrap_or(0.0));
             let saved = if favourites.is_empty() {
                 false
             } else {
@@ -556,13 +573,20 @@ impl Library {
             let album_saved = album.is_some_and(|id| favourites.contains(&format!("trill:album:{id}")));
             let score = 3 * plays.saturating_add(1).ilog2() as i32 + rating as i32 / 10
                 + 8 * i32::from(saved) + 4 * i32::from(album_saved);
-            let version = score * 2 + i32::from(!compilation);
+            // The song itself, rather than a remix, demo or live take.
+            let plain = !["remix", "mix)", "live", "demo", "edit", "reprise", "instrumental", "acoustic", "version"].iter().any(|w| {
+                title.find(['(', '[']).is_some_and(|i| title[i..].to_lowercase().contains(w))
+            });
+            let version = score * 2 + i32::from(!compilation) + 3 * i32::from(plain)
+                - 24 * i32::from(reissue(&title, &album_title));
             let best = songs.entry(signature).or_insert((version, id, artist, HashSet::new()));
             if let Some(album) = album { best.3.insert(album); }
             if version > best.0 { (best.0, best.1) = (version, id); }
         }
-        let mut ranked: Vec<_> = songs.into_values().map(|(score, id, artist, releases)| {
-            (score + 4 * releases.len().saturating_sub(1).min(3) as i32 + fastrand::i32(0..6), id, artist)
+        let mut ranked: Vec<_> = songs.into_iter().map(|(signature, (score, id, artist, releases))| {
+            let popular = (60.0 * known.get(&signature).copied().unwrap_or(0.0)) as i32;
+            let old = 100 * i32::from(earlier.contains(&signature));
+            (score + popular - old + 4 * releases.len().saturating_sub(1).min(3) as i32 + fastrand::i32(0..6), id, artist)
         }).collect();
         ranked.sort_by_key(|&(score, _, _)| std::cmp::Reverse(score));
         let mut artists = HashMap::<_, usize>::new();
@@ -802,6 +826,38 @@ fn quoted_phrases_skip_spelling_correction() {
     assert_eq!(titles("\"hel\""), Vec::<String>::new());
     assert_eq!(titles("\"hey jude\""), ["Hey Jude"]);
     assert_eq!(titles("hey jude"), ["Hey Jude", "Jude Hey"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn era_mix_plays_the_best_known_songs_that_year_first_released() {
+    use crate::library::scan::{RawTrack, apply};
+
+    let dir = std::env::temp_dir().join(format!("trill-era-mix-{}", crate::security::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(&dir.join("lib.db")).unwrap();
+    let roots = [("/music".into(), Kind::Music)];
+    let track = |path: &str, artist: &str, title: &str, album: &str, year: u16| RawTrack {
+        kind: Some(Kind::Music), path: format!("/music/{path}.mp3").into(), title: title.into(), album: album.into(),
+        artists: vec![artist.into()], album_artists: vec![artist.into()], year, ..Default::default()
+    };
+    let mut tracks = vec![
+        track("hit", "Hit Maker", "The Hit", "Debut", 2009),
+        track("hit-remix", "Hit Maker", "The Hit (Someone's Remix)", "Singles", 2009),
+        track("old-2006", "Old Band", "Old Song", "First", 2006),
+        track("old-2009", "Old Band", "Old Song", "Second", 2009),
+    ];
+    tracks.extend((0..60).map(|n| track(&format!("filler{n}"), &format!("Artist {n}"), &format!("Filler {n}"), &format!("Album {n}"), 2009)));
+    lib.db.write(|c| apply(c, &roots, tracks, &[])).unwrap();
+    let id = |name: &str| lib.find_track_by_path(Path::new(&format!("/music/{name}.mp3"))).unwrap();
+    // A remix known by the song's name lends the song its popularity.
+    let popular = HashMap::from([(id("hit-remix"), 0.9), (id("old-2009"), 1.0)]);
+    for _ in 0..20 {
+        let mix = lib.era_mix(&popular, None, 2009, 2009, &Default::default(), false).unwrap();
+        assert_eq!(mix.len(), 40);
+        assert!(mix.contains(&id("hit")) && !mix.contains(&id("hit-remix")));
+        assert!(!mix.contains(&id("old-2009")), "it came out in 2006");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

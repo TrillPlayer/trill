@@ -317,6 +317,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
         intake::start(server.clone());
     }
     genres::resume(server.lib.clone());
+    tokio::spawn(toplists::ahead::run(server.lib.clone()));
     medic::start(server.clone());
     medic::jobs::start(server.clone());
     if let Err(e)=medic::terminal::listen(server.clone()){tracing::warn!("Medic CLI unavailable: {e}");}

@@ -1023,11 +1023,11 @@ setInterval(() => {
 }, 250);
 // Previous and Next, in the bar and on Now Playing: off when there's nothing
 // before or after in the queue (a live station on its own, say), unless the
-// queue repeats or DJ mode will add more.
+// queue repeats, DJ mode will add more, or it's stopped (a skip then plays).
 function paintSkips() {
   const st = S.status, local = mobile?.local;
   const i = Number(st?.playlist_cur_index ?? -1), n = Number(st?.playlist_tracks || 0);
-  const loops = Number(st?.["playlist repeat"] || 0) === 2;
+  const loops = Number(st?.["playlist repeat"] || 0) === 2 || st?.mode === "stop";
   // (Previous on the first track restarts it, if it can be restarted.)
   const prev = !local && (!st || !!st.live_input || n === 0 || (i <= 0 && !loops && !st.can_seek));
   const next = !local && (!st || !!st.live_input || n === 0 || (i + 1 >= n && !loops && st["playlist mode"] !== "on"));
@@ -1222,7 +1222,7 @@ function skipTargets() {
   if (n === 0 || i < 0) return { prev: null, next: null };
   return {
     prev: i > 0 ? i - 1 : loops && n > 1 ? n - 1 : null,
-    next: i + 1 < n ? i + 1 : loops && n > 1 ? 0 : st["playlist mode"] === "on" ? -1 : null,
+    next: i + 1 < n ? i + 1 : (loops && n > 1) || st.mode === "stop" ? 0 : st["playlist mode"] === "on" ? -1 : null,
   };
 }
 const peekSongs = new Map();
@@ -5339,7 +5339,11 @@ async function loadTopTracks(topBox, who, title) {
     const both = !!charts[other].items?.length;
     fillTopTracks(topBox, charts[best], title, { best, toggle: both ? show : null });
   };
-  return show(true);
+  // Best known can take seconds the first time an artist is looked up: if
+  // it isn't here soon and Popular now is, open on that. Best known joins the
+  // switch when it arrives.
+  const late = new Promise((done) => setTimeout(done, 500)).then(() => get(false)).then((t) => t.items?.length ? false : get(true).then(() => true));
+  return show(await Promise.race([get(true).then(() => true), late]));
 }
 
 function fillTopTracks(topBox, t, title, opts = {}) {
@@ -8815,8 +8819,9 @@ const KIND_NOTES = {
 // One dense table: a row per kind, its plugins as chips in the order they're
 // asked. Click a chip to switch it on or off; ‹ asks it earlier.
 function dataProvidersCard(data, plugins, onChange) {
-  let settings = structuredClone(data.settings);
+  let settings = structuredClone(data.settings), charts = {};
   const card = h("section", { class: "card data-providers" });
+  api("GET", "/api/charts").then((r) => { charts = r || {}; draw(); }).catch(() => {});
   const save = act(async () => {
     const r = await api("PUT", "/api/data-providers", settings);
     if (!r.ok) throw new Error(r.error || "Couldn't save the lookup order");
@@ -8858,7 +8863,11 @@ function dataProvidersCard(data, plugins, onChange) {
         h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music are always used first, and are never removed.")),
         h("select", { class: "inp", onchange: (e) => { settings.lyrics_storage = e.target.value; save(); } },
           h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
-          h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))));
+          h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))),
+      h("label", { class: "field" },
+        h("span", {}, "Look up top tracks ahead of time", h("small", {}, "Fetches the charts for every artist and album in your library in the background, and keeps them up to date. Artist pages then open without waiting, and Best of mixes know which songs are popular. Sends the names of all your artists and albums to the plugins above."),
+          charts.albums ? h("small", {}, `So far: ${charts.artists_done} of ${charts.artists} artists and ${charts.albums_done} of ${charts.albums} albums.`) : null),
+        h("input", { type: "checkbox", checked: settings.charts_ahead ? true : null, onchange: (e) => { settings.charts_ahead = e.target.checked; save(); } })));
   }
   draw();
   return card;

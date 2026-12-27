@@ -112,6 +112,9 @@ Beyond the LMS compatibility layer described in the README:
   count as classical when half their songs have a classical genre and a third
   have a composer Trill knows; admins can add or remove albums. See docs/src/content/docs/classical.md.
 * Top tracks for artists (Deezer), with albums for tracks the library lacks.
+  Optionally looked up ahead of time for the whole library.
+* "Best of" mixes for a year or decade, ranked by how well known each song is and
+  what the household plays. The assistant can play them too.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).
 

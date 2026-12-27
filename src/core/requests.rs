@@ -412,6 +412,21 @@ mod tests {
             })
             .await;
         assert_eq!(status().await.unwrap()["queue_finished"], true);
+        // Skipping while stopped plays, even past either end of the queue.
+        for (from, skip, to) in [("0", "+1", "1"), ("2", "+1", "0"), ("0", "-1", "0"), ("2", "-1", "1")] {
+            command(&server, &["playlist", "index", from]).await.unwrap();
+            command(&server, &["stop"]).await.unwrap();
+            assert_eq!(status().await.unwrap()["mode"], "stop");
+            command(&server, &["playlist", "index", skip]).await.unwrap();
+            let st = status().await.unwrap();
+            assert_eq!((&st["mode"], &st["playlist_cur_index"]), (&json!("play"), &json!(to)), "{skip} from {from}");
+        }
+        // While playing, skipping past the end still finishes the queue.
+        command(&server, &["playlist", "index", "2"]).await.unwrap();
+        command(&server, &["playlist", "index", "+1"]).await.unwrap();
+        let st = status().await.unwrap();
+        assert_eq!(st["mode"], "stop");
+        assert_eq!(st["queue_finished"], true);
         command(&server, &["playlistcontrol", "cmd:add", &three])
             .await
             .unwrap();

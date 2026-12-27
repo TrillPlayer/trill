@@ -83,6 +83,9 @@ three tabs:
   which favours whatever a film or advert has just made popular. A work on the
   chart that you have plays whole, every part in order, even when your copy
   names it differently ("Preludes, Op. 28" finds your Raindrop Prelude).
+  Charts are fetched the first time you open an artist, which can take a few
+  seconds. To have them ready, turn on **Look up top tracks ahead of time**
+  in **Settings → Plugins**.
 * A **work's page** opens under its composer's portrait and gathers its
   recordings across albums, with notes on the work beside them. Each has its
   performers, its movements in order and a button that plays the whole work. Trill treats

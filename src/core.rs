@@ -2960,6 +2960,7 @@ impl Core {
         if n == 0 {
             return;
         }
+        let stopped = mp.mode == Mode::Stop;
         let cur = mp.cur.as_ref().map(|c| c.pos).unwrap_or(mp.index) as i64;
         // "previous" within the first seconds restarts the track in LMS; keep it simple:
         if delta < 0 && self.elapsed_ms(&m) > 5000 {
@@ -2971,7 +2972,8 @@ impl Core {
             pos = if mp.repeat == 2 { n - 1 } else { 0 };
         }
         if pos >= n {
-            if mp.repeat == 2 {
+            // Stopped, a skip always starts something: past the end, the first item.
+            if mp.repeat == 2 || stopped {
                 pos = 0;
             } else {
                 self.stop_group(&m);

@@ -608,7 +608,8 @@ class PlaybackService : MediaSessionService() {
                 Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
                     val index = status.optJSONArray("playlist_loop")?.optJSONObject(mediaItemIndex)
                         ?.optInt("playlist index", queueIndex()) ?: queueIndex()
-                    if (index == queueIndex()) command("time", 0, preservePause = true) else command("playlist", "index", index, preservePause = true)
+                    // A skip starts a paused or stopped player, as it does in the app.
+                    if (index == queueIndex()) command("time", 0) else command("playlist", "index", index)
                 }
                 Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD ->
                     if (status.has("audiobook")) command("bookseek", if (seekCommand == Player.COMMAND_SEEK_BACK) "-30000" else "+30000", preservePause = true)

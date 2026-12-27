@@ -1906,11 +1906,16 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
             };
             let favourites = server.state.lock().favorites.iter().filter(|f| f.player.is_none() || f.player.as_deref() == who.as_deref())
                 .map(|f| f.url.clone()).collect();
-            let lib = lib.clone();
+            // Work the mix out away from the players' own task.
+            let (lib, p2) = (lib.clone(), pid.clone());
+            let clean = server.call(move |c| c.baby_mode(&p2)).await;
+            let ids = tokio::task::spawn_blocking(move || {
+                let popular = crate::toplists::ahead::popularity(&lib, first, last);
+                lib.era_mix(&popular, view.as_deref(), first, last, &favourites, clean)
+            }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             server.call(move |c| {
                 c.check_revision(&pid, revision.as_deref())?;
-                let ids = lib.era_mix(view.as_deref(), first, last, &favourites, c.baby_mode(&pid))
-                    .map_err(|e| e.to_string())?;
+                if c.baby_mode(&pid) && !clean { return err("The player's rules just changed. Try again."); }
                 if ids.is_empty() { return err("No playable songs found for this period"); }
                 let count = ids.len();
                 c.queue_load(&pid, ids.into_iter().map(Item::Track).collect(), 0, true)?;

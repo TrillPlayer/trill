@@ -72,6 +72,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
         .route("/api/artists/{id}/aliases", axum::routing::put(api_artist_aliases))
         .route("/api/albums/{id}/genres", get(api_album_genres))
+        .route("/api/charts", get(api_charts))
         .route("/api/genres/lookup", get(api_genres_status).post(api_genres_start).delete(api_genres_cancel))
         .route("/api/genres/apply", get(api_genres_progress).post(api_genres_apply))
         .route("/api/albums/{id}/remove", post(api_album_remove))
@@ -372,6 +373,15 @@ async fn api_album_genres(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
         Some(s) => axum::Json(json!({"genres": s.genres, "source": s.source})).into_response(),
         None => axum::Json(json!({"genres": [], "error": if server.plugins.can_provide("genres") { "No genres found for this album" } else { "No genre provider is switched on (Settings → Plugins)" }})).into_response(),
     }
+}
+
+/// How much of the library has its charts (top tracks, album popularity).
+async fn api_charts(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    axum::Json(tokio::task::spawn_blocking(move || crate::toplists::ahead::coverage(&lib)).await.unwrap_or_default()).into_response()
 }
 
 /// The genre lookup job's progress and the suggestions waiting for review.

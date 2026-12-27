@@ -1556,6 +1556,16 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .now-main, .now-art { display: contents; }
   .now-art > img { display: none; }
   .now-text { grid-row: 1; display: grid; grid-template-columns: 84px minmax(0, 1fr); column-gap: 14px; padding: 14px 16px 6px; align-items: center; }
+  /* With the lyrics: the cover, title and artist centred. With the queue,
+     they're a compact row (.show-queue). */
+  .show-words .now-text { display: flex; flex-direction: column; align-items: center; padding-top: 16px; text-align: center; }
+  .show-words .now-text::before { flex: none; width: 128px; height: 128px; margin-bottom: 12px; align-self: center; }
+  .show-words .now-text > * { max-width: 100%; }
+  /* The favourite button sits beside the title without pushing it off centre. */
+  .show-words .now-heading, .now-listening:not(.listening-pane) .now-heading { display: grid; grid-template-columns: minmax(38px, 1fr) minmax(0, auto) minmax(min-content, 1fr); width: 100%; }
+  :is(.show-words, .now-listening:not(.listening-pane)) .now-heading > h1 { grid-column: 2; }
+  :is(.show-words, .now-listening:not(.listening-pane)) .now-heading > button { grid-column: 3; justify-self: start; }
+  .show-words .dj-note { text-align: start; }
   .now-text, .book-cover, .now-listening .book-identity { touch-action: pan-x pinch-zoom; }
   .lyrics, .queue-items { touch-action: pan-y pinch-zoom; }
   .now-text::before { content: ""; grid-row: 1 / span 5; width: 84px; height: 84px; background: var(--now-art) center / cover, var(--glass-2); align-self: start; }
@@ -1584,8 +1594,8 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .now-control-row > .now-pane-toggle { grid-column: 1; justify-self: start; }
   .now-pane-toggle[aria-pressed="true"] { color: var(--phosphor); }
   .now-controls .ico.main { width: 56px; height: 56px; }
-  /* Audiobooks and podcasts: the cover large and centred, the title and
-     author read from the left beneath it, and the position and controls at
+  /* Audiobooks and podcasts: the cover large, the title and author
+     centred beneath it, and the position and controls at
      the bottom. Chapters or the queue take the cover's place, which shrinks
      beside the title, as in Apple Music. */
   .view.now.now-listening, .view.now.now-listening.listening-pane { display: grid; overflow-x: hidden; overflow-y: auto; container-type: size;
@@ -1595,7 +1605,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .now-listening :is(.book-now, .book-stage, .book-listening) { display: contents; }
   /* The cover takes the height the rest leaves, up to the full width. */
   .now-listening .book-cover { grid-area: cover; justify-self: center; width: min(100%, max(140px, 100cqh - 360px)); }
-  .now-listening .book-identity { grid-area: id; min-width: 0; margin-top: 20px; }
+  .now-listening .book-identity { grid-area: id; min-width: 0; margin-top: 20px; text-align: center; }
   .now-listening .book-identity h1 { font-size: 29px; line-height: 1.05; }
   .now-listening .book-identity p { font-size: 19px; margin-top: 2px; }
   .now-listening .book-identity p.book-chapter { margin: 0 0 4px; font-size: 15.5px; }
@@ -1621,7 +1631,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
     grid-template-rows: auto minmax(0, 1fr) auto auto;
     grid-template-areas: ". cover id ." "nav nav nav nav" ". player player ." ". actions actions ."; }
   .listening-pane .book-cover { width: 56px; margin-top: 12px; }
-  .listening-pane .book-identity { align-self: end; margin: 0 0 0 12px; }
+  .listening-pane .book-identity { align-self: end; margin: 0 0 0 12px; text-align: start; }
   .listening-pane .book-identity h1 { font-size: 21px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .listening-pane .book-identity p { font-size: 16.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .listening-pane .book-identity :is(.book-chapter, .book-series), .listening-pane .now-favourite { display: none; }

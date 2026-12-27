@@ -171,6 +171,15 @@ from a few of their songs in the library (`titles` in the input), falling
 back to a MusicBrainz name search. ListenBrainz needs a free user token, entered in the provider's
 settings. Without one, the page shows the Deezer chart alone.
 
+**Look up top tracks ahead of time** (`charts_ahead`, off by default, as it
+sends every artist and album name to these providers) fetches both charts for the
+whole library in the background, and each album's `album_popularity`. Guests with
+fewer than five songs only get Popular now. A pass runs hourly for whatever is
+new or due, one lookup at a time, and stops asking for a kind of chart after five
+failures in a row. A lookup that fails is tried again after an hour; one that
+finds nothing, after a week (artists) or a month (albums). `GET /api/charts` reports the coverage.
+The Best of mixes for a year or decade rank songs with these charts.
+
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is
 read first, and an NFO Trill didn't write is never changed. Trill's own are
