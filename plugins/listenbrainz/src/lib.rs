@@ -76,11 +76,12 @@ fn best_tracks(input: &Value) -> Result<Value, String> {
             r.total_listen_count.unwrap_or(0), r.total_user_count.unwrap_or(0), r.recording_name?, r.release_name.unwrap_or_default(),
         ))).collect();
         tracks.sort_by(|a, b| b.0.cmp(&a.0));
-        tracks.retain(|t| seen.insert(fold(&t.2)));
+        // Only as far as it's needed: a famous artist has tens of thousands.
+        let tracks: Vec<_> = tracks.into_iter().filter(|t| seen.insert(fold(&t.2))).take(50).collect();
         if tracks.is_empty() {
             continue;
         }
-        return Ok(json!({"tracks": tracks.into_iter().take(50).map(|(plays, listeners, title, album)| json!({"title": title, "plays": plays, "listeners": listeners, "album": album})).collect::<Vec<_>>()}));
+        return Ok(json!({"tracks": tracks.into_iter().map(|(plays, listeners, title, album)| json!({"title": title, "plays": plays, "listeners": listeners, "album": album})).collect::<Vec<_>>()}));
     }
     Ok(Value::Null)
 }
