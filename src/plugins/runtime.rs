@@ -40,6 +40,39 @@ pub(super) fn allowed_url(input: &str, hosts: &[String]) -> Option<reqwest::Url>
     (matches && !host.starts_with('[') && host.parse::<IpAddr>().is_err()).then_some(url)
 }
 
+/// Services that asked for a rest, and when each may be asked again.
+static RESTING: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// How long until `host` may be asked again, if it asked for a rest.
+pub(super) fn resting(host: &str) -> Option<Duration> {
+    RESTING.lock().as_ref()?.get(host)?.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
+
+fn rest(host: &str, time: Duration) {
+    let until = Instant::now() + time;
+    let mut hosts = RESTING.lock();
+    let slot = hosts.get_or_insert_default().entry(host.to_string()).or_insert(until);
+    *slot = (*slot).max(until);
+}
+
+/// The rest a reply asks for: `Retry-After` (a minute without one) on a
+/// refusal, or the time left once an allowance is used up. A day at most.
+fn rest_asked(status: u16, headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<f64>().ok().filter(|n| *n >= 0.0);
+    let secs = if matches!(status, 429 | 503) {
+        let date = || httpdate::parse_http_date(headers.get("retry-after")?.to_str().ok()?).ok()?
+            .duration_since(std::time::SystemTime::now()).ok().map(|d| d.as_secs_f64() + 1.0);
+        number("retry-after").or_else(date).or_else(|| number("x-ratelimit-reset-in")).unwrap_or(60.0).max(5.0)
+    } else if number("x-ratelimit-remaining") == Some(0.0) {
+        number("x-ratelimit-reset-in")?
+    } else if number("x-discogs-ratelimit-remaining") == Some(0.0) {
+        60.0
+    } else {
+        return None;
+    };
+    Some(Duration::from_secs_f64(secs.min(86_400.0)))
+}
+
 fn client_builder() -> reqwest::ClientBuilder {
     lan_client_builder(Vec::new())
 }
@@ -284,9 +317,14 @@ impl Runtime {
             }
             let mb=url.host_str()==Some("musicbrainz.org");
             if mb { crate::medic::provider::slot().await.map_err(|_|429u16)?; }
+            let host = url.host_str().unwrap_or_default().to_string();
+            if resting(&host).is_some() { return Err(429); }
             let mut response = request.send()
                 .await
                 .map_err(|_| 502u16)?;
+            if !mb && let Some(time) = rest_asked(response.status().as_u16(), response.headers()) {
+                rest(&host, time);
+            }
             if response.status().is_redirection() {
                 let next = response
                     .headers()
@@ -300,15 +338,6 @@ impl Runtime {
             if mb && matches!(response.status().as_u16(),429|503) {
                 crate::medic::provider::cooldown(crate::medic::provider::delay(&response));
                 return Err(response.status().as_u16());
-            }
-            // A busy service (503) gets one more try after a pause.
-            if response.status().as_u16() == 503 && hop == 0 {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                let mut again = self.client.get(url.clone());
-                for (name, value) in &headers {
-                    again = again.header(name.clone(), value.clone());
-                }
-                response = again.send().await.map_err(|_| 502u16)?;
             }
             if !response.status().is_success() {
                 return Err(response.status().as_u16());
@@ -525,5 +554,25 @@ mod tests {
         assert!(allowed_url("https://guest@api.example.com/", &hosts).is_none());
         assert!(!public_ip("127.0.0.1".parse().unwrap()));
         assert!(!public_ip("::ffff:127.0.0.1".parse().unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    #[test]
+    fn services_get_the_rest_they_ask_for() {
+        let headers = |list: &[(&'static str, &str)]| list.iter().map(|(k, v)| (reqwest::header::HeaderName::from_static(k), v.parse().unwrap())).collect::<reqwest::header::HeaderMap>();
+        let secs = |status, list: &[(&'static str, &str)]| rest_asked(status, &headers(list)).map(|d| d.as_secs());
+        assert_eq!(secs(429, &[("retry-after", "120")]), Some(120));
+        assert_eq!(secs(429, &[]), Some(60));
+        assert_eq!(secs(503, &[("retry-after", "0")]), Some(5));
+        assert_eq!(secs(429, &[("x-ratelimit-reset-in", "9")]), Some(9));
+        assert_eq!(secs(200, &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset-in", "7")]), Some(7));
+        assert_eq!(secs(200, &[("x-ratelimit-remaining", "3"), ("x-ratelimit-reset-in", "7")]), None);
+        rest("busy.example", Duration::from_secs(50));
+        rest("busy.example", Duration::from_secs(5));
+        assert!(resting("busy.example").unwrap() > Duration::from_secs(40));
+        assert!(resting("quiet.example").is_none());
     }
 }

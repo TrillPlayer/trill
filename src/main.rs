@@ -99,7 +99,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// Version reported to players and apps (they gate features on LMS versions).
 pub const LMS_VERSION: &str = "8.5.2";
 pub const PRODUCT_NAME: &str = "Trill";
-pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (self-hosted music server)");
+pub const USER_AGENT: &str = concat!("Trill/", env!("CARGO_PKG_VERSION"), " (https://github.com/TrillPlayer/trill)");
 
 /// rustls with *ring*, which keeps the build free of aws-lc's C toolchain.
 /// rustls deprecates it because it has no post-quantum key exchange.

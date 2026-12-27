@@ -155,7 +155,10 @@ known "Korn" beside the band.
 Return null when there is nothing. Trill decides which covers and editions
 match; a provider only reports what its service found. Image URLs must be on
 the manifest's `media_hosts`. `request_gap_ms` in the manifest spaces out
-requests to suit the service's rate limit.
+requests to suit the service's rate limit. When a service refuses (429 or 503)
+or says its allowance is used up, Trill sends that host nothing more until the
+time in `Retry-After` or the rate limit headers, or for a minute if it gives
+none. Lookups in between fail straight away with 429.
 
 The bundled providers share `common/guest.rs`. Each builds with its own
 `build.sh`: [LRCLIB](lrclib/), [MusicBrainz](musicbrainz/), [Apple
@@ -178,7 +181,8 @@ photos), then both charts and each album's `album_popularity`, then records,
 credits, album introductions and book descriptions. Guests with fewer than five
 songs don't get Best known. A pass runs hourly for whatever is new or due, one
 lookup every two seconds. When a service fails it waits a minute, then two,
-then four, and leaves the rest for the next pass after five failures in a row.
+then four, or longer if the service asks, and leaves the rest for the next pass
+after five failures in a row or when asked to wait more than 15 minutes.
 An answer a provider failed on is asked for again after an hour.
 `GET /api/charts` reports the coverage.
 The Best of mixes rank songs with these charts.

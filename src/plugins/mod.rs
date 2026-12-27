@@ -1159,6 +1159,11 @@ pub fn failed_since(kinds: &[&str], at: i64) -> bool {
     kinds.iter().flat_map(|k| providers(k)).any(|p| p.last_error.lock().as_ref().is_some_and(|(_, when)| *when >= at))
 }
 
+/// How long the busiest provider of any of `kinds` still asked to be left alone.
+pub fn resting(kinds: &[&str]) -> Option<std::time::Duration> {
+    kinds.iter().flat_map(|k| providers(k)).flat_map(|p| p.manifest.http_hosts.clone()).filter_map(|h| runtime::resting(&h)).max()
+}
+
 /// Whether the library's charts are looked up ahead of time.
 pub fn charts_ahead() -> bool {
     SERVER.get().and_then(|s| s.upgrade()).is_some_and(|s| {

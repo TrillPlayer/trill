@@ -14,5 +14,5 @@
     { "id": "token", "label": "User token", "kind": "secret", "header": "Authorization: Token {}", "header_hosts": ["api.listenbrainz.org"], "description": "ListenBrainz asks for a free account for this. Sign in at listenbrainz.org and copy the token from your settings page." }
   ],
   "http_hosts": ["api.listenbrainz.org", "musicbrainz.org"],
-  "request_gap_ms": 250
+  "request_gap_ms": 1000
 }

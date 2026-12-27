@@ -12,5 +12,5 @@
   "provides": ["artist_bio", "artist_photo", "album_info", "series_info", "work_info"],
   "http_hosts": ["en.wikipedia.org"],
   "media_hosts": ["upload.wikimedia.org"],
-  "request_gap_ms": 100
+  "request_gap_ms": 350
 }

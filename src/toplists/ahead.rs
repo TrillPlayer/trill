@@ -16,6 +16,8 @@ use std::time::Duration;
 const PAUSE: Duration = Duration::from_secs(2);
 /// A kind of lookup that fails this many times running is left until the next pass.
 const GIVE_UP: u32 = 5;
+/// As is one whose service asks to be left alone for longer than this.
+const LONG_REST: Duration = Duration::from_secs(900);
 /// Artists with fewer songs than this (guests, one song on a compilation)
 /// only get the quick "Popular now" chart.
 const FEW: i64 = 5;
@@ -170,7 +172,13 @@ impl Pace {
 
     async fn wait(&mut self, kinds: &[&str], since: i64) {
         self.failures = if crate::plugins::failed_since(kinds, since) { self.failures + 1 } else { 0 };
-        tokio::time::sleep(if self.failures == 0 { PAUSE } else { Duration::from_secs(60 << (self.failures - 1)) }).await;
+        let backoff = if self.failures == 0 { PAUSE } else { Duration::from_secs(60 << (self.failures - 1)) };
+        let rest = crate::plugins::resting(kinds).unwrap_or_default();
+        if rest > LONG_REST {
+            self.failures = GIVE_UP;
+            return;
+        }
+        tokio::time::sleep(backoff.max(rest + Duration::from_millis(500))).await;
     }
 }
 
