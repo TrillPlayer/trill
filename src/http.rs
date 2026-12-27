@@ -2152,7 +2152,8 @@ pub async fn handle_rpc(server: &Arc<Server>, caller: &access::Caller, mut req: 
     // another thread meanwhile, instead of waiting behind it.
     let searching = cmd.iter().any(|c| c.starts_with("search:") || c.starts_with("term:"));
     let result = if searching && tokio::runtime::Handle::current().runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(commands::execute(server, caller, player.as_deref(), &cmd)))
+        tokio::task::block_in_place(|| crate::shutdown::block_on(&tokio::runtime::Handle::current(), commands::execute(server, caller, player.as_deref(), &cmd)))
+            .unwrap_or_else(|| Err("Trill is shutting down".into()))
     } else {
         commands::execute(server, caller, player.as_deref(), &cmd).await
     };

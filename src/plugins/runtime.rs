@@ -434,7 +434,7 @@ fn http_get(
     let mut changes = ctx.plugin.revision.subscribe();
     let wait = ctx.deadline.saturating_duration_since(Instant::now());
     let asked = Instant::now();
-    let result = ctx.host.block_on(async {
+    let result = crate::shutdown::block_on(&ctx.host, async {
         if *changes.borrow_and_update() != ctx.generation { return Err(403u16); }
         tokio::select! {
             _ = changes.changed() => Err(403u16),
@@ -446,7 +446,7 @@ fn http_get(
                 response.unwrap_or(Err(504u16))
             }
         }
-    });
+    }).unwrap_or(Err(503u16));
     ctx.waited += asked.elapsed();
     match result {
         Ok(reply) => {
@@ -490,9 +490,9 @@ fn http_post(
     };
     let runtime = ctx.plugin.runtime.as_ref().map_err(|e| Error::new(e.clone()))?;
     let wait = ctx.deadline.saturating_duration_since(Instant::now());
-    let result = ctx.host.block_on(async {
+    let result = crate::shutdown::block_on(&ctx.host, async {
         tokio::time::timeout(wait, runtime.post(url, body)).await.unwrap_or(Err(504u16))
-    });
+    }).unwrap_or(Err(503u16));
     match result {
         Ok((status, reply)) => {
             let length = reply.data.len() as i32;

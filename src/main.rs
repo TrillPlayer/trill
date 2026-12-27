@@ -53,6 +53,7 @@ mod scrobble;
 mod security;
 mod server;
 mod shared;
+mod shutdown;
 mod adaptive;
 mod similar;
 mod slimproto;
@@ -348,4 +349,5 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if restarting {
         restart::exec_self();
     }
+    shutdown::stop().await;
 }

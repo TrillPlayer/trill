@@ -297,6 +297,8 @@ src/
                 (lofty), parental views, audiobooks and series (books.rs), lyrics,
                 artwork, tag editing (tagedit.rs, tagqueue.rs), album removal (removal.rs)
   main.rs       startup and shutdown
+  shutdown.rs   ending requests that blocking threads wait for (plugins' web
+                requests) before the runtime goes
   server.rs     shared server state handed to every task
   config.rs     the TOML config, its documented template and --check-config
   core.rs       single actor owning all player state: playback, gapless, sync groups,
