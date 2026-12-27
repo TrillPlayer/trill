@@ -18,9 +18,10 @@ use axum::Router;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -182,6 +183,14 @@ struct Tours {
 }
 
 static TOURS: OnceLock<Tours> = OnceLock::new();
+/// Counts changes to the list of guides.
+static LIST_VERSION: AtomicU64 = AtomicU64::new(0);
+
+/// The list of guides changed: albums' links to them are out of date.
+fn list_changed(server: &Server) {
+    LIST_VERSION.fetch_add(1, Ordering::Relaxed);
+    server.emit(None, &["tours", "list"]);
+}
 
 fn tours() -> &'static Tours {
     TOURS.get().expect("tours started")
@@ -427,27 +436,118 @@ fn album_score(wanted: &str, actual: &str) -> Option<u8> {
     matches!(suffix, "the remaster" | "remastered" | "deluxe" | "deluxe edition" | "dlx").then_some(3)
 }
 
-fn find_album(lib: &Library, music: &Recording) -> Option<Found> {
+/// An album in the library whose title and artist match a guide's entry.
+struct Match {
+    /// Lowest is closest.
+    score: (u8, bool),
+    id: AlbumId,
+    title: String,
+    duration: f64,
+    year: i64,
+}
+
+fn album_matches(lib: &Library, music: &Recording) -> Vec<Match> {
     use crate::library::aliases::{artist_named, match_key};
     // A library can contain both spellings as separate artists, in which
     // case artist_named's exact match alone can hide the desired album.
-    let artist = artist_named(lib, &music.artist, None)?;
+    let Some(artist) = artist_named(lib, &music.artist, None) else { return Vec::new() };
     let folded = crate::library::fold(&music.artist);
     let alternative = folded.strip_prefix("the ").map(str::to_owned).unwrap_or_else(|| format!("the {folded}"));
     let alternate = if match_key(&alternative) == match_key(&music.artist) {
         artist_named(lib, &alternative, None).unwrap_or(artist)
     } else { artist };
-    let rows: Vec<(AlbumId, String, f64, u32)> = lib.db.read(|c| {
+    let rows: Vec<(AlbumId, String, f64, u32, i64)> = lib.db.read(|c| {
         let mut st = c.prepare_cached(
-            "SELECT id, title, duration_ms / 1000.0, artist_id FROM albums
+            "SELECT id, title, duration_ms / 1000.0, artist_id, year FROM albums
              WHERE kind = 0 AND artist_id IN (?1, ?2) AND tracks > 0 ORDER BY id")?;
-        st.query_map([artist, alternate], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+        st.query_map([artist, alternate], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
     }).unwrap_or_default();
-    let (_, (album_id, title, duration, _)) = rows.into_iter()
-        .filter_map(|row| Some(((album_score(&music.title, &row.1)?, row.3 != artist), row)))
-        .min_by_key(|(score, _)| *score)?;
+    rows.into_iter().filter_map(|(id, title, duration, by, year)| {
+        let score = (album_score(&music.title, &title)?, by != artist);
+        Some(Match { score, id, title, duration, year })
+    }).collect()
+}
+
+fn find_album(lib: &Library, music: &Recording) -> Option<Found> {
+    let Match { id: album_id, title, duration, .. } = album_matches(lib, music).into_iter().min_by_key(|m| m.score)?;
     let id = *lib.album_track_ids(album_id).first()?;
     Some(Found { id, album_id, title: title.clone(), album: title, duration })
+}
+
+/// The album a guide's entry was matched to, with the library's other copies
+/// of it. A matching title isn't enough, as an artist can use one twice
+/// (Weezer's and Peter Gabriel's albums named after themselves): another copy
+/// has the same title and year (an album in two parts), or the same songs.
+fn editions(lib: &Library, music: &Recording, chosen: AlbumId) -> Vec<AlbumId> {
+    let matches = album_matches(lib, music);
+    let mut ids = vec![chosen];
+    let Some(first) = matches.iter().find(|m| m.id == chosen).filter(|_| matches.len() > 1) else { return ids };
+    let songs = |id: AlbumId| -> std::collections::HashSet<String> {
+        lib.db.read(|c| c.prepare_cached("SELECT title FROM tracks WHERE album_id = ?1")?
+            .query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default().iter().map(|t| crate::toplists::norm_title(t)).filter(|t| !t.is_empty()).collect()
+    };
+    let other_take = |title: &str| title.to_lowercase().split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "live" | "demo" | "demos" | "instrumental" | "instrumentals"));
+    let theirs = songs(chosen);
+    for m in matches.iter().filter(|m| m.id != chosen) {
+        let halves = m.year == first.year && m.title.eq_ignore_ascii_case(&first.title);
+        let same_songs = || {
+            let ours = songs(m.id);
+            let fewer = ours.len().min(theirs.len());
+            other_take(&m.title) == other_take(&first.title) && fewer >= 5 && ours.intersection(&theirs).count() * 5 >= fewer * 4
+        };
+        if halves || same_songs() { ids.push(m.id); }
+    }
+    ids
+}
+
+/// What one guide says about an album: the album's own entry, or else the
+/// best placed of its songs.
+#[derive(Serialize)]
+struct Mention {
+    /// Its number in the list of guides sent with it.
+    guide: usize,
+    n: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rank: Option<u32>,
+    /// The song's title, when only songs from the album are in the guide.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    song: Option<String>,
+    /// How many of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    songs: Option<usize>,
+}
+
+impl Mention {
+    fn order(&self) -> (bool, u32) { (self.song.is_some(), self.rank.unwrap_or(u32::MAX)) }
+}
+
+/// Every library album that's in a guide, with one mention for each guide.
+/// Albums come before songs, and ranked entries before the rest.
+fn mentions(lib: &Library, list: &[Arc<Tour>]) -> BTreeMap<AlbumId, Vec<Mention>> {
+    let mut albums: BTreeMap<AlbumId, Vec<Mention>> = BTreeMap::new();
+    for (guide, tour) in list.iter().enumerate() {
+        for (n, stop) in tour.doc.stops.iter().enumerate() {
+            let Some(found) = find(lib, &stop.item) else { continue };
+            let whole = stop.item.album();
+            let ids = if whole { editions(lib, stop.item.recording(), found.album_id) } else { vec![found.album_id] };
+            for id in ids {
+                let new = Mention { guide, n, rank: stop.rank, song: (!whole).then(|| found.title.clone()), songs: (!whole).then_some(1) };
+                let all = albums.entry(id).or_default();
+                match all.iter_mut().find(|m| m.guide == guide) {
+                    Some(old) => {
+                        let songs = old.songs.zip(new.songs).map(|(a, b)| a + b);
+                        if new.order() < old.order() { *old = new; }
+                        if songs.is_some() { old.songs = songs; }
+                    }
+                    None => all.push(new),
+                }
+            }
+        }
+    }
+    for all in albums.values_mut() { all.sort_by_key(Mention::order); }
+    albums
 }
 
 fn look_up(lib: &Library, item: &Item) -> Option<Found> {
@@ -580,6 +680,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/api/tours", get(api_list).post(api_add).layer(axum::extract::DefaultBodyLimit::max(MAX_FILE)))
         .route("/api/guides/import", post(import::api_import).get(import::api_status))
         .route("/api/tours/now", get(api_now))
+        .route("/api/tours/albums", get(api_albums))
         .route("/api/tours/stop", post(api_stop))
         .route("/api/tours/{id}", get(api_tour).delete(api_remove))
         .route("/api/tours/{id}/play", post(api_play))
@@ -608,6 +709,28 @@ async fn api_list(State(server): S) -> Response {
         summary_view(t, &found)
     }).collect::<Vec<_>>()).await.unwrap_or_default();
     axum::Json(json!({"enabled": true, "tours": views})).into_response()
+}
+
+/// Which guides each of the library's albums is in, for the mark on its cover
+/// and the links on its page. One answer for the whole library, the same for
+/// everyone: a guide already shows the ids of the albums it matched.
+async fn api_albums(State(server): S, headers: HeaderMap) -> Response {
+    type Version = (u64, u64, u64);
+    static BODY: Mutex<Option<(Version, Bytes)>> = Mutex::new(None);
+    if !enabled(&server) { return axum::Json(json!({"guides": [], "albums": {}})).into_response(); }
+    let body = tokio::task::spawn_blocking(move || {
+        let version = (server.lib.generation(), crate::library::aliases::version(), LIST_VERSION.load(Ordering::Relaxed));
+        // Held while working it out, so several browsers asking at once wait for one answer.
+        let mut memo = BODY.lock();
+        if let Some((v, body)) = memo.as_ref() && *v == version { return body.clone(); }
+        let list: Vec<Arc<Tour>> = tours().list.read().clone();
+        let guides: Vec<_> = list.iter().map(|t| json!({"id": t.doc.id, "title": t.doc.title, "total": t.doc.stops.len(),
+            "albums": t.doc.stops.iter().filter(|s| s.item.album()).count()})).collect();
+        let body = Bytes::from(json!({"guides": guides, "albums": mentions(&server.lib, &list)}).to_string());
+        *memo = Some((version, body.clone()));
+        body
+    }).await.unwrap_or_default();
+    crate::http::tagged_response(&headers, body, "application/json", "private, no-cache")
 }
 
 async fn api_tour(State(server): S, Path(id): Path<String>) -> Response {
@@ -811,6 +934,8 @@ fn install(server: &Server, me: &Caller, doc: Doc, images: Pictures) -> Result<V
     list.retain(|t| t.doc.id != doc.id);
     list.push(Arc::new(Tour { doc, images, bundled: false, path: Some(path) }));
     list.sort_by_key(|t| t.doc.title.to_lowercase());
+    drop(list);
+    list_changed(server);
     Ok(result)
 }
 
@@ -850,6 +975,7 @@ fn remove(server: &Server, me: &Caller, id: &str) -> Response {
     if let Err(e) = moved { return fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()); }
     let list = load_all(&tours().dir, &tours().legacy);
     *tours().list.write() = list;
+    list_changed(server);
     let players: Vec<_> = tours().sessions.lock().iter().filter(|(_, s)| s.tour == id).map(|(p, _)| p.clone()).collect();
     for pid in players { end(server, &pid); }
     server.audit("guide.remove", me.user.as_ref(), None, tour.doc.title.clone());
@@ -917,6 +1043,54 @@ mod tests {
         assert_eq!(ids("A Band"), [Some(1)]);
         assert_eq!(ids("A Band & Nobody"), [Some(1), None, None]);
         assert_eq!(ids("Nobody"), [None]);
+        drop(lib);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn albums_know_their_guides() {
+        let guide = |v: Value| {
+            let (doc, images) = parse(&serde_json::to_vec(&v).unwrap(), None).unwrap();
+            Arc::new(Tour { doc, images, bundled: false, path: None })
+        };
+        let album = |title: &str, rank: Option<u32>| json!({"rank": rank, "album": {"artist": "Band", "title": title}});
+        let song = |title: &str| json!({"song": {"artist": "Band", "title": title}});
+        let list = [
+            guide(json!({"trill_guide":1, "id":"story", "title":"A story", "stops":[album("Red", None), song("Red 1"), song("Blue 2"), song("Blue 1")]})),
+            guide(json!({"trill_guide":1, "id":"best", "title":"The best", "stops":[
+                album("Halves", Some(4)), album("Band", Some(3)), album("Red", Some(2)), album("Missing", Some(1))]})),
+        ];
+        let root = std::env::temp_dir().join(format!("trill-mentions-{:016x}", fastrand::u64(..)));
+        std::fs::create_dir_all(&root).unwrap();
+        let lib = Library::open(&root.join("test.db")).unwrap();
+        lib.db.write(|c| {
+            c.execute("INSERT INTO artists (id, name, sort, fold, roles) VALUES (1,'Band','band','band',1)", [])?;
+            // id, title, year, the songs' names, how many
+            for (id, title, year, songs, count) in [
+                (1, "Red", 1990, "Red", 6), (2, "Red (Deluxe Edition)", 2010, "Red", 9), (3, "Red 2", 1995, "Red", 6),
+                (4, "Red (Live)", 1991, "Red", 6), (5, "Band", 1980, "First", 6), (6, "Band (Green Album)", 1985, "Second", 6),
+                (7, "Halves", 2000, "Side one", 3), (8, "Halves", 2000, "Side two", 3), (9, "Blue", 2001, "Blue", 6),
+                (10, "Red [Single]", 1990, "Red", 1),
+            ] {
+                c.execute("INSERT INTO albums (id, key, kind, title, sort, artist_id, year, tracks) VALUES (?1, ?1, 0, ?2, ?2, 1, ?3, ?4)",
+                    (id, title, year, count))?;
+                for n in 1..=count {
+                    c.execute("INSERT INTO tracks (dir_id, file, kind, title, sort, album_id, track_no) VALUES (?1, ?2, 0, ?3, ?3, ?1, ?2)",
+                        (id, n, format!("{songs} {n}")))?;
+                }
+            }
+            Ok(())
+        }).unwrap();
+        let found = mentions(&lib, &list);
+        // The deluxe edition counts. The sequel, live set, single and other album called Band don't.
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), [1, 2, 5, 7, 8, 9]);
+        let places = |id: AlbumId| found[&id].iter().map(|m| (m.guide, m.n, m.rank)).collect::<Vec<_>>();
+        // Ranked first, and the album's own entry stands for its songs.
+        assert_eq!(places(1), [(1, 2, Some(2)), (0, 0, None)]);
+        assert_eq!(places(2), places(1));
+        assert!(found[&1].iter().all(|m| m.song.is_none()));
+        assert_eq!((places(5), places(7), places(8)), (vec![(1, 1, Some(3))], vec![(1, 0, Some(4))], vec![(1, 0, Some(4))]));
+        assert_eq!(json!(found[&9]), json!([{"guide": 0, "n": 2, "song": "Blue 2", "songs": 2}]));
         drop(lib);
         std::fs::remove_dir_all(root).unwrap();
     }

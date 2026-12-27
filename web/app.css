@@ -360,6 +360,16 @@ div.tile:hover .tile-acts, div.tile:focus-within .tile-acts { opacity: 1; }
 .tile-acts .ta.main svg { width: 20px; height: 20px; }
 .tile-acts .ta.on { background: var(--signal); color: var(--signal-ink); }
 
+/* A small mark on the cover of an album that's in a guide. It lies over the
+   cover, so it can arrive late without moving anything. */
+.guide-mark { position: absolute; left: 5px; top: 5px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-s); color: var(--glass-ink); background: rgb(17 19 18 / .72); }
+.guide-mark svg { width: 14px; height: 14px; }
+/* On the small covers in lists, which sit in the middle of their row. */
+.album-pick .guide-mark, .catalogue-row .guide-mark { left: 0; width: 15px; height: 15px; border-radius: var(--r-s) 0; }
+.album-pick .guide-mark { top: 0; }
+.catalogue-row .guide-mark { top: calc(50% - 19px); }
+:is(.album-pick, .catalogue-row) .guide-mark svg { width: 11px; height: 11px; }
+
 a.chip { color: var(--ink); text-decoration: none; }
 .tile-acts .ta:hover { transform: scale(1.06); }
 @media (hover: none) {
@@ -396,6 +406,8 @@ a.chip { color: var(--ink); text-decoration: none; }
   .featured-album:focus-within { outline: 2px solid var(--signal); border-radius: var(--r-s); }
   .featured-album .tile-link:hover b { text-decoration: underline; }
   .featured-album img { grid-row: 1 / span 2; width: 42px; border-radius: var(--r-s); }
+  .featured-album .guide-mark { left: 0; top: calc(50% - 21px); width: 15px; height: 15px; border-radius: var(--r-s) 0; }
+  .featured-album .guide-mark svg { width: 11px; height: 11px; }
   .featured-album b { grid-area: 1 / 2; align-self: end; }
   .featured-album small { grid-area: 2 / 2; align-self: start; }
   .featured-album .album-date { display: block; grid-area: 1 / 3 / span 2; align-self: center; font-size: 14.5px; color: var(--ink-2); }
@@ -808,6 +820,13 @@ a.chip { color: var(--ink); text-decoration: none; }
 .album-about p { margin: 8px 0 4px; line-height: 1.5; }
 .album-about h3 { margin: 22px 0 4px; font-size: 20px; }
 .album-about h4 { margin: 16px 0 2px; font-size: 18px; color: var(--ink-2); }
+.album-awards:empty, .album-guides:empty { display: none; }
+.album-awards { margin: -6px 0 14px; color: rgba(255, 255, 255, .85); font-size: 17.5px; }
+.album-guides { margin: 0 0 18px; }
+:is(.album-awards, .album-guides) p { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 4px; }
+:is(.album-awards, .album-guides) svg { width: 18px; height: 18px; margin-top: 3px; }
+.album-awards a { color: #fff; font-weight: 600; }
+.album-guides svg { color: var(--ink-2); }
 .album-facts, .album-credits { max-width: 72ch; margin: 0 0 18px; }
 .album-facts:empty, .album-credits:empty { display: none; }
 .album-facts dl, .album-credits dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 0 0 6px; }
@@ -2269,6 +2288,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .catalogue-row { grid-template-columns: minmax(0, 1fr) 34px; grid-template-rows: 23px 21px; gap: 0 6px; padding: 6px 0; contain-intrinsic-block-size: auto 44px; }
   .catalogue-row > a { grid-area: 1 / 1 / 3 / 2; grid-template-columns: 44px minmax(0, 1fr); }
   .catalogue-row img { width: 44px; height: 44px; }
+  .catalogue-row .guide-mark { top: calc(50% - 22px); }
   .catalogue-row b { align-self: start; font-size: 17.5px; }
   .catalogue-row > span:nth-child(2) { grid-area: 2 / 1; margin-inline-start: 54px; font-size: 15.5px; }
   .catalogue-row .catalogue-mobile-year { display: inline; }

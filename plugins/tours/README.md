@@ -13,6 +13,14 @@ a review play just that record or start the guide there. Now Playing shows the
 entry's notes throughout an album. **End guide** restores lyrics and leaves
 the queue playing.
 
+Albums link back to the guides they're in. A rosette on the cover marks an
+album with a place in a ranked guide, and a folded map marks one in any other
+guide. Point at the mark for the position and the guide's name. The album's
+page has the same details, with links to the entry in each guide, and also
+lists guides that only include songs from the album. Other editions of a
+matched album are marked if they have the same songs. The web interface reads
+all of this from `GET /api/tours/albums`.
+
 Missing entries stay visible. Trill offers enabled plugin actions at
 `album.missing` with `artist`, `album` and `year`, and at `top_track.missing`
 with `artist`, `title` and `album`. The action runs only when you choose it.

@@ -2004,9 +2004,10 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                         if tx.send(send("assistant", json!({"session": if note { Value::Null } else { json!(event.cmd.get(1)) }, "note": note}))).await.is_err() { return; }
                         continue;
                     }
-                    // A tour started or ended on this player.
+                    // A tour started or ended on this player, or the list of them changed.
                     Ok(event) if event.cmd.first().is_some_and(|c| c == "tours") => {
-                        if event.player == q.player && tx.send(send("tours", json!({}))).await.is_err() { return; }
+                        let list = event.player.is_none();
+                        if (list || event.player == q.player) && tx.send(send("tours", json!({"list": list}))).await.is_err() { return; }
                         continue;
                     }
                     Ok(event) => plugins_changed = event.cmd.first().is_some_and(|c| c == "plugins"),
@@ -2044,7 +2045,8 @@ async fn events(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, he
                     continue;
                 }
                 if event.cmd.first().is_some_and(|c| c == "tours") {
-                    if event.player == q.player && tx.send(send("tours", json!({}))).await.is_err() { return; }
+                    let list = event.player.is_none();
+                    if (list || event.player == q.player) && tx.send(send("tours", json!({"list": list}))).await.is_err() { return; }
                     continue;
                 }
                 plugins_changed |= event.cmd.first().is_some_and(|c| c == "plugins");
@@ -2183,6 +2185,11 @@ const COVER_CACHE: &str = "max-age=3600, stale-while-revalidate=2592000";
 const REMOTE_CACHE: &str = "max-age=604800, stale-while-revalidate=2592000";
 
 fn image_response(headers: &HeaderMap, bytes: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
+    tagged_response(headers, bytes.into(), mime, cache)
+}
+
+/// A body with a tag, so a browser that has it already is told so instead.
+pub(crate) fn tagged_response(headers: &HeaderMap, bytes: axum::body::Bytes, mime: &'static str, cache: &'static str) -> Response {
     use sha2::{Digest, Sha256};
     let tag = format!("\"{}\"", Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>());
     let fresh = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.split(',').any(|t| t.trim() == tag)).unwrap_or(false);

@@ -862,7 +862,8 @@ function connectEvents() {
   if (mobile && (!mobile.online || document.hidden)) return;
   const es = new EventSource(`/events?tags=${enc(TAGS)}${S.pid ? `&player=${enc(S.pid)}` : ""}`);
   events = es;
-  es.addEventListener("open", () => (S.live = true));
+  // Connecting again may follow a gap, so what guides say is asked for afresh.
+  es.addEventListener("open", () => { S.live = true; if (events === es) refreshAlbumGuides(); });
   es.addEventListener("error", () => {
     if (events !== es) return;
     S.live = false;
@@ -874,13 +875,16 @@ function connectEvents() {
     if (!waitingForPlayer || status.player_connected !== 0) applyStatus(status);
   });
   es.addEventListener("plugins", () => {
-    if (events === es) refreshPluginNavigation().then(() => {
+    if (events !== es) return;
+    refreshAlbumGuides();
+    refreshPluginNavigation().then(() => {
       if (location.hash.startsWith("#/radio")) route();
     });
   });
   es.addEventListener("activity", (e) => { if (events === es) renderActivity(JSON.parse(e.data)); });
-  es.addEventListener("tours", () => {
+  es.addEventListener("tours", (e) => {
     if (events !== es) return;
+    if (JSON.parse(e.data).list) { refreshAlbumGuides(); return; }
     S.tourGen = (S.tourGen || 0) + 1;
     if (view.classList.contains("now")) { S.lyrics.id = null; loadLyrics(S.status?.playlist_loop?.[0]); }
   });
@@ -896,6 +900,7 @@ function connectEvents() {
   });
   es.addEventListener("library", () => {
     refreshClassical();
+    whenIdle("album-guides", refreshAlbumGuides, 2000);
     const top = (location.hash || "#/music").split("/")[1] || "music";
     if (LIBRARY_PAGES.has(top)) whenIdle("library", () => { saveScroll(); route(); }, 2500);
   });
@@ -2073,6 +2078,49 @@ async function refreshTourNavigation() {
   setSection(currentSection);
   return r;
 }
+// Which guides each album is in. One request covers the whole library: covers
+// already on the page get their marks when it arrives, and none wait for it.
+let albumGuides = { guides: [], albums: {} };
+const albumMentions = (id) => (albumGuides.albums[id] || []).map((m) => ({ ...m, guide: albumGuides.guides[m.guide] }));
+function mentionText({ guide, rank, song, songs }) {
+  // A guide with separate countdowns has a number one in each.
+  const mixed = guide.albums > 0 && guide.albums < guide.total;
+  if (!song) return [rank ? `No. ${rank}${mixed ? " album" : ""} in ` : "In the guide ", guide.title];
+  if (songs > 1) return [`${songs} of its songs are in the guide `, guide.title];
+  return [rank ? `“${song}” is ${mixed ? "the " : ""}No. ${rank}${mixed ? " song" : ""} in ` : `“${song}” is in the guide `, guide.title];
+}
+function markAlbum(el) {
+  el.querySelector(".guide-mark")?.remove();
+  const whole = albumMentions(el.dataset.album).filter((m) => !m.song);
+  if (!whole.length) return;
+  const label = whole.map((m) => mentionText(m).join("")).join("\n");
+  $("img", el).after(h("span", { class: "guide-mark", role: "img", title: label, "aria-label": label.replaceAll("\n", ". ") },
+    svgIcon(whole[0].rank ? "award" : "tours")));
+}
+// The album page: its places in ranked guides under the title, then the rest.
+function fillAlbumGuides(el) {
+  const awards = el.classList.contains("album-awards");
+  const isAward = (m) => !!m.rank && !m.song;
+  fill(el, albumMentions(el.dataset.guidesFor).filter((m) => isAward(m) === awards).map((m) => {
+    const [before, title] = mentionText(m);
+    return h("p", {}, svgIcon(awards ? "award" : "tours"),
+      h("span", {}, before, h("a", { href: guidePath(m.guide.id, "all", "", m.n, m.n) }, title)));
+  }));
+}
+function albumGuideLinks(id, cls) {
+  const el = h("div", { class: cls, "data-guides-for": id });
+  fillAlbumGuides(el);
+  return el;
+}
+let guidesAsked = 0;
+async function refreshAlbumGuides() {
+  const ask = ++guidesAsked;
+  const r = await api("GET", "/api/tours/albums").catch(() => null);
+  if (!r?.albums || ask !== guidesAsked) return;
+  albumGuides = r;
+  document.querySelectorAll("[data-album]").forEach(markAlbum);
+  document.querySelectorAll("[data-guides-for]").forEach(fillAlbumGuides);
+}
 function guideCount(t) {
   const albums = t.albums || 0, songs = t.total - albums;
   return [albums && `${albums} album${albums === 1 ? "" : "s"}`, songs && `${songs} song${songs === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
@@ -3201,6 +3249,10 @@ function collection(el, title, params, extras) {
   return itemGestures(el, link, menu);
 }
 function albumCollection(a, el) {
+  if ($("img", el)) {
+    el.dataset.album = a.id;
+    markAlbum(el);
+  }
   return collection(el, a.album, [`album_id:${a.id}`], albumExtras(a));
 }
 function albumExtras(a) {
@@ -5143,6 +5195,7 @@ async function albumView(id, onlyArtist, showAll) {
   const hero = photoHero("cover-hero album-hero", h("h1", {}, a.album),
         h("p", { class: "hero-name" }, a.artist_id ? h("a", { href: `#/artist/${a.artist_id}` }, a.artist) : a.artist, [a.year || null, `${tracks.length} songs`, `${Math.round(total / 60)} min`].filter(Boolean).map((x) => `, ${x}`).join(""),
           a.explicit_songs && a.explicit_songs < tracks.length ? [", ", albumExplicitMark(a), ` ${a.explicit_songs} explicit`] : null),
+        albumGuideLinks(id, "album-awards"),
         h("div", { class: "bar-row hero-acts" },
           playGroup([`album_id:${id}`]),
           moreButton(a.album, async (close) => [
@@ -5185,7 +5238,7 @@ async function albumView(id, onlyArtist, showAll) {
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
-  ], h("section", { class: "split-side album-songs" }, songs), [facts, about, credits, files].filter(Boolean)));
+  ], h("section", { class: "split-side album-songs" }, songs), [albumGuideLinks(id, "album-guides"), facts, about, credits, files].filter(Boolean)));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
 // once the scores arrive: the list never waits for them.
@@ -10092,6 +10145,7 @@ function profileEditor(house, name) {
       if (setup?.needed && setup.name) await (await import("/ui/setup.js")).runSetup(setup);
     }
     // Everything the first page needs, at once rather than one after another.
+    refreshAlbumGuides();
     const players = refreshPlayers();
     const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players, refreshClassical()]);
     // Someone just signed in: what they may see can differ.

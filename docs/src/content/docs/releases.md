@@ -3,6 +3,15 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## v0.1.16
+
+### Guides and awards
+
+- Albums show their place in your Listening Guides. A small rosette on the
+  cover marks an album from a ranked list, such as the 500 greatest albums.
+- The album’s page gives its position and links to that entry in the guide. It
+  also links to guides that include songs from the album.
+
 ## v0.1.15
 
 ### A new look
