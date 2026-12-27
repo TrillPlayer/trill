@@ -100,6 +100,9 @@ Discovery uses the LAN.
   shown on the lock screen is checked every second with the screen on and
   every 10 seconds with it off.
 - The web page drops its live connection and timers while out of sight.
+- With the page in sight, the progress bar moves a screen pixel at a time
+  (`runFill` in `web/app.js`), a few times a second for most songs. Don't
+  animate it with CSS: that redraws the screen 60 times a second.
 
 About ten minutes after a pause, Android stops the app and the phone goes
 offline in Trill until the app is opened again. A paused phone with its screen

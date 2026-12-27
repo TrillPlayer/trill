@@ -1105,32 +1105,39 @@ function paintClock(preview) {
     sl.setAttribute("aria-disabled", String(!p?.seekable));
   }
 }
-// The progress fill. While playing it's one CSS animation from here to the
-// end of the track (the browser draws it; no script per frame), restarted
-// only when the real position drifts: pause, seek, a new track. A preview
-// (dragging) sets it directly, with no animation.
+// The progress fill, moved a screen pixel at a time. A CSS animation would
+// redraw the page 60 times a second for a bar that takes most of a second to
+// cross one pixel, which costs a phone battery. A preview (dragging) sets it
+// directly.
+let fillTimer = 0;
 function runFill(preview) {
+  clearTimeout(fillTimer);
   const p = progressInfo();
-  const playing = S.status?.mode === "play" && !S.seeking;
   const frac = preview != null ? preview : p && p.dur ? Math.min(1, Math.max(0, p.pos / p.dur)) : 0;
-  const remain = preview == null && playing && p?.dur ? Math.max(0, p.dur - p.pos) : 0;
-  const end = remain ? Date.now() + remain * 1000 : null;
+  let widest = 0;
   for (const el of [$("#bar"), ...document.querySelectorAll(".scrubber")]) {
     el.classList.toggle("seekable", !!p?.seekable);
     el.classList.toggle("timed", !!p?.dur);
-    // Already heading for the same finish: leave the animation alone.
-    if (end && el._end && Math.abs(el._end - end) < 500 && el.classList.contains("prog-run")) continue;
-    el.style.setProperty("--prog", frac.toFixed(5));
-    el.classList.remove("prog-run");
-    if (end) {
-      el.style.setProperty("--remain", `${remain.toFixed(2)}s`);
-      void el.offsetWidth; // restart the animation from the new position
-      el.classList.add("prog-run");
-    }
-    el._end = end;
+    const pixels = Math.max(1, Math.round(el.clientWidth * devicePixelRatio));
+    widest = Math.max(widest, pixels);
+    // Out of sight it has no width: keep its place for when it's shown.
+    const at = (el.clientWidth ? Math.round(frac * pixels) / pixels : frac).toFixed(5);
+    if (el.style.getPropertyValue("--prog") !== at) el.style.setProperty("--prog", at);
   }
+  if (S.status?.mode !== "play" || !p?.dur || p.pos >= p.dur) return;
+  if (preview != null) { fillTimer = setTimeout(tickFill, 250); return; }
+  // Again when it reaches the next pixel; at least every second, in case the
+  // width changes, and at most ten times.
+  const pixel = p.dur * 1000 / widest;
+  const next = (Math.floor(frac * widest + .5) + .5 - frac * widest) * pixel;
+  fillTimer = setTimeout(tickFill, Math.min(1000, Math.max(100, next + 5)));
 }
-function paintProgress(preview) { paintClock(preview); runFill(preview); }
+function tickFill() {
+  if (mobile?.local) return;
+  if (S.seeking) fillTimer = setTimeout(tickFill, 250); else runFill();
+}
+// (A status that lands mid-drag mustn't pull the bar from under the pointer.)
+function paintProgress(preview = S.scrubPreview) { paintClock(preview); runFill(preview); }
 // The position slider on Now Playing (music, books and podcasts alike): a
 // track with a handle and a finger-sized strip around it to grab.
 function scrubber(label) {
@@ -1151,12 +1158,13 @@ function seekKeys(e) {
 // anywhere, or click the strip along its top. With a finger, grab the handle
 // (anywhere on the strip along the top edge) and slide; a plain tap there
 // still opens Now Playing, so it can't seek by accident.
+let seeks = 0; // so an earlier seek finishing doesn't let go of a later drag
 function attachScrub(el, { slider = false } = {}) {
   let start = null, dragging = false, frac = 0;
   let startY = 0;
   const fracAt = (x) => { const r = (el.querySelector(".scrub-track") || el).getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
   const show = (f) => { S.scrubPreview = f; paintProgress(f); tickListening(); };
-  const begin = (e) => { dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); show(frac); };
+  const begin = (e) => { seeks++; dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); show(frac); };
   const seekTo = (f) => {
     const dur = progressInfo()?.dur || 0;
     // Not right at the end, which would skip to the next track or chapter.
@@ -1167,7 +1175,14 @@ function attachScrub(el, { slider = false } = {}) {
     const swallow = (c) => { c.preventDefault(); c.stopPropagation(); };
     el.addEventListener("click", swallow, { capture: true, once: true });
     setTimeout(() => el.removeEventListener("click", swallow, { capture: true }), 400);
-    setTimeout(() => (S.seeking = false), 600);
+    // Live updates are ignored until now: ask where it is, so the time and
+    // the bar don't go back to the old place until the next one.
+    const seek = ++seeks;
+    setTimeout(async () => {
+      if (seek !== seeks) return;
+      await Promise.race([refreshStatus(), new Promise((r) => setTimeout(r, 1000))]);
+      if (seek === seeks) S.seeking = false;
+    }, 600);
   };
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button, input, select, [data-noscrub]")) return;

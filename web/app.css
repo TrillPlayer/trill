@@ -1333,8 +1333,8 @@ a.chip { color: var(--ink); text-decoration: none; }
 /* progress: the player bar fills as the track plays; drag across to seek */
 .bar { position: relative; isolation: isolate; touch-action: pan-y; }
 /* The fill is scaled, and its edge line moved, with transforms (drawn by
-   the GPU, no layout). While playing, .prog-run animates both from --prog to
-   the end over --remain; without it they sit still (paused, dragging). */
+   the GPU, no layout). runFill in app.js moves --prog a pixel at a time: an
+   animation here would redraw a phone's screen 60 times a second. */
 /* Clip sideways only, so the position handle can rise above the bar. */
 .bar { overflow-x: clip; }
 /* A thin track along the top edge, filled with the same --prog and timing,
@@ -1351,19 +1351,12 @@ a.chip { color: var(--ink); text-decoration: none; }
 .bar-knob { position: absolute; left: -6px; top: -3.5px; width: 12px; height: 12px; transform: translateX(calc(var(--prog, 0) * 100cqw)); will-change: transform; display: none; }
 .bar-knob::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .35); transition: scale .12s; }
 .bar.seekable .bar-knob { display: block; }
-.bar.prog-run .bar-track::before { animation: prog-fill var(--remain) linear forwards; }
-.bar.prog-run .bar-knob { animation: prog-knob var(--remain) linear forwards; }
 .bar.seekable:hover .bar-knob::before, .bar.scrubbing .bar-knob::before { scale: 1.25; }
-@keyframes prog-knob { from { transform: translateX(calc(var(--prog, 0) * 100cqw)); } to { transform: translateX(100cqw); } }
 .bar::before, .bar::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; will-change: transform; }
 .bar::before { transform-origin: left; transform: scaleX(var(--prog, 0)); background: linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 5%, transparent), color-mix(in srgb, var(--phosphor) 14%, transparent)); }
 .bar::after { border-left: 2px solid color-mix(in srgb, var(--phosphor) 55%, transparent); transform: translateX(calc(var(--prog, 0) * 100%)); }
-.bar.prog-run::before { animation: prog-fill var(--remain) linear forwards; }
-.bar.prog-run::after { animation: prog-edge var(--remain) linear forwards; }
 .bar.scrubbing::before { background: linear-gradient(90deg, color-mix(in srgb, var(--phosphor) 10%, transparent), color-mix(in srgb, var(--phosphor) 26%, transparent)); }
 .bar.scrubbing::after { border-left-color: var(--phosphor); }
-@keyframes prog-fill { from { transform: scaleX(var(--prog, 0)); } to { transform: scaleX(1); } }
-@keyframes prog-edge { from { transform: translateX(calc(var(--prog, 0) * 100%)); } to { transform: translateX(100%); } }
 .bar.seekable { cursor: ew-resize; }
 .bar.seekable .np, .bar.seekable button, .bar.seekable input { cursor: pointer; }
 .bar.scrubbing, .bar.scrubbing * { cursor: ew-resize !important; user-select: none; }
@@ -1386,8 +1379,6 @@ a.chip { color: var(--ink); text-decoration: none; }
 .scrub-knob::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--phosphor); box-shadow: 0 1px 4px rgb(0 0 0 / .4); transition: scale .12s; }
 .scrubber.seekable .scrub-knob { display: block; }
 .scrubber.scrubbing .scrub-knob::before { scale: 1.35; }
-.scrubber.prog-run .scrub-fill { animation: prog-fill var(--remain) linear forwards; }
-.scrubber.prog-run .scrub-knob { animation: prog-knob var(--remain) linear forwards; }
 /* Live radio: how far through the programme, but nothing to grab. */
 .scrubber:not(.seekable) .scrub-fill, .bar:not(.seekable) .bar-track::before { opacity: .5; }
 /* While dragging: the time being picked, above the handle. */
