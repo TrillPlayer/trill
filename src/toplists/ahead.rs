@@ -212,16 +212,17 @@ fn listens(plays: u64) -> f32 {
     ((plays.max(1) as f32 / 1_000.0).ln() / 5_000f32.ln()).clamp(0.0, 1.0)
 }
 
-/// How well known each song from these years is, 0 to 1, from the charts
+/// How well known each song a mix could use is, 0 to 1, from the charts
 /// already kept (nothing is looked up). Songs no chart has are left out.
-pub fn popularity(lib: &Library, first: u16, last: u16) -> HashMap<TrackId, f32> {
+pub fn popularity(lib: &Library, best: &crate::library::best::Best) -> HashMap<TrackId, f32> {
+    let (filter, vals) = best.sql();
     let songs: Vec<(TrackId, String, String, String)> = lib.db.read(|c| {
-        let mut st = c.prepare(
+        let mut st = c.prepare(&format!(
             "SELECT t.id, t.title, COALESCE(al.key, ''), COALESCE(ar.fold, '') FROM tracks t LEFT JOIN albums al ON al.id = t.album_id
              LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 0 LEFT JOIN artists ar ON ar.id = ta.artist_id
-             WHERE t.kind = 0 AND COALESCE(NULLIF(t.year, 0), al.year) BETWEEN ?1 AND ?2",
-        )?;
-        st.query_map([first, last], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+             WHERE 1{filter}",
+        ))?;
+        st.query_map(rusqlite::params_from_iter(vals.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
     }).unwrap_or_default();
     let names: HashSet<&str> = songs.iter().map(|s| s.3.as_str()).collect();
     let keys: HashSet<&str> = songs.iter().map(|s| s.2.as_str()).collect();

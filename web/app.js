@@ -1458,6 +1458,9 @@ $("#volpop").addEventListener("beforetoggle", (e) => {
 let searchTimer;
 $("#search").addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !view.classList.contains("now")) { e.target.value = ""; e.target.blur(); if (location.hash.startsWith("#/search")) history.length > 1 ? history.back() : (location.hash = "#/music"); }
+  // Enter moves on to the first mix offered, and Enter again plays it.
+  const mix = e.key === "Enter" && location.hash === `#/search/${enc(e.target.value.trim())}` && $(".best-mixes button", view);
+  if (mix) { e.preventDefault(); mix.focus(); }
 });
 $("#search").addEventListener("input", () => {
   clearTimeout(searchTimer);
@@ -3980,18 +3983,24 @@ async function yearCatalogue(player) {
 
 function eraMixButton(period, year) {
   const label = `Best of ${year}${period === "decade" ? "s" : ""} mix`;
-  return h("button", { type: "button", class: "btn quiet", title: label, "aria-label": `Play ${label}`, onclick: act(async (event) => {
+  return h("button", { type: "button", class: "btn quiet", title: label, "aria-label": `Play ${label}`, onclick: playBest(label, [`${period}:${year}`]) },
+    period === "decade" ? [svgIcon("play"), "Play mix"] : label);
+}
+
+// Play a "best of" mix: `params` say what of (year:, decade:, artist_id:, genre_id:).
+function playBest(label, params) {
+  return act(async (event) => {
     const player = S.pid, button = event.currentTarget;
     if (!player) throw new Error("Choose a player first");
     const guard = await playbackGuard(player);
     if (!guard) return;
     button.disabled = true;
     try {
-      await rpc(player, ["era", "play", ...guard, `${period}:${year}`]);
+      await rpc(player, ["bestof", "play", ...guard, ...params]);
       toast(S.status?.keep_queue && S.status?.playlist_tracks ? "Queue protected: added the mix to the end" : `Playing ${label}`);
       await refreshStatus();
     } finally { button.disabled = false; }
-  }) }, period === "decade" ? [svgIcon("play"), "Play mix"] : label);
+  });
 }
 
 // ---------------------------------------------------------------- classical
@@ -5450,10 +5459,11 @@ function relatedChip(x) {
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;
   const P = S.pid;
-  const [ar, al, tr, bk, sr] = await Promise.all([
+  const [ar, al, tr, bk, sr, best] = await Promise.all([
     rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSEk"]),
     rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
-    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] }))]);
+    rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] })),
+    rpc(P, ["bestof", "suggest", `term:${term}`]).then((r) => r.suggest_loop || []).catch(() => [])]);
   const words = term.toLowerCase().replace(/["\u201c\u201d]/g, " ").split(/\s+/).filter(Boolean);
   const series = (sr.series_loop || []).filter((se) => words.every((w) => se.name.toLowerCase().includes(w)));
   const sections = [
@@ -5464,9 +5474,15 @@ async function searchView(term) {
     ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
   const nav = h("nav", { class: "chips search-summary", "aria-label": "Search results" });
-  const emptyLocal = sections.length ? null : h("div", {}, empty(`Nothing in your library matches "${term}"`, "Try fewer words, or part of a name."),
+  // "Best of" and part of an artist, genre or decade offers mixes to play.
+  // Any other search gets one only when it names an artist, genre or decade in full.
+  const bestOf = /^(the )?best of\b/i.test(term);
+  const mixes = best.length ? h("section", { class: "best-mixes" }, bestOf ? h("h2", {}, "Best of") : null,
+    h("div", { class: "chips" }, best.map(({ name, params }) => h("button", { type: "button", class: "chip", "aria-label": `Play the best of ${name}`,
+      onclick: playBest(`the best of ${name}`, params) }, svgIcon("play"), bestOf ? name : `Best of ${name}`)))) : null;
+  const emptyLocal = sections.length || mixes ? null : h("div", {}, empty(`Nothing in your library matches "${term}"`, "Try fewer words, or part of a name."),
     pluginActions("search.empty", { query: term }));
-  const container = h("div", {}, nav, emptyLocal);
+  const container = h("div", {}, mixes, nav, emptyLocal);
   const addSection = ([key, count, singular, plural], results) => {
     nav.append(h("a", { class: "chip", href: `#/search/${enc(term)}/${key}`, onclick: (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -5483,7 +5499,7 @@ async function searchView(term) {
     render: (items) => provider.navigation.rss ? grid(items, showTile, ["", ""]) : bbcProgrammeGrid(provider, items),
   }));
   // Artists a data provider knows that the library doesn't have.
-  providers.unshift({
+  if (!bestOf) providers.unshift({
     key: "elsewhere", name: "Artists not in your library",
     query: () => rpc(P, ["searchartists", `term:${term}`]).then((r) => r.artists || []),
     render: (items) => grid(items, (x) => h("a", { class: "tile outside-artist", href: `#/artist/name/${enc(x.name)}` },

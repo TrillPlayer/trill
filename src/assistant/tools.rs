@@ -37,10 +37,10 @@ pub fn list() -> Vec<Value> {
             json!({"artist_id": {"type": "integer"}}), &["artist_id"]),
         tool("listening_history", "What the household has listened to: the most recently played songs and the most played ever, as file paths (Artist/Album/NN Title) with play counts.",
             json!({"limit": {"type": "integer", "description": "Default 40."}}), &[]),
-        tool("play", "Play songs on a player. Give track_ids (played in the order given) or one of album_id, artist_id, genre_id, year (everything from that year, in order), best_of_year or best_of_decade (a shuffled mix of 40 of the best-known songs from then, for requests like \"play the best songs of 2009\"; always replaces the queue). mode: replace (clear the queue and play now), next (play after the current song) or add (end of the queue).",
+        tool("play", "Play songs on a player. Give track_ids (played in the order given) or one of album_id, artist_id, genre_id, year (everything from that year, in order), or any of best_of_artist_id, best_of_genre_id and one of best_of_year or best_of_decade together (a shuffled mix of up to 40 of the best-known songs, for requests like \"play the best songs of 2009\" or \"the best of 80s rock\"; always replaces the queue). mode: replace (clear the queue and play now), next (play after the current song) or add (end of the queue).",
             json!({"player": {"type": "string", "description": PLAYER}, "track_ids": {"type": "array", "items": {"type": "integer"}},
                    "album_id": {"type": "integer"}, "artist_id": {"type": "integer"}, "genre_id": {"type": "integer"}, "year": {"type": "integer"},
-                   "best_of_year": {"type": "integer"}, "best_of_decade": {"type": "integer", "description": "The decade's first year, e.g. 1990."},
+                   "best_of_artist_id": {"type": "integer"}, "best_of_genre_id": {"type": "integer"}, "best_of_year": {"type": "integer"}, "best_of_decade": {"type": "integer", "description": "The decade's first year, e.g. 1990."},
                    "mode": {"type": "string", "enum": ["replace", "next", "add"]}}), &["player", "mode"]),
         tool("queue", "A player's queue: what's playing (index, elapsed seconds) and the songs in order, with ids and indexes.",
             json!({"player": {"type": "string", "description": PLAYER}}), &["player"]),
@@ -220,11 +220,13 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
         "play" => {
             let pid = player_id(ctx, s("player").ok_or("Say which player")?).await?;
             let mode = match s("mode").unwrap_or("replace") { "next" => "insert", "add" => "add", _ => "load" };
-            let best = n("best_of_year").map(|y| format!("year:{y}")).or_else(|| n("best_of_decade").map(|d| format!("decade:{d}")));
-            if let Some(period) = best {
+            let best: Vec<String> = [("best_of_artist_id", "artist_id"), ("best_of_genre_id", "genre_id"), ("best_of_year", "year"), ("best_of_decade", "decade")]
+                .iter().filter_map(|(arg, tag)| Some(format!("{tag}:{}", n(arg)?))).collect();
+            if !best.is_empty() {
                 if mode != "load" { return Err("A best-of mix replaces the queue: use mode replace".into()); }
                 if let Some(sid) = ctx.session { super::mark_own_change(sid); }
-                let r = exec(ctx, Some(&pid), &["era", "play", &period]).await?;
+                let command: Vec<&str> = ["bestof", "play"].into_iter().chain(best.iter().map(String::as_str)).collect();
+                let r = exec(ctx, Some(&pid), &command).await?;
                 return Ok(json!({"ok": true, "count": r["count"]}));
             }
             let filter = if let Some(ids) = args["track_ids"].as_array().filter(|a| !a.is_empty()) {

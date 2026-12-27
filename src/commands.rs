@@ -185,7 +185,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         "savedplaylists" => a.p(1) == "play" && a.tag("cmd").unwrap_or("load") == "load",
         "play" => true,
         "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
-        "christmas" | "era" => a.p(1) == "play",
+        "christmas" | "bestof" | "era" => a.p(1) == "play",
         "queuehistory" => a.p(1) == "restore" && a.tag("play") == Some("1"),
         "playlist" => matches!(a.p(1), "play" | "load" | "resume" | "index" | "jump" | "loadtracks" | "playtracks"),
         "podcasts" | crate::plugins::APPLE_PODCASTS => a.p(1) == "play" && a.tag("mode").unwrap_or("play") == "play",
@@ -436,6 +436,20 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
                 lib.mixes(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), clean, &favourites, seed)
             }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             Ok(json!(mixes))
+        }
+        // Mixes to offer while someone types: `bestof suggest term:best of 90s`.
+        // `params` go to `bestof play`.
+        "bestof" if a.p(1) == "suggest" => {
+            let (lib, view, term) = (lib.clone(), view.clone(), a.tag("term").unwrap_or_default().to_string());
+            let found = tokio::task::spawn_blocking(move || lib.best_suggestions(view.as_deref(), &term)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = found.iter().map(|s| {
+                let mut params = Vec::new();
+                if let Some(id) = s.best.artist { params.push(format!("artist_id:{id}")); }
+                if let Some(id) = s.best.genre { params.push(format!("genre_id:{id}")); }
+                if let Some((first, last)) = s.best.years { params.push(if first == last { format!("year:{first}") } else { format!("decade:{first}") }); }
+                json!({"name": s.name, "songs": s.songs, "params": params})
+            }).collect();
+            Ok(json!({"count": items.len(), "suggest_loop": items}))
         }
         "christmas" if a.p(1) != "play" => {
             // Christmas albums (mostly Christmas songs) and the Christmas
@@ -1891,32 +1905,37 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
                 Ok(json!({}))
             }).await
         }
-        "era" if c1 == "play" => {
+        // "bestof play" with any of year: or decade:, artist_id: and genre_id:.
+        // Pages loaded before an update still say "era".
+        "bestof" | "era" if c1 == "play" => {
             let valid = |year: u16| (1..=9999).contains(&year);
-            let (first, last) = match (a.tag("year"), a.tag("decade")) {
+            let years = match (a.tag("year"), a.tag("decade")) {
                 (Some(year), None) => {
                     let year = year.parse::<u16>().ok().filter(|y| valid(*y)).ok_or("Choose a valid year")?;
-                    (year, year)
+                    Some((year, year))
                 }
                 (None, Some(decade)) => {
                     let first = decade.parse::<u16>().ok().filter(|y| valid(*y) && *y % 10 == 0).ok_or("Choose a valid decade")?;
-                    (first, first + 9)
+                    Some((first, first + 9))
                 }
-                _ => return err("Choose a year or decade"),
+                (None, None) => None,
+                _ => return err("Choose a year or a decade, not both"),
             };
+            let best = crate::library::best::Best { artist: a.tag_u32("artist_id"), genre: a.tag_u32("genre_id"), years };
+            if best == Default::default() { return err("Choose an artist, genre, year or decade"); }
             let favourites = server.state.lock().favorites.iter().filter(|f| f.player.is_none() || f.player.as_deref() == who.as_deref())
                 .map(|f| f.url.clone()).collect();
             // Work the mix out away from the players' own task.
             let (lib, p2) = (lib.clone(), pid.clone());
             let clean = server.call(move |c| c.baby_mode(&p2)).await;
             let ids = tokio::task::spawn_blocking(move || {
-                let popular = crate::toplists::ahead::popularity(&lib, first, last);
-                lib.era_mix(&popular, view.as_deref(), first, last, &favourites, clean)
+                let popular = crate::toplists::ahead::popularity(&lib, &best);
+                lib.best_mix(&popular, view.as_deref(), &best, &favourites, clean)
             }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             server.call(move |c| {
                 c.check_revision(&pid, revision.as_deref())?;
                 if c.baby_mode(&pid) && !clean { return err("The player's rules just changed. Try again."); }
-                if ids.is_empty() { return err("No playable songs found for this period"); }
+                if ids.is_empty() { return err("No playable songs found for this mix"); }
                 let count = ids.len();
                 c.queue_load(&pid, ids.into_iter().map(Item::Track).collect(), 0, true)?;
                 Ok(json!({"count": count}))

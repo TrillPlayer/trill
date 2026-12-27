@@ -113,8 +113,9 @@ Beyond the LMS compatibility layer described in the README:
   have a composer Trill knows; admins can add or remove albums. See docs/src/content/docs/classical.md.
 * Top tracks for artists (Deezer), with albums for tracks the library lacks.
   Optionally looked up ahead of time for the whole library.
-* "Best of" mixes for a year or decade, ranked by how well known each song is and
-  what the household plays. The assistant can play them too.
+* "Best of" mixes for an artist, genre, year or decade, or an artist or genre
+  within one, ranked by how well known each song is and what the household plays.
+  Searching for "best of" suggests them as you type. The assistant can play them too.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).
 

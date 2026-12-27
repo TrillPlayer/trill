@@ -99,6 +99,12 @@ Search in the header finds artists, albums, songs and audiobooks, and forgives
 small typos. Put words in "double quotes" to match that exact phrase, with no
 spelling correction.
 
+Type **best of** to play a mix of the best-known songs by an artist, in a genre
+or from a year or decade. Trill offers mixes as you type: "best of que" finds
+Queen, and "best of 90s" finds the 1990s, then genres within them. You can
+combine them, as in "best of 80s rock" or "best of Queen 1980s". Select a mix to
+play it, or press Enter to move to the first one and Enter again to play.
+
 ![Trill showing albums on the Music page](../../assets/library.webp)
 
 ## Keep your settings

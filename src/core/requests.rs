@@ -469,6 +469,13 @@ mod tests {
             })
             .await;
         assert_eq!(status().await.unwrap()["playlist_loop"][1]["title"], "Z");
+        // A "best of" mix that a search offers plays with the params it came with.
+        let offered = command(&server, &["bestof", "suggest", "term:best of art"]).await.unwrap();
+        assert_eq!((&offered["count"], &offered["suggest_loop"][0]["name"]), (&json!(1), &json!("Artist")));
+        let params = offered["suggest_loop"][0]["params"][0].as_str().unwrap();
+        assert_eq!(command(&server, &["bestof", "play", params]).await.unwrap()["count"], 10);
+        assert_eq!(status().await.unwrap()["playlist_tracks"], 10);
+        assert!(command(&server, &["bestof", "play"]).await.is_err());
         task.abort();
         let _ = std::fs::remove_dir_all(dir);
     }

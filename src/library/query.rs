@@ -521,14 +521,13 @@ impl Library {
         self.music_previews(&sql, w.vals, 1, seed)
     }
 
-    /// Rank music from release tags, how well known each song is (`popular`,
+    /// A "best of" mix. Rank music from release tags, how well known each song is (`popular`,
     /// 0 to 1) and local listening signals, then mix among the highest-ranked
     /// candidates without repeating a recording. Songs that really belong to an
     /// earlier year (on a later compilation or reissue) come last.
-    pub fn era_mix(&self, popular: &HashMap<TrackId, f32>, view: Option<&View>, first: u16, last: u16, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
+    pub fn best_mix(&self, popular: &HashMap<TrackId, f32>, view: Option<&View>, best: &super::best::Best, favourites: &std::collections::HashSet<String>, clean: bool) -> DbResult<Vec<TrackId>> {
         use std::collections::HashSet;
-        let mut w = Where::default();
-        w.and("t.kind = 0 AND COALESCE(NULLIF(t.year, 0), al.year) BETWEEN ? AND ?", [Value::from(first), Value::from(last)]);
+        let mut w = best.filter();
         if clean {
             w.and("(t.flags & ?) = 0", [Value::from(flags::EXPLICIT)]);
         }
@@ -551,7 +550,7 @@ impl Library {
             let mut query = db.prepare(
                 "SELECT ta.artist_id, t.title FROM tracks t JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 0
                  WHERE t.kind = 0 AND t.year > 0 AND t.year < ?1")?;
-            query.query_map([first], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.map(|row| row.map(|(artist, title)| (artist, name(&title)))).collect()
+            query.query_map([best.years.map_or(0, |y| y.0)], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.map(|row| row.map(|(artist, title)| (artist, name(&title)))).collect()
         })?;
         // A reissue or retrospective carries its own year, not the songs'.
         let reissue = |title: &str, album: &str| {
@@ -578,11 +577,17 @@ impl Library {
                 title.find(['(', '[']).is_some_and(|i| title[i..].to_lowercase().contains(w))
             });
             let version = score * 2 + i32::from(!compilation) + 3 * i32::from(plain)
-                - 24 * i32::from(reissue(&title, &album_title));
-            let best = songs.entry(signature).or_insert((version, id, artist, HashSet::new()));
-            if let Some(album) = album { best.3.insert(album); }
-            if version > best.0 { (best.0, best.1) = (version, id); }
+                // Its year is only wrong when the mix goes by year.
+                - if best.years.is_some() { 24 } else { 4 } * i32::from(reissue(&title, &album_title));
+            let song = songs.entry(signature).or_insert((version, id, artist, HashSet::new()));
+            if let Some(album) = album { song.3.insert(album); }
+            if version > song.0 { (song.0, song.1) = (version, id); }
         }
+        // A small choice of songs still leaves some out, or it's no "best of".
+        let size = match (best.artist, best.genre) {
+            (None, None) => 40,
+            (artist, _) => (songs.len() / 2).clamp(10, if artist.is_some() { 25 } else { 40 }),
+        };
         let mut ranked: Vec<_> = songs.into_iter().map(|(signature, (score, id, artist, releases))| {
             let popular = (60.0 * known.get(&signature).copied().unwrap_or(0.0)) as i32;
             let old = 100 * i32::from(earlier.contains(&signature));
@@ -593,16 +598,16 @@ impl Library {
         let mut mix = Vec::new();
         let mut deferred = Vec::new();
         for (_, id, artist) in ranked {
-            if mix.len() == 40 { break; }
+            if mix.len() == size { break; }
             let count = artists.entry(artist).or_default();
-            if artist == 0 || *count < 3 {
+            if artist == 0 || best.artist.is_some() || *count < 3 {
                 mix.push(id);
                 *count += 1;
             } else {
                 deferred.push(id);
             }
         }
-        mix.extend(deferred.into_iter().take(40 - mix.len()));
+        mix.extend(deferred.into_iter().take(size - mix.len()));
         fastrand::shuffle(&mut mix);
         Ok(mix)
     }
@@ -853,7 +858,7 @@ fn era_mix_plays_the_best_known_songs_that_year_first_released() {
     // A remix known by the song's name lends the song its popularity.
     let popular = HashMap::from([(id("hit-remix"), 0.9), (id("old-2009"), 1.0)]);
     for _ in 0..20 {
-        let mix = lib.era_mix(&popular, None, 2009, 2009, &Default::default(), false).unwrap();
+        let mix = lib.best_mix(&popular, None, &super::best::Best { years: Some((2009, 2009)), ..Default::default() }, &Default::default(), false).unwrap();
         assert_eq!(mix.len(), 40);
         assert!(mix.contains(&id("hit")) && !mix.contains(&id("hit-remix")));
         assert!(!mix.contains(&id("old-2009")), "it came out in 2006");

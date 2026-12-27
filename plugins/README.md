@@ -181,7 +181,7 @@ lookup every two seconds. When a service fails it waits a minute, then two,
 then four, and leaves the rest for the next pass after five failures in a row.
 An answer a provider failed on is asked for again after an hour.
 `GET /api/charts` reports the coverage.
-The Best of mixes for a year or decade rank songs with these charts.
+The Best of mixes rank songs with these charts.
 
 Introductions are saved in Kodi-style `artist.nfo` and `album.nfo` files when
 Trill can tell which folder is the artist's or album's. An NFO already there is

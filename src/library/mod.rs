@@ -9,6 +9,7 @@ pub mod aliases;
 pub mod analysis;
 pub mod dj;
 pub mod artwork;
+pub mod best;
 pub mod books;
 pub mod explicit;
 pub mod lyrics;

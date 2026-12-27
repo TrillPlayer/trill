@@ -784,6 +784,8 @@ a.chip { color: var(--ink); text-decoration: none; }
 .names a { display: block; padding: 6px 4px; border-radius: var(--r-s); color: var(--ink); text-decoration: none; break-inside: avoid; }
 .names a:hover { background: var(--panel); }
 .search-summary { padding: 8px 0 4px; }
+.best-mixes .chip { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.best-mixes .chip svg { width: 14px; height: 14px; }
 .search-section-title { scroll-margin-top: 12px; }
 
 .btn { border: 0; background: var(--signal); color: var(--signal-ink); border-radius: var(--r-m); padding: 9px 16px; font-size: 17px; font-weight: 600; text-decoration: none; display: inline-block; }
