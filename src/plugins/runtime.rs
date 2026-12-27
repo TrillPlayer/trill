@@ -16,7 +16,8 @@ use wasmi::{
     Caller, Engine, Error, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
 
-const FUEL: u64 = 250_000_000;
+// About half a second of work: enough to read a famous artist's whole chart.
+const FUEL: u64 = 1_000_000_000;
 const MAX_MEMORY: usize = 32 << 20;
 // Some BBC archives publish thousands of episodes in one RSS feed.
 const MAX_FETCH: usize = 12 << 20;
