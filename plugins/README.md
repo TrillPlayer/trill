@@ -158,7 +158,8 @@ yours instead of searching. A `top_tracks` provider can return `artist_id` with
 its `tracks` to have it kept. When a chart has next to none of the songs the
 library has by the artist, Trill asks once more with `"by_songs": true`. Find
 the artist by `titles` then, and return the page's own `artist_name` too, or
-null when the songs don't agree. That finds artists who were renamed or are
+null when the songs don't agree. `"guest": true` says those songs are on other
+artists' albums, so only trust a page with a similar name. That finds artists who were renamed or are
 filed under another name ("Prince & The Revolution" under "Prince").
 
 Return null when there is nothing. Trill decides which covers and editions

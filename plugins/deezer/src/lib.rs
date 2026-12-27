@@ -39,8 +39,7 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
         first = first.or_else(|| hits.first().filter(|a| a["name"].as_str().map(loose)
             .is_some_and(|n| !n.is_empty() && wanted.iter().any(|w| w.contains(&n) || n.contains(w.as_str())))).and_then(|a| a["id"].as_i64()));
         let best = hits.iter()
-            .filter(|a| a["name"].as_str().is_some_and(|n| wanted.contains(&loose(n))))
-            .filter_map(|a| Some((a["nb_fan"].as_u64().unwrap_or(0), a["id"].as_i64()?)))
+            .filter_map(|a| Some((weight(&loose(a["name"].as_str()?), &wanted, a["nb_fan"].as_u64().unwrap_or(0))?, a["id"].as_i64()?)))
             .max_by_key(|a| a.0);
         named = named.max(best);
     }
@@ -63,6 +62,15 @@ fn artist_id(input: &Value) -> Result<Option<i64>, String> {
         }
     }
     Ok(first)
+}
+
+/// How strongly a page's name and fans say it's one of the names wanted. One
+/// that only differs by a leading "The" needs twenty times the fans: "Fugees"
+/// is The Fugees, whatever a page called "The Fugees" holds.
+fn weight(page: &str, wanted: &[String], fans: u64) -> Option<u64> {
+    fn bare(n: &str) -> &str { n.strip_prefix("the ").unwrap_or(n) }
+    if wanted.iter().any(|w| w == page) { return Some((fans + 1) * 20); }
+    wanted.iter().any(|w| bare(w) == bare(page)).then_some(fans)
 }
 
 /// A name folded for comparison. In a Latin name, Cyrillic letters used for
@@ -115,17 +123,24 @@ fn page_by_songs(input: &Value) -> Result<Option<(i64, String)>, String> {
             }
         }
     }
-    Ok(elect(&name, votes))
+    Ok(elect(&name, input["guest"].as_bool() == Some(true), votes))
 }
 
-/// The artist two songs or more agree on, if one stands out. Someone whose
-/// name has nothing in common needs all three.
-fn elect(name: &str, mut votes: Vec<(usize, i64, String)>) -> Option<(i64, String)> {
-    votes.sort_by_key(|v| std::cmp::Reverse((v.0, loose(&v.2) == loose(name))));
-    let (count, id, by) = votes.first()?.clone();
-    let next = votes.get(1).filter(|v| loose(&by) != loose(name) || loose(&v.2) == loose(name)).map_or(0, |v| v.0);
-    let sure = if akin(name, &by) { count >= 2 && count > next } else { count >= 3 && next <= 1 };
-    sure.then_some((id, by))
+/// The artist the songs agree on, if one stands out: two songs by someone with
+/// a similar name (cover bands have most songs too), or all three by someone
+/// whose name has nothing in common. Never that for a guest, whose songs are
+/// on another artist's page.
+fn elect(name: &str, guest: bool, votes: Vec<(usize, i64, String)>) -> Option<(i64, String)> {
+    let (mut near, mut far): (Vec<_>, Vec<_>) = votes.into_iter().partition(|v| akin(name, &v.2));
+    let same = |v: &(usize, i64, String)| loose(&v.2) == loose(name);
+    near.sort_by_key(|v| std::cmp::Reverse((v.0, same(v))));
+    if let Some(best) = near.first().filter(|v| v.0 >= 2) {
+        let next = near.get(1).filter(|v| !same(best) || same(v)).map_or(0, |v| v.0);
+        return (best.0 > next).then(|| (best.1, best.2.clone()));
+    }
+    far.sort_by_key(|v| std::cmp::Reverse(v.0));
+    let next = far.get(1).map_or(0, |v| v.0);
+    far.first().filter(|v| !guest && v.0 >= 3 && next <= 1).map(|v| (v.1, v.2.clone()))
 }
 
 fn top_tracks(input: &Value) -> Result<Value, String> {
@@ -237,7 +252,7 @@ mod tests {
     use super::*;
 
     fn elected(name: &str, votes: &[(usize, &str)]) -> Option<String> {
-        elect(name, votes.iter().enumerate().map(|(i, v)| (v.0, i as i64, v.1.to_string())).collect()).map(|x| x.1)
+        elect(name, false, votes.iter().enumerate().map(|(i, v)| (v.0, i as i64, v.1.to_string())).collect()).map(|x| x.1)
     }
 
     #[test]
@@ -247,6 +262,10 @@ mod tests {
         assert_eq!(elected("Phil Spector", &[(3, "Studio Musicians"), (2, "Holly Day Singers")]), None);
         assert_eq!(elected("Dire Straits & Mark Knopfler", &[(2, "Mark Knopfler"), (2, "Dire Straits")]), None);
         assert_eq!(elected("Charles Mingus", &[(3, "Charlie Mingus"), (3, "Charles Mingus")]).as_deref(), Some("Charles Mingus"));
+        assert_eq!(elected("Lady Antebellum", &[(3, "Tune Robbers"), (2, "Lady A")]).as_deref(), Some("Lady A"));
+        assert_eq!(elect("Snoop Dogg", true, vec![(3, 763, "Dr. Dre".into())]), None);
+        let fugees = [loose("The Fugees")];
+        assert!(weight("fugees", &fugees, 458_639) > weight("the fugees", &fugees, 68) && weight("the fugues", &fugees, 9).is_none());
         assert_eq!(elected("Stockholm", &[(1, "The Doors")]), None);
         assert!(akin("Ke$ha", "KE$HA") && !akin("The Band", "The Beatles"));
         assert_eq!(song("Purple Rain (2015 Paisley Park Remaster)"), song("Purple Rain - Live"));

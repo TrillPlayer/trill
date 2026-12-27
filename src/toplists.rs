@@ -425,6 +425,8 @@ struct Who {
     /// A few of their songs in the library, which some services can find an
     /// artist by more surely than by name.
     titles: Vec<String>,
+    /// Those songs are on other artists' albums.
+    guest: bool,
     /// All their songs in the library, by `norm_title`.
     songs: std::collections::HashSet<String>,
 }
@@ -502,7 +504,7 @@ fn doubtful(songs: &std::collections::HashSet<String>, titles: impl Iterator<Ite
 
 impl Who {
     fn named(name: &str) -> Who {
-        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name), titles: Vec::new(), songs: Default::default() }
+        Who { name: name.to_string(), aliases: Vec::new(), key: fold(name), titles: Vec::new(), guest: false, songs: Default::default() }
     }
 
     fn artist(lib: &Library, artist_id: u32) -> Option<Who> {
@@ -510,7 +512,7 @@ impl Who {
         let mut aliases = crate::library::aliases::aliases(lib, artist_id);
         aliases.sort_by_key(|a| !a.source.is_empty()); // those set by hand first
         let aliases: Vec<String> = aliases.into_iter().map(|a| a.name).collect();
-        let mut key = fold(&name);
+        let mut key = crate::library::aliases::artist_key(&name);
         let mut folded: Vec<String> = aliases.iter().map(|a| fold(a)).collect();
         folded.sort();
         for a in folded {
@@ -518,22 +520,24 @@ impl Who {
             key.push_str(&a);
         }
         // Their own albums first, then guest spots and compilations.
-        let all: Vec<String> = lib.db.read(|c| {
+        let all: Vec<(String, bool)> = lib.db.read(|c| {
             let mut st = c.prepare(
-                "SELECT t.title FROM tracks t JOIN albums al ON al.id = t.album_id
+                "SELECT t.title, al.artist_id IS NOT ?1 FROM tracks t JOIN albums al ON al.id = t.album_id
                  WHERE t.kind IN (0, 2) AND t.id IN (SELECT id FROM tracks WHERE album_id IN (SELECT id FROM albums WHERE artist_id = ?1)
                    UNION SELECT track_id FROM track_artists WHERE artist_id = ?1 AND role = 0)
-                 ORDER BY al.artist_id <> ?1, al.compilation, al.year, t.disc, t.track_no",
+                 ORDER BY al.artist_id IS NOT ?1, al.compilation, al.year, t.disc, t.track_no",
             )?;
-            st.query_map([artist_id], |r| r.get(0))?.collect()
+            st.query_map([artist_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         }).unwrap_or_default();
         // Names that tell an artist's song from anyone else's: no "Intro".
         let mut seen = std::collections::HashSet::new();
-        let (plain, other): (Vec<&String>, Vec<&String>) = all.iter().filter(|t| seen.insert(norm_title(t)))
-            .partition(|t| t.chars().count() >= 5 && !t.contains(['(', '[']) && !["intro", "outro", "interlude", "prelude", "overture"].iter().any(|w| t.to_lowercase().starts_with(w)));
-        let titles = plain.into_iter().chain(other).take(3).cloned().collect();
-        let songs = all.iter().map(|t| norm_title(t)).filter(|t| !t.is_empty()).collect();
-        Some(Who { name, aliases, key, titles, songs })
+        let (plain, other): (Vec<&(String, bool)>, Vec<_>) = all.iter().filter(|t| seen.insert(norm_title(&t.0)))
+            .partition(|(t, _)| t.chars().count() >= 5 && !t.contains(['(', '[']) && !["intro", "outro", "interlude", "prelude", "overture"].iter().any(|w| t.to_lowercase().starts_with(w)));
+        let chosen: Vec<&(String, bool)> = plain.into_iter().chain(other).take(3).collect();
+        let guest = chosen.iter().any(|t| t.1);
+        let titles = chosen.into_iter().map(|t| t.0.clone()).collect();
+        let songs = all.iter().map(|t| norm_title(&t.0)).filter(|t| !t.is_empty()).collect();
+        Some(Who { name, aliases, key, titles, guest, songs })
     }
 
     fn input(&self) -> Value {
@@ -587,8 +591,9 @@ async fn right_page(who: &Who, answer: Option<(String, Value)>) -> Option<(Strin
         if had.iter().any(|p| p.source == source && p.by_songs) { continue; }
         let mut input = who.input();
         input["by_songs"] = json!(true);
+        input["guest"] = json!(who.guest);
         let Ok(found) = provider.provide("top_tracks", input).await else { continue };
-        let found = found.filter(|a| a["artist_id"].is_string() && known(&who.songs, chart_titles(a)) > score);
+        let found = found.filter(|a| a["artist_id"].is_string() && known(&who.songs, chart_titles(a)) >= score);
         let text = |k: &str| found.as_ref().and_then(|a| a[k].as_str()).unwrap_or_default().to_string();
         keep_page(&who.key, &Page { source, id: text("artist_id"), name: text("artist_name"), by_songs: true });
         let Some(found) = found else { continue };
