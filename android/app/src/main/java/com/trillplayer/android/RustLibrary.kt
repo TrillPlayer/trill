@@ -9,6 +9,11 @@ internal class RustLibrary {
     external fun stop()
     external fun updateRoute(host: String?)
     external fun deviceId(): Int
+    /**
+     * Sleep until the player hears from Trill, starts or ends a track, or
+     * stops: until its count of those differs from [seen]. Returns the count.
+     */
+    external fun waitChange(seen: Int): Int
     /** Keep a copy of recent output for a visualiser (the TV's MilkDrop). */
     external fun tap(on: Boolean)
     /** Recent output as interleaved stereo; returns the frames copied. */

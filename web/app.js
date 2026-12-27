@@ -859,7 +859,7 @@ let events = null;
 function connectEvents() {
   events?.close();
   S.live = false;
-  if (mobile && !mobile.online) return;
+  if (mobile && (!mobile.online || document.hidden)) return;
   const es = new EventSource(`/events?tags=${enc(TAGS)}${S.pid ? `&player=${enc(S.pid)}` : ""}`);
   events = es;
   es.addEventListener("open", () => (S.live = true));
@@ -10122,6 +10122,8 @@ function profileEditor(house, name) {
   }, 3000);
   // Back from the background: one catch-up, and reconnect the live channel.
   document.addEventListener("visibilitychange", () => {
+    // Out of sight on a phone, the channel would only use the battery.
+    if (mobile && document.hidden) { events?.close(); S.live = false; }
     if (document.hidden || (mobile && !mobile.online)) return;
     if (!S.live) connectEvents();
     refreshStatus();

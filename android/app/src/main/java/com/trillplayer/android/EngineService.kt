@@ -71,6 +71,17 @@ class EngineService : Service() {
                         }
                     }
                 }
+                val player = worker
+                val library = rust
+                // Trill's commands reach the player first. Passing them on lets the
+                // app keep up without asking Trill how things are all the time.
+                if (result != null && library != null) thread(name = "Trill player changes", isDaemon = true) {
+                    var seen = 0
+                    while (player?.isAlive == true) {
+                        seen = library.waitChange(seen)
+                        if (runCatching { result.send(Message.obtain(null, CHANGED)) }.isFailure) break
+                    }
+                }
                 result?.send(Message.obtain(null, STARTED))
             }
             STOP -> rust?.stop()
@@ -105,5 +116,6 @@ class EngineService : Service() {
         const val FAILED = 4
         const val ROUTE = 5
         const val LOCAL_FILES = 6
+        const val CHANGED = 7
     }
 }

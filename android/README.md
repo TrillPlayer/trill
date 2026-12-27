@@ -76,6 +76,28 @@ A VPN route to the server needs TCP 9000 for app requests and TCP 3483 for
 live playback. Trill also needs to allow the address it sees from the VPN.
 Discovery uses the LAN.
 
+## Battery use
+
+- The player sleeps between writes to the audio device, and for longer when
+  nothing plays. Trill's commands wake it at once (`Output::slack` in the
+  player engine).
+- Pausing holds the phone's audio output, and it closes a few seconds after
+  the queue ends. An output left running keeps the phone awake.
+- The app asks Trill for the player's status when the player hears from
+  Trill, not on a timer. A slower check covers what the player isn't told,
+  such as a radio station's next song: every 5 seconds with the screen on, and
+  15 seconds (playing) or a minute (not playing) with it off. Another player
+  shown on the lock screen is checked every second with the screen on and
+  every 10 seconds with it off.
+- The web page drops its live connection and timers while out of sight.
+
+About ten minutes after a pause, Android stops the app and the phone goes
+offline in Trill until the app is opened again. A paused phone with its screen
+off may now sleep, and go offline, sooner.
+
+To see what the app used, read `adb shell dumpsys batterystats --charged
+com.trillplayer.android` before the phone reaches a full charge.
+
 ## The demo
 
 **Try the demo**, on the connect screen, shows Trill without a server. It

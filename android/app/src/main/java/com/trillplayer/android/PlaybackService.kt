@@ -3,7 +3,9 @@
 package com.trillplayer.android
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
@@ -18,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.SystemClock
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
@@ -43,11 +46,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.math.abs
 
@@ -73,11 +78,22 @@ class PlaybackService : MediaSessionService() {
     private var demo: DemoPlayback? = null
     private var positionJob: Job? = null
     private lateinit var audioManager: AudioManager
+    private lateinit var power: PowerManager
     private var focusHeld = false
     private lateinit var focusRequest: AudioFocusRequest
     private var spokenControls = false
     private var batterySent: Pair<Int, Int>? = null
     private var batterySentAt = 0L
+    /** The phone's player heard from Trill: its status may have changed. */
+    private val homeChanged = Channel<Unit>(Channel.CONFLATED)
+    /** The screen came on: catch up with what wasn't watched closely while it was off. */
+    private val remoteWake = Channel<Unit>(Channel.CONFLATED)
+    private val screenOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            homeChanged.trySend(Unit)
+            remoteWake.trySend(Unit)
+        }
+    }
 
     private val homeRoutes = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) = refreshHomeRoute()
@@ -116,7 +132,10 @@ class PlaybackService : MediaSessionService() {
                         putString("files", localFiles)
                     }
                     replyTo = Messenger(Handler(Looper.getMainLooper()) { reply ->
-                        if (reply.what == EngineService.FAILED) stopHome()
+                        when (reply.what) {
+                            EngineService.FAILED -> stopHome()
+                            EngineService.CHANGED -> homeChanged.trySend(Unit)
+                        }
                         true
                     })
                 })
@@ -138,6 +157,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         api = TrillConnection(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(homeRoutes)
+        power = getSystemService(PowerManager::class.java)
+        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         audioManager = getSystemService(AudioManager::class.java)
         focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
@@ -252,7 +273,8 @@ class PlaybackService : MediaSessionService() {
         remoteRefresh = scope.launch {
             while (api.account == account) {
                 val available = remote.refresh(account, target)
-                delay(if (available) 1_000 else 3_000)
+                // Nobody sees the lock screen while the screen is off.
+                remoteWake.waitFor(if (!power.isInteractive) 10_000 else if (available) 1_000 else 3_000)
             }
             if (remoteId == target) selectRemote(null)
         }
@@ -291,6 +313,14 @@ class PlaybackService : MediaSessionService() {
         }
         homeRefresh = scope.launch {
             var lastDirectTry = 0L
+            // Trill may still be acting on what the player just heard: look again soon after.
+            var settle = false
+            suspend fun rest(ms: Long) {
+                if (homeChanged.waitFor(if (settle) minOf(ms, 1_000) else ms)) {
+                    settle = true
+                    delay(150)
+                } else settle = false
+            }
             while (api.account == account) {
                 // On the relay at home (e.g. Trill restarted, or Wi-Fi was
                 // slow to come up): go back to the direct route once it works.
@@ -305,14 +335,14 @@ class PlaybackService : MediaSessionService() {
                 val index = home.queueIndex()
                 if (requestedAddress == null) {
                     refreshHomeRoute()
-                    delay(750)
+                    rest(if (power.isInteractive) 750 else 5_000)
                     continue
                 }
                 val status = withContext(Dispatchers.IO) {
                     runCatching { playerStatus(account, api.playerId, index) }.getOrNull()
                 }
                 if (status == null || status.optInt("player_connected") == 0) {
-                    delay(750)
+                    rest(if (power.isInteractive) 750 else 5_000)
                     continue
                 }
                 reportBattery(account)
@@ -325,9 +355,14 @@ class PlaybackService : MediaSessionService() {
                     focusHeld = false
                 }
                 home.show(status)
-                // Playing a download, the player needs no close watch: its
-                // position is extrapolated, and Trill reports its changes.
-                delay(if (status.optInt("local_copy") == 1) 5_000 else 750)
+                // The player says when something changes, and its position is
+                // extrapolated. This is for the rest: a radio station's next
+                // song, or a change to the queue.
+                rest(when {
+                    power.isInteractive -> 5_000
+                    status.optString("mode") == "play" -> 15_000
+                    else -> 60_000
+                })
             }
             if (homeAccount == account) stopHome()
         }
@@ -620,6 +655,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(homeRoutes)
+        unregisterReceiver(screenOn)
         selectRemote(null)
         stopHome()
         stopLocal()
@@ -640,6 +676,9 @@ class PlaybackService : MediaSessionService() {
             private set
     }
 }
+
+/** Wait for a signal, at most [ms]. True if one came. */
+private suspend fun Channel<Unit>.waitFor(ms: Long): Boolean = withTimeoutOrNull(ms) { receive() } != null
 
 private fun JSONObject.text(key: String): String? =
     if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }

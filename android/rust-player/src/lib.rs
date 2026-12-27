@@ -5,7 +5,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use trill_slimproto_player::{Config, Format, Output, Route};
@@ -93,8 +93,36 @@ pub unsafe extern "C" fn trill_rust_local_files(list: *const c_char) {
     }));
 }
 
+/// Counts what the player has heard from Trill or started to play, so that the
+/// app can ask Trill for its state then instead of asking all the time.
+static CHANGES: Mutex<c_int> = Mutex::new(0);
+static CHANGED: Condvar = Condvar::new();
+
+fn changed() {
+    if let Ok(mut changes) = CHANGES.lock() {
+        *changes = changes.wrapping_add(1);
+        CHANGED.notify_all();
+    }
+}
+
+/// Sleep until the count differs from `seen`, or the player stops. Returns
+/// the count.
+#[unsafe(no_mangle)]
+pub extern "C" fn trill_rust_wait_change(seen: c_int) -> c_int {
+    let Ok(changes) = CHANGES.lock() else { return seen };
+    CHANGED.wait_while(changes, |changes| *changes == seen).map_or(seen, |changes| *changes)
+}
+
+/// Set while a player runs. A stopped one can take a moment to notice.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
 #[unsafe(no_mangle)]
 pub extern "C" fn trill_rust_prepare() {
+    // Clearing STOP before the last player has seen it would leave two running.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while STOP.load(Ordering::Relaxed) && RUNNING.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     *ROUTE.lock().expect("Android player route") = None;
     STOP.store(false, Ordering::Relaxed);
 }
@@ -136,6 +164,7 @@ pub unsafe extern "C" fn trill_rust_play(
     mac: *const c_char,
     name: *const c_char,
 ) -> c_int {
+    RUNNING.store(true, Ordering::Release);
     let outcome = std::panic::catch_unwind(|| -> io::Result<()> {
         if host.is_null() || mac.is_null() || name.is_null() {
             return Err(io::Error::new(
@@ -171,6 +200,8 @@ pub unsafe extern "C" fn trill_rust_play(
         let route = ROUTE.lock().expect("Android player route").get_or_insert_with(|| Route::new(config.server)).clone();
         trill_slimproto_player::play_on_route(&config, &mut Device::default(), &STOP, &route)
     });
+    RUNNING.store(false, Ordering::Release);
+    changed();
     match outcome {
         Ok(Ok(())) => 0,
         Ok(Err(error)) => {
@@ -202,6 +233,7 @@ unsafe extern "C" {
     fn AAudioStreamBuilder_openStream(builder: *mut c_void, stream: *mut *mut c_void) -> c_int;
     fn AAudioStreamBuilder_delete(builder: *mut c_void) -> c_int;
     fn AAudioStream_requestStart(stream: *mut c_void) -> c_int;
+    fn AAudioStream_requestPause(stream: *mut c_void) -> c_int;
     fn AAudioStream_requestStop(stream: *mut c_void) -> c_int;
     fn AAudioStream_close(stream: *mut c_void) -> c_int;
     fn AAudioStream_getSampleRate(stream: *mut c_void) -> c_int;
@@ -248,6 +280,8 @@ struct Device {
     progress: Progress,
     retry_after: Option<Instant>,
     failed_since: Option<Instant>,
+    /// The stream is held by [`Output::pause`], with its queued audio.
+    paused: bool,
     samples: Vec<f32>,
 }
 
@@ -294,6 +328,7 @@ impl Device {
     fn retire(&mut self) {
         DEVICE_ID.store(0, Ordering::Relaxed);
         self.progress = Progress::default();
+        self.paused = false;
         if let Some(stream) = self.handle.take() {
             // A disconnected device can refuse the stop. Always close it.
             unsafe {
@@ -446,6 +481,11 @@ impl Output for Device {
             return Ok(0);
         };
         let stream = stream.as_ptr();
+        if self.paused {
+            // Nothing moves, so there is no stall or timestamp to watch.
+            let queued = unsafe { AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream) };
+            return Ok(queued.max(0) as usize);
+        }
         // getState alone is cached. Poll even during drain, before a full
         // buffer can prevent the write that would report a disconnect.
         let mut state = STATE_UNKNOWN;
@@ -497,6 +537,39 @@ impl Output for Device {
         self.retry_after = None;
         self.failed_since = None;
         Ok(())
+    }
+
+    /// A running stream keeps the phone awake even when it plays nothing. The
+    /// TV has no battery, and its visualiser and AVR prefer a steady stream.
+    fn pause(&mut self, paused: bool) -> io::Result<()> {
+        if HOST_VOLUME.load(Ordering::Relaxed) || self.paused == paused {
+            return Ok(());
+        }
+        let Some(stream) = self.handle else { return Ok(()) };
+        let asked = unsafe {
+            if paused { AAudioStream_requestPause(stream.as_ptr()) } else { AAudioStream_requestStart(stream.as_ptr()) }
+        };
+        if asked < 0 {
+            // The device went away meanwhile: open another for the next write.
+            self.retire();
+            return Ok(());
+        }
+        self.progress = Progress::default();
+        self.paused = paused;
+        Ok(())
+    }
+
+    fn slack(&self) -> Option<Duration> {
+        if HOST_VOLUME.load(Ordering::Relaxed) {
+            return None;
+        }
+        // A quarter of what the device holds, so three can be missed.
+        let held = if self.handle.is_some() && self.rate > 0 { self.buffer_frames * 1000 / self.rate / 4 } else { 10 };
+        Some(Duration::from_millis(held.clamp(2, 25) as u64))
+    }
+
+    fn changed(&mut self) {
+        changed();
     }
 }
 

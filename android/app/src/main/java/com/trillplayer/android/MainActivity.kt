@@ -154,6 +154,17 @@ class MainActivity : ComponentActivity() {
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkChanges)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::web.isInitialized) web.resumeTimers()
+    }
+
+    // Behind another app or a dark screen, the page has nothing to keep up to date.
+    override fun onStop() {
+        if (::web.isInitialized) web.pauseTimers()
+        super.onStop()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (::web.isInitialized) web.invalidate()

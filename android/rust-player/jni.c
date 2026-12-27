@@ -4,6 +4,7 @@ extern void trill_rust_prepare(void);
 extern void trill_rust_stop(void);
 extern void trill_rust_route(const char *host);
 extern int trill_rust_device_id(void);
+extern int trill_rust_wait_change(int seen);
 extern int trill_rust_play(const char *host, const char *mac, const char *name);
 extern void trill_rust_tap(_Bool on);
 extern void trill_rust_host_volume(_Bool on);
@@ -42,6 +43,12 @@ JNIEXPORT jint JNICALL Java_com_trillplayer_android_RustLibrary_deviceId(JNIEnv 
     (void)env;
     (void)library;
     return trill_rust_device_id();
+}
+
+JNIEXPORT jint JNICALL Java_com_trillplayer_android_RustLibrary_waitChange(JNIEnv *env, jobject library, jint seen) {
+    (void)env;
+    (void)library;
+    return trill_rust_wait_change(seen);
 }
 
 JNIEXPORT jint JNICALL Java_com_trillplayer_android_RustLibrary_run(
