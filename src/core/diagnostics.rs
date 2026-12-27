@@ -60,6 +60,7 @@ impl Core {
         let mode = self.players[&master].mode;
         let drift_ms = self.sync_drift_ms(id, &master, at);
         let p = self.players.get_mut(id).unwrap();
+        let report_life = p.report_life(5);
         let tr = &mut p.tr;
         let history = &mut tr.history;
         let active = p.power && mode != Mode::Stop;
@@ -82,7 +83,7 @@ impl Core {
             .network
             .native
             .as_ref()
-            .filter(|r| at.saturating_duration_since(r.at) < Duration::from_secs(5));
+            .filter(|r| at.saturating_duration_since(r.at) < report_life);
         let rate = history.rate(ms, s.bytes_received);
         let web = p.model == crate::webplayer::MODEL;
         let (kbps, fill) = if !active || web {
@@ -128,7 +129,7 @@ impl Core {
                     .network
                     .native
                     .as_ref()
-                    .is_some_and(|r| r.at.elapsed().as_secs() < 5 && r.flags & 1 != 0) =>
+                    .is_some_and(|r| r.at.elapsed() < p.report_life(5) && r.flags & 1 != 0) =>
             {
                 "Buffering"
             }

@@ -263,6 +263,18 @@ impl PlayerRt {
         self.tr.playing_seq.is_some_and(|seq| self.tr.local.contains(&seq))
     }
 
+    /// The player reports each change at once and asks to be checked on less
+    /// often while it plays alone, to spare its battery.
+    fn slow_status(&self) -> bool {
+        self.helo.cap("SlowStatus") == Some("1")
+    }
+
+    /// How long this player's last network report stands for, if it isn't
+    /// followed by another: `usual`, or longer where reports are far apart.
+    fn report_life(&self, usual: u64) -> Duration {
+        Duration::from_secs(if self.slow_status() { 8 } else { usual })
+    }
+
     pub fn local_volume(&self) -> bool {
         self.helo.cap("LocalVolume") == Some("1")
     }
@@ -2075,7 +2087,7 @@ impl Core {
                 // Playing its own copy, a lone player needs no close watch:
                 // it reports track ends itself. (Its link gives up after 12 s
                 // without a word from Trill.)
-                (true, false) if p.plays_local() => Duration::from_secs(5),
+                (true, false) if p.plays_local() || p.slow_status() => Duration::from_secs(5),
                 (true, false) => Duration::from_millis(1000),
                 _ => Duration::from_secs(5),
             };
@@ -2501,10 +2513,10 @@ impl Core {
         let Some(r) = self.elapsed_reference(m, cur.seq) else { return cur.offset_ms };
         let mut e = Self::stream_offset(r, cur.seq) as u64 + r.tr.elapsed_ms as u64;
         if mp.mode == Mode::Play && !r.tr.paused && r.conn.is_some()
-            && !r.tr.network.native.as_ref().is_some_and(|report| report.flags & 1 != 0 && report.at.elapsed() < Duration::from_secs(3))
+            && !r.tr.network.native.as_ref().is_some_and(|report| report.flags & 1 != 0 && report.at.elapsed() < r.report_life(3))
         {
-            // A player on its own copy reports only every five seconds.
-            let reach = if r.plays_local() { 7_000 } else { 3_000 };
+            // These report only every five seconds.
+            let reach = if r.plays_local() || r.slow_status() { 7_000 } else { 3_000 };
             e += r.tr.stat_at.elapsed().as_millis().min(reach) as u64;
         }
         if cur.duration_ms > 0 {

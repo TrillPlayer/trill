@@ -232,7 +232,7 @@ impl Core {
         let throttled = throttled_kbps.is_some();
         let rtt = p.tr.network.last_rtt.filter(|(at, _)| p.conn.is_some() && at.elapsed() < Duration::from_secs(12))
             .map(|(_, ms)| ms);
-        let report = p.tr.network.native.as_ref().filter(|r| playing && p.conn.is_some() && r.at.elapsed() < Duration::from_secs(5));
+        let report = p.tr.network.native.as_ref().filter(|r| playing && p.conn.is_some() && r.at.elapsed() < p.report_life(5));
         let weak = wifi.is_some_and(|v| v < 40) || rtt.is_some_and(|rtt| rtt >= 120)
             || p.tr.network.slow()
             || report.is_some_and(|r| r.flags & 4 != 0);

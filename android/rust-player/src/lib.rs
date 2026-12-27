@@ -1,5 +1,6 @@
 //! JNI-facing lifecycle and the Android audio output for the Rust player.
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_long, c_void};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -25,7 +26,7 @@ pub extern "C" fn trill_rust_host_volume(on: bool) {
 /// A copy of what was last written to AAudio, as interleaved stereo, for the
 /// TV's visualiser. Filled only while a visualiser is reading it.
 static TAP_ON: AtomicBool = AtomicBool::new(false);
-static TAP: Mutex<std::collections::VecDeque<f32>> = Mutex::new(std::collections::VecDeque::new());
+static TAP: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
 const TAP_FRAMES: usize = 4096;
 
 #[unsafe(no_mangle)]
@@ -196,6 +197,7 @@ pub unsafe extern "C" fn trill_rust_play(
             name: name.into(),
             local_volume: !HOST_VOLUME.load(Ordering::Relaxed),
             host_volume: HOST_VOLUME.load(Ordering::Relaxed),
+            slow_status: !HOST_VOLUME.load(Ordering::Relaxed),
         };
         let route = ROUTE.lock().expect("Android player route").get_or_insert_with(|| Route::new(config.server)).clone();
         trill_slimproto_player::play_on_route(&config, &mut Device::default(), &STOP, &route)
@@ -213,6 +215,7 @@ pub unsafe extern "C" fn trill_rust_play(
 }
 
 const PCM_FLOAT: c_int = 2;
+const POWER_SAVING: c_int = 11;
 const LOW_LATENCY: c_int = 12;
 const MONOTONIC: c_int = 1;
 
@@ -251,6 +254,7 @@ unsafe extern "C" {
         next: *mut c_int,
         timeout_ns: i64,
     ) -> c_int;
+    fn AAudioStream_getPerformanceMode(stream: *mut c_void) -> c_int;
     fn AAudioStream_getXRunCount(stream: *mut c_void) -> c_int;
     fn AAudioStream_getBufferCapacityInFrames(stream: *mut c_void) -> c_int;
     fn AAudioStream_getTimestamp(
@@ -283,6 +287,61 @@ struct Device {
     /// The stream is held by [`Output::pause`], with its queued audio.
     paused: bool,
     samples: Vec<f32>,
+    format: Option<Format>,
+    /// Trill says the player is by itself, and since when.
+    alone: bool,
+    alone_since: Option<Instant>,
+    /// The open stream is the power-saving one.
+    saving: bool,
+    /// The power-saving stream has begun to play and has its full buffer.
+    grown: bool,
+    /// Frames of silence at the end of what the stream was given.
+    padding: i64,
+    /// Times a power-saving stream stood still. After two, or if one can't be
+    /// opened, the phone gets the prompt output for good.
+    stalls: u8,
+    refused: bool,
+    /// When the stream was last started, on AAudio's clock.
+    started_ns: i64,
+    unheard: Unheard,
+}
+
+/// What a stream was given lately, so that another can take over from the
+/// sample last heard.
+#[derive(Default)]
+struct Unheard {
+    /// Samples given to the open stream, oldest first.
+    given: VecDeque<f32>,
+    /// Samples the next stream has yet to be given.
+    again: VecDeque<f32>,
+    /// Frames in the open stream that weren't heard at the last look.
+    queued: usize,
+}
+
+impl Unheard {
+    fn gave(&mut self, samples: &[f32], channels: usize, rate: i64) {
+        self.given.extend(samples);
+        self.queued += samples.len() / channels.max(1);
+        // More than any stream holds. Trimmed rarely, not on each write.
+        let keep = rate.max(0) as usize * channels * 2;
+        if self.given.len() > keep * 2 {
+            self.given.drain(..self.given.len() - keep);
+        }
+    }
+
+    /// The stream is about to close: what it didn't play comes first.
+    fn take_back(&mut self, channels: usize) {
+        let count = (self.queued * channels).min(self.given.len());
+        for sample in self.given.drain(self.given.len() - count..).rev() {
+            self.again.push_front(sample);
+        }
+        self.given.clear();
+        self.queued = 0;
+    }
+
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
 }
 
 const STATE_UNKNOWN: c_int = 1;
@@ -292,6 +351,9 @@ const ERROR_DISCONNECTED: c_int = -899;
 const ERROR_INVALID_STATE: c_int = -895;
 const STALL: Duration = Duration::from_millis(1500);
 const RETRY: Duration = Duration::from_millis(250);
+/// How long a player that leaves a group keeps the prompt output. Changing
+/// over is a short gap in the sound, and it may be about to join another.
+const SETTLE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Progress {
@@ -332,10 +394,126 @@ impl Device {
         if let Some(stream) = self.handle.take() {
             // A disconnected device can refuse the stop. Always close it.
             unsafe {
-                AAudioStream_requestStop(stream.as_ptr());
+                // Stopping would let a long buffer play out.
+                if self.saving {
+                    AAudioStream_requestPause(stream.as_ptr());
+                } else {
+                    AAudioStream_requestStop(stream.as_ptr());
+                }
                 AAudioStream_close(stream.as_ptr());
             }
         }
+    }
+
+    fn may_save(&self) -> bool {
+        self.alone && !self.refused && !HOST_VOLUME.load(Ordering::Relaxed)
+    }
+
+    /// Close the stream, and keep what wasn't heard for the next one.
+    fn hand_over(&mut self) {
+        self.retire();
+        self.unheard.take_back(self.channels);
+    }
+
+    /// The device went away or stood still. A power-saving stream holds up
+    /// to a second, too much to lose.
+    fn lost(&mut self) {
+        if self.saving {
+            self.hand_over();
+        } else {
+            self.retire();
+            self.unheard.forget();
+        }
+    }
+
+    fn stood_still(&mut self) {
+        if self.saving {
+            self.stalls += 1;
+            self.refused |= self.stalls >= 2;
+        }
+        self.lost();
+    }
+
+    /// Change between the prompt and the power-saving output when the player
+    /// joins or leaves a group.
+    fn suit(&mut self) {
+        if self.handle.is_none() || self.saving == self.may_save() {
+            return;
+        }
+        let settled = self.alone_since.is_none_or(|since| since.elapsed() >= SETTLE);
+        if self.saving || self.paused || settled {
+            self.hand_over();
+        }
+    }
+
+    /// Give the open stream what the last one didn't play.
+    fn catch_up(&mut self) -> io::Result<()> {
+        if self.paused || self.unheard.again.is_empty() {
+            return Ok(());
+        }
+        let Some(format) = self.format else { return Ok(()) };
+        if self.handle.is_none() && !self.reopen(format)? {
+            return Ok(());
+        }
+        let space = self.space()? * self.channels;
+        let samples: Vec<f32> = self.unheard.again.iter().take(space).copied().collect();
+        if !samples.is_empty() {
+            let accepted = self.submit(&samples)?;
+            self.unheard.again.drain(..accepted * self.channels);
+        }
+        Ok(())
+    }
+
+    /// Frames the open stream has room for.
+    fn space(&mut self) -> io::Result<usize> {
+        let stream = self
+            .handle
+            .ok_or_else(|| io::Error::other("AAudio is closed"))?
+            .as_ptr();
+        // The presentation timestamp can stall after an underrun. The
+        // read/write counters describe the buffer's capacity independently.
+        let (written, read) = unsafe { (AAudioStream_getFramesWritten(stream), AAudioStream_getFramesRead(stream)) };
+        if !self.saving {
+            self.grow_on_underrun(stream);
+        } else if !self.grown && read > 0 {
+            // Android starts a stream once its buffer is full, so the long
+            // buffer has to wait until the sound has begun.
+            self.grown = true;
+            if let Ok(size) = result(unsafe { AAudioStream_setBufferSizeInFrames(stream, self.capacity_frames as c_int) }) {
+                self.buffer_frames = i64::from(size);
+            }
+        }
+        Ok(self.buffer_frames.saturating_sub(written.saturating_sub(read).max(0)).max(0) as usize)
+    }
+
+    /// Write to the open stream without waiting. Returns the frames it took.
+    fn submit(&mut self, samples: &[f32]) -> io::Result<usize> {
+        let stream = self
+            .handle
+            .ok_or_else(|| io::Error::other("AAudio is closed"))?;
+        let frames = (samples.len() / self.channels) as c_int;
+        // Zero timeout keeps the SlimProto loop responsive to stop and status.
+        let written = unsafe { AAudioStream_write(stream.as_ptr(), samples.as_ptr().cast(), frames, 0) };
+        if matches!(written, ERROR_DISCONNECTED | ERROR_INVALID_STATE) {
+            self.lost();
+            return Ok(0);
+        }
+        let written = result(written)? as usize;
+        if self.progress.write_blocked(Instant::now(), written) {
+            self.stood_still();
+            return Ok(0);
+        }
+        let taken = &samples[..written * self.channels];
+        if !HOST_VOLUME.load(Ordering::Relaxed) {
+            self.unheard.gave(taken, self.channels, self.rate);
+        }
+        tap(taken, self.channels);
+        Ok(written)
+    }
+
+    fn start(&mut self, stream: *mut c_void) -> io::Result<()> {
+        self.started_ns = monotonic_ns();
+        result(unsafe { AAudioStream_requestStart(stream) }).map(|_| ())
     }
 
     /// Each time the device ran dry, give it a little more audio in hand
@@ -355,6 +533,23 @@ impl Device {
     }
 
     fn open(&mut self, format: Format) -> io::Result<()> {
+        if self.may_save() {
+            match self.open_as(format, true) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    eprintln!("Trill Rust player: no power-saving output: {error}");
+                    self.retire();
+                    self.refused = true;
+                }
+            }
+        }
+        self.open_as(format, false)
+    }
+
+    fn open_as(&mut self, format: Format, saving: bool) -> io::Result<()> {
+        self.saving = saving;
+        self.grown = false;
+        self.padding = 0;
         let mut builder = ptr::null_mut();
         let mut handle = ptr::null_mut();
         // AAudio owns the builder and stream handles. Only this player thread
@@ -364,8 +559,9 @@ impl Device {
             AAudioStreamBuilder_setSampleRate(builder, format.rate as c_int);
             AAudioStreamBuilder_setChannelCount(builder, c_int::from(format.channels));
             AAudioStreamBuilder_setFormat(builder, PCM_FLOAT);
-            AAudioStreamBuilder_setPerformanceMode(builder, LOW_LATENCY);
-            AAudioStreamBuilder_setBufferCapacityInFrames(builder, (format.rate / 4) as c_int);
+            AAudioStreamBuilder_setPerformanceMode(builder, if saving { POWER_SAVING } else { LOW_LATENCY });
+            let capacity = if saving { format.rate } else { format.rate / 4 };
+            AAudioStreamBuilder_setBufferCapacityInFrames(builder, capacity as c_int);
             let opened = AAudioStreamBuilder_openStream(builder, &mut handle);
             AAudioStreamBuilder_delete(builder);
             result(opened)?;
@@ -381,6 +577,9 @@ impl Device {
                     "AAudio cannot open the negotiated PCM format",
                 ));
             }
+            if saving && AAudioStream_getPerformanceMode(handle) != POWER_SAVING {
+                return Err(io::Error::other("AAudio chose another mode"));
+            }
             self.rate = i64::from(format.rate);
             self.channels = usize::from(format.channels);
             self.xruns = 0;
@@ -392,9 +591,58 @@ impl Device {
             if self.buffer_frames == 0 {
                 return Err(io::Error::other("AAudio returned an empty playback buffer"));
             }
-            result(AAudioStream_requestStart(handle))?;
+            self.start(handle)?;
             DEVICE_ID.store(AAudioStream_getDeviceId(handle), Ordering::Relaxed);
         }
+        Ok(())
+    }
+
+    /// Note how much of the open stream's audio has yet to be heard.
+    fn look(&mut self) -> io::Result<()> {
+        let Some(stream) = self.handle else {
+            return Ok(());
+        };
+        let stream = stream.as_ptr();
+        if self.paused {
+            // Nothing moves, so there is no stall or timestamp to watch.
+            let queued = unsafe { AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream) };
+            self.unheard.queued = queued.max(0) as usize;
+            return Ok(());
+        }
+        // getState alone is cached. Poll even during drain, before a full
+        // buffer can prevent the write that would report a disconnect.
+        let mut state = STATE_UNKNOWN;
+        let status = unsafe { AAudioStream_waitForStateChange(stream, STATE_UNKNOWN, &mut state, 0) };
+        if status < 0 {
+            state = unsafe { AAudioStream_getState(stream) };
+        }
+        if status == ERROR_DISCONNECTED || !matches!(state, STATE_STARTING | STATE_STARTED) {
+            self.lost();
+            return Ok(());
+        }
+        let written = unsafe { AAudioStream_getFramesWritten(stream) };
+        let read = unsafe { AAudioStream_getFramesRead(stream) };
+        if self.progress.stalled(Instant::now(), read, written) {
+            self.stood_still();
+            return Ok(());
+        }
+        let mut frame = 0;
+        let mut nanos = 0;
+        // AAudio's monotonic timestamp estimates audible presentation. Use
+        // the device's read cursor while the timestamp is absent or stale.
+        // A power-saving output updates it less often and holds more audio of
+        // its own, so the cursor would be some way ahead of the sound.
+        let limit = if self.saving { 2_000_000_000 } else { 100_000_000 };
+        let known = unsafe { AAudioStream_getTimestamp(stream, MONOTONIC, &mut frame, &mut nanos) } == 0;
+        let age = monotonic_ns().saturating_sub(nanos);
+        let presented = if !known || !(0..=limit).contains(&age) || self.saving && nanos < self.started_ns {
+            read
+        } else if self.saving {
+            (frame + age * self.rate / 1_000_000_000).min(read)
+        } else {
+            frame + age * self.rate / 1_000_000_000
+        };
+        self.unheard.queued = (written - presented - self.padding).max(0) as usize;
         Ok(())
     }
 
@@ -427,6 +675,7 @@ impl Drop for Device {
 impl Output for Device {
     fn configure(&mut self, format: Format) -> io::Result<()> {
         self.clear()?;
+        self.format = Some(format);
         self.reopen(format).map(|_| ())
     }
 
@@ -434,106 +683,53 @@ impl Output for Device {
         if self.handle.is_none() && !self.reopen(format)? {
             return Ok(0);
         }
-        let stream = self
-            .handle
-            .ok_or_else(|| io::Error::other("AAudio is closed"))?
-            .as_ptr();
-        self.grow_on_underrun(stream);
-        // The presentation timestamp can stall after an underrun. The
-        // read/write counters describe the buffer's capacity independently.
-        let buffered = unsafe {
-            AAudioStream_getFramesWritten(stream)
-                .saturating_sub(AAudioStream_getFramesRead(stream))
-                .max(0)
-        };
-        Ok(self.buffer_frames.saturating_sub(buffered).max(0) as usize)
+        self.catch_up()?;
+        if self.handle.is_none() || !self.unheard.again.is_empty() {
+            return Ok(0);
+        }
+        self.space()
     }
 
     fn write(&mut self, samples: &[i32]) -> io::Result<usize> {
-        let stream = self
-            .handle
-            .ok_or_else(|| io::Error::other("AAudio is closed"))?;
-        self.samples.clear();
-        self.samples.extend(
+        let mut floats = std::mem::take(&mut self.samples);
+        floats.clear();
+        floats.extend(
             samples
                 .iter()
                 .map(|sample| (*sample as f64 / 2_147_483_648.0) as f32),
         );
-        let frames = (samples.len() / self.channels) as c_int;
-        // Zero timeout keeps the SlimProto loop responsive to stop and status.
-        let written =
-            unsafe { AAudioStream_write(stream.as_ptr(), self.samples.as_ptr().cast(), frames, 0) };
-        if matches!(written, ERROR_DISCONNECTED | ERROR_INVALID_STATE) {
-            self.retire();
-            return Ok(0);
+        let written = self.submit(&floats);
+        self.samples = floats;
+        written
+    }
+
+    /// Called until the queue is empty, with nothing more to write.
+    fn finish(&mut self) -> io::Result<()> {
+        self.catch_up()?;
+        let Some(stream) = self.handle.filter(|_| self.saving && !self.grown) else { return Ok(()) };
+        let (written, read) = unsafe {
+            (AAudioStream_getFramesWritten(stream.as_ptr()), AAudioStream_getFramesRead(stream.as_ptr()))
+        };
+        // A sound too short to fill the buffer would never start: add silence.
+        let short = self.buffer_frames - written;
+        if read == 0 && written > 0 && short > 0 {
+            let silence = vec![0_f32; short as usize * self.channels];
+            let added = unsafe { AAudioStream_write(stream.as_ptr(), silence.as_ptr().cast(), short as c_int, 0) };
+            self.padding += i64::from(added.max(0));
         }
-        let written = result(written)? as usize;
-        if self.progress.write_blocked(Instant::now(), written) {
-            self.retire();
-            return Ok(0);
-        }
-        tap(&self.samples[..written * self.channels], self.channels);
-        Ok(written)
+        Ok(())
     }
 
     fn queued_frames(&mut self) -> io::Result<usize> {
-        let Some(stream) = self.handle else {
-            return Ok(0);
-        };
-        let stream = stream.as_ptr();
-        if self.paused {
-            // Nothing moves, so there is no stall or timestamp to watch.
-            let queued = unsafe { AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream) };
-            return Ok(queued.max(0) as usize);
-        }
-        // getState alone is cached. Poll even during drain, before a full
-        // buffer can prevent the write that would report a disconnect.
-        let mut state = STATE_UNKNOWN;
-        let status = unsafe { AAudioStream_waitForStateChange(stream, STATE_UNKNOWN, &mut state, 0) };
-        if status < 0 {
-            state = unsafe { AAudioStream_getState(stream) };
-        }
-        if status == ERROR_DISCONNECTED || !matches!(state, STATE_STARTING | STATE_STARTED) {
-            self.retire();
-            return Ok(0);
-        }
-        let written = unsafe { AAudioStream_getFramesWritten(stream) };
-        let read = unsafe { AAudioStream_getFramesRead(stream) };
-        if self.progress.stalled(Instant::now(), read, written) {
-            self.retire();
-            return Ok(0);
-        }
-        let mut frame = 0;
-        let mut nanos = 0;
-        let mut now = TimeSpec {
-            seconds: 0,
-            nanoseconds: 0,
-        };
-        // AAudio's monotonic timestamp estimates audible presentation. Use
-        // the device's read cursor while the timestamp is absent or stale.
-        let presented = unsafe {
-            if AAudioStream_getTimestamp(stream, MONOTONIC, &mut frame, &mut nanos)
-                == 0
-                && clock_gettime(MONOTONIC, &mut now) == 0
-            {
-                let current = i64::from(now.seconds)
-                    .saturating_mul(1_000_000_000)
-                    .saturating_add(i64::from(now.nanoseconds));
-                let age = current.saturating_sub(nanos);
-                if (0..=100_000_000).contains(&age) {
-                    frame + age * self.rate / 1_000_000_000
-                } else {
-                    read
-                }
-            } else {
-                read
-            }
-        };
-        Ok(written.saturating_sub(presented).max(0) as usize)
+        self.look()?;
+        self.suit();
+        Ok(self.unheard.queued + self.unheard.again.len() / self.channels.max(1))
     }
 
     fn clear(&mut self) -> io::Result<()> {
         self.retire();
+        self.unheard.forget();
+        self.format = None;
         self.retry_after = None;
         self.failed_since = None;
         Ok(())
@@ -546,12 +742,14 @@ impl Output for Device {
             return Ok(());
         }
         let Some(stream) = self.handle else { return Ok(()) };
-        let asked = unsafe {
-            if paused { AAudioStream_requestPause(stream.as_ptr()) } else { AAudioStream_requestStart(stream.as_ptr()) }
+        let asked = if paused {
+            result(unsafe { AAudioStream_requestPause(stream.as_ptr()) }).map(|_| ())
+        } else {
+            self.start(stream.as_ptr())
         };
-        if asked < 0 {
+        if asked.is_err() {
             // The device went away meanwhile: open another for the next write.
-            self.retire();
+            self.lost();
             return Ok(());
         }
         self.progress = Progress::default();
@@ -565,12 +763,26 @@ impl Output for Device {
         }
         // A quarter of what the device holds, so three can be missed.
         let held = if self.handle.is_some() && self.rate > 0 { self.buffer_frames * 1000 / self.rate / 4 } else { 10 };
-        Some(Duration::from_millis(held.clamp(2, 25) as u64))
+        let most = if self.saving { 250 } else { 25 };
+        Some(Duration::from_millis(held.clamp(2, most) as u64))
+    }
+
+    fn alone(&mut self, alone: bool) {
+        if self.alone != alone {
+            self.alone = alone;
+            self.alone_since = alone.then(Instant::now);
+        }
     }
 
     fn changed(&mut self) {
         changed();
     }
+}
+
+fn monotonic_ns() -> i64 {
+    let mut now = TimeSpec { seconds: 0, nanoseconds: 0 };
+    unsafe { clock_gettime(MONOTONIC, &mut now) };
+    i64::from(now.seconds).saturating_mul(1_000_000_000).saturating_add(i64::from(now.nanoseconds))
 }
 
 fn result(code: c_int) -> io::Result<c_int> {
@@ -617,5 +829,162 @@ mod tests {
         assert!(!progress.write_blocked(start + STALL / 2, 1));
         assert!(!progress.write_blocked(start + STALL, 0));
         assert!(progress.write_blocked(start + STALL * 2, 0));
+    }
+
+    #[test]
+    fn the_next_stream_starts_at_the_sample_last_heard() {
+        let mut unheard = Unheard::default();
+        let sound: Vec<f32> = (0..2000).map(|n| n as f32).collect();
+        unheard.gave(&sound, 2, 1000);
+        unheard.queued = 300;
+        unheard.take_back(2);
+        assert!(unheard.again.iter().eq(&sound[1400..]));
+        // The next one takes some, plays part of that, and closes as well.
+        let some: Vec<f32> = unheard.again.drain(..200).collect();
+        unheard.gave(&some, 2, 1000);
+        unheard.queued = 40;
+        unheard.take_back(2);
+        assert!(unheard.again.iter().eq(&sound[1520..]));
+    }
+
+    /// Plays silence on the phone it runs on (see android/README.md).
+    #[cfg(target_os = "android")]
+    #[test]
+    fn a_phone_changes_outputs_without_losing_its_place() {
+        const RATE: usize = 44_100;
+        let format = Format { rate: RATE as u32, channels: 2, bits: 16, little_endian: true };
+        let mut device = Device::default();
+        let (mut given, mut heard, mut passes) = (0_usize, 0_usize, 0);
+        // Returns how long the sound stood still at most.
+        let mut play = |device: &mut Device, time: Duration| {
+            let (start, from) = (Instant::now(), heard);
+            let (mut moved, mut still, mut first) = (start, Duration::ZERO, None);
+            while start.elapsed() < time {
+                let queued = device.queued_frames().unwrap();
+                let now = given.saturating_sub(queued);
+                if now > heard {
+                    first.get_or_insert(start.elapsed());
+                    still = still.max(moved.elapsed());
+                    (heard, moved) = (now, Instant::now());
+                }
+                let space = device.writable_frames(format, queued).unwrap();
+                if space > 0 {
+                    given += device.write(&vec![0; space * 2]).unwrap();
+                }
+                passes += 1;
+                std::thread::sleep(device.slack().unwrap());
+            }
+            println!("  {:?}: heard {} ms, first {first:?}, longest wait {still:?}, {passes} passes, holds {} ms, power saving {}, xruns {}",
+                start.elapsed(), (heard - from) * 1000 / RATE, device.buffer_frames * 1000 / RATE as i64, device.saving,
+                device.handle.map_or(-1, |s| unsafe { AAudioStream_getXRunCount(s.as_ptr()) }));
+            passes = 0;
+            (heard - from) as f64 / RATE as f64 / start.elapsed().as_secs_f64()
+        };
+        device.alone(true);
+        device.configure(format).unwrap();
+        println!("alone, from the start:");
+        play(&mut device, Duration::from_secs(3));
+        assert!(device.saving && device.grown);
+        let pace = play(&mut device, Duration::from_secs(8));
+        assert!((0.95..1.05).contains(&pace), "{pace}");
+        println!("paused and resumed:");
+        let before = device.queued_frames().unwrap();
+        device.pause(true).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        println!("  {} ms played on into the pause", before.saturating_sub(device.queued_frames().unwrap()) * 1000 / RATE);
+        device.pause(false).unwrap();
+        play(&mut device, Duration::from_secs(3));
+        println!("joined a group:");
+        device.alone(false);
+        play(&mut device, Duration::from_secs(4));
+        assert!(!device.saving);
+        println!("left it:");
+        device.alone(true);
+        play(&mut device, Duration::from_secs(4));
+        assert!(!device.saving);
+        play(&mut device, Duration::from_secs(5));
+        assert!(device.saving);
+        println!("a skip:");
+        let start = Instant::now();
+        device.clear().unwrap();
+        device.configure(format).unwrap();
+        println!("  closed and opened in {:?}", start.elapsed());
+        println!("a very short sound:");
+        assert!(device.writable_frames(format, 0).unwrap() > 1000);
+        assert_eq!(device.write(&[0; 2000]).unwrap(), 1000);
+        let start = Instant::now();
+        while device.queued_frames().unwrap() > 0 {
+            device.finish().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(4), "never played");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("  over after {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(1) && device.saving);
+    }
+
+    /// Prints when the output changes over.
+    #[cfg(target_os = "android")]
+    struct Watched(Device, Option<(bool, bool)>, Instant);
+
+    #[cfg(target_os = "android")]
+    impl Output for Watched {
+        fn configure(&mut self, format: Format) -> io::Result<()> {
+            self.0.configure(format)
+        }
+        fn write(&mut self, samples: &[i32]) -> io::Result<usize> {
+            assert!(samples.iter().all(|s| s.abs() < 1 << 20), "only silence, please");
+            self.0.write(samples)
+        }
+        fn queued_frames(&mut self) -> io::Result<usize> {
+            let queued = self.0.queued_frames()?;
+            let state = Some((self.0.handle.is_some(), self.0.saving));
+            if self.1 != state {
+                println!("{:?}: open {}, power saving {}", self.2.elapsed(), self.0.handle.is_some(), self.0.saving);
+                self.1 = state;
+            }
+            Ok(queued)
+        }
+        fn writable_frames(&mut self, format: Format, queued: usize) -> io::Result<usize> {
+            self.0.writable_frames(format, queued)
+        }
+        fn finish(&mut self) -> io::Result<()> {
+            self.0.finish()
+        }
+        fn clear(&mut self) -> io::Result<()> {
+            println!("{:?}: clear", self.2.elapsed());
+            self.0.clear()
+        }
+        fn pause(&mut self, paused: bool) -> io::Result<()> {
+            println!("{:?}: pause {paused}", self.2.elapsed());
+            self.0.pause(paused)
+        }
+        fn slack(&self) -> Option<Duration> {
+            self.0.slack()
+        }
+        fn alone(&mut self, alone: bool) {
+            self.0.alone(alone);
+        }
+    }
+
+    /// Joins the Trill at `TRILL_TEST_HOST` for `TRILL_TEST_SECONDS`.
+    #[cfg(target_os = "android")]
+    #[test]
+    fn a_phone_plays_silence_for_trill() {
+        let Ok(host) = std::env::var("TRILL_TEST_HOST") else { return };
+        let seconds = std::env::var("TRILL_TEST_SECONDS").unwrap().parse().unwrap();
+        let config = Config {
+            server: SocketAddr::new(host.parse().unwrap(), 3483),
+            address: [2, 0x18, 0x92, 0, 0, 1],
+            name: "Phone test".into(),
+            local_volume: true,
+            host_volume: false,
+            slow_status: true,
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(seconds));
+            STOP.store(true, Ordering::Relaxed);
+        });
+        let mut device = Watched(Device::default(), None, Instant::now());
+        trill_slimproto_player::play_on_route(&config, &mut device, &STOP, &Route::new(config.server)).unwrap();
     }
 }

@@ -81,6 +81,16 @@ Discovery uses the LAN.
 - The player sleeps between writes to the audio device, and for longer when
   nothing plays. Trill's commands wake it at once (`Output::slack` in the
   player engine).
+- A phone playing by itself uses Android's power-saving audio output, with a
+  second of sound in hand, and the player wakes about four times a second.
+  In a group it uses the prompt output, which keeps time closely. It changes
+  over as it joins, and about five to ten seconds after it leaves, with a gap
+  of around a tenth of a second when joining and up to a third of a second
+  when leaving. If a phone can't open the power-saving output, or it stops
+  twice, the player keeps to the prompt one until it is restarted.
+- Playing by itself, the phone reports to Trill every five seconds, not every
+  second (`SlowStatus=1` in its greeting), and at once when something changes.
+  Trill works out the position in between.
 - Pausing holds the phone's audio output, and it closes a few seconds after
   the queue ends. An output left running keeps the phone awake.
 - The app asks Trill for the player's status when the player hears from
@@ -94,6 +104,11 @@ Discovery uses the LAN.
 About ten minutes after a pause, Android stops the app and the phone goes
 offline in Trill until the app is opened again. A paused phone with its screen
 off may now sleep, and go offline, sooner.
+
+The audio output has tests that play silence on a real phone. Build them with
+`cargo test --no-run --target aarch64-linux-android` in `rust-player`, with the
+NDK's clang as the linker, then push the test program to `/data/local/tmp` and
+run it with `--nocapture a_phone`.
 
 To see what the app used, read `adb shell dumpsys batterystats --charged
 com.trillplayer.android` before the phone reaches a full charge.
