@@ -209,12 +209,15 @@ pub fn apply(
         "done"
     };
     let (size, ns) = stamp(path)?;
+    // An album edit still on its way to this file is laid over it again.
+    let edit_waiting = crate::library::tagqueue::waiting(&s.lib, path);
     let features_only = patch.title.is_none()
         && patch.artist.is_none()
         && patch.album.is_none()
         && patch.track.is_none()
         && patch.disc.is_none()
-        && undo.is_none();
+        && undo.is_none()
+        && edit_waiting.is_none();
     s.lib.db.write(|db| {
         let c = db.transaction()?;
         if action == "accept" {

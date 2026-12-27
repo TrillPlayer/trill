@@ -375,9 +375,20 @@ impl Server {
             return;
         }
         let t0 = Instant::now();
-        if !crate::library::scan::refresh(&self.lib, &self.library_roots(), paths) {
+        let updated = {
+            let _writing = crate::library::tagqueue::writing();
+            crate::library::scan::refresh(&self.lib, &self.library_roots(), paths)
+        };
+        if !updated {
             return;
         }
+        self.library_updated();
+        tracing::info!("updated the library from {} file(s) Trill wrote in {:.2?}", paths.len(), t0.elapsed());
+    }
+
+    /// Let everything that follows the library catch up after some of its
+    /// rows changed without a scan. Blocking.
+    pub fn library_updated(&self) {
         crate::classical::refresh(&self.lib);
         let moved = self.lib.relink_book_progress();
         let ratings = self.lib.relink_book_ratings();
@@ -388,7 +399,6 @@ impl Server {
             tracing::info!("kept your place in {moved} renamed audiobook(s)");
         }
         self.invalidate_views();
-        tracing::info!("updated the library from {} file(s) Trill wrote in {:.2?}", paths.len(), t0.elapsed());
         self.emit(None, &["rescan", "done"]);
     }
 

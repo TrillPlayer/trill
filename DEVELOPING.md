@@ -295,7 +295,7 @@ delete the other, then reload.
 src/
   library/      SQLite library (WAL, pooled readers, FTS5 search), parallel scanner
                 (lofty), parental views, audiobooks and series (books.rs), lyrics,
-                artwork, tag editing (tagedit.rs), album removal (removal.rs)
+                artwork, tag editing (tagedit.rs, tagqueue.rs), album removal (removal.rs)
   main.rs       startup and shutdown
   server.rs     shared server state handed to every task
   config.rs     the TOML config, its documented template and --check-config
@@ -384,9 +384,22 @@ restarts only the main server.
 Trill stores the library, user settings and listening progress in SQLite.
 The folder watcher rescans only changed folders, ignoring covers, NFOs and
 hidden files. If the watcher loses events, Trill falls back to a full scan.
-When editing tags, Trill skips files whose tags are already correct, writes
-each change to a hidden temporary file, syncs it and renames it into place.
-The library updates directly and the watcher ignores those writes.
+
+Saving in the album or book editor updates the library and adds to the
+`tag_edits` table in one transaction, then returns without touching a file
+(`library/tagqueue.rs`). A worker writes the tags into the files afterwards,
+and carries on after a restart. Each file has one row holding every change it
+still needs, so the last of several quick edits is the one written. Until a
+file has its edit, anything read from it (a scan, the watcher, Medic) has the
+edit laid over it. A write that fails is tried again after 30 seconds, then
+2 minutes, 10 minutes and every hour, and at each start. `GET /api/tag-edits`
+lists what is waiting and what failed; `POST /api/tag-edits/retry` and
+`/discard` take `{"paths": [...]}`. Cover changes, the genre tool and Medic
+still write to files before they return.
+
+Trill skips files whose tags are already correct, writes each change to a
+hidden temporary file, syncs it and renames it into place. It then re-reads
+just those files, and the watcher ignores the writes.
 
 ### Speed and memory
 

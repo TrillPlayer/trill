@@ -1,7 +1,8 @@
 //! Editing tags in the music files themselves (album details, track titles
-//! and artists, cover art). The files stay the single source of truth: the
-//! caller re-reads just the files written (`Server::refresh_files`) instead
-//! of rescanning the library.
+//! and artists, cover art). The caller re-reads just the files written
+//! (`Server::refresh_files`) instead of rescanning the library. Edits made in
+//! the album editor reach the library first and the files afterwards
+//! (tagqueue.rs).
 //!
 //! A file is only written when its tags actually change, and then into a
 //! hidden temporary file beside it that is synced and renamed over the
@@ -16,7 +17,8 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::{Accessor, ItemKey, Tag};
 
 /// Changes to one file. `None` leaves a field alone; `Some("")` clears it.
-#[derive(Default, Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct TagChanges {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -32,12 +34,74 @@ pub struct TagChanges {
     pub series_part: Option<String>,
 }
 
+macro_rules! each_field {
+    ($each:ident) => { $each!(title artist album album_artist year genre track disc compilation series series_part) };
+}
+
+impl TagChanges {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Add `newer` on top: where both change a field, the newer one counts.
+    pub fn merge(&mut self, newer: &TagChanges) {
+        macro_rules! take { ($($f:ident)*) => { $(if newer.$f.is_some() { self.$f = newer.$f.clone(); })* } }
+        each_field!(take);
+    }
+
+    /// Forget the fields that `other` changes.
+    pub fn without(&mut self, other: &TagChanges) {
+        macro_rules! forget { ($($f:ident)*) => { $(if other.$f.is_some() { self.$f = None; })* } }
+        each_field!(forget);
+    }
+
+    /// Can these be written at all? (Checked before anything is saved.)
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(y) = self.year.as_deref().map(str::trim)
+            && !y.is_empty()
+            && !(y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(format!("\"{y}\" isn't a year"));
+        }
+        if let Some(p) = self.series_part.as_deref().map(str::trim)
+            && !p.is_empty()
+            && p.parse::<u32>().is_err()
+        {
+            return Err(format!("\"{p}\" isn't a whole number"));
+        }
+        Ok(())
+    }
+
+    /// What reading the file will say once these are written to it.
+    pub(crate) fn apply(&self, r: &mut super::scan::RawTrack) {
+        let list = |v: &String| super::scan::split_multi(std::iter::once(v.as_str()));
+        let text = |v: &String| v.trim().to_string();
+        let number = |n: u32| n.min(u16::MAX as u32) as u16;
+        if let Some(v) = &self.title { r.title = text(v); }
+        if let Some(v) = &self.artist { r.artists = list(v); }
+        if let Some(v) = &self.album { r.album = text(v); }
+        if let Some(v) = &self.album_artist { r.album_artists = list(v); }
+        if let Some(v) = &self.genre { r.genres = list(v); }
+        if let Some(v) = &self.year { r.year = v.trim().parse().unwrap_or(0); }
+        if let Some(n) = self.track { r.track_no = number(n); }
+        if let Some(n) = self.disc { r.disc = number(n); }
+        if let Some(on) = self.compilation { r.compilation = on; }
+        if let Some(v) = &self.series { r.series = text(v); }
+        if let Some(v) = &self.series_part { r.series_part = text(v); }
+    }
+}
+
 fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
     if value.trim().is_empty() {
         tag.remove_key(&key);
     } else {
         tag.insert_text(key, value.trim().to_string());
     }
+}
+
+/// Remove the other names a value may be kept under, so clearing it sticks.
+fn forget_custom(tag: &mut Tag, names: &[&str]) {
+    tag.retain(|item| !matches!(item.key(), ItemKey::Unknown(k) if names.iter().any(|n| k.eq_ignore_ascii_case(n))));
 }
 
 /// Read a file's tags to change them. An APEv2 tag (MP3Gain leaves them on
@@ -68,11 +132,24 @@ fn explain(error: &str) -> String {
         "its tags are damaged (an item's recorded size is wrong), so they can't be read safely. Re-tagging the file in a tag editor such as Picard or Mp3tag rewrites them cleanly".into()
     } else if error.contains("No format could be determined") || error.contains("unsupported") {
         "it isn't a format Trill can write tags to".into()
-    } else if error.contains("Permission denied") {
-        "Trill isn't allowed to change it (check the file's permissions)".into()
     } else {
-        format!("its tags couldn't be read ({error})")
+        disk_trouble(error).unwrap_or_else(|| format!("its tags couldn't be read ({error})"))
     }
+}
+
+/// Errors from the disk rather than the tags, in the same plain words.
+fn disk_trouble(error: &str) -> Option<String> {
+    Some(if error.contains("Permission denied") || error.contains("Operation not permitted") {
+        "Trill isn't allowed to change it (check the permissions of the file and its folder)".into()
+    } else if error.contains("No space left") || error.contains("quota exceeded") {
+        "the disk is full".into()
+    } else if error.contains("Read-only file system") {
+        "the disk is read-only".into()
+    } else if error.contains("No such file") {
+        "it isn't there any more (it was moved or deleted, or its disk isn't connected)".into()
+    } else {
+        return None;
+    })
 }
 
 /// Fix an APEv2 tag whose header and footer claim more items than it holds.
@@ -202,7 +279,13 @@ fn write_inner(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analys
             tag.remove_key(&ItemKey::RecordingDate);
         } else {
             match y.parse::<u32>() {
-                Ok(n) => tag.set_year(n),
+                Ok(n) => {
+                    // This may only change the date; a separate year goes too.
+                    tag.set_year(n);
+                    if tag.get_string(&ItemKey::Year).is_some() {
+                        set_text(tag, ItemKey::Year, y);
+                    }
+                }
                 Err(_) => return Err(format!("\"{y}\" isn't a year")),
             }
         }
@@ -215,6 +298,9 @@ fn write_inner(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analys
     }
     if let Some(v) = &c.series {
         set_text(tag, ItemKey::Movement, v);
+        if v.trim().is_empty() {
+            forget_custom(tag, super::scan::SERIES_TAGS);
+        }
     }
     if let Some(v) = &c.series_part {
         let p = v.trim();
@@ -222,6 +308,9 @@ fn write_inner(path:&Path,c:&TagChanges,analysis:Option<&super::analysis::Analys
             return Err(format!("\"{p}\" isn't a whole number"));
         }
         set_text(tag, ItemKey::MovementNumber, p);
+        if p.is_empty() {
+            forget_custom(tag, super::scan::SERIES_PART_TAGS);
+        }
     }
     if let Some(on) = c.compilation {
         if on {
@@ -300,7 +389,10 @@ pub(crate) fn temp_path(path: &Path) -> PathBuf {
 /// rename it into place.
 fn save(tf: &lofty::file::TaggedFile, path: &Path) -> Result<(), String> {
     use std::io::Write;
-    let fail = |e: &dyn std::fmt::Display| format!("{}: it couldn't be saved ({e})", name(path));
+    let fail = |e: &dyn std::fmt::Display| {
+        let e = e.to_string();
+        format!("{}: it couldn't be saved ({})", name(path), disk_trouble(&e).unwrap_or(e))
+    };
     let md = std::fs::metadata(path).map_err(|e| fail(&e))?;
     let mut buf = std::io::Cursor::new(std::fs::read(path).map_err(|e| fail(&e))?);
     tf.save_to(&mut buf, WriteOptions::default()).map_err(|e| fail(&e))?;
@@ -330,7 +422,7 @@ fn save(tf: &lofty::file::TaggedFile, path: &Path) -> Result<(), String> {
     })();
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
-        return Err(fail(&explain(&e.to_string())));
+        return Err(fail(&e));
     }
     remember_write(path);
     Ok(())

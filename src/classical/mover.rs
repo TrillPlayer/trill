@@ -159,7 +159,7 @@ fn relocate(tx: &Transaction, dest_root: &Path, from: &Path, to: &Path) -> rusql
             }
         }
     }
-    for table in ["stats", "explicit_marks"] {
+    for table in ["stats", "explicit_marks", "tag_edits"] {
         tx.execute(&format!("UPDATE OR IGNORE {table} SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'"),
             params![from_s, to_s])?;
     }

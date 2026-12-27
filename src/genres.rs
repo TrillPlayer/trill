@@ -284,7 +284,7 @@ pub fn apply(lib: &Library, picks: &[(AlbumId, String, String)]) -> Written {
         let mut done = 0;
         for t in tracks {
             let Some(path) = lib.track_path(t) else { continue };
-            match crate::library::tagedit::write_tags(&path, &changes) {
+            match crate::library::tagqueue::write_now(lib, &path, &changes) {
                 Ok(true) => {
                     done += 1;
                     out.paths.push(path);

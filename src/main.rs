@@ -316,6 +316,7 @@ async fn async_main(cfg: config::Config, force_rescan: bool) {
     if server.cfg.library.intake {
         intake::start(server.clone());
     }
+    library::tagqueue::start(server.clone());
     genres::resume(server.lib.clone());
     tokio::spawn(toplists::ahead::run(server.lib.clone()));
     medic::start(server.clone());

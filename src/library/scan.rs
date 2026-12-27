@@ -326,6 +326,9 @@ fn explicit_from_tag(tag: &Tag) -> Option<bool> {
     None
 }
 
+pub(super) const SERIES_TAGS: &[&str] = &["SERIES", "TXXX:SERIES", "----:com.apple.iTunes:SERIES"];
+pub(super) const SERIES_PART_TAGS: &[&str] = &["SERIES-PART", "SERIES_PART", "TXXX:SERIES-PART", "----:com.apple.iTunes:SERIES-PART"];
+
 pub fn read_file(path: &Path, size: u64, mtime: i64) -> RawTrack {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let mut r = RawTrack {
@@ -402,11 +405,11 @@ pub fn read_file(path: &Path, size: u64, mtime: i64) -> RawTrack {
             _ => None,
         })
     };
-    r.series = tag.get_string(&ItemKey::Movement).map(|s| s.trim().to_string()).or_else(|| custom(&["SERIES", "TXXX:SERIES", "----:com.apple.iTunes:SERIES"])).unwrap_or_default();
+    r.series = tag.get_string(&ItemKey::Movement).map(|s| s.trim().to_string()).or_else(|| custom(SERIES_TAGS)).unwrap_or_default();
     r.series_part = tag
         .get_string(&ItemKey::MovementNumber)
         .map(|s| s.trim().to_string())
-        .or_else(|| custom(&["SERIES-PART", "SERIES_PART", "TXXX:SERIES-PART", "----:com.apple.iTunes:SERIES-PART"]))
+        .or_else(|| custom(SERIES_PART_TAGS))
         .unwrap_or_default();
     r.analysis = analysis::Analysis::from_tag(tag);
     r.recording_id=tag.get_string(&ItemKey::MusicBrainzRecordingId).map(str::to_owned);
@@ -469,6 +472,9 @@ pub struct RawTrack {
     /// Book series and position (the "movement" tags audiobook tools use).
     pub series: String,
     pub series_part: String,
+    /// For a track taken from the library rather than from its file: its
+    /// flags and whether it has lyrics, so nothing is looked up on the disk.
+    pub stored: Option<(u8, bool)>,
 }
 
 pub struct ScanSummary {
@@ -765,8 +771,15 @@ pub fn apply(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<
     apply_scan(c, roots, raws, removed, false)
 }
 
-fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws: Vec<RawTrack>, removed: &[TrackId], incoming: bool) -> rusqlite::Result<()> {
+fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], raws: Vec<RawTrack>, removed: &[TrackId], incoming: bool) -> rusqlite::Result<()> {
     let tx = c.transaction()?;
+    apply_in(&tx, roots, raws, removed, incoming)?;
+    tx.commit()
+}
+
+/// `apply` as part of a larger transaction. Edits still waiting to be
+/// written to the files are laid over what was read from them.
+pub(super) fn apply_in(tx: &Transaction, roots: &[(PathBuf, Kind)], mut raws: Vec<RawTrack>, removed: &[TrackId], incoming: bool) -> rusqlite::Result<()> {
     let mut established = HashSet::new();
     if incoming {
         for (root,kind) in roots {
@@ -784,8 +797,9 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
                 params![p, *kind as i64],
             )?;
         }
-        crate::medic::jobs::overlay(&tx, &mut raws)?;
-        analysis::relink(&tx, &mut raws, removed)?;
+        crate::medic::jobs::overlay(tx, &mut raws)?;
+        analysis::relink(tx, &mut raws, removed)?;
+        tagqueue::overlay(tx, &mut raws, removed)?;
         // Allocate new IDs above the old high-water mark, even when a
         // removed ID is being reclaimed later in this transaction.
         let mut next_id: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM tracks", [], |r| r.get(0))?;
@@ -800,7 +814,7 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
             tx.execute("DELETE FROM fts WHERE rowid = ?1 * 4", [id])?;
         }
         let mut ids = Ids {
-            tx: &tx,
+            tx,
             roots: roots.iter().map(|(p, k)| (p.to_string_lossy().to_string(), *k)).collect(),
             dirs: HashMap::new(),
             artists: HashMap::new(),
@@ -869,7 +883,7 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
             )?;
             let album_id: i64 = tx.query_row("SELECT id FROM albums WHERE key = ?1", [&key], |r| r.get(0))?;
             if affected.insert(album_id) && kind == Kind::Audiobook && r.id.is_none() {
-                crate::intake::apply_rating(&tx, &root_dir, &key)?;
+                crate::intake::apply_rating(tx, &root_dir, &key)?;
             }
 
             let file = r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -884,14 +898,18 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
                 Some(false) => fl |= flags::CLEAN,
                 None => {}
             }
-            if kind == Kind::Music && super::explicit::lyrics_explicit(&r.path) {
+            let lyrics_explicit = match r.stored {
+                Some((old, _)) => old & flags::LYRICS_EXPLICIT != 0,
+                None => kind == Kind::Music && super::explicit::lyrics_explicit(&r.path),
+            };
+            if lyrics_explicit {
                 fl |= flags::LYRICS_EXPLICIT;
             }
-            fl = super::explicit::verdict(fl, super::explicit::marked(&tx, &r.path.to_string_lossy())?);
+            fl = super::explicit::verdict(fl, super::explicit::marked(tx, &r.path.to_string_lossy())?);
             if r.compilation {
                 fl |= flags::COMPILATION;
             }
-            let lyrics = super::lyrics::has_lyrics(&r.path) as i64;
+            let lyrics = r.stored.map_or_else(|| super::lyrics::has_lyrics(&r.path), |(_, lyrics)| lyrics) as i64;
             if let Some(old_id) = r.id {
                 if let Some(Some(old)) = tx.query_row("SELECT album_id FROM tracks WHERE id = ?1", [old_id], |r| r.get::<_, Option<i64>>(0)).optional()? {
                     affected.insert(old);
@@ -911,9 +929,9 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
             ])?;
             let id: i64 = tx.last_insert_rowid();
             if kind.is_music() {
-                r.analysis.store(&tx, id)?;
+                r.analysis.store(tx, id)?;
                 if kind == Kind::Music && incoming && r.id.is_none() && established.iter().any(|root|r.path.starts_with(root)) {
-                    crate::medic::jobs::queue_import(&tx, id, &r)?;
+                    crate::medic::jobs::queue_import(tx, id, &r)?;
                 }
             } else {
                 tx.execute("DELETE FROM track_analysis WHERE track_id = ?1", [id])?;
@@ -953,7 +971,7 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
         }
         let various = ids.artist("Various Artists")?;
         for al in affected {
-            recompute_album(&tx, al, various)?;
+            recompute_album(tx, al, various)?;
         }
         // Remove folders left empty (repeat for nesting).
         loop {
@@ -981,7 +999,7 @@ fn apply_scan(c: &mut rusqlite::Connection, roots: &[(PathBuf, Kind)], mut raws:
              DELETE FROM genres WHERE NOT EXISTS(SELECT 1 FROM track_genres WHERE genre_id = genres.id);",
         )?;
     }
-    tx.commit()
+    Ok(())
 }
 
 fn recompute_album(tx: &Transaction, id: i64, various: i64) -> rusqlite::Result<()> {

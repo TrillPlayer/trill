@@ -4863,10 +4863,42 @@ function explicitBox(t) {
     auto ? null : h("button", { type: "button", class: "linkish", name: "explicit-auto", title: "Go back to the tags and lyrics", onclick: (e) => { e.preventDefault(); e.currentTarget.dataset.reset = "1"; e.currentTarget.textContent = "Auto on save"; } }, "Auto"));
 }
 
-// Edits the tags in the files themselves (the library is updated from the
-// files written), and uploads cover art. The details come from the library,
-// so opening the editor reads no files; the Series field suggests the series
-// already in the library.
+// Album edits the server couldn't write to the files. The library has them
+// already, and the server keeps trying.
+const unsavedText = (f) => `${f.paths.length === 1 ? "One file still has" : `${f.paths.length} files still have`} the old details. ${f.error}. Trill keeps your changes and will try again.`;
+function unsavedButtons(f, then) {
+  const send = (action) => act(async () => {
+    const r = await api("POST", `/api/tag-edits/${action}`, { paths: f.paths });
+    if (!r.ok) throw new Error(r.error || "That didn't work");
+    toast(action === "retry" ? "Trying again" : "Changes discarded");
+    await then(action);
+  });
+  return h("span", { class: "bar-row" },
+    h("button", { type: "button", class: "mini", onclick: send("retry") }, "Try again"),
+    h("button", { type: "button", class: "mini", onclick: (e) => confirm(`Discard your changes to “${f.title}”? Trill goes back to the details in the files.`) && send("discard")(e) }, "Discard changes"));
+}
+// The same, on the album's or book's own page. Looks again while files are
+// still being written, so a failure just after saving shows here too.
+function unsavedNote(id) {
+  const box = h("div", { hidden: true });
+  if (!S.admin || mobile?.demo) return box;
+  let looks = 0;
+  const look = async () => {
+    const r = await api("GET", "/api/tag-edits").catch(() => null);
+    const f = r?.failed?.find((x) => String(x.album_id) === String(id));
+    box.hidden = !f;
+    box.replaceChildren(...(f ? [h("div", { class: "card", role: "status" }, h("p", { class: "warn" }, unsavedText(f)),
+      unsavedButtons(f, (action) => { if (action === "discard") return route(); looks = 0; setTimeout(look, 1500); }))] : []));
+    if (r?.waiting && looks++ < 20 && (box.isConnected || looks < 3)) setTimeout(look, 3000);
+  };
+  look();
+  return box;
+}
+
+// Edits the album's details in the library; the server then writes them into
+// the files. Also uploads cover art. The details come from the library, so
+// neither opening nor saving waits for a file; the Series field suggests the
+// series already in the library.
 // Each fingerprint may have several conflicting recording credits. No defaults.
 async function fileSingletons(id, saved) {
   const d = await api("GET", `/api/albums/${id}/details`);
@@ -4876,7 +4908,7 @@ async function fileSingletons(id, saved) {
   const result = await api("PUT", `/api/albums/${id}/details`, {
     album: { album: "", album_artist: "Various Artists", track: 0, disc: 0 },
   });
-  if (!result.ok) throw new Error(result.error || "Could not update the files");
+  if (!result.ok) throw new Error(result.error || "Could not save that");
   toast(`Filed ${result.files} songs as singletons`);
   await saved(result.album_id);
 }
@@ -4894,7 +4926,7 @@ async function identifyAlbum(id, saved) {
     h("div", { class: "dlg-head" }, h("h2", {}, "Identify by audio"), h("small", {}, d.album.title, " · ", d.tracks.length, " tracks")),
     list, h("div", { class: "dlg-foot" }, summary, h("button", { class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save));
   list.append(h("p", {}, "Trill sends a fingerprint and duration to AcoustID. Audio stays here. A high score can still have conflicting credits. Choose the recordings you recognise."),
-    h("div", { class: "bar-row" }, scan, h("small", { class: "muted" }, "Saving writes only selected artist and title tags.")));
+    h("div", { class: "bar-row" }, scan, h("small", { class: "muted" }, "Saving changes only the selected artists and titles.")));
   let busy = false;
   function update() {
     save.disabled = busy || !changes.size;
@@ -4957,12 +4989,12 @@ async function identifyAlbum(id, saved) {
   scan.onclick = () => { if (busy) { scan.dataset.stop = "1"; scan.textContent = "Stopping…"; } else run(scans); };
   save.onclick = act(async () => {
     const tracks = [...changes.values()];
-    if (!tracks.length || !confirm(`Write artist and title tags to ${tracks.length} selected file${tracks.length === 1 ? "" : "s"}?`)) return;
+    if (!tracks.length || !confirm(`Change the artist and title of ${tracks.length} selected song${tracks.length === 1 ? "" : "s"}?`)) return;
     dialog.inert = true;
     try {
       const result = await api("PUT", `/api/albums/${id}/details`, { tracks });
       if (!result.ok) throw new Error(result.error || "Could not save changes");
-      dialog.close(); toast(`Updated ${result.files} file${result.files === 1 ? "" : "s"}`); saved();
+      dialog.close(); toast(`Updated ${result.files} song${result.files === 1 ? "" : "s"}`); saved();
     } finally { dialog.inert = false; }
   });
   update();
@@ -5002,7 +5034,7 @@ async function editAlbum(id, onSaved) {
           field("series_part", "Number", a.series_part, { inputmode: "numeric", style: "max-width:90px" })) : null,
         book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"))),
     h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"), book ? null : h("th", {}, "Explicit"))), h("tbody", {}, rows)));
-  const status = h("span", { class: "muted" }, "Saving writes these tags into the files.");
+  const status = h("span", { class: "muted" }, "Changes show at once. Trill then writes them into the files.");
   const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Edit album" },
     h("div", { class: "dlg-head" }, h("h2", {}, book ? "Edit book details" : "Edit album details")),
     form,
@@ -5036,7 +5068,6 @@ async function editAlbum(id, onSaved) {
             if (!r.ok) throw new Error(r.error || "Couldn't mark the song");
           }
           if (Object.values(album).some((v) => v !== undefined) || tracks.length) {
-            status.textContent = "Writing tags…";
             const r = await api("PUT", `/api/albums/${albumId}/details`, { album, tracks });
             if (r.error) throw new Error(r.error);
             albumId = r.album_id ?? albumId;
@@ -5250,6 +5281,7 @@ async function albumView(id, onlyArtist, showAll) {
     coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
   }) }, "Change cover"));
   return h("div", { class: "hero-wrap" }, hero, splitPage("album-page", [
+    unsavedNote(id),
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
       h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
       h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
@@ -5807,7 +5839,7 @@ async function bookView(id) {
     if (d.error) throw new Error(d.error);
     coverDialog(id, d.album, () => { S.coverBust = Date.now(); showCover(); });
   }) }, "Change cover"));
-  return h("div", { class: "hero-wrap" }, hero, splitPage("book-page", [synopsisBox,
+  return h("div", { class: "hero-wrap" }, hero, splitPage("book-page", [unsavedNote(id), synopsisBox,
     b.nights.length ? h("section", { class: "card" }, h("h2", {}, "Earlier listening"),
       h("p", { class: "muted" }, "Pick up from where an earlier session ended."),
       h("ol", { class: "list nights" }, b.nights.map((n) => h("li", {},
@@ -9506,6 +9538,7 @@ const MEDIC_LABEL = { problem: "Needs fixing", tidy: "Worth tidying", info: "For
 // remedy where there is one, and choosing a kind shows its fix for all of
 // them and its tools (cover and genre lookups).
 const ISSUE_KINDS = {
+  unsaved_edits: "Not in the files yet",
   misplaced_book: "Possible audiobook", unknown_release: "Missing album tags", damaged_tags: "Damaged tags", missing_covers: "No cover", missing_genres: "No genre", copies: "Songs in twice",
   unnumbered_discs: "Unnumbered discs", track_numbers: "Track numbers", books_without_year: "No year", bins: "Bin in library",
   empty_folders: "Empty folder", orphan_lyrics: "Lyrics without a song", disk: "Disk space", import: "Import",
@@ -9701,10 +9734,12 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
   box.append(tools, table);
   const art = artworkJob(), genres = genresTab();
   const search = h("input", { class: "inp", type: "search", placeholder: "Find", "aria-label": "Find an issue", oninput: () => drawTable() });
-  let medic = null, intake = null, kind = initialKind, everything = false, timer;
+  let medic = null, intake = null, unsaved = [], kind = initialKind, everything = false, timer;
   const kindLabel = (f) => ISSUE_KINDS[f.id] || f.title.replace(/^\d+\s+/, "").split(" · ")[0];
   const rowsFor = () => {
     const rows = [...songs.rows];
+    for (const f of unsaved) rows.push({ kind: "unsaved_edits", label: ISSUE_KINDS.unsaved_edits, severity: "problem", item: f.title, note: unsavedText(f),
+      album: f.album_id, book: f.book, path: f.album_id == null ? f.paths[0] : undefined, fix: unsavedButtons(f, () => refresh(true)) });
     for (const f of medic?.report?.findings || []) {
       if (f.id === "imports") continue; // the imports themselves are rows
       if (songs.checks?.[f.id] === false) continue; // switched off since the last check
@@ -9806,14 +9841,15 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
     clearTimeout(timer);
     if (box.dataset.drawn && !box.isConnected) return;
     box.dataset.drawn = "1";
-    const [m, i] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null)]);
+    const [m, i, u] = await Promise.all([api("GET", "/api/medic").catch(() => null), api("GET", "/api/intake").catch(() => null), api("GET", "/api/tag-edits").catch(() => null)]);
+    if (u?.failed) unsaved = u.failed;
     if (m) {
       medic = m;
     }
     if (i && !i.error) intake = i;
     // Rows fixed here stay hidden until the next check has looked again.
     if (fixed.size && medic?.report?.at !== fixedFor) fixed.clear();
-    const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision])]);
+    const key = JSON.stringify([medic?.report?.at, medic?.running, intake?.entries?.map((e) => [e.path, e.status, e.revision]), unsaved.map((f) => [f.album_id, f.paths, f.error])]);
     if (force || key !== shownKey) { shownKey = key; drawTable(); }
     const busy = medic?.running || (intake?.entries || []).some((e) => e.status !== "review");
     timer = setTimeout(() => refresh(false), busy ? 4000 : 20000);

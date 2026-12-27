@@ -70,6 +70,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
         .route("/api/books/child-safe", get(api_child_safe_list))
         .route("/api/albums/{id}/details", get(api_album_details).put(api_album_save))
+        .route("/api/tag-edits", get(api_tag_edits))
+        .route("/api/tag-edits/{action}", post(api_tag_edits_act))
         .route("/api/artists/{id}/aliases", axum::routing::put(api_artist_aliases))
         .route("/api/albums/{id}/genres", get(api_album_genres))
         .route("/api/charts", get(api_charts))
@@ -762,7 +764,16 @@ async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
 ) -> Response {
     let me = match check_admin(&server, addr, &headers).await { Ok(me) => me, Err(response) => return response };
     let host = server.clone();
-    let result = tokio::task::spawn_blocking(move || crate::library::removal::move_album(&host.lib, &host.cfg, id))
+    let result = tokio::task::spawn_blocking(move || {
+            let paths: Vec<_> = host.lib.tracks_info(&host.lib.album_track_ids(id)).into_iter().map(|t| t.path).collect();
+            crate::library::tagqueue::settle(&host.lib, &paths);
+            let moved = crate::library::removal::move_album(&host.lib, &host.cfg, id);
+            if moved.is_ok() {
+                let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                let _ = crate::library::tagqueue::forget(&host.lib, &paths);
+            }
+            moved
+        })
         .await.unwrap_or_else(|_| Err("Album removal was interrupted".into()));
     match result {
         Ok((folder, title, count)) => {
@@ -780,8 +791,8 @@ async fn api_album_remove(State(server): S, ConnectInfo(addr): ConnectInfo<Socke
 }
 
 /// An album's details for the editor, from the library database: the files
-/// are only read when they are saved (the database is kept in step with
-/// them, `Server::refresh_files`). Values the scanner filled in when a tag
+/// aren't read (the database is kept in step with them,
+/// `Server::refresh_files`, and is ahead of them just after an edit). Values the scanner filled in when a tag
 /// was missing (a title from the file name) are shown as they are; the
 /// editor only writes fields that were changed. Books also get the series
 /// already in the library, for the Series field's suggestions.
@@ -856,8 +867,8 @@ async fn rescan_and_wait(server: &Arc<Server>) {
     }
 }
 
-/// Write edited tags into the album's files, update the library from just
-/// those files, and return the album's (possibly new) id.
+/// Save edited details in the library and return the album's (possibly new)
+/// id. The files are written in the background (library/tagqueue.rs).
 async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(e): axum::Json<AlbumEdit>) -> Response {
     if let Err(r) = check_admin(&server, addr, &headers).await {
         return r;
@@ -867,28 +878,22 @@ async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
         let lib = &host.lib;
         let ids = lib.album_track_ids(id);
         let first = *ids.first().ok_or("unknown album")?;
-        let mut written = Vec::new();
-        // Files written before a failure still reach the library.
-        let result = (|| -> Result<(), String> {
-        for t in &ids {
-            let path = lib.track_path(*t).ok_or("track missing")?;
+        let edits: Vec<_> = ids.iter().map(|t| {
             let mut c = e.album.clone();
             if let Some(te) = e.tracks.iter().find(|x| x.id == *t) {
+                // Only what belongs to a song; the rest is album-wide.
                 let tc = &te.changes;
-                c.title = tc.title.clone().or(c.title);
-                c.artist = tc.artist.clone().or(c.artist);
-                c.track = tc.track.or(c.track);
-                c.disc = tc.disc.or(c.disc);
+                c.merge(&crate::library::tagedit::TagChanges {
+                    title: tc.title.clone(), artist: tc.artist.clone(), track: tc.track, disc: tc.disc, ..Default::default()
+                });
             }
-            // Album-wide title changes go to the album field, not track titles.
-            if crate::library::tagedit::write_tags(&path, &c)? {
-                written.push(path);
-            }
+            (*t, c)
+        }).collect();
+        let changed = crate::library::tagqueue::edit(lib, &edits)?;
+        if changed > 0 {
+            host.library_updated();
         }
-        Ok(())
-        })();
-        host.refresh_files(&written);
-        result.map(|()| (written.len(), first))
+        Ok((changed, first))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -897,6 +902,47 @@ async fn api_album_save(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
             let album = server.lib.track(first).and_then(|t| t.album_id);
             axum::Json(json!({"ok": true, "files": n, "album_id": album})).into_response()
         }
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// Album edits still to be written to the files, and those that couldn't be.
+async fn api_tag_edits(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    let (waiting, failed) = tokio::task::spawn_blocking(move || (crate::library::tagqueue::count(&lib), crate::library::tagqueue::failures(&lib))).await.unwrap_or_default();
+    axum::Json(json!({"waiting": waiting, "failed": failed})).into_response()
+}
+
+#[derive(Deserialize)]
+struct TagEditPaths {
+    paths: Vec<String>,
+}
+
+/// Try the edits to these files again, or give up on them and go back to
+/// the tags the files have.
+async fn api_tag_edits_act(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(action): Path<String>, axum::Json(e): axum::Json<TagEditPaths>) -> Response {
+    let me = match check_admin(&server, addr, &headers).await {
+        Ok(me) => me,
+        Err(r) => return r,
+    };
+    let host = server.clone();
+    let done = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        match action.as_str() {
+            "retry" => crate::library::tagqueue::retry(&host.lib, &e.paths).map_err(|e| e.to_string()),
+            "discard" => {
+                crate::library::tagqueue::forget(&host.lib, &e.paths).map_err(|e| e.to_string())?;
+                host.audit("tags.discard", me.user.as_ref(), None, format!("Gave up writing edits to {} files", e.paths.len()));
+                host.refresh_files(&e.paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
+                Ok(())
+            }
+            _ => Err("Unknown action".into()),
+        }
+    }).await.unwrap_or_else(|e| Err(e.to_string()));
+    match done {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
@@ -940,7 +986,11 @@ fn save_cover(server: &Server, cache: &std::path::Path, id: u32, bytes: &[u8]) -
             let mut result = Ok(());
             for t in &ids {
                 let Some(path) = lib.track_path(*t) else { result = Err("track missing".to_string()); break };
-                match crate::library::tagedit::embed_cover(&path, &jpeg) {
+                let embedded = {
+                    let _writing = crate::library::tagqueue::writing();
+                    crate::library::tagedit::embed_cover(&path, &jpeg)
+                };
+                match embedded {
                     Ok(true) => written.push(path),
                     Ok(false) => {}
                     Err(e) => {

@@ -1,6 +1,6 @@
 # Medic
 
-Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Scan and fix** is the one list of jobs: changes proposed for each song, library findings such as missing artwork and genres, track order, damaged tags and duplicates, identification, and imports waiting for review. Each row has its own fix, and the chips along the top filter by kind. Medic doesn't convert audio formats; use an external tool for that.
+Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors, edits that could not be written to files and library findings that need attention. A single album can have several findings. **Scan and fix** is the one list of jobs: changes proposed for each song, library findings such as missing artwork and genres, track order, damaged tags and duplicates, identification, and imports waiting for review. Each row has its own fix, and the chips along the top filter by kind. Medic doesn't convert audio formats; use an external tool for that.
 
 ## A first run
 
@@ -17,6 +17,10 @@ Medic checks MusicBrainz IDs and can compare track names, credits, duration and 
 Local analysis samples up to 36 seconds, normally in three windows. Trill implements the input features in Rust and runs Discogs EffNet and classification heads through ONNX Runtime. It preserves existing BPM, mood and identifiers. See [portable tags and identity](track-analysis.md). The worker uses no Essentia library. A recording too short to analyse can still have catalogue proposals.
 
 **DJ** reads the indexed scores immediately. Seed a queue with a few songs and enable DJ. The last eight manual choices anchor the sound. Recent playback smooths transitions, and a new manual pick has extra weight. Removing a suggestion excludes that track and discourages similar choices for the current queue. Clearing the queue resets feedback. Feedback is in memory. Explicit filters and all grouped players’ library restrictions still apply.
+
+## Edits not in the files yet
+
+Changes made in the album or book editor show in Trill at once. Trill then writes them into the files in the background, and picks up where it left off after a restart. If a file can't be written, because the disk is full, read-only or not connected for example, Trill keeps your changes and tries again, at least once an hour. The album's page and Medic say what went wrong. **Try again** retries straight away. **Discard changes** goes back to the details in the files.
 
 ## Library checks
 

@@ -177,7 +177,7 @@ pub fn overlay(tx: &rusqlite::Transaction<'_>, raws: &mut [RawTrack]) -> rusqlit
         return Ok(());
     }
     let mut q = tx.prepare_cached("SELECT ns,patch FROM medic_layers WHERE path=? AND size=?")?;
-    for r in raws {
+    for r in raws.iter_mut().filter(|r| r.stored.is_none()) {
         if let Some((ns, txt)) = q
             .query_row(params![r.path.to_string_lossy(), r.size as i64], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -215,7 +215,7 @@ pub fn badge(s: &Server) -> usize {
             .sum::<usize>()
     });
     let open=s.lib.db.read(|c|c.query_row("SELECT COUNT(*) FROM medic_work WHERE status NOT IN ('done','accepted','unchanged','kept')",[],|r|r.get::<_,u32>(0))).unwrap_or_default();
-    imports + existing + open as usize
+    imports + existing + open as usize + crate::library::tagqueue::failures(&s.lib).len()
 }
 /// Forget jobs for songs that left the library or whose file is gone.
 /// Jobs mid-write, and done jobs that still hold an undo backup, stay.
@@ -565,7 +565,11 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
                 [path.to_string_lossy()],
             )
         })?;
-        if !scan::refresh(&s.lib, &super::roots(&s), &[path]) {
+        let updated = {
+            let _files = s.scan.file_changes.lock();
+            scan::refresh(&s.lib, &super::roots(&s), &[path])
+        };
+        if !updated {
             return Err("Could not update the index after interrupted publication".into());
         }
         s.invalidate_views();
@@ -616,6 +620,10 @@ async fn perform(s: Arc<Server>, task: Task, pol: Policy) -> Result<()> {
         tokio::task::spawn_blocking(move || scan::read_file(&src, size, ns / 1_000_000_000))
             .await?;
     raw.id = Some(id);
+    // Judge the song by its edited details, even before they're in the file.
+    if let Some(edit) = crate::library::tagqueue::waiting(&s.lib, &path) {
+        edit.apply(&mut raw);
+    }
     let seed = Patch {
         auto_import: automatic,
         analysis: if ns == current.1 && pol.analysis && pol.mtg {

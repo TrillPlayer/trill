@@ -20,6 +20,7 @@ pub mod query;
 pub mod removal;
 pub mod scan;
 pub mod tagedit;
+pub mod tagqueue;
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -359,6 +360,7 @@ impl Db {
         let mut w = open_conn(path)?;
         w.execute_batch(SCHEMA)?;
         w.execute_batch(analysis::SCHEMA)?;
+        w.execute_batch(tagqueue::SCHEMA)?;
         w.execute_batch(crate::podcasts::SCHEMA)?;
         w.execute_batch(crate::users::SCHEMA)?;
         w.execute_batch(crate::scrobble::SCHEMA)?;

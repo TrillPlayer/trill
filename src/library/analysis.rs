@@ -106,6 +106,17 @@ impl Analysis {
             brightness: number("BRIGHTNESS"),
         }
     }
+    /// A track's analysis as the library has it.
+    pub(super) fn load(tx: &Transaction<'_>, id: TrackId) -> rusqlite::Result<Self> {
+        Ok(tx.prepare_cached("SELECT uuid,audio_hash,model,moods,bpm,energy,relaxed,aggressive,acoustic,electronic,danceable,instrumental,happy,sad,dynamics_db,brightness
+         FROM track_analysis WHERE track_id=?")?.query_row([id], |r| Ok(Self {
+            uuid: r.get(0)?, audio_hash: r.get(1)?, model: r.get(2)?,
+            moods: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(), bpm: r.get(4)?,
+            energy: r.get(5)?, relaxed: r.get(6)?, aggressive: r.get(7)?, acoustic: r.get(8)?, electronic: r.get(9)?,
+            danceable: r.get(10)?, instrumental: r.get(11)?, happy: r.get(12)?, sad: r.get(13)?,
+            dynamics_db: r.get(14)?, brightness: r.get(15)?,
+        })).optional()?.unwrap_or_default())
+    }
     pub(super) fn store(&self, tx: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
         if *self == Self::default() {
             tx.prepare_cached("DELETE FROM track_analysis WHERE track_id=?")?

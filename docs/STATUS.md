@@ -49,11 +49,13 @@ Beyond the LMS compatibility layer described in the README:
   `MOVEMENTNAME/MOVEMENT`). The books page groups series and authors; each book
   has a synopsis, narrators, an author photo and bio, and a series page with a
   Wikipedia summary.
-* An album/book editor that writes tags back to the files, with a cover
+* An album/book editor that saves to the library at once and writes the tags
+  into the files in the background, with a cover
   window: online covers (Apple, Cover Art Archive) with an editable search,
-  the previous cover, or a pasted, dropped or chosen image. Saves rewrite
-  only files whose tags change (temp file + rename) and update the library
-  from those files directly, with no library rescan. Opening the editor
+  the previous cover, or a pasted, dropped or chosen image. Only files whose
+  tags change are rewritten (temp file + rename), with no library rescan.
+  Files that can't be written are listed in Medic and tried again. Opening
+  the editor
   reads the details from the library database, not the files, and a book's
   Series field suggests the series already in the library.
 * Artwork finder for albums without covers, plus a list of the albums that

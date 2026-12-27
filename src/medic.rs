@@ -975,6 +975,7 @@ fn fix_inner(server: &Server, action: &str, target: &Target) -> Result<String, S
             }
             let (mut fixed, mut failed) = (0, 0);
             for p in files.iter().filter(|p| crate::library::tagedit::ape_miscounted(p)) {
+                let _writing = crate::library::tagqueue::writing();
                 match crate::library::tagedit::repair_ape_count(p) {
                     Ok(true) => fixed += 1,
                     _ => failed += 1,
@@ -1043,7 +1044,7 @@ fn fix_inner(server: &Server, action: &str, target: &Target) -> Result<String, S
             for (_, files) in found {
                 for (path, disc) in files {
                     let change = crate::library::tagedit::TagChanges { disc: Some(disc), ..Default::default() };
-                    match crate::library::tagedit::write_tags(&path, &change) {
+                    match crate::library::tagqueue::write_now(&server.lib, &path, &change) {
                         Ok(true) => {
                             written += 1;
                             paths.push(path);
@@ -1065,6 +1066,7 @@ fn fix_inner(server: &Server, action: &str, target: &Target) -> Result<String, S
 fn move_away(server: &Server, roots: &[(PathBuf, Kind)], paths: &[PathBuf], what: &str) -> Result<usize, String> {
     let base = server.cfg.library.deleted_albums_dir.clone().unwrap_or_else(|| server.cfg.data_dir.join("removed-albums"))
         .join(format!("{} medic {what}", chrono::Local::now().format("%Y-%m-%d %H%M")));
+    crate::library::tagqueue::settle(&server.lib, paths);
     let mut n = 0;
     for p in paths {
         let Some((root, _)) = roots.iter().find(|(r, _)| p.starts_with(r)) else { continue };
@@ -1074,13 +1076,14 @@ fn move_away(server: &Server, roots: &[(PathBuf, Kind)], paths: &[PathBuf], what
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::rename(p, &to).map_err(|e| format!("couldn't move {}: {e}", p.display()))?;
+        let _ = crate::library::tagqueue::forget(&server.lib, &[p.to_string_lossy().into_owned()]);
         n += 1;
     }
     Ok(n)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A tiny FLAC that claims `secs` of 44.1 kHz stereo audio.
@@ -1100,7 +1103,7 @@ mod tests {
         std::fs::write(path, b).unwrap();
     }
 
-    fn tagged(path: &Path, secs: u64, title: &str, album: &str, track: u32, disc: Option<u32>, genre: bool, year: bool) {
+    pub(crate) fn tagged(path: &Path, secs: u64, title: &str, album: &str, track: u32, disc: Option<u32>, genre: bool, year: bool) {
         flac(path, secs);
         let change = crate::library::tagedit::TagChanges {
             title: Some(title.into()), artist: Some("Fixture Band".into()), album: (!album.is_empty()).then(|| album.into()),

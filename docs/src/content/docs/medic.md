@@ -3,7 +3,7 @@ title: Medic
 description: Review new albums and fix music metadata in Trill.
 ---
 
-Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors and library findings that need attention. A single album can have several findings. **Scan and fix** is the one list of jobs: changes proposed for each song, library findings such as missing artwork and genres, track order, damaged tags and duplicates, identification, and imports waiting for review. Each row has its own fix, and the chips along the top filter by kind. Medic doesn't convert audio formats; use an external tool for that.
+Sign in as an administrator and open **Medic** above **Settings**. The badge counts open scan jobs, incoming items, inbox errors, edits that could not be written to files and library findings that need attention. A single album can have several findings. **Scan and fix** is the one list of jobs: changes proposed for each song, library findings such as missing artwork and genres, track order, damaged tags and duplicates, identification, and imports waiting for review. Each row has its own fix, and the chips along the top filter by kind. Medic doesn't convert audio formats; use an external tool for that.
 
 ## A first run
 
@@ -24,6 +24,10 @@ Local analysis samples up to 36 seconds, normally in three windows. Trill implem
 ## Where an album's files are
 
 On an album page administrators see a closed **Files** section under the credits. Open it to list each song's full path on the server; hover a path for the file size. Use it to spot a stray copy that forms its own album, then choose **Remove album…** from that album's menu. Removal moves the files to the removed-albums folder, from where they can be restored. Other users never see the section, and the server refuses paths to anyone but an administrator.
+
+## Edits not in the files yet
+
+Changes made in the album or book editor show in Trill at once. Trill then writes them into the files in the background, and picks up where it left off after a restart. If a file can't be written, because the disk is full, read-only or not connected for example, Trill keeps your changes and tries again, at least once an hour. The album's page and Medic say what went wrong. **Try again** retries straight away. **Discard changes** goes back to the details in the files.
 
 ## Library checks
 
