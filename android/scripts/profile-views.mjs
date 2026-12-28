@@ -101,9 +101,11 @@ export const VIEWS = [
   ["Radio", "#/radio"], ["Radio: BBC", "#/radio/provider/bbc"], ["Radio: internet", "#/radio/provider/internet-radio"], ["Radio: podcasts", "#/radio/provider/podcasts"], ["Podcast", "$podcast"], ["Radio: find podcasts", "#/radio/provider/apple-podcasts"],
   ["Medic", "#/medic"], ["Medic: options", "#/medic/options"],
   ...["preferences", "devices", "library", "announcements", "agent", "plugins", "security", "activity"].map((tab) => [`Settings: ${tab}`, `#/settings/${tab}`]), ["Settings: a player", "$player"],
-  ["Downloads", "#/downloads"], ["Album wall", "#/random-grid"],
+  ["Downloads", "#/downloads"], ["Album wall", "#/music/years", "openRandomGrid({ player: S.pid })"],
   ["Player picker", "#/music/years", "openPicker()"], ["DJ", "#/music/years", "openDjPanel()"], ["Announce", "#/music/years", "openAnnounce()"], ["Ask", "#/music/years", click("#ask-btn")], ["Volume", "#/now", click("#b-volbtn")],
   ["Edit album", "$album", "editAlbum(location.hash.split('/')[2])"], ["Save playlist", "#/now", "savePlaylistDialog(S.pid, S.status?.playlist_timestamp)"], ["Who's listening", "#/music/years", "whoIsListening(true)"],
+  // These two take over, so they come last. (Bedtime plays the story even in "stopped".)
+  ["Bedtime", "#/now", `rpc(S.pid, ["bedtime", "play", "album_id:" + $book.split("/").at(-1)])`], ["Choose a server", "#/music/years", "mobile.setup()"],
 ];
 // Pages in the router that only send you to another one, or are another name for one.
 const ELSEWHERE = new Set(["home", "bbc", "source", "podcasts", "players", "player", "household", "tours", "tour"]);
@@ -184,7 +186,7 @@ export async function sweep({ page, rpc, sleep, until, sh, app, seconds, only, s
     const to = hash.startsWith("$") ? places[hash.slice(1)] : hash;
     if (!to || /undefined/.test(to)) throw new Error(`nothing to open (${to})`);
     await page.js(`location.hash = ${JSON.stringify(to)}`); await sleep(2000);
-    if (then) await page.js(`(() => { ${then}; })()`);
+    if (then) await page.js(`(() => { ${then.replace("$book", JSON.stringify(places.book))}; })()`);
     await sleep(2500);
     const wrong = await page.js(`view.innerText.includes("Something went wrong loading this page") ? view.innerText.slice(0, 160) : ""`);
     if (wrong) throw new Error(wrong);
@@ -210,6 +212,7 @@ export async function sweep({ page, rpc, sleep, until, sh, app, seconds, only, s
         if (state === "scrolling" && size[1] < 3) continue;
         const swipe = async () => { await page.send("Input.synthesizeScrollGesture", { x: 200, y: 600, yDistance: -1400, speed: 2600, gestureSourceType: "touch" }); await sleep(400); };
         add({ view: view[0], state, elements: size[0], ...await cost(state === "scrolling" ? swipe : null) });
+        if (["Bedtime", "Choose a server"].includes(view[0])) { await rpc("stop"); await page.js("bedtimeMode.on && exitBedtime()"); await reload(); if (state !== "stopped") await play(); }
       } catch (error) { add({ view: view[0], state, error: error.message.slice(0, 200) }); }
     }
   }

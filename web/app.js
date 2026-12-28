@@ -1149,10 +1149,11 @@ function runFill(preview) {
   if (S.status?.mode !== "play" || !p?.dur || p.pos >= p.dur) return;
   if (preview != null) { fillTimer = setTimeout(tickFill, 250); return; }
   // Again when it reaches the next pixel; at least every second, in case the
-  // width changes, and at most ten times.
+  // width changes, and at most ten times, or twice in the app: a phone's pixels
+  // are tiny, and each step wakes its screen and processor.
   const pixel = p.dur * 1000 / widest;
   const next = (Math.floor(frac * widest + .5) + .5 - frac * widest) * pixel;
-  fillTimer = setTimeout(tickFill, Math.min(1000, Math.max(100, next + 5)));
+  fillTimer = setTimeout(tickFill, Math.min(1000, Math.max(mobile ? 500 : 100, next + 5)));
 }
 function tickFill() {
   if (mobile?.local) return;
