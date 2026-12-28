@@ -1586,7 +1586,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
      page, even the clock's, then restyles every element that could match.) */
   #view.now-radio.show-words.no-words #lyrics { display: none; }
   #view.now-radio.show-words.no-words .now-text { grid-row: 1 / span 2; align-self: center; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 16px 20px 8px; min-height: 0; }
-  #view.now-radio.show-words.no-words .now-text::before { width: min(78vw, 100dvh - 420px, 340px); height: auto; aspect-ratio: 1; min-width: 140px; margin-bottom: 18px; }
+  #view.now-radio.show-words.no-words .now-text::before { width: min(78vw, 100dvh - 420px, 340px); height: auto; aspect-ratio: 1; min-width: 140px; margin-bottom: 18px; align-self: center; }
   #view.now-radio.show-words.no-words .now-text > * { max-width: 100%; }
   #view.now-radio.show-words.no-words .now-heading { display: grid; grid-template-columns: minmax(38px, 1fr) minmax(0, auto) minmax(min-content, 1fr); width: 100%; }
   #view.now-radio.show-words.no-words .now-heading > h1 { grid-column: 2; }
