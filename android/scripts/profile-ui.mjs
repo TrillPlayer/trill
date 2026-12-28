@@ -39,7 +39,7 @@ const freePort = () => new Promise((done) => { const s = createServer().listen(0
 
 // One long song with lyrics, then as many small albums as asked for.
 async function library() {
-  const root = path.join(cache, `library-${albums}`);
+  const root = path.join(cache, `letters-${albums}`);
   if (fs.existsSync(path.join(root, ".done"))) return root;
   console.log(`Making a library of ${albums} albums in ${root}`);
   const ffmpeg = (...args) => new Promise((done, fail) => spawn("ffmpeg", ["-v", "error", "-y", ...args], { stdio: "inherit" })
@@ -50,8 +50,10 @@ async function library() {
     await ffmpeg("-f", "lavfi", "-i", `mandelbrot=s=600x600:start_scale=${.4 + i / 12}`, "-frames:v", "1", file);
     return file;
   }));
+  // Spread over the alphabet the way real titles are, as the list has a section for each letter.
+  const words = "Songs Silver Summer Street Stars Bright Blue Best Black Midnight Moon Music Christmas City Crazy Later Love Live Heart Home High Paper People Party Tomorrow Time Tall Dancing Dream Down Greatest Golden Red River Wild Winter World Forever Fire Never Night Island Into Everything Echo Another All One Open Just Jazz Kind Under Very Yellow Zero 1999 Queen Xanadu".split(" ");
   const make = async (i) => {
-    const name = i ? `Record ${String(i).padStart(4, "0")}` : "A Long Song", dir = path.join(root, `Artist ${i % 300}`, name);
+    const name = i ? `${words[i % words.length]} Record ${i}` : "A Long Song", dir = path.join(root, `Artist ${i % 300}`, name);
     fs.mkdirSync(dir, { recursive: true });
     await ffmpeg("-f", "lavfi", "-i", `sine=frequency=440:duration=${i ? 2 : 900}:sample_rate=22050`, "-metadata", `title=${i ? "Song" : name}`,
       "-metadata", `artist=Artist ${i % 300}`, "-metadata", `album=${name}`, "-metadata", "track=1", path.join(dir, "01.flac"));

@@ -107,6 +107,9 @@ Discovery uses the LAN.
   in `*` or a bare tag such as `button`: the browser then restyles every
   element that could match whenever anything changes, even the clock, and the
   album list has thousands.
+- Off-screen albums are skipped in blocks (`coverBlocks` in `web/app.js`). Don't
+  put `content-visibility: auto` on each cover: the browser then checks every
+  one of them for every frame while scrolling.
 
 About ten minutes after a pause, Android stops the app and the phone goes
 offline in Trill until the app is opened again. A paused phone with its screen

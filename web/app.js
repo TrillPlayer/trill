@@ -1570,29 +1570,34 @@ function entryKey() {
   if (!history.state?.k) history.replaceState({ ...(history.state || {}), k: randomId() }, "");
   return history.state.k;
 }
-function saveScroll() {
+const innerScroll = () => Object.fromEntries([...view.querySelectorAll("[data-keep-scroll]")].map((el) => [el.dataset.keepScroll, el.scrollTop]));
+// While scrolling, `quick` keeps the inner lists' last known positions: finding
+// them searches the whole page, so that waits for the timer.
+function saveScroll(quick) {
   if (routing || location.hash !== lastHash) return;
-  const pos = { view: view.scrollTop };
+  const key = entryKey(), pos = { view: view.scrollTop };
   if (guideReading) {
     pos.guide = { hash: location.hash, ...guideReading.anchor };
   } else {
-    for (const el of view.querySelectorAll("[data-keep-scroll]")) pos[el.dataset.keepScroll] = el.scrollTop;
+    Object.assign(pos, quick ? { ...scrollMem[key], ...pos } : innerScroll());
   }
-  scrollMem[entryKey()] = pos;
+  scrollMem[key] = pos;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    if (quick && !guideReading && !routing && location.hash === lastHash && history.state?.k === key) Object.assign(pos, innerScroll());
     const keys = Object.keys(scrollMem);
     for (const k of keys.slice(0, Math.max(0, keys.length - 100))) delete scrollMem[k];
     try { sessionStorage.setItem("scroll", JSON.stringify(scrollMem)); } catch {}
   }, 300);
 }
-view.addEventListener("scroll", () => guideReading ? guideReading.schedule() : saveScroll(), { passive: true });
+view.addEventListener("scroll", () => guideReading ? guideReading.schedule() : saveScroll(true), { passive: true });
 view.addEventListener("scroll", (e) => { if (e.target !== view && e.target.dataset?.keepScroll) saveScroll(); }, { capture: true, passive: true });
 // Put a page's positions back; parts that load later make it taller, so
 // keep trying for a moment, unless the person starts scrolling themselves.
 let restoreStop = null;
 function restoreScroll(pos) {
   restoreStop?.();
+  $(".album-catalogue", view)?.settle?.(); // the page's full height, before going down it
   const apply = () => {
     let done = true;
     for (const [name, top] of Object.entries(pos || {})) {
@@ -3887,6 +3892,44 @@ function albumArtistShelf(albums) {
     h("div", { class: "catalogue-covers" }, albums.map(shelfAlbum)));
 }
 
+// Off screen, the browser skips covers a block at a time: watching each cover
+// by itself made every scrolled frame cost a phone several milliseconds. A
+// letter's covers are one block, and an unlettered list is cut into blocks of
+// whole rows. The browser needs a skipped block's height, so the scrollbar and
+// Back stay right: it's worked out from a few tiles, as only one with no artist
+// is any shorter.
+function coverBlocks(body) {
+  let blocks = [...body.querySelectorAll(".catalogue-grid")], settled = "";
+  if (!blocks.length) return;
+  const tiles = blocks.length === 1 ? [...blocks[0].children] : null;
+  body.settle = () => {
+    const tile = blocks[0].firstElementChild;
+    if (!tile.offsetWidth) return;
+    const { rowGap, columnGap } = getComputedStyle(blocks[0]), gap = parseFloat(rowGap);
+    const { width } = tile.getBoundingClientRect();
+    const height = Math.max(...[...blocks[0].children].slice(0, 12).map((t) => t.getBoundingClientRect().height));
+    const columns = Math.max(1, Math.round((blocks[0].getBoundingClientRect().width + parseFloat(columnGap)) / (width + parseFloat(columnGap))));
+    const now = `${columns} ${height} ${gap}`;
+    if (now === settled) return;
+    const recut = !settled.startsWith(`${columns} `);
+    settled = now;
+    if (tiles && recut) {
+      const size = columns * Math.ceil(60 / columns), focused = tiles.find((t) => t.contains(document.activeElement)) && document.activeElement;
+      const cut = [];
+      for (let i = 0; i < tiles.length; i += size) cut.push(h("div", { class: "catalogue-grid" }, tiles.slice(i, i + size)));
+      blocks[0].before(...cut);
+      for (const old of blocks) old.remove();
+      blocks = cut;
+      focused?.focus({ preventScroll: true });
+    }
+    for (const block of blocks) {
+      const rows = Math.ceil(block.childElementCount / columns);
+      block.style.containIntrinsicBlockSize = `${rows * height + (rows - 1) * gap}px`;
+    }
+  };
+  new ResizeObserver(body.settle).observe(body);
+}
+
 async function albumCatalogue(player, sort, newest) {
   const saved = store.get("albumLayout");
   const layout = saved === "shelves" && !newest ? "shelves" : saved === "list" ? "list" : "grid";
@@ -3914,12 +3957,14 @@ async function albumCatalogue(player, sort, newest) {
   } else {
     body.append(catalogueIndex(albums, key, layout, layout === "list" ? albumListRow : albumTile));
   }
+  coverBlocks(body);
 
   const tools = h("div", { class: "catalogue-tools album-tools" },
     h("small", {}, catalogueCount(albums.length, "album")), toggle,
     layout === "grid" ? catalogueChoices("Cover size", body.dataset.size, [["s", "Small covers"], ["m", "Medium covers"], ["l", "Large covers"]], (size) => {
       store.set("albumSize", size);
       body.dataset.size = size;
+      body.settle?.();
     }) : null,
     catalogueChoices("Album layout", layout, [["grid", "Cover grid", "grid"], ["list", "Album list", "albumList"], ["shelves", "Group by album artist", "albumShelves"]], (next) => {
       store.set("albumLayout", next);

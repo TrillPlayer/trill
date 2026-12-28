@@ -2252,8 +2252,9 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .album-catalogue { --cover-width: 118px; container: albums / inline-size; }
 .album-catalogue[data-size=m] { --cover-width: 150px; }
 .album-catalogue[data-size=l] { --cover-width: 196px; }
-.catalogue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--cover-width), 100%), 1fr)); gap: 14px 10px; }
-.catalogue-grid .tile { container: record / inline-size; content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--cover-width) + 45px); }
+.catalogue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--cover-width), 100%), 1fr)); gap: 14px 10px; content-visibility: auto; contain-intrinsic-block-size: auto 500px; }
+.catalogue-grid + .catalogue-grid { margin-top: 14px; }
+.catalogue-grid .tile { container: record / inline-size; contain: paint; }
 .catalogue-grid :is(.tile, .tile-link) { gap: 2px; }
 .catalogue-grid .tile b, .catalogue-covers b, .catalogue-artist b, .catalogue-row :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalogue-grid .tile b { font-size: 16.5px; }
@@ -2293,6 +2294,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .album-catalogue[data-size=m] { --cover-width: 124px; }
   .album-catalogue[data-size=l] { --cover-width: 170px; }
   .catalogue-grid { gap: 12px 7px; }
+  .catalogue-grid + .catalogue-grid { margin-top: 12px; }
 }
 
 /* The album shelves keep every release visible, grouped by its own credit. */
