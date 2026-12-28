@@ -1029,7 +1029,8 @@ function renderBar() {
 }
 setInterval(() => {
   if (pickerOpen()) updatePickerTimers($(".picker-players"));
-  const rooms = $(".rooms", view);
+  // (Only on the page with players: elsewhere it would search the whole page.)
+  const rooms = devicesOverview() && $(".rooms", view);
   if (rooms) updatePickerTimers(rooms);
   paintBedtime();
   if (mobile?.local) return;
@@ -1094,7 +1095,7 @@ function progressInfo() {
   return { pos: liveTime(), dur, seekable: !!st.can_seek && dur > 0 };
 }
 // The time labels: written only when the text actually changes.
-let clockText = "", clockFor = null;
+let clockText = "", clockFor = null, tipped = false;
 function paintClock(preview) {
   const p = progressInfo();
   const at = preview != null && p ? preview * p.dur : p?.pos || 0;
@@ -1105,7 +1106,9 @@ function paintClock(preview) {
   const b = stopped ? "" : p?.live ? (p.dur ? fmt(p.dur) : "") : fmt(p?.dur || 0);
   const nc = $("#now-ctl");
   // Keyed on the Now Playing controls too: a freshly drawn one starts at 0:00.
-  for (const tip of document.querySelectorAll(".scrub-tip")) tip.textContent = preview != null ? fmt(at) : "";
+  // (Looking for these goes through the whole page, so only when there's a change.)
+  if (preview != null || tipped) for (const tip of document.querySelectorAll(".scrub-tip")) tip.textContent = preview != null ? fmt(at) : "";
+  tipped = preview != null;
   if (`${a}|${b}` === clockText && nc === clockFor) return;
   clockText = `${a}|${b}`; clockFor = nc;
   document.querySelectorAll(".progress .sep").forEach((x) => (x.hidden = !a || !b));
@@ -6775,6 +6778,11 @@ function renderNow() {
           pg.synopsis ? h("p", {}, pg.synopsis) : null); })() : null)),
       h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
       controls));
+  // Whether there are words to show: a station without them has its art large.
+  const words = $("#lyrics"), wordless = () => view.classList.toggle("no-words",
+    words.childElementCount === 1 && words.firstElementChild.matches("p.none"));
+  new MutationObserver(() => words.isConnected && wordless()).observe(words, { childList: true });
+  wordless();
   loadLyrics(cur);
   loadDjNote();
 }
@@ -6986,7 +6994,8 @@ function tickListening() {
   const whole = book ? Math.min(book.duration_ms, Math.max(0, (book.position_ms ?? 0) + (liveTime() - (st.time || 0)) * 1000)) : 0;
   // A book in the queue is one row, with the time left in it.
   const queued = $("#queue-book-left");
-  if (queued && book) queued.textContent = `Chapter ${book.chapter} of ${book.chapters} · ${bookLeft(book.duration_ms - whole)}`;
+  const place = queued && book ? `Chapter ${book.chapter} of ${book.chapters} · ${bookLeft(book.duration_ms - whole)}` : "";
+  if (place && queued.textContent !== place) queued.textContent = place;
   if (!panel || !(book || podcastOf(st))) return;
   const segment = String(book ? book.chapter : st.playlist_cur_index);
   if (panel.dataset.chapter !== segment) {
@@ -7017,8 +7026,9 @@ function tickListening() {
   const duration = st.duration || 0;
   const elapsed = Math.min(duration, liveTime());
   const position = S.scrubPreview != null ? S.scrubPreview * duration : elapsed;
-  $("#chapter-elapsed").textContent = fmt(position);
-  $("#chapter-left").textContent = duration ? `−${fmt(Math.max(0, duration - position))}` : "";
+  const show = (id, text) => { const el = $(id); if (el.textContent !== text) el.textContent = text; };
+  show("#chapter-elapsed", fmt(position));
+  show("#chapter-left", duration ? `−${fmt(Math.max(0, duration - position))}` : "");
   const left = book
     ? bookLeft(book.duration_ms - Math.min(book.duration_ms, Math.max(0, whole + (position - elapsed) * 1000)))
     : duration ? bookLeft((duration - position) * 1000) : "";

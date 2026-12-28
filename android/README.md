@@ -103,6 +103,10 @@ Discovery uses the LAN.
 - With the page in sight, the progress bar moves a screen pixel at a time
   (`runFill` in `web/app.js`), a few times a second for most songs. Don't
   animate it with CSS: that redraws the screen 60 times a second.
+- A change to one label shouldn't restyle the page. Don't end a `:has()` rule
+  in `*` or a bare tag such as `button`: the browser then restyles every
+  element that could match whenever anything changes, even the clock, and the
+  album list has thousands.
 
 About ten minutes after a pause, Android stops the app and the phone goes
 offline in Trill until the app is opened again. A paused phone with its screen

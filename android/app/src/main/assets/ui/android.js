@@ -65,7 +65,8 @@ window.TrillAndroid = (() => {
       const share = $("#share-phone-audio");
       if (share) {
         share.hidden = !next.sharingAudio && !(next.canShareAudio && next.online);
-        share.textContent = next.sharingAudio ? `Stop sharing with ${next.sharingAudio}` : "Share phone audio";
+        const label = next.sharingAudio ? `Stop sharing with ${next.sharingAudio}` : "Share phone audio";
+        if (share.textContent !== label) share.textContent = label;
       }
       root.classList.toggle("android-offline", !next.online);
       showDemo();
