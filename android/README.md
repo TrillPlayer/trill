@@ -120,6 +120,31 @@ run it with `--nocapture a_phone`.
 To see what the app used, read `adb shell dumpsys batterystats --charged
 com.trillplayer.android` before the phone reaches a full charge.
 
+### Profiling the screens
+
+`android/scripts/profile-ui.mjs` measures what the screens cost without a
+phone. It starts an Android emulator and a temporary Trill with 1,800 made-up
+albums, then reports processor time, frames and style work for Now Playing, the
+album list (still and scrolling), lyrics and paused. It needs Node 22, ffmpeg,
+KVM, a release build of Trill, a debug build of `slimproto-player` and of the
+app, and an SDK in `ANDROID_HOME` with the emulator and an AVD called
+`trill-profile` (or `--avd`). Use a recent system image, so the WebView is
+close to a phone's.
+
+```bash
+android/scripts/profile-ui.mjs --screens now,albums --seconds 20
+```
+
+To compare versions, put each one's `app.js` and `app.css` in a folder and pass
+`--web FOLDER` for each. That repackages the APK, so it also needs the SDK's
+build-tools (`TRILL_BUILD_TOOLS`). Libraries and logs go in
+`TRILL_PROFILE_CACHE`, or `~/.cache/trill/profile`.
+
+Compare versions with each other. The figures aren't a phone's: the computer is
+faster and draws differently, and the player on the phone itself isn't
+measured. After fixing something, check that `biggest restyle` stays small on
+the album list.
+
 ## The demo
 
 **Try the demo**, on the connect screen, shows Trill without a server. It
