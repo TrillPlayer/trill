@@ -200,7 +200,7 @@ let failed = 0;
 const tidy = async () => {
   if (children.length) try { adb("emu", "kill"); } catch {} // ours, never one that was running already
   await sleep(3000);
-  for (const child of children) if (child.exitCode == null) child.kill();
+  await Promise.all(children.filter((c) => c.exitCode == null && c.signalCode == null).map((c) => new Promise((done) => { c.once("exit", done); c.kill(); setTimeout(done, 10_000); })));
   fs.rmSync(data, { recursive: true, force: true });
 };
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => tidy().then(() => process.exit(1)));
