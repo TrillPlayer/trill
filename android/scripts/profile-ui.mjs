@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { stock, sweep, web as mediaServer } from "./profile-views.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const { values: opt } = parseArgs({ options: {
@@ -20,11 +21,15 @@ const { values: opt } = parseArgs({ options: {
   port: { type: "string", default: "5582" },
   gpu: { type: "string", default: "host" },
   json: { type: "string" },
+  views: { type: "string" }, // "all", or part of the names of the views to measure
+  states: { type: "string", default: "playing,stopped,scrolling,hidden,asleep" },
 } });
 const seconds = Number(opt.seconds), albums = Number(opt.albums), serial = `emulator-${opt.port}`;
 const cache = process.env.TRILL_PROFILE_CACHE || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "trill/profile");
 const sdk = process.env.ANDROID_HOME;
 if (!sdk) throw new Error("Set ANDROID_HOME to an SDK with the emulator and a system image");
+const everyView = opt.views != null;
+let login; // the made-up person for --views
 const APP = "com.trillplayer.android", PLAYER = "02:18:92:00:0f:01";
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const adb = (...args) => execFileSync(path.join(sdk, "platform-tools/adb"), ["-s", serial, ...args], { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] });
@@ -39,7 +44,7 @@ const freePort = () => new Promise((done) => { const s = createServer().listen(0
 
 // One long song with lyrics, then as many small albums as asked for.
 async function library() {
-  const root = path.join(cache, `letters-${albums}`);
+  const root = path.join(cache, `tagged-${albums}`);
   if (fs.existsSync(path.join(root, ".done"))) return root;
   console.log(`Making a library of ${albums} albums in ${root}`);
   const ffmpeg = (...args) => new Promise((done, fail) => spawn("ffmpeg", ["-v", "error", "-y", ...args], { stdio: "inherit" })
@@ -56,7 +61,8 @@ async function library() {
     const name = i ? `${words[i % words.length]} Record ${i}` : "A Long Song", dir = path.join(root, `Artist ${i % 300}`, name);
     fs.mkdirSync(dir, { recursive: true });
     await ffmpeg("-f", "lavfi", "-i", `sine=frequency=440:duration=${i ? 2 : 900}:sample_rate=22050`, "-metadata", `title=${i ? "Song" : name}`,
-      "-metadata", `artist=Artist ${i % 300}`, "-metadata", `album=${name}`, "-metadata", "track=1", path.join(dir, "01.flac"));
+      "-metadata", `artist=Artist ${i % 300}`, "-metadata", `album=${name}`, "-metadata", "track=1",
+      "-metadata", `genre=${["Rock", "Pop", "Jazz", "Folk", "Electronic", "Christmas"][i % 41 ? i % 5 : 5]}`, "-metadata", `date=${1960 + i % 65}`, path.join(dir, "01.flac"));
     fs.copyFileSync(covers[i % covers.length], path.join(dir, "cover.jpg"));
     if (!i) fs.writeFileSync(path.join(dir, "01.lrc"), Array.from({ length: 290 }, (_, n) =>
       `[${String(Math.floor(n * 3 / 60)).padStart(2, "0")}:${String(n * 3 % 60).padStart(2, "0")}.00]This is the line sung at second ${n * 3}\n`).join(""));
@@ -169,6 +175,11 @@ async function run(label, web, port) {
     const loaded = await page.js(`fetch("/ui/app.css").then((r) => r.text())`);
     if (loaded !== fs.readFileSync(path.join(web, "app.css"), "utf8")) throw new Error(`The app isn't running the files in ${web}`);
   }
+  if (login) {
+    await until("someone to choose", () => page.js(`!!document.querySelector(".who-card")`));
+    await page.js(`webFetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(login))} }).then(() => location.reload())`);
+    await sleep(2500);
+  }
   await until("the player", () => page.js(`S.players.some((p) => p.playerid === ${JSON.stringify(PLAYER)})`));
   await page.js(`choosePlayer(${JSON.stringify(PLAYER)})`);
   const long = (await rpc("albums", 0, 1, "search:A Long Song")).albums_loop[0];
@@ -184,6 +195,12 @@ async function run(label, web, port) {
     lyrics: async () => { await go("#/now"); await pane("words"); await sleep(1000); return measure(page); },
     paused: async () => { await go("#/now"); await rpc("pause", 1); await sleep(2000); return measure(page); },
   };
+  if (everyView) {
+    const rows = await sweep({ page, rpc, sleep, until, sh, app: APP, seconds, only: opt.views, states: opt.states.split(","), log: path.join(cache, `server-${opt.port}.log`),
+      router: fs.readFileSync(path.join(web || path.join(ROOT, "web"), "app.js"), "utf8") });
+    page.ws.close(); adb("forward", "--remove", `tcp:${local}`);
+    return rows.map((row) => ({ build: label, ...row }));
+  }
   const rows = [];
   for (const name of opt.screens.split(",")) {
     const row = await screens[name]();
@@ -207,14 +224,20 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => tidy().then
 try {
   if (spawnSync(path.join(sdk, "platform-tools/adb"), ["devices"], { encoding: "utf8" }).stdout.includes(serial)) throw new Error(`${serial} is already running: choose another --port`);
   const music = await library(), [http, cli, slim] = [await freePort(), await freePort(), await freePort()];
-  const emulator = start(path.join(sdk, "emulator/emulator"), ["-avd", opt.avd, "-port", opt.port, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-gpu", opt.gpu], "emulator.log");
-  emulator.on("exit", (code) => { if (code) console.error(`The emulator stopped (${code}): see ${cache}/emulator.log`); });
-  fs.writeFileSync(path.join(data, "trill.toml"), "[cast]\nenabled = false\n");
+  const emulator = start(path.join(sdk, "emulator/emulator"), ["-avd", opt.avd, "-port", opt.port, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-read-only", "-gpu", opt.gpu], `emulator-${opt.port}.log`);
+  emulator.on("exit", (code) => { if (code) console.error(`The emulator stopped (${code}): see ${cache}/emulator-${opt.port}.log`); });
+  const media = everyView ? await mediaServer() : null, extra = everyView ? await stock(cache, music) : null;
+  fs.mkdirSync(path.join(data, "data"));
+  if (extra) fs.cpSync(extra.guides, path.join(data, "data/tours"), { recursive: true });
+  // (Nothing here is real, so it mustn't be looked up online.)
+  fs.writeFileSync(path.join(data, "trill.toml"), `[cast]\nenabled = false\n[lyrics]\nfetch = false\n[backup]\nkeep = 0\n` + (extra ? `[network]\nprivate_media = ["127.0.0.1:${media.port}"]\n[library]\nclassical_dirs = [${JSON.stringify(extra.classical)}]\n` : ""));
   start(path.join(ROOT, "target/release/trill"), ["--config", path.join(data, "trill.toml"), "--bind", "127.0.0.1", "--http-port", http, "--cli-port", cli,
-    "--slimproto-port", slim, "--music", music, "--data-dir", path.join(data, "data")].map(String), "server.log");
+    "--slimproto-port", slim, "--music", music, "--data-dir", path.join(data, "data"),
+    ...(extra ? ["--audiobooks", extra.books, "--log", "debug"] : [])].map(String), `server-${opt.port}.log`);
   const ask = async (...command) => (await (await fetch(`http://127.0.0.1:${http}/jsonrpc.js`, { method: "POST", body: JSON.stringify({ id: 1, method: "slim.request", params: ["", command] }) })).json()).result;
-  await until("the library scan", async () => (await ask("albums", 0, 1)).count === albums, 180);
-  start(path.join(ROOT, "slimproto-player/target/debug/slimproto-player"), [`127.0.0.1:${slim}`, PLAYER, "Profile", "--clock"], "player.log");
+  await until("the library scan", async () => (await ask("albums", 0, 1)).count >= albums, 180);
+  start(path.join(ROOT, "slimproto-player/target/debug/slimproto-player"), [`127.0.0.1:${slim}`, PLAYER, "Profile", "--clock"], `player-${opt.port}.log`);
+  if (extra) login = await media.fill(`http://127.0.0.1:${http}`, PLAYER, extra);
   await until("the emulator", () => sh("getprop sys.boot_completed").trim() === "1", 240);
   sh("settings put global window_animation_scale 1; svc power stayon true; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard");
   console.log(sh("getprop ro.build.version.release").trim(), sh("dumpsys webviewupdate | grep -m1 'Current WebView package'").trim());

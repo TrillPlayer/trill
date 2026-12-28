@@ -374,6 +374,7 @@ function showBedtime() {
   syncQueue();
 }
 function paintBedtime() {
+  if (!bedtimeMode.on) return; // (looking for the bar searches the whole page)
   const label = $(".bedtime-bar small");
   if (!label) return;
   const ends = bedtimeEnds(), minutes = Math.max(1, Math.ceil((ends - Date.now()) / 60_000));
@@ -851,6 +852,8 @@ function applyStatus(st) {
       || was?.album_id !== now_?.album_id || was?.url !== now_?.url || S.status?.player_connected !== st.player_connected
       || oldPodcast?.url !== newPodcast?.url || !!oldPodcast !== !!newPodcast || oldPodcast?.artwork_url !== newPodcast?.artwork_url
       || was?.title !== now_?.title || was?.artist !== now_?.artist;
+    if (changed || modeChanged || queueChanged || S.status?.["mixer volume"] !== st["mixer volume"]
+      || Math.abs((st.time || 0) - liveTime()) > 2) mobile?.mediaChanged?.();
     // An answer to an earlier step of a drag mustn't move the slider back.
     if (volLatest.has(S.pid)) st["mixer volume"] = volLatest.get(S.pid);
     else if (S.volDrag && S.status) st["mixer volume"] = S.status["mixer volume"];
@@ -1013,7 +1016,7 @@ function renderBar() {
   }
   const label = st?.live_input ? "Stop sharing" : playing ? "Pause" : "Play";
   const icon = st?.live_input ? ICONS.stop : playing ? ICONS.pausePlayback : ICONS.play;
-  for (const button of [$("#b-play"), $("[data-bind=play]")]) if (button) {
+  for (const button of [$("#b-play"), $("#now-ctl [data-bind=play]"), $("#book-now [data-bind=play]")]) if (button) {
     button.setAttribute("aria-label", label);
     button.querySelector("svg").innerHTML = icon;
   }
@@ -1094,6 +1097,9 @@ function progressInfo() {
   }
   return { pos: liveTime(), dur, seekable: !!st.can_seek && dur > 0 };
 }
+// The sliders, on Now Playing or a book's panel. Found from there: this runs
+// all the time, and a search of the whole page is slow beside a long list.
+const scrubbers = () => ["#now-ctl", "#book-now"].flatMap((id) => [...($(id)?.querySelectorAll(".scrubber") || [])]);
 // The time labels: written only when the text actually changes.
 let clockText = "", clockFor = null, tipped = false;
 function paintClock(preview) {
@@ -1111,11 +1117,11 @@ function paintClock(preview) {
   tipped = preview != null;
   if (`${a}|${b}` === clockText && nc === clockFor) return;
   clockText = `${a}|${b}`; clockFor = nc;
-  document.querySelectorAll(".progress .sep").forEach((x) => (x.hidden = !a || !b));
+  $("#b-prog").querySelectorAll(".sep").forEach((x) => (x.hidden = !a || !b));
   $("#b-time").textContent = a; $("#b-dur").textContent = b;
   $("#bar-time").textContent = a && b ? `${a} / ${b}` : a;
   if (nc) { nc.querySelector("[data-bind=time]").textContent = a; nc.querySelector("[data-bind=dur]").textContent = b; }
-  for (const sl of [$("#b-prog"), ...document.querySelectorAll(".scrubber")]) {
+  for (const sl of [$("#b-prog"), ...scrubbers()]) {
     sl.setAttribute("aria-valuemin", "0"); sl.setAttribute("aria-valuemax", String(Math.round(p?.dur || 0)));
     sl.setAttribute("aria-valuenow", String(Math.round(at))); sl.setAttribute("aria-valuetext", b ? `${a} of ${b}` : a || "Stopped");
     sl.setAttribute("aria-disabled", String(!p?.seekable));
@@ -1131,7 +1137,7 @@ function runFill(preview) {
   const p = progressInfo();
   const frac = preview != null ? preview : p && p.dur ? Math.min(1, Math.max(0, p.pos / p.dur)) : 0;
   let widest = 0;
-  for (const el of [$("#bar"), ...document.querySelectorAll(".scrubber")]) {
+  for (const el of [$("#bar"), ...scrubbers()]) {
     el.classList.toggle("seekable", !!p?.seekable);
     el.classList.toggle("timed", !!p?.dur);
     const pixels = Math.max(1, Math.round(el.clientWidth * devicePixelRatio));
@@ -8185,7 +8191,9 @@ function playerDiagnostics(id) {
   }
   async function poll() {
     if (!panel.isConnected) return;
-    if (!document.hidden) {
+    // Scrolled out of sight, it waits: the player keeps the history.
+    const { top, bottom } = panel.getBoundingClientRect(), seen = bottom > 0 && top < innerHeight;
+    if (!document.hidden && (seen || !samples.length)) {
       try {
         const d = await api("GET", `/api/players/${enc(id)}/diagnostics?since=${samples.at(-1)?.[0] || 0}`);
         if (!panel.isConnected) return;

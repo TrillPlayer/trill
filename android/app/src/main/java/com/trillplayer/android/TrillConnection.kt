@@ -513,7 +513,7 @@ internal class TrillConnection(private val context: Context) {
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS) // longer than the quiet between /events
             .build().also { remote = it }
 
         @Synchronized
@@ -532,7 +532,9 @@ internal class TrillConnection(private val context: Context) {
                         !route.allows(InetAddress.getByName(host))) {
                         throw AwayFromHome()
                     }
-                    chain.proceed(request)
+                    // Trill says something every 20 seconds when there's no news.
+                    val events = request.url.encodedPath == "/events"
+                    (if (events) chain.withReadTimeout(50, TimeUnit.SECONDS) else chain).proceed(request)
                 }
                 .dns(object : Dns {
                     override fun lookup(hostname: String) =

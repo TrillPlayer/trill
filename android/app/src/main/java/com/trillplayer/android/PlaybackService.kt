@@ -262,7 +262,10 @@ class PlaybackService : MediaSessionService() {
     private fun selectRemote(player: String?) {
         val account = api.account
         val target = player?.takeIf { account != null && it != api.playerId }
-        if (target == remoteId && (target == null || remoteRefresh?.isActive == true)) return
+        if (target == remoteId && (target == null || remoteRefresh?.isActive == true)) {
+            remoteWake.trySend(Unit) // the page says something changed there
+            return
+        }
         remoteRefresh?.cancel()
         remoteRefresh = null
         remoteId = target
@@ -273,8 +276,13 @@ class PlaybackService : MediaSessionService() {
         remoteRefresh = scope.launch {
             while (api.account == account) {
                 val available = remote.refresh(account, target)
-                // Nobody sees the lock screen while the screen is off.
-                remoteWake.waitFor(if (!power.isInteractive) 10_000 else if (available) 1_000 else 3_000)
+                // The page says when something changes while it's open, and the position
+                // is extrapolated. Nobody sees the lock screen while the screen is off.
+                val playing = available && remote.isPlayingThere()
+                remoteWake.waitFor(when {
+                    power.isInteractive -> if (playing) 3_000 else 10_000
+                    else -> if (playing) 15_000 else 60_000
+                })
             }
             if (remoteId == target) selectRemote(null)
         }
@@ -500,6 +508,7 @@ class PlaybackService : MediaSessionService() {
         private var artworkJob: Job? = null
 
         fun queueIndex() = status.optInt("playlist_cur_index")
+        fun isPlayingThere() = status.optString("mode") == "play"
 
         private fun target() = if (isRemote) remoteId else api.playerId
 

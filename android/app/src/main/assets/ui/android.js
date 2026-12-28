@@ -47,9 +47,11 @@ window.TrillAndroid = (() => {
     return new Response([204, 205, 304].includes(status) ? null : text, { status });
   }
 
+  let checkedAt = 0;
   async function checkContext() {
     if (checking || pairing) return;
     checking = true;
+    checkedAt = Date.now();
     try {
       const next = await call("context");
       const changed = context.online !== next.online || context.address !== next.address;
@@ -231,7 +233,8 @@ window.TrillAndroid = (() => {
     await pollPlayback();
     setInterval(() => {
       if (document.hidden) return;
-      checkContext().catch(() => {});
+      // While Trill's events are coming in, it's plainly there.
+      if (!S.live || pickerOpen() || Date.now() - checkedAt > 19_000) checkContext().catch(() => {});
       if (shelf?.isConnected) refreshShelf().catch(() => {});
     }, 4000);
     setInterval(() => {
@@ -251,6 +254,11 @@ window.TrillAndroid = (() => {
     call("selectMediaPlayer", { player: next }).catch(() => {
       if (mediaPlayer === next) mediaPlayer = undefined;
     });
+  }
+  // The media notification follows the chosen player: selecting it again makes
+  // the app look now, so it needn't ask Trill every second.
+  function mediaChanged() {
+    if (mediaPlayer) call("selectMediaPlayer", { player: mediaPlayer }).catch(() => {});
   }
   const phoneConnected = () => S.players.some((p) => isPhone(p.playerid) && p.connected !== 0);
   async function streamTo(id) {
@@ -385,7 +393,7 @@ window.TrillAndroid = (() => {
       local = await call("localPlayback");
       if (wasLocal || local) { renderBar(); renderChip(); }
       if (wasLocal !== !!local && location.hash === "#/now") await route();
-      else paintNow();
+      else if (wasLocal || local) paintNow();
     } finally { gettingPlayback = false; }
   }
 
@@ -458,7 +466,7 @@ window.TrillAndroid = (() => {
   }
 
   return { get online() { return context.online; }, get demo() { return !!context.demo; }, get local() { return local; }, get phoneId() { return context.phoneId; },
-    request, init, setup, render, demoPage, isPhone, streamTo, selectMediaPlayer,
+    request, init, setup, render, demoPage, isPhone, streamTo, selectMediaPlayer, mediaChanged,
     setGridFullscreen: (enabled) => {
       if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);
       call("gridFullscreen", { enabled }).catch(() => {});

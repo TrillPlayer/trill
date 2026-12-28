@@ -143,6 +143,22 @@ To compare versions, put each one's `app.js` and `app.css` in a folder and pass
 build-tools (`TRILL_BUILD_TOOLS`). Libraries and logs go in
 `TRILL_PROFILE_CACHE`, or `~/.cache/trill/profile`.
 
+`--views all` goes through every view in the app instead, with something to show
+on each: books, classical music, radio, podcasts, playlists and guides are made
+up too. It measures them playing, stopped and scrolling, then with Trill in the
+background and with the screen off (`--states` picks some of these). It counts
+wakeups, page timers, messages between the page and the app, and requests as
+well. Each view is compared with an empty page, and `over` names what's high.
+The whole sweep takes about an hour, so give two runs different `--states` and
+`--port`, or name the views:
+
+```bash
+android/scripts/profile-ui.mjs --views albums,settings --states stopped --port 5584
+```
+
+It says so when the page has a route that isn't in the list in
+`android/scripts/profile-views.mjs`.
+
 Compare versions with each other. The figures aren't a phone's: the computer is
 faster and draws differently, and the player on the phone itself isn't
 measured. After fixing something, check that `biggest restyle` stays small on
