@@ -171,7 +171,7 @@ lists; on a player it works like baby mode while they're listening), bedtime
 (reminder time, when books become bedtime stories, replay and play minutes;
 bedtime is personal only, the old per-player minutes were moved to people
 once; while a story runs, the web UI and Android app show only Now Playing,
-dark, until **Exit**), theme, start page and the player to control on opening. The
+dark, until **Exit** or 6am), theme, start page and the player to control on opening. The
 listener's preferences apply on a player. Stored but not used yet ("Coming
 soon"): maximum volume and fade in. The sleep timer is set from the queue
 (server-side, fades out over the last 20 seconds).

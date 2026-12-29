@@ -57,10 +57,11 @@ menus, search and player picker are hidden, and the screen is dark whatever
 your theme. The top line says when the player switches off.
 
 Bedtime mode stays on after the story ends, so the screen doesn't turn bright
-in the night. Select **Exit** to go back to the page you were on. That doesn't
-stop the story, and this device stays out of bedtime mode until you start or
-extend another one. In the Android app, Back leaves Trill without ending
-bedtime mode.
+in the night. It turns itself off at 6 am, even if a story is still playing,
+and doesn't come on again before noon. To leave sooner, select **Exit**, which
+takes you back to the page you were on. That doesn't stop the story, and this
+device stays out of bedtime mode until you start or extend another one. In the
+Android app, Back leaves Trill without ending bedtime mode.
 
 In the player picker, players in a bedtime story, and players past their bedtime
 or listening time, sit behind a divider such as **2 players in bedtime**.

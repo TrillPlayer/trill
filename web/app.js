@@ -315,17 +315,24 @@ function setPickerStates(states) {
   ]));
 }
 // Bedtime mode: while a bedtime story runs on the chosen player, Trill is
-// only Now Playing, always dark and without navigation, until someone exits.
-// It outlasts the story, so the screen doesn't turn bright on a sleeper, and
-// a reload, for as long as a night might last.
-const BEDTIME_LINGER = 8 * 3600_000;
-const bedtimeSaved = () => { try { return JSON.parse(store.get("bedtime_mode")) || {}; } catch { return {}; } };
-const bedtimeMode = { on: false, ends: 0, from: null };
-{
-  const { player, ends, left } = bedtimeSaved();
-  if (!left && player && player === S.pid && Date.now() < ends + BEDTIME_LINGER) Object.assign(bedtimeMode, { on: true, ends });
+// only Now Playing, always dark and without navigation, until someone exits
+// or morning comes. It outlasts the story, so the screen doesn't turn bright
+// on a sleeper, and a reload.
+// It never comes on between 6am and noon, whatever is playing.
+const isMorning = () => { const hour = new Date().getHours(); return hour >= 6 && hour < 12; };
+// The first 6am after bedtime mode came on.
+function bedtimeMorning(since) {
+  const at = new Date(since);
+  if (at.getHours() >= 6) at.setDate(at.getDate() + 1);
+  return at.setHours(6, 0, 0, 0);
 }
-const saveBedtime = (left) => store.set("bedtime_mode", JSON.stringify({ player: S.pid, ends: bedtimeMode.ends, left }));
+const bedtimeSaved = () => { try { return JSON.parse(store.get("bedtime_mode")) || {}; } catch { return {}; } };
+const bedtimeMode = { on: false, ends: 0, since: 0, from: null };
+{
+  const { player, ends, since, left } = bedtimeSaved();
+  if (!left && player && player === S.pid && Date.now() < bedtimeMorning(since)) Object.assign(bedtimeMode, { on: true, ends, since });
+}
+const saveBedtime = (left) => store.set("bedtime_mode", JSON.stringify({ player: S.pid, ends: bedtimeMode.ends, since: bedtimeMode.since, left }));
 // When the chosen player's story ends, by this device's clock.
 function bedtimeEnds() {
   const until = pstate[S.pid]?.bedtimeUntil;
@@ -333,8 +340,12 @@ function bedtimeEnds() {
 }
 function followBedtime() {
   const ends = bedtimeEnds();
-  if (ends != null && bedtimeMode.on) {
-    if (Math.abs(bedtimeMode.ends - ends) > 5000) { bedtimeMode.ends = ends; saveBedtime(false); }
+  if (ends != null && isMorning()) {
+    // Stay out of this story after noon too.
+    bedtimeMode.ends = ends;
+    saveBedtime(true);
+  } else if (ends != null && bedtimeMode.on) {
+    if (Math.abs(bedtimeMode.ends - ends) > 5000) { Object.assign(bedtimeMode, { ends, since: Date.now() }); saveBedtime(false); }
   } else if (ends != null) {
     // Having exited, stay out until this player starts or extends a story.
     const last = bedtimeSaved();
@@ -344,8 +355,8 @@ function followBedtime() {
 }
 function enterBedtime() {
   const ends = bedtimeEnds();
-  if (bedtimeMode.on || ends == null) return;
-  Object.assign(bedtimeMode, { on: true, ends, from: location.hash || "#/music" });
+  if (bedtimeMode.on || ends == null || isMorning()) return;
+  Object.assign(bedtimeMode, { on: true, ends, since: Date.now(), from: location.hash || "#/music" });
   saveBedtime(false);
   showBedtime();
   if (location.hash === "#/now") route();
@@ -375,6 +386,7 @@ function showBedtime() {
 }
 function paintBedtime() {
   if (!bedtimeMode.on) return; // (looking for the bar searches the whole page)
+  if (Date.now() >= bedtimeMorning(bedtimeMode.since)) { exitBedtime(); return; }
   const label = $(".bedtime-bar small");
   if (!label) return;
   const ends = bedtimeEnds(), minutes = Math.max(1, Math.ceil((ends - Date.now()) / 60_000));
