@@ -101,8 +101,14 @@ fn periods(word: &str, years: &[(u16, u32)], partial: bool) -> Vec<(u16, u16)> {
 }
 
 /// How well a name fits what was typed: 0 is the whole name, 1 its start and
-/// 2 the start of a later word. "The" at the front counts for nothing.
-fn fit(name: &str, typed: &str) -> Option<u8> {
+/// 2 the start of a later word. "The" at the front counts for nothing, and
+/// "u.s. girls" and "us girls" are the same.
+fn fit(folded: &str, name: &str, typed: &str) -> Option<u8> {
+    let typed = [typed.to_string(), joined(typed)];
+    [folded.to_string(), joined(name)].iter().flat_map(|n| typed.iter().filter_map(move |t| fit_as_written(n, t))).min()
+}
+
+fn fit_as_written(name: &str, typed: &str) -> Option<u8> {
     let bare = |s: &'_ str| s.strip_prefix("the ").unwrap_or(s).to_string();
     let (name, typed) = (bare(name), bare(typed));
     if name == typed { Some(0) }
@@ -112,7 +118,7 @@ fn fit(name: &str, typed: &str) -> Option<u8> {
 }
 
 fn matching(all: Vec<Named>, typed: &str, enough: u32) -> Vec<(u8, Named)> {
-    let mut found: Vec<_> = all.into_iter().filter(|n| n.songs >= enough).filter_map(|n| Some((fit(&n.fold, typed)?, n))).collect();
+    let mut found: Vec<_> = all.into_iter().filter(|n| n.songs >= enough).filter_map(|n| Some((fit(&n.fold, &n.name, typed)?, n))).collect();
     found.sort_by_key(|(fit, n)| (*fit, Reverse(n.songs)));
     found.truncate(SHOWN);
     found
@@ -286,7 +292,7 @@ mod tests {
         let lib = Library::open(&dir.join("lib.db")).unwrap();
         let mut tracks = Vec::new();
         for (artist, genre, year, songs) in [("Queen", "Rock", 1984, 30), ("Queen", "Rock", 1991, 6), ("Queens of the Stone Age", "Rock", 2002, 8),
-            ("The 1975", "Pop", 2016, 9), ("One Song", "Pop", 1994, 1)] {
+            ("The 1975", "Pop", 2016, 9), ("One Song", "Pop", 1994, 1), ("U.S. Girls", "", 0, 7)] {
             tracks.extend((0..songs).map(|n| RawTrack {
                 kind: Some(Kind::Music), path: format!("/music/{artist}-{year}-{n}.mp3").into(), title: format!("Song {year} {n}"), album: format!("{artist} {year}"),
                 artists: vec![artist.into()], album_artists: vec![artist.into()], genres: vec![genre.into()], year, ..Default::default()
@@ -294,7 +300,7 @@ mod tests {
         }
         lib.db.write(|c| apply(c, &[("/music".into(), Kind::Music)], tracks, &[])).unwrap();
         let names = |q: &str| lib.best_suggestions(None, q).unwrap().into_iter().map(|s| s.name).collect::<Vec<_>>();
-        assert_eq!(names("best of"), ["2010s", "2000s", "1990s", "1980s", "Rock", "Pop", "Queen", "The 1975", "Queens of the Stone Age"]);
+        assert_eq!(names("best of"), ["2010s", "2000s", "1990s", "1980s", "Rock", "Pop", "Queen", "The 1975", "Queens of the Stone Age", "U.S. Girls"]);
         assert_eq!(names("best of que"), ["Queen", "Queens of the Stone Age"]);
         assert_eq!(names("Best of the 90's"), ["1990s", "1990s Rock"]);
         assert_eq!(names("best of 80s ro"), ["1980s Rock"]);
@@ -308,6 +314,8 @@ mod tests {
         assert_eq!(names("90s"), ["1990s"]);
         assert_eq!(names("que"), [""; 0]);
         assert_eq!(names(""), [""; 0]);
+        // However it's punctuated.
+        for typed in ["u.s. girls", "u.s girls", "us girls", "best of us gir"] { assert_eq!(names(typed), ["U.S. Girls"], "{typed}"); }
 
         // An artist's mix is their own songs, and not simply all of them.
         let queen = lib.best_suggestions(None, "queen").unwrap().remove(0).best;

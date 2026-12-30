@@ -118,6 +118,8 @@ Beyond the LMS compatibility layer described in the README:
 * "Best of" mixes for an artist, genre, year or decade, or an artist or genre
   within one, ranked by how well known each song is and what the household plays.
   Searching for "best of" suggests them as you type. The assistant can play them too.
+* Search finds names however they're punctuated: "us girls" and "u.s girls" both
+  find U.S. Girls, and "acdc" finds AC/DC.
 * Back/forward keep scroll positions and close open menus and dialogs (asking
   first if an editor has unsaved changes).
 

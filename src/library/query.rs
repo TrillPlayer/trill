@@ -80,7 +80,11 @@ struct Search {
 #[derive(Debug, PartialEq)]
 enum Term {
     Word(String),
-    Phrase(String),
+    /// Something punctuated, or initials: "u.s", "ac/dc", "r e m". Matches
+    /// its parts apart or closed up.
+    Split(Vec<String>, String),
+    /// The phrase folded, and with its punctuation closed up.
+    Phrase(String, String),
 }
 
 impl Term {
@@ -89,14 +93,20 @@ impl Term {
     fn literal(&self) -> String {
         match self {
             Term::Word(word) => format!("\"{word}\"*"),
-            Term::Phrase(phrase) => format!("\"{phrase}\""),
+            Term::Split(parts, joined) => {
+                let parts = parts.iter().map(|part| format!("\"{part}\"*")).collect::<Vec<_>>().join(" AND ");
+                format!("(({parts}) OR \"{joined}\"*)")
+            }
+            Term::Phrase(phrase, joined) if joined != phrase => format!("(\"{phrase}\" OR \"{joined}\")"),
+            Term::Phrase(phrase, _) => format!("\"{phrase}\""),
         }
     }
 
     /// The folded text, as the title ordering compares it.
-    fn text(&self) -> &str {
+    fn texts(&self) -> &[String] {
         match self {
-            Term::Word(text) | Term::Phrase(text) => text,
+            Term::Word(text) | Term::Phrase(text, _) => std::slice::from_ref(text),
+            Term::Split(parts, _) => parts,
         }
     }
 }
@@ -109,13 +119,33 @@ fn terms(query: &str) -> Vec<Term> {
         let folded = fold(part);
         if i % 2 == 1 {
             if !folded.is_empty() {
-                out.push(Term::Phrase(folded));
+                out.push(Term::Phrase(folded, joined(part)));
             }
         } else {
-            out.extend(folded.split_whitespace().map(|word| Term::Word(word.to_string())));
+            let mut initials = Vec::new();
+            for chunk in part.split_whitespace() {
+                let mut words: Vec<String> = fold(chunk).split_whitespace().map(str::to_string).collect();
+                match words.len() {
+                    0 => {}
+                    1 if words[0].len() == 1 => initials.append(&mut words),
+                    _ => {
+                        out.extend(term(std::mem::take(&mut initials)));
+                        out.extend(term(words));
+                    }
+                }
+            }
+            out.extend(term(initials));
         }
     }
     out
+}
+
+fn term(mut words: Vec<String>) -> Option<Term> {
+    if words.len() > 1 {
+        let joined = words.concat();
+        return Some(Term::Split(words, joined));
+    }
+    words.pop().map(Term::Word)
 }
 
 impl Search {
@@ -124,7 +154,7 @@ impl Search {
         if terms.is_empty() {
             return None;
         }
-        let exact = terms.iter().map(Term::literal).collect::<Vec<_>>().join(" ");
+        let exact = terms.iter().map(Term::literal).collect::<Vec<_>>().join(" AND ");
         // Only loose words get spelling variants, and only the first six of them.
         let mut loose = 0;
         let mut expanded = false;
@@ -135,6 +165,16 @@ impl Search {
                     loose += 1;
                     expanded |= (4..=24).contains(&word.len());
                     fuzzy_word(word)
+                }
+                // Its parts are corrected as if they were typed apart.
+                Term::Split(parts, joined) if loose < 6 => {
+                    let parts = parts.iter().map(|word| {
+                        loose += 1;
+                        if loose > 6 { return format!("\"{word}\"*"); }
+                        expanded |= (4..=24).contains(&word.len());
+                        fuzzy_word(word)
+                    }).collect::<Vec<_>>().join(" AND ");
+                    format!("(({parts}) OR \"{joined}\"*)")
                 }
                 _ => term.literal(),
             })
@@ -651,10 +691,11 @@ impl Library {
         {
             search.add_filter(&self.db, &mut w, "t.id", 't');
             if q.sort.is_none() {
-                let title = fold(query);
-                let words = serde_json::json!(terms(query).iter().map(Term::text).collect::<Vec<_>>());
+                let title = fold(query).replace(' ', "");
+                let words = serde_json::json!(terms(query).iter().flat_map(Term::texts).collect::<Vec<_>>());
                 // Match titles on the same word prefixes as FTS before falling back to credits.
-                natural = "CASE WHEN t.sort = ? THEN 0 WHEN NOT EXISTS (
+                // Spaces don't count in a whole title: "usa" is "U.S.A.".
+                natural = "CASE WHEN replace(t.sort, ' ', '') = ? THEN 0 WHEN NOT EXISTS (
                     SELECT 1 FROM json_each(?) AS word WHERE instr(' ' || t.sort, ' ' || word.value) = 0
                 ) THEN 1 ELSE 2 END, t.sort, t.id";
                 exact_order = Some(search.exact_first("t.id", 't', natural));
@@ -792,10 +833,10 @@ impl Library {
 fn quoted_phrases_skip_spelling_correction() {
     assert_eq!(
         terms("love \"Hey Jude\" beatles"),
-        vec![Term::Word("love".into()), Term::Phrase("hey jude".into()), Term::Word("beatles".into())]
+        vec![Term::Word("love".into()), Term::Phrase("hey jude".into(), "hey jude".into()), Term::Word("beatles".into())]
     );
-    assert_eq!(terms("\u{201c}Abbey Road\u{201d}"), vec![Term::Phrase("abbey road".into())]);
-    assert_eq!(terms("\"unclosed phr"), vec![Term::Phrase("unclosed phr".into())]);
+    assert_eq!(terms("\u{201c}Abbey Road\u{201d}"), vec![Term::Phrase("abbey road".into(), "abbey road".into())]);
+    assert_eq!(terms("\"unclosed phr"), vec![Term::Phrase("unclosed phr".into(), "unclosed phr".into())]);
     assert_eq!(terms("\"\" x"), vec![Term::Word("x".into())]);
     let search = Search::new("\"Hello\"").unwrap();
     assert_eq!(search.fuzzy, "\"hello\"");
@@ -803,7 +844,7 @@ fn quoted_phrases_skip_spelling_correction() {
     let search = Search::new("helo \"Hey Jude\"").unwrap();
     assert!(search.fuzzy.starts_with("(\"helo\"* OR "));
     assert!(search.fuzzy.ends_with(" AND \"hey jude\""));
-    assert_eq!(search.exact, "\"helo\"* \"hey jude\"");
+    assert_eq!(search.exact, "\"helo\"* AND \"hey jude\"");
 
     use crate::library::scan::{RawTrack, apply};
     let dir = std::env::temp_dir().join(format!("trill-quoted-search-{}", crate::security::random_hex(8)));
@@ -831,6 +872,58 @@ fn quoted_phrases_skip_spelling_correction() {
     assert_eq!(titles("\"hel\""), Vec::<String>::new());
     assert_eq!(titles("\"hey jude\""), ["Hey Jude"]);
     assert_eq!(titles("hey jude"), ["Hey Jude", "Jude Hey"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn names_are_found_however_they_are_punctuated() {
+    use crate::library::scan::{RawTrack, apply};
+    let dir = std::env::temp_dir().join(format!("trill-punctuation-{}", crate::security::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("lib.db");
+    let lib = Library::open(&path).unwrap();
+    let tracks = ["U.S. Girls", "R.E.M.", "AC/DC", "Fenix*TX", "MØ", "Earth, Wind & Fire", "Jay-Z", "ABBA", "The Bee Gees"].iter().enumerate()
+        .map(|(n, artist)| RawTrack {
+            kind: Some(Kind::Music), path: format!("/music/{n}/1.mp3").into(), title: format!("Song {n}"), album: format!("Live {n}"),
+            artists: vec![artist.to_string()], album_artists: vec![artist.to_string()], ..Default::default()
+        }).chain([RawTrack {
+            kind: Some(Kind::Music), path: "/music/9/1.mp3".into(), title: "Born in the U.S.A.".into(), album: "Born in the U.S.A.".into(), ..Default::default()
+        }]).collect();
+    lib.db.write(|c| apply(c, &[("/music".into(), Kind::Music)], tracks, &[])).unwrap();
+    let check = |lib: &Library| {
+        for (artist, searches) in [
+            ("U.S. Girls", &["U.S. Girls", "u.s girls", "us girls", "u s girls", "u.s. gir", "us grils", "\"us girls\"", "\"u.s. girls\""][..]),
+            ("R.E.M.", &["r.e.m.", "R.E.M", "rem", "r e m", "r. e. m."]),
+            ("AC/DC", &["ac/dc", "acdc", "ac dc", "ac-dc"]),
+            ("Fenix*TX", &["fenix*tx", "fenixtx", "fenix tx"]),
+            ("MØ", &["mø", "mo"]),
+            ("Earth, Wind & Fire", &["earth wind and fire", "earth, wind & fire", "earth wind fire", "\"earth wind and fire\""]),
+            ("Jay-Z", &["jay z", "jayz", "jay-z"]),
+            ("ABBA", &["abba", "A.B.B.A.", "a b b a"]),
+        ] {
+            for search in searches {
+                let artists = lib.artists(None, &ArtistQuery { search: Some(search), ..Default::default() }, 0, 50).1;
+                assert_eq!(artists.first().map(|a| a.name.as_str()), Some(artist), "{search}");
+                let songs = lib.tracks(None, &TrackQuery { search: Some(search), ..Default::default() }, 0, 50).1;
+                assert!(songs.iter().any(|t| t.artists.iter().any(|a| a.1 == artist)), "songs for {search}");
+            }
+        }
+        for search in ["born in the usa", "born in the u.s.a"] {
+            assert_eq!(lib.albums(None, &AlbumQuery { search: Some(search), ..Default::default() }, 0, 50).0, 1, "{search}");
+            assert_eq!(lib.tracks(None, &TrackQuery { search: Some(search), ..Default::default() }, 0, 50).0, 1, "{search}");
+        }
+        assert_eq!(lib.artists(None, &ArtistQuery { search: Some("us boys"), ..Default::default() }, 0, 50).0, 0);
+    };
+    check(&lib);
+    // An index from before this is brought up to date when it's opened.
+    lib.db.write(|c| c.execute_batch(
+        "UPDATE fts SET text = (SELECT name FROM artists WHERE id = ref) WHERE kind = 'r';
+         UPDATE fts SET text = (SELECT title FROM albums WHERE id = ref) WHERE kind = 'a';
+         UPDATE fts SET text = (SELECT t.title || ' ' || COALESCE(group_concat(a.name, ' '), '') FROM tracks t LEFT JOIN track_artists ta ON ta.track_id = t.id
+           LEFT JOIN artists a ON a.id = ta.artist_id WHERE t.id = ref) WHERE kind = 't';
+         DELETE FROM settings WHERE key = 'fts_joined';")).unwrap();
+    drop(lib);
+    check(&Library::open(&path).unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -5643,6 +5643,18 @@ function relatedChip(x) {
   return x.artist_id ? h("a", { class: "chip", href: `#/artist/${x.artist_id}` }, x.name)
     : h("span", { class: "chip missing" }, h("a", { href: `#/artist/name/${enc(x.name)}`, title: "Not in your library: see what they've made" }, x.name), pluginActions("related_artist.missing", { artist: x.name }, true));
 }
+// Whether a name has every word of a search, with or without its punctuation:
+// "us girls", "u.s girls" and "u s girls" all find "U.S. Girls".
+function nameMatcher(term) {
+  const plain = (s) => s.normalize("NFD").replace(/[\p{M}'\u2018\u2019]/gu, "").toLowerCase();
+  const apart = (s) => plain(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const joined = (s) => plain(s).split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, "")).filter(Boolean);
+  const searches = [apart(term), joined(term)].filter((words) => words.length);
+  return (name) => {
+    const forms = [apart(name).join(" "), joined(name).join(" ")];
+    return searches.some((words) => words.every((w) => forms.some((f) => f.includes(w))));
+  };
+}
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;
   const P = S.pid;
@@ -5651,8 +5663,8 @@ async function searchView(term) {
     rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
     rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] })),
     rpc(P, ["bestof", "suggest", `term:${term}`]).then((r) => r.suggest_loop || []).catch(() => [])]);
-  const words = term.toLowerCase().replace(/["\u201c\u201d]/g, " ").split(/\s+/).filter(Boolean);
-  const series = (sr.series_loop || []).filter((se) => words.every((w) => se.name.toLowerCase().includes(w)));
+  const matches = nameMatcher(term);
+  const series = (sr.series_loop || []).filter((se) => matches(se.name));
   const sections = [
     ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => collection(h("a", { href: `#/artist/${a.id}` }, a.artist), a.artist, [`artist_id:${a.id}`, `source:${a.artist}`])))],
     ["albums", al.count, "Album", "Albums", () => grid(al.albums_loop, albumTile, ["", ""])],
@@ -5696,7 +5708,7 @@ async function searchView(term) {
   providers.push({
     key: "live-stations", name: "Live stations",
     query: () => liveStations(P).then((stations) => stations
-      .filter(({ station }) => words.every((word) => station.title.toLowerCase().includes(word)))),
+      .filter(({ station }) => matches(station.title))),
     render: (items) => h("div", { class: "stations" }, items.map(({ provider, station }) => stationCard(provider, station, null, P))),
   });
   const queryHash = location.hash.split("/").slice(0, 3).join("/");

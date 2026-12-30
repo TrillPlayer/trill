@@ -218,13 +218,16 @@ pub struct DirInfo {
     pub path: PathBuf,
 }
 
+fn ascii(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() { s.into() } else { deunicode::deunicode(s).into() }
+}
+
 /// Fold a string for searching / sorting: transliterate to ASCII, lowercase,
 /// keep alphanumerics, collapse whitespace.
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut space = true;
-    let ascii: std::borrow::Cow<str> = if s.is_ascii() { s.into() } else { deunicode::deunicode(s).into() };
-    for c in ascii.chars() {
+    for c in ascii(s).chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
             space = false;
@@ -239,13 +242,48 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// Text for the search index. Searches lose their apostrophes ("you're"
-/// becomes "youre"), so the index does too: otherwise it holds "you" and "re".
-pub fn fts_text(s: &str) -> String {
-    s.chars().filter(|c| !matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02bc}')).collect()
+/// Like `fold`, but punctuation closes up instead of parting words: "U.S.
+/// Girls" is "us girls" and "AC/DC" is "acdc". Initials close up when they're
+/// spaced out too ("R. E. M."), and a lone "&" or "+" is "and".
+pub fn joined(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut initials = false;
+    for part in ascii(s).split_whitespace() {
+        let mut word = fold(part).replace(' ', "");
+        if word.is_empty() {
+            if !matches!(part, "&" | "+") { continue; }
+            word.push_str("and");
+        }
+        let initial = word.len() == 1;
+        if !out.is_empty() && !(initial && initials) { out.push(' '); }
+        out.push_str(&word);
+        initials = initial;
+    }
+    out
 }
 
-/// SQL doing what `fts_text` does, for index rows written before it.
+/// Whether a name has every word of a search, however either is punctuated.
+pub fn name_matches(name: &str, search: &str) -> bool {
+    let names = [fold(name), joined(name)];
+    [fold(search), joined(search)].iter().any(|s| !s.is_empty() && s.split(' ').all(|w| names.iter().any(|n| n.contains(w))))
+}
+
+/// Text for the search index. Searches lose their apostrophes ("you're"
+/// becomes "youre"), so the index does too: otherwise it holds "you" and "re".
+/// Punctuated text is there twice, as written and `joined`, so "U.S. Girls"
+/// is found by "u s girls" and "us girls".
+pub fn fts_text(s: &str) -> String {
+    let mut text: String = s.chars().filter(|c| !matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02bc}')).collect();
+    let joined = joined(&text);
+    let lower = text.to_lowercase();
+    if !joined.is_empty() && !lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).eq(joined.split(' ')) {
+        text.push(' ');
+        text.push_str(&joined);
+    }
+    text
+}
+
+/// SQL dropping the apostrophes `fts_text` does, for index rows written before it.
 const FTS_STRIP_APOSTROPHES: &str = "replace(replace(replace(replace(text, char(39), ''), char(8217), ''), char(8216), ''), char(700), '')";
 
 /// Sort key: folded with leading articles removed.
@@ -443,6 +481,19 @@ impl Db {
                  UPDATE fts SET text = {FTS_STRIP_APOSTROPHES} WHERE kind = 't' AND text <> {FTS_STRIP_APOSTROPHES};
                  INSERT INTO settings(key, value) VALUES('fts_composers', '1');",
             ))?;
+        }
+        // Punctuated names are found with the punctuation left out.
+        if !w.prepare("SELECT 1 FROM settings WHERE key = 'fts_joined'")?.exists([])? {
+            let tx = w.transaction()?;
+            let rows = tx.prepare("SELECT rowid, text FROM fts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<DbResult<Vec<(i64, String)>>>()?;
+            for (id, text) in rows {
+                let new = fts_text(&text);
+                if new != text {
+                    tx.prepare_cached("UPDATE fts SET text = ?2 WHERE rowid = ?1")?.execute(params![id, new])?;
+                }
+            }
+            tx.execute("INSERT INTO settings(key, value) VALUES('fts_joined', '1')", [])?;
+            tx.commit()?;
         }
         let v: Option<i64> = w
             .query_row("SELECT value FROM meta WHERE key='schema'", [], |r| r.get::<_, String>(0))
@@ -945,5 +996,16 @@ mod tests {
         assert_eq!(sort_key("The Beatles"), "beatles");
         assert_eq!(sort_key("The"), "the");
         assert_eq!(fold("AC/DC"), "ac dc");
+        assert_eq!(joined("AC/DC"), "acdc");
+        assert_eq!(joined("U.S. Girls"), "us girls");
+        assert_eq!(joined("R. E. M."), "rem");
+        assert_eq!(joined("Earth, Wind & Fire"), "earth wind and fire");
+        assert_eq!(joined("..."), "");
+        assert_eq!(fts_text("Hey, Jude"), "Hey, Jude");
+        assert_eq!(fts_text("The Notorious B.I.G."), "The Notorious B.I.G. the notorious big");
+        for typed in ["us girls", "u.s girls", "U.S. Girls", "u s girls"] {
+            assert!(name_matches("U.S. Girls", typed) && name_matches("US Girls", typed), "{typed}");
+        }
+        assert!(!name_matches("U.S. Girls", "us boys") && !name_matches("U.S. Girls", "."));
     }
 }
