@@ -203,6 +203,17 @@ impl Search {
     }
 }
 
+/// A folded name as compared with a whole search: spaces and "and" don't
+/// count, so "rem" is "R.E.M." and "earth wind and fire" is "Earth, Wind & Fire".
+fn whole(folded: &str) -> Value {
+    Value::Text(folded.replace(" and ", " ").replace(' ', ""))
+}
+
+/// SQL doing what `whole` does.
+fn whole_sql(column: &str) -> String {
+    format!("replace(replace({column}, ' and ', ' '), ' ', '')")
+}
+
 fn fuzzy_word(word: &str) -> String {
     let prefix = format!("\"{word}\"*");
     // Keep short queries precise, and limit the size of the FTS expression.
@@ -426,8 +437,8 @@ impl Library {
             }
         };
         if let Some(search) = search.filter(|_| q.sort == AlbumSort::Title) {
-            let order = search.exact_first("al.id", 'a', "al.sort, al.year, al.id");
-            return self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (&order, &[Value::Text(search.exact)]), start, count, album_from_row);
+            let order = search.exact_first("al.id", 'a', &format!("{} <> ?, al.sort, al.year, al.id", whole_sql("al.sort")));
+            return self.count_and(ALBUM_COLS, ALBUM_FROM, &w, (&order, &[Value::Text(search.exact), whole(&sort_key(q.search.unwrap_or_default()))]), start, count, album_from_row);
         }
         self.count_and(ALBUM_COLS, from, &w, (order, &[]), start, count, album_from_row)
     }
@@ -478,7 +489,8 @@ impl Library {
         let search = q.search.and_then(Search::new);
         let (order, order_vals) = if let Some(search) = search {
             search.add_filter(&self.db, &mut w, "a.id", 'r');
-            (search.exact_first("a.id", 'r', "a.sort, a.id"), vec![Value::Text(search.exact)])
+            (search.exact_first("a.id", 'r', &format!("{} <> ?, a.sort, a.id", whole_sql("a.sort"))),
+                vec![Value::Text(search.exact), whole(&sort_key(q.search.unwrap_or_default()))])
         } else {
             ("a.sort".to_string(), vec![])
         };
@@ -691,15 +703,16 @@ impl Library {
         {
             search.add_filter(&self.db, &mut w, "t.id", 't');
             if q.sort.is_none() {
-                let title = fold(query).replace(' ', "");
-                let words = serde_json::json!(terms(query).iter().flat_map(Term::texts).collect::<Vec<_>>());
-                // Match titles on the same word prefixes as FTS before falling back to credits.
-                // Spaces don't count in a whole title: "usa" is "U.S.A.".
-                natural = "CASE WHEN replace(t.sort, ' ', '') = ? THEN 0 WHEN NOT EXISTS (
-                    SELECT 1 FROM json_each(?) AS word WHERE instr(' ' || t.sort, ' ' || word.value) = 0
-                ) THEN 1 ELSE 2 END, t.sort, t.id";
-                exact_order = Some(search.exact_first("t.id", 't', natural));
-                order_vals = vec![Value::Text(search.exact), Value::Text(title), Value::Text(words.to_string())];
+                let words = Value::Text(serde_json::json!(terms(query).iter().flat_map(Term::texts).collect::<Vec<_>>()).to_string());
+                // The whole title, titles with every word, songs by exactly that artist,
+                // titles on the same word prefixes as FTS, then any other credits.
+                let by_title = format!("CASE WHEN {} = ? THEN 0
+                    WHEN NOT EXISTS (SELECT 1 FROM json_each(?) AS word WHERE instr(' ' || t.sort || ' ', ' ' || word.value || ' ') = 0) THEN 1
+                    WHEN EXISTS (SELECT 1 FROM track_artists ta JOIN artists x ON x.id = ta.artist_id WHERE ta.track_id = t.id AND ta.role = 0 AND {} = ?) THEN 2
+                    WHEN NOT EXISTS (SELECT 1 FROM json_each(?) AS word WHERE instr(' ' || t.sort, ' ' || word.value) = 0) THEN 3
+                    ELSE 4 END, t.sort, t.id", whole_sql("t.sort"), whole_sql("x.sort"));
+                exact_order = Some(search.exact_first("t.id", 't', &by_title));
+                order_vals = vec![Value::Text(search.exact), whole(&fold(query)), words.clone(), whole(&sort_key(query)), words];
             }
         }
         w.view(view, "t.id", "t");
@@ -924,6 +937,28 @@ fn names_are_found_however_they_are_punctuated() {
          DELETE FROM settings WHERE key = 'fts_joined';")).unwrap();
     drop(lib);
     check(&Library::open(&path).unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn whole_names_come_before_partial_ones() {
+    use crate::library::scan::{RawTrack, apply};
+    let dir = std::env::temp_dir().join(format!("trill-whole-names-{}", crate::security::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = Library::open(&dir.join("lib.db")).unwrap();
+    let tracks = [("A Day to Remember", "A Remix", "A Remedy"), ("R.E.M.", "Drive", "R.E.M."), ("Rema", "Calm Down", "Rave"), ("Sleepers", "REM Sleep", "Dreams")]
+        .iter().enumerate().map(|(n, (artist, title, album))| RawTrack {
+            kind: Some(Kind::Music), path: format!("/music/{n}/1.mp3").into(), title: title.to_string(), album: album.to_string(),
+            artists: vec![artist.to_string()], album_artists: vec![artist.to_string()], ..Default::default()
+        }).collect();
+    lib.db.write(|c| apply(c, &[("/music".into(), Kind::Music)], tracks, &[])).unwrap();
+    for search in ["rem", "REM", "r.e.m", "R.E.M."] {
+        let artists = lib.artists(None, &ArtistQuery { search: Some(search), ..Default::default() }, 0, 50).1;
+        assert_eq!(artists.iter().take(2).map(|a| a.name.as_str()).collect::<Vec<_>>(), ["R.E.M.", "A Day to Remember"], "{search}");
+        assert_eq!(lib.albums(None, &AlbumQuery { search: Some(search), ..Default::default() }, 0, 50).1[0].title, "R.E.M.", "{search}");
+    }
+    let songs = lib.tracks(None, &TrackQuery { search: Some("rem"), ..Default::default() }, 0, 50).1.into_iter().map(|t| t.title).collect::<Vec<_>>();
+    assert_eq!(songs, ["REM Sleep", "Drive", "A Remix", "Calm Down"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
