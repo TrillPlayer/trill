@@ -81,7 +81,7 @@ pub fn clip(s: &str, max: usize) -> String {
 
 /// An admin caller for the assistant's own runs.
 fn agent_caller() -> Caller {
-    Caller { ip: None, mac: None, admin: true, restriction: None, user: Some(crate::agents::user("Trill assistant")) }
+    Caller { ip: None, mac: None, admin: true, restriction: None, user: Some(crate::agents::user("Trill assistant")), device: None }
 }
 
 pub fn routes() -> Router<Arc<Server>> {

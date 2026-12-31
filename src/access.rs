@@ -28,6 +28,8 @@ pub struct Caller {
     pub restriction: Option<Restriction>,
     /// The person signed in or associated with this controller address.
     pub user: Option<crate::users::User>,
+    /// The name the Trill app gave for the device it's on.
+    pub device: Option<String>,
 }
 
 impl Caller {
@@ -139,7 +141,7 @@ pub async fn identify(server: &Arc<Server>, ip: IpAddr, via: Via, session: Optio
     callers.retain(|c| c.ip != seen.ip || c.user_agent != seen.user_agent || c.via != seen.via);
     callers.push_front(seen);
     callers.truncate(64);
-    Caller { ip: Some(ip), mac, admin, restriction, user }
+    Caller { ip: Some(ip), mac, admin, restriction, user, device: None }
 }
 
 #[cfg(test)]

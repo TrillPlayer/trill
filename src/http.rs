@@ -736,7 +736,10 @@ async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
         None => Ok(None),
     };
     match crate::audit::list(&server.lib.db, &filter).and_then(|events| summary.map(|s| (events, s))) {
-        Ok((events, summary)) => axum::Json(json!({"events":events, "summary":summary})).into_response(),
+        Ok((mut events, summary)) => {
+            for event in &mut events { crate::commands::fill_in_activity(&server, event); }
+            axum::Json(json!({"events":events, "summary":summary})).into_response()
+        }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
     }
 }
@@ -1498,10 +1501,22 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
 
 pub(crate) async fn identify_http(server: &Arc<Server>, addr: SocketAddr, headers: &HeaderMap, via: access::Via) -> access::Caller {
     if let Some(agent) = crate::agents::agent(server.cfg.source.as_deref(), addr.ip(), headers) {
-        return access::Caller { ip: Some(addr.ip()), mac: None, admin: true, restriction: None, user: Some(agent) };
+        return access::Caller { ip: Some(addr.ip()), mac: None, admin: true, restriction: None, user: Some(agent), device: None };
     }
     let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    access::identify(server, addr.ip(), via, session_token(headers).as_deref(), user_agent).await
+    let mut caller = access::identify(server, addr.ip(), via, session_token(headers).as_deref(), user_agent).await;
+    // Only for the activity log, and only from someone signed in.
+    if caller.user.is_some() {
+        caller.device = headers.get("x-trill-device").and_then(|v| v.to_str().ok()).and_then(device_name);
+    }
+    caller
+}
+
+/// The app's name for its device, percent-encoded to fit in a header.
+fn device_name(value: &str) -> Option<String> {
+    let name: String = percent_encoding::percent_decode_str(value).decode_utf8().ok()?
+        .chars().filter(|c| !c.is_control()).take(63).collect();
+    Some(name.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 // ------------------------------------------------------------------ people & sign-in

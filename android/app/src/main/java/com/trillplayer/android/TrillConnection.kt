@@ -78,6 +78,8 @@ internal class TrillConnection(private val context: Context) {
     private val prefs = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val networkManager = context.getSystemService(ConnectivityManager::class.java)
     private val json = "application/json".toMediaType()
+    // Names this device in the server's activity log.
+    private val deviceName = Uri.encode(phonePlayerName(context))
 
     init {
         // Covers and artist pictures, kept as long as the server says
@@ -334,6 +336,7 @@ internal class TrillConnection(private val context: Context) {
             "Invalid Trill request"
         }
         val request = Request.Builder().url(url).header("User-Agent", "Trill Android")
+            .header("X-Trill-Device", deviceName)
         cookie?.let { request.header("Cookie", it) }
         headers.forEach { (name, value) -> request.header(name, value) }
         // Only pictures go in the disk cache, never anyone's data.

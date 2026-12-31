@@ -53,7 +53,7 @@ pub fn list(db: &Db, filter: &Filter) -> rusqlite::Result<Vec<Value>> {
     };
     let limit = filter.limit.unwrap_or(100).clamp(1, 500);
     db.read(|conn| {
-        let mut statement = conn.prepare_cached(&format!("SELECT id, at_ms, kind, user_id, user_name, player, detail, source
+        let mut statement = conn.prepare_cached(&format!("SELECT id, at_ms, kind, user_id, user_name, player, detail, source, link
           FROM audit_event WHERE {WHERE}
             AND (?7 IS NULL OR id < ?7) AND (?8 IS NULL OR id > ?8)
           ORDER BY id {} LIMIT ?9", if filter.asc == Some(true) { "ASC" } else { "DESC" }))?;
@@ -62,7 +62,7 @@ pub fn list(db: &Db, filter: &Filter) -> rusqlite::Result<Vec<Value>> {
             |row| Ok(json!({"id":row.get::<_,i64>(0)?,"at":row.get::<_,i64>(1)?,"kind":row.get::<_,String>(2)?,
                 "user_id":row.get::<_,Option<i64>>(3)?,"user":row.get::<_,Option<String>>(4)?,
                 "player":row.get::<_,Option<String>>(5)?,"detail":row.get::<_,String>(6)?,
-                "source":row.get::<_,Option<String>>(7)?})))?.collect()
+                "source":row.get::<_,Option<String>>(7)?,"link":row.get::<_,Option<String>>(8)?})))?.collect()
     })
 }
 
@@ -90,30 +90,94 @@ impl Server {
         player: Option<&str>,
         detail: impl Into<String>,
     ) {
-        self.audit_from(kind, user, player, detail, None);
+        self.record(kind, user, player, detail.into(), None, None);
     }
 
-    /// An event with where it came from (a device or address).
-    pub fn audit_from(
-        &self,
-        kind: &'static str,
-        user: Option<&User>,
-        player: Option<&str>,
-        detail: impl Into<String>,
-        source: Option<String>,
-    ) {
+    /// A player command that worked, with where it came from (a device or
+    /// address) and, when it played something, a link to that.
+    pub fn audit_command(&self, kind: &'static str, user: Option<&User>, player: &str, detail: String, link: Option<String>, source: Option<String>) {
+        self.record(kind, user, Some(player), detail, link, source);
+    }
+
+    fn record(&self, kind: &'static str, user: Option<&User>, player: Option<&str>, detail: String, link: Option<String>, source: Option<String>) {
         let user = user.map(|u| (u.id, u.name.clone()));
         let player = player.map(str::to_owned);
-        let detail = detail.into();
         let lib = Arc::clone(&self.lib);
         let at = chrono::Utc::now().timestamp_millis();
         tokio::task::spawn_blocking(move || {
-            let result = lib.db.write(|conn| conn.execute(
-                "INSERT INTO audit_event(at_ms, kind, user_id, user_name, player, detail, source) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![at, kind, user.as_ref().map(|u| u.0), user.as_ref().map(|u| &u.1), player, detail, source]));
+            let result = lib.db.write(|conn| {
+                let tx = conn.transaction()?;
+                let user_id = user.as_ref().map(|u| u.0);
+                let (at, detail) = match volume_move(&detail) {
+                    Some(moved) => merge_volume(&tx, at, user_id, player.as_deref(), source.as_deref(), moved)?,
+                    None => (at, detail),
+                };
+                tx.execute(
+                    "INSERT INTO audit_event(at_ms, kind, user_id, user_name, player, detail, source, link) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![at, kind, user_id, user.as_ref().map(|u| &u.1), player, detail, source, link])?;
+                tx.commit()
+            });
             if let Err(error) = result {
                 tracing::warn!(%error, kind, "could not record activity");
             }
         });
+    }
+}
+
+/// Volume changes this close together are one movement.
+const VOLUME_GAP_MS: i64 = 60_000;
+
+pub fn volume_moved(from: u8, to: u8) -> String {
+    format!("Volume from {from} to {to}")
+}
+
+fn volume_move(detail: &str) -> Option<(u8, u8)> {
+    let (from, to) = detail.strip_prefix("Volume from ")?.split_once(" to ")?;
+    Some((from.parse().ok()?, to.parse().ok()?))
+}
+
+/// Take in the same device's last volume change if it was under a minute
+/// ago: that event goes, and the new one covers both.
+fn merge_volume(conn: &rusqlite::Connection, at: i64, user: Option<i64>, player: Option<&str>, source: Option<&str>, (from, to): (u8, u8)) -> rusqlite::Result<(i64, String)> {
+    use rusqlite::OptionalExtension;
+    let last: Option<(i64, i64, String)> = conn.prepare_cached(
+        "SELECT id, at_ms, detail FROM audit_event WHERE player IS ?1 AND user_id IS ?2 AND source IS ?3
+           AND kind = 'player.command' AND detail LIKE 'Volume from %' AND at_ms >= ?4 ORDER BY id DESC LIMIT 1")?
+        .query_row(params![player, user, source, at - VOLUME_GAP_MS], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    let Some((id, last_at, (first, latest))) = last.and_then(|(id, at, detail)| Some((id, at, volume_move(&detail)?))) else {
+        return Ok((at, volume_moved(from, to)));
+    };
+    conn.execute("DELETE FROM audit_event WHERE id = ?1", [id])?;
+    // Two changes at almost the same moment can be written out of order.
+    Ok((at.max(last_at), volume_moved(first, if last_at > at { latest } else { to })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_changes_close_together_are_one() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE audit_event(id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, kind TEXT NOT NULL,
+            user_id INTEGER, user_name TEXT, player TEXT, detail TEXT NOT NULL, source TEXT, link TEXT)").unwrap();
+        let turn = |at: i64, source: &str, from: u8, to: u8| {
+            let (at, detail) = merge_volume(&conn, at, None, Some("p"), Some(source), (from, to)).unwrap();
+            conn.execute("INSERT INTO audit_event(at_ms, kind, player, detail, source) VALUES (?1, 'player.command', 'p', ?2, ?3)",
+                params![at, detail, source]).unwrap();
+        };
+        turn(0, "Phone", 20, 25);
+        turn(50_000, "Phone", 25, 30);
+        turn(55_000, "Radio", 30, 28);
+        turn(100_000, "Phone", 28, 40);
+        turn(99_990, "Phone", 30, 35); // written late
+        turn(170_000, "Phone", 40, 10);
+        let all: Vec<(i64, String, String)> = conn.prepare("SELECT at_ms, source, detail FROM audit_event ORDER BY at_ms").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(all, [
+            (55_000, "Radio".into(), "Volume from 30 to 28".into()),
+            (100_000, "Phone".into(), "Volume from 20 to 40".into()),
+            (170_000, "Phone".into(), "Volume from 40 to 10".to_string()),
+        ]);
     }
 }

@@ -78,6 +78,9 @@ with `"plays": true` (icon `play`, no form) finds the song and answers
 Trill queues the first as `plugin:<id>:track:<key>` on the person's player
 and plays it now, keeping the rest of the queue.
 
+`"track_page": "https://example.com/watch?v={id}"` in the manifest is where
+people can see a song, with `{id}` for its key. The activity log links to it.
+
 Nothing is fetched until the song is about to play. Then Trill calls
 `{"operation": "fetch", "id": key, "settings"}`, and the plugin answers
 `{"url", "ext", "size"}`: an address on one of its `stream_hosts` and the

@@ -437,6 +437,16 @@ impl Db {
         if !w.prepare("SELECT 1 FROM pragma_table_info('audit_event') WHERE name = 'source'")?.exists([])? {
             w.execute_batch("ALTER TABLE audit_event ADD COLUMN source TEXT")?;
         }
+        // Then a link to what was played, and a kind of its own for playing.
+        if !w.prepare("SELECT 1 FROM pragma_table_info('audit_event') WHERE name = 'link'")?.exists([])? {
+            w.execute_batch(
+                "BEGIN;
+                 ALTER TABLE audit_event ADD COLUMN link TEXT;
+                 UPDATE audit_event SET kind = 'player.play' WHERE kind = 'player.command'
+                   AND (detail LIKE 'Played _%' OR detail LIKE 'Queued _%' OR detail LIKE 'Added _% to the queue');
+                 COMMIT;",
+            )?;
+        }
         w.execute_batch("CREATE INDEX IF NOT EXISTS audit_event_kind ON audit_event(kind, id DESC)")?;
         // Favourites gained an owner (NULL = everyone).
         let has_player: bool = w.prepare("SELECT 1 FROM pragma_table_info('favorites') WHERE name = 'player'")?.exists([])?;

@@ -8673,7 +8673,8 @@ async function preferencesView(section) {
 
 const ACTIVITY_KINDS = [
   ["", "All events"],
-  ["player.command", "Playback"],
+  ["player.play,guide.play,tour.play", "What was played"],
+  ["player.play,player.command", "Playing and controls"],
   ["player.connected,player.disconnected,player.forgotten", "Connections"],
   ["album.removed,album.remove_failed,album.restored", "Library"],
 ];
@@ -8687,7 +8688,8 @@ const ACTIVITY_OLD = { "play": "Played", "stop": "Stopped", "pause": "Paused or 
   "playlist index": "Jumped in the queue", "playlist jump": "Jumped in the queue", "playlist delete": "Removed a song from the queue",
   "playlist clear": "Cleared the queue", "playlist move": "Moved a song in the queue", "playlist shuffle": "Changed shuffle",
   "playlist repeat": "Changed repeat", "playlist control": "Played from the library", "queue restore": "Restored an earlier queue" };
-const ACTIVITY_EVENT = { "player.command": ["Playback", "play"], "player.connected": ["Connected", "good"],
+const ACTIVITY_EVENT = { "player.play": ["Played", "play"], "guide.play": ["Played", "play"], "tour.play": ["Played", "play"],
+  "player.command": ["Control", "quiet"], "player.connected": ["Connected", "good"],
   "player.disconnected": ["Disconnected", "quiet"], "player.forgotten": ["Forgotten", "quiet"], "album.removed": ["Album removed", "library"],
   "album.restored": ["Album put back", "library"], "album.remove_failed": ["Removal failed", "bad"] };
 
@@ -8696,8 +8698,40 @@ function activityWhat(event) {
     case "player.connected": return event.detail.match(/\(([^)]*)\)\s*$/)?.[1] ? `from ${event.detail.match(/\(([^)]*)\)\s*$/)[1]}` : "";
     case "player.disconnected": case "player.forgotten": return event.detail.replace(/^[^:]*:\s*/, "");
     case "player.command": return ACTIVITY_OLD[event.detail] || event.detail;
+    case "player.play": {
+      // The name of what was played opens it.
+      const [, before, name, after] = event.detail.match(/^([^“]*)(“.*”)([^”]*)$/) || [null, "", event.detail, ""];
+      const away = event.link && !event.link.startsWith("#");
+      return event.link ? [before, h("a", { href: event.link, ...(away ? { target: "_blank", rel: "noopener" } : {}) }, name), after] : event.detail;
+    }
     default: return event.detail;
   }
+}
+// Volume changes less than a minute apart are one movement. The server
+// records them that way; this does the same for older events. Newest first.
+const VOLUME_GAP = 60_000;
+function volumeMove(event) {
+  const [, from, to] = (event.kind === "player.command" && event.detail.match(/^Volume (?:from (\d+) to|set to) (\d+)$/)) || [];
+  return to == null ? null : { from: +(from ?? to), to: +to };
+}
+function mergeVolume(events) {
+  const open = new Map(), rows = [];
+  for (const event of events) {
+    const move = volumeMove(event);
+    if (!move) { rows.push(event); continue; }
+    const key = [event.player, event.user_id, event.source].join("|");
+    const later = open.get(key);
+    if (later && later.oldest - event.at <= VOLUME_GAP) {
+      later.oldest = event.at;
+      later.from = move.from;
+      later.row.detail = later.from === later.to ? `Volume set to ${later.to}` : `Volume from ${later.from} to ${later.to}`;
+    } else {
+      const row = { ...event };
+      open.set(key, { ...move, oldest: event.at, row });
+      rows.push(row);
+    }
+  }
+  return rows;
 }
 
 // A <input type=datetime-local> value for a time, and back.
@@ -8787,7 +8821,8 @@ async function activityView() {
       h("td", { class: "c-source" }, event.source || ""));
   }
   function render() {
-    body.replaceChildren(...st.events.map((e, i) => row(e, st.events[i - 1])));
+    const events = mergeVolume(st.events);
+    body.replaceChildren(...events.map((e, i) => row(e, events[i - 1])));
     status.textContent = st.busy ? "Loading…" : !st.events.length ? "Nothing in this window" : st.older ? "" : "That's everything";
     paintShown();
   }

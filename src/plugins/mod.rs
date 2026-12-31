@@ -193,6 +193,9 @@ pub struct Manifest {
     /// with its `fetch` operation from `stream_hosts` (see `tracks`).
     #[serde(default)]
     pub tracks: bool,
+    /// Where people can see one of those songs, with `{id}` for its key.
+    #[serde(default)]
+    track_page: Option<String>,
     /// Loaded from the data folder's `plugins` (not bundled with Trill).
     #[serde(skip)]
     pub local: bool,
@@ -598,6 +601,13 @@ impl Plugin {
 
     pub fn recorded_source(&self, source: &str) -> bool {
         self.provides_recorded() && self.owns(source) && self.live_id(source).is_none()
+    }
+
+    /// The web page for one of this plugin's songs.
+    pub fn track_page(&self, source: &str) -> Option<String> {
+        let page = self.manifest.track_page.as_deref().filter(|p| p.starts_with("https://"))?;
+        let key = source.strip_prefix(&tracks::prefix(&self.manifest.id))?;
+        Some(page.replace("{id}", &percent_encoding::utf8_percent_encode(key, percent_encoding::NON_ALPHANUMERIC).to_string()))
     }
 
     fn episode_prefix(&self) -> String {
