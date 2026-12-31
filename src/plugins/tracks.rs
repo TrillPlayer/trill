@@ -191,6 +191,10 @@ async fn download(
             break;
         }
     }
+    // A song cut short would sit in the cache and be played and kept that way.
+    if let Some(total) = total.filter(|&t| at < t) {
+        return Err(format!("only {at} of {total} bytes arrived"));
+    }
     out.flush().await.map_err(|e| e.to_string())?;
     drop(out);
     std::fs::rename(&part.0, path).map_err(|e| e.to_string())?;
@@ -279,11 +283,33 @@ impl Drop for Temporary {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
 }
 
+/// Folders made for a song, removed again (if still empty) unless it's kept.
+struct NewFolders(Vec<PathBuf>);
+impl NewFolders {
+    fn create(folders: [&Path; 2]) -> Result<Self, String> {
+        let mut made = Self(vec![]);
+        for dir in folders {
+            match std::fs::create_dir(dir) {
+                Ok(()) => made.0.push(dir.to_path_buf()),
+                Err(_) if dir.is_dir() => {}
+                Err(e) => return Err(format!("Couldn't make {}: {e}", dir.display())),
+            }
+        }
+        Ok(made)
+    }
+}
+impl Drop for NewFolders {
+    fn drop(&mut self) {
+        for dir in self.0.iter().rev() { let _ = std::fs::remove_dir(dir); }
+    }
+}
+
 fn write_tags(path: &Path, tags: &Keep, cover: Option<Vec<u8>>) -> Result<(), lofty::error::LoftyError> {
     use lofty::config::WriteOptions;
     use lofty::file::{AudioFile, TaggedFileExt};
     use lofty::tag::{Accessor, ItemKey, Tag};
-    let mut file = lofty::read_from_path(path)?;
+    // By content: the temporary file's name doesn't say what it holds.
+    let mut file = lofty::probe::Probe::open(path)?.guess_file_type()?.read()?;
     let mut tag = Tag::new(file.primary_tag_type());
     let set = |tag: &mut Tag, key: ItemKey, v: &str| {
         if !v.trim().is_empty() {
@@ -314,6 +340,28 @@ fn write_tags(path: &Path, tags: &Keep, cover: Option<Vec<u8>>) -> Result<(), lo
     Ok(())
 }
 
+/// The cached audio in a clean container, and whether it's Opus.
+async fn rewrap(cached: &Path) -> Result<(Vec<u8>, bool), String> {
+    use crate::audio::job::{Input, Job, Output, run_to_end};
+    let ext = cached.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
+    let opus = matches!(ext.as_str(), "webm" | "opus");
+    let job = Job {
+        input: Input::File { ext },
+        output: if opus { Output::OggOpus } else { Output::Mp4 },
+        seek_ms: 0,
+        sound: None,
+        strict: false,
+    };
+    let input = cached.to_path_buf();
+    let work = tokio::task::spawn_blocking(move || run_to_end(&job, &input, 600 << 20));
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(180), work)
+        .await
+        .map_err(|_| "it took too long")?
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok((bytes, opus))
+}
+
 /// Keep a song in the music library: the cached audio, without
 /// re-encoding, with the given tags and its cover written into the file, as
 /// `<music folder>/<album artist>/<album>/<NN> <title>.m4a`. The library
@@ -325,8 +373,18 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
     if title.is_empty() || album.is_empty() || artist.is_empty() || tags.artist.trim().is_empty() {
         return Err("A kept song needs a title, artist and album".into());
     }
-    let cached = fetch(plugin, source, &cfg.data_dir, cfg.plugins.track_cache_mb).await?;
-    let opus = matches!(cached.extension().and_then(|e| e.to_str()), Some("webm" | "opus"));
+    let mut cached = fetch(plugin, source, &cfg.data_dir, cfg.plugins.track_cache_mb).await?;
+    // Re-wrap the audio in the sandboxed worker (the cache file came from
+    // the internet). A cached copy it can't read is fetched once more.
+    let (bytes, opus) = match rewrap(&cached).await {
+        Ok(done) => done,
+        Err(e) => {
+            tracing::warn!("couldn't read the cached copy of {source} ({e}), fetching it again");
+            std::fs::remove_file(&cached).map_err(|e| e.to_string())?;
+            cached = fetch(plugin, source, &cfg.data_dir, cfg.plugins.track_cache_mb).await?;
+            rewrap(&cached).await.map_err(|e| format!("Couldn't save this song: {e}"))?
+        }
+    };
     let ext = if opus { "opus" } else { "m4a" };
     let dir = root.join(&artist).join(&album);
     for component in [root.join(&artist), dir.clone()] {
@@ -340,34 +398,15 @@ pub async fn keep(plugin: &Arc<Plugin>, source: &str, tags: &Keep, cfg: &crate::
     if dest.exists() {
         return Err(format!("{} is already in the library", dest.display()));
     }
-    let new_folder = !dir.exists();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    let new_folder = std::fs::read_dir(&dir).map_or(true, |mut files| files.next().is_none());
+    let _folders = NewFolders::create([&root.join(&artist), &dir])?;
     // The cover, from the plugin's image hosts only.
     let cover = match tags.art.as_deref().filter(|a| a.starts_with("https://")) {
         Some(url) => crate::artfetch::fetch_image(url).await,
         None => None,
     };
     let nonce = crate::security::random_hex(12);
-    let part = Temporary::create(dir.join(format!(".{nonce}.keeping")), &[])?;
-    // Re-wrap the audio in the sandboxed worker (the cache file came from
-    // the internet), then write the tags and cover here.
-    let job = crate::audio::job::Job {
-        input: crate::audio::job::Input::File { ext: cached.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string() },
-        output: if opus { crate::audio::job::Output::OggOpus } else { crate::audio::job::Output::Mp4 },
-        seek_ms: 0,
-        sound: None,
-        strict: false,
-    };
-    let (input, output) = (cached.clone(), part.0.clone());
-    let work = tokio::task::spawn_blocking(move || {
-        let bytes = crate::audio::job::run_to_end(&job, &input, 600 << 20)?;
-        std::fs::write(&output, bytes)
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(180), work)
-        .await
-        .map_err(|_| "Saving this song timed out")?
-        .map_err(|e| e.to_string())?
-        .map_err(|_| "Couldn't save this song")?;
+    let part = Temporary::create(dir.join(format!(".{nonce}.keeping")), &bytes)?;
     let (path, tags, art) = (part.0.clone(), tags.clone(), cover.clone().filter(|_| !opus));
     tokio::task::spawn_blocking(move || write_tags(&path, &tags, art))
         .await
@@ -412,8 +451,52 @@ mod tests {
         assert!(download(&client, first, &path, Some(10), false).await.unwrap_err().contains("403"));
         assert_eq!(download(&client, base.join("next").unwrap(), &path, None, false).await.unwrap(), Some(9));
         assert_eq!(std::fs::read(&path).unwrap(), b"new audio");
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // Fewer bytes than the song has aren't a song.
+        assert!(download(&client, base.join("next").unwrap(), &path, Some(10), false).await.unwrap_err().contains("only 9 of 10"));
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         std::fs::remove_dir(dir).unwrap();
         server.abort();
+    }
+
+    #[test]
+    fn tags_a_file_whose_name_does_not_say_its_format() {
+        use crate::audio::mux::{Mp4Audio, Ogg};
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::Accessor;
+        let mp4 = Mp4Audio { asc: vec![0x12, 0x10], timescale: 44100, channels: 2, rate: 44100,
+            packets: vec![(vec![0x21, 0x10, 4, 0x60, 0x8c, 0x1c], 1024); 20], edit: None }.write().unwrap();
+        let mut head = b"OpusHead\x01\x02\x38\x01".to_vec();
+        head.extend_from_slice(&48000u32.to_le_bytes());
+        head.extend_from_slice(&[0, 0, 0]);
+        let opus = Ogg::opus(&head, &vec![vec![0xfc, 0xff, 0xfe]; 20], 0).unwrap();
+        let tags = Keep { title: "Song".into(), artist: "Someone".into(), album: "Record".into(), album_artist: String::new(),
+            year: Some(2011), track: Some(3), art: None };
+        let dir = std::env::temp_dir().join(crate::security::random_hex(12));
+        std::fs::create_dir(&dir).unwrap();
+        for (bytes, ext) in [(mp4, "m4a"), (opus, "opus")] {
+            let part = Temporary::create(dir.join(".abc.keeping"), &bytes).unwrap();
+            write_tags(&part.0, &tags, None).unwrap();
+            let kept = dir.join(format!("song.{ext}"));
+            std::fs::rename(&part.0, &kept).unwrap();
+            let file = lofty::read_from_path(&kept).unwrap();
+            let tag = file.primary_tag().unwrap();
+            assert_eq!((tag.title().as_deref(), tag.artist().as_deref(), tag.track()), (Some("Song"), Some("Someone"), Some(3)));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_go_again_unless_a_song_is_kept() {
+        let root = std::env::temp_dir().join(crate::security::random_hex(12));
+        std::fs::create_dir(&root).unwrap();
+        let (artist, album) = (root.join("a"), root.join("a/b"));
+        drop(NewFolders::create([&artist, &album]).unwrap());
+        assert!(!artist.exists());
+        let made = NewFolders::create([&artist, &album]).unwrap();
+        std::fs::write(album.join("song"), b"x").unwrap();
+        drop(made);
+        assert!(album.join("song").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

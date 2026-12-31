@@ -692,7 +692,10 @@ async fn api_track_keep(State(server): S, ConnectInfo(addr): ConnectInfo<SocketA
             server.audit("plugin.keep", me.user.as_ref(), None, format!("{}: kept {} as {}", plugin.manifest.name, r.source, path.display()));
             axum::Json(json!({"ok": true, "path": path, "message": format!("Kept {} in the library", r.tags.title)})).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
+        Err(e) => {
+            tracing::warn!("couldn't keep {}: {e}", r.source);
+            (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response()
+        }
     }
 }
 
