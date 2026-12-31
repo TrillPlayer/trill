@@ -10,8 +10,8 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// The music's level under a voice: 15 dB down.
-pub const DUCK: f32 = 0.178;
+/// The music's level under a voice: 20 dB down.
+pub const DUCK: f32 = 0.1;
 /// The music comes in over this long before the voice starts.
 const LEAD_MS: u32 = 300;
 /// After the voice, the music waits this long...

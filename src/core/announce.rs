@@ -26,6 +26,9 @@ use crate::announce::{Mix, Voice, mix::Out};
 const SETTLE: Duration = Duration::from_secs(8);
 const FADE_STEPS: u8 = 6;
 const FADE_STEP: Duration = Duration::from_millis(45);
+/// How much a player is turned up for a voice unless it's set otherwise: 20
+/// is 10 dB, or about twice as loud.
+const LOUDER: u8 = 20;
 /// Messages waiting for one player.
 const QUEUE: usize = 5;
 /// The item standing in while a voice plays by itself.
@@ -590,7 +593,14 @@ impl Core {
         let p = self.players.get(id)?;
         if p.muted || p.local_volume() || self.is_cast(id) || crate::casting::is_output(&p.model) || !p.prompt_volume() { return None; }
         let max = self.server.profile_for_player(id).and_then(|(_, p)| p.max_volume).unwrap_or(100);
-        Some(p.prefs.announce_volume?.min(max).max(self.output_volume(id)))
+        let own = self.output_volume(id);
+        let wanted = match p.prefs.announce_volume {
+            Some(least) => least,
+            // Turned right down is meant to be silent.
+            None if own == 0 => 0,
+            None => own.saturating_add(LOUDER).min(100),
+        };
+        Some(wanted.min(max).max(own))
     }
 
     /// What `id` was playing before a voice took over, to carry on after a restart.
@@ -719,6 +729,8 @@ mod tests {
                 p.queue.append(vec![item]);
                 p.mode = Mode::Play;
                 p.volume = 40;
+                // At its own volume, unless a test says otherwise.
+                p.prefs.announce_volume.get_or_insert(1);
                 p.cur = Some(cur);
                 p.tr.sent.push_back(seq);
                 p.tr.playing_seq = Some(seq);
@@ -806,9 +818,10 @@ mod tests {
         let report = f.announce(Some(vec![B]), Force::Nobody).await;
         assert_eq!(report.sent.len(), 2, "everyone in the group hears it");
         f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
-        for id in [A, B] {
+        // B is turned up, as players are unless they're set otherwise.
+        for (id, volume) in [(A, "v40"), (B, "v60")] {
             let heard = f.heard(id);
-            assert_eq!(heard.iter().rev().take(3).rev().collect::<Vec<_>>(), ["q", "v40", "s"], "{heard:?}");
+            assert_eq!(heard.iter().rev().take(3).rev().collect::<Vec<_>>(), ["q", volume, "s"], "{heard:?}");
         }
         assert!(f.0.call(|c| c.players[A].sync_wait.is_some()).await, "they wait to start together");
     }
@@ -887,6 +900,12 @@ mod tests {
             (muted, c.announce_volume(A))
         }).await;
         assert_eq!((quiet, louder), (None, Some(90)), "muted stays muted, and a loud player isn't turned down");
+        let unset = f.0.call(|c| [40, 90, 0].map(|own| {
+            let p = c.players.get_mut(A).unwrap();
+            (p.volume, p.prefs.announce_volume) = (own, None);
+            c.announce_volume(A)
+        })).await;
+        assert_eq!(unset, [Some(60), Some(100), Some(0)], "louder than the player, unless it's silent");
     }
 
     #[tokio::test]

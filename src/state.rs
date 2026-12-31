@@ -136,6 +136,7 @@ pub struct PlayerPrefs {
     #[serde(default)]
     pub keep_queue: bool,
     /// Announcements play at this volume if it's louder than the player's own.
+    /// `None`: somewhat louder than the player, whatever it's at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub announce_volume: Option<u8>,
     /// Exclude explicit music when Trill chooses tracks for the queue.

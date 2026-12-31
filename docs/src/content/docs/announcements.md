@@ -114,9 +114,18 @@ voice = "en_GB-alba-medium"
 speed = 155
 ```
 
-## Louder messages
+## How loud messages are
 
-To hear messages over quiet music, open the player under **Settings →
-Devices** and set **Announcement volume**. The player turns up for the
-message and back down afterwards. It never goes past a parental volume limit,
-and muted players stay muted.
+Trill makes every message and sound about as loud as a loud record, and turns
+the player up for it, about twice as loud as you're listening. The player goes
+back down afterwards, in a moment of silence before the music returns. It never
+goes past a parental volume limit. Muted players, and players turned all the
+way down, stay silent.
+
+To change this for a player, open it under **Settings → Devices** and set
+**Announcement volume**. **Same as the player** leaves its volume alone.
+**At least 60%**, for example, turns up a player that's below that and leaves a
+louder one as it is.
+
+Trill can't turn up Chromecast and AirPlay speakers, or players that set their
+own volume.

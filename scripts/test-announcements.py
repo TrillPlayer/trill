@@ -184,7 +184,7 @@ def measure(label, path, since):
     print(f"    {label}: silent {sum(runs)} ms {runs}, ducked {under:.1f} dB, after {end:+.2f} dB, peak {peak:.3f}")
     check(f"{label}: the voice is heard", spoke >= 1500, spoke)
     check(f"{label}: one gap, under a second", len(runs) == 1 and runs[0] < 1000, runs)
-    check(f"{label}: music about 15 dB down under it", -18 < under < -12, round(under, 1))
+    check(f"{label}: music about 20 dB down under it", -23 < under < -17, round(under, 1))
     check(f"{label}: and back at full volume", abs(end) < 0.3, round(end, 2))
     check(f"{label}: nothing clips", peak < 0.999)
     # No clicks: a jump between samples bigger than the tone could make.
@@ -369,7 +369,7 @@ def main():
         x = [v / 32768 for v in array.array("h", raw)[::2]]
         song, voice = level(x, SONG_HZ), level(x, VOICE_HZ); begins = first(voice, -30)
         full = median(song[-100:-10]); under = median(song[begins + 10:begins + 60]) - full
-        check("ducked under the voice", -18 < under < -12, round(under, 1))
+        check("ducked under the voice", -23 < under < -17, round(under, 1))
         check("nothing clips", max(map(abs, x)) < 0.999)
         kbps = len(stream) * 8 / (len(x) / RATE) / 1000
         check("within mobile data's means", kbps < 210, f"{kbps:.0f} kbps")
