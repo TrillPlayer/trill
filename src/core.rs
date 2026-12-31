@@ -376,6 +376,10 @@ pub struct Core {
     /// Finished ones whose song still plays.
     announced: Vec<(String, Arc<crate::announce::Mix>)>,
     announcements: u64,
+    /// Sounds playing over the music on players that can, by player.
+    sounding: BTreeMap<String, announce::Sounding>,
+    /// When the latest sound for each player was pressed.
+    pressed: BTreeMap<String, Instant>,
 }
 
 /// Why a player has to stop, and how.
@@ -397,7 +401,7 @@ pub struct Fade {
 
 pub async fn run(server: Arc<Server>, mut rx: mpsc::UnboundedReceiver<CoreMsg>) {
     let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: fastrand::u32(1..1 << 20), dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(),
-        announcing: Default::default(), announced: vec![], announcements: 0 };
+        announcing: Default::default(), announced: vec![], announcements: 0, sounding: Default::default(), pressed: Default::default() };
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut n: u64 = 0;

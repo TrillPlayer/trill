@@ -15,6 +15,11 @@
 //! A group shares one stream, so a message to one of its players is heard on
 //! all of them.
 //!
+//! **A sound from the soundboard** goes straight to Trill's own players that
+//! can play one over their music ([`Core::announce_direct`]). They're sent it
+//! whole and nothing else about them changes, so it's heard at once. Other
+//! players have a single stream, and get sounds as they do messages.
+//!
 //! Every message waits its turn behind others for the same players, except
 //! that anything cuts off a sound from the soundboard ([`Core::announce_cut`]).
 //! [`Core::announce_tick`] sees each one through: whatever happens to the
@@ -30,6 +35,8 @@ const FADE_STEP: Duration = Duration::from_millis(20);
 /// How much a player is turned up for a voice unless it's set otherwise: 20
 /// is 10 dB, or about twice as loud.
 const LOUDER: u8 = 20;
+/// How long a player switched on for a sound stays on for another.
+const AWAKE: Duration = Duration::from_secs(10);
 /// Messages waiting for one player.
 const QUEUE: usize = 5;
 /// The item standing in while a voice plays by itself.
@@ -96,6 +103,13 @@ struct Active {
     displaced: Option<Displaced>,
 }
 
+/// A sound sent whole to a player.
+pub(super) struct Sounding {
+    until: Instant,
+    /// The player was switched on for it.
+    woken: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Announcer {
     queue: VecDeque<Message>,
@@ -153,7 +167,8 @@ impl Core {
     /// Say `voice` on the chosen players, or with `None` on every player
     /// that is at home and switched on. `force`: how far past the listening rules the
     /// sender has asked to go; `may_force`: how far they could.
-    pub fn announce(&mut self, chosen: Option<Vec<String>>, force: Force, may_force: Force, voice: Arc<Voice>, title: String) -> Report {
+    /// `pressed`: when they sent it, as sounds can be ready out of order.
+    pub fn announce(&mut self, chosen: Option<Vec<String>>, force: Force, may_force: Force, voice: Arc<Voice>, title: String, pressed: Instant) -> Report {
         let everyone = chosen.is_none();
         let chosen = chosen.unwrap_or_else(|| self.connected_ids().into_iter().filter(|id| self.players[id].power && !self.announce_away(id)).collect());
         let mut report = Report::default();
@@ -173,6 +188,7 @@ impl Core {
                 .filter(|(_, _, who)| *who == Force::Nobody || *who > force)
                 .max_by_key(|(_, _, who)| if *who == Force::Nobody { Force::Admin } else { *who });
             let name = |id: &str| self.players[id].name.clone();
+            let names: Vec<String> = hear.iter().map(|id| name(id)).collect();
             if let Some((who, reason, needs)) = blocked {
                 if everyone && needs == Force::Nobody { continue; }
                 let can_force = needs != Force::Nobody && needs <= may_force;
@@ -182,6 +198,15 @@ impl Core {
                 }
                 continue;
             }
+            if voice.sound {
+                let stale = self.pressed.get(&m).is_some_and(|last| *last > pressed);
+                if !stale { self.pressed.insert(m.clone(), pressed); }
+                if stale || self.announce_direct(&m, &hear, &voice) {
+                    report.sent.extend(names);
+                    continue;
+                }
+            }
+            self.announce_hush(&hear);
             // Sounds don't wait to be heard one after another.
             let waiting = self.announcing.get_mut(&m).map_or(0, |a| {
                 a.queue.retain(|q| !q.voice.sound);
@@ -189,11 +214,11 @@ impl Core {
             });
             if waiting >= QUEUE {
                 for id in &chosen {
-                    report.skipped.push(Skip { id: id.clone(), name: name(id), reason: "already has messages waiting".into(), can_force: false });
+                    report.skipped.push(Skip { id: id.clone(), name: self.players[id].name.clone(), reason: "already has messages waiting".into(), can_force: false });
                 }
                 continue;
             }
-            report.sent.extend(hear.iter().map(|id| name(id)));
+            report.sent.extend(names);
             let wake = chosen.into_iter().filter(|id| !self.players[id].power).collect();
             self.announcements += 1;
             let message = Message { id: self.announcements, voice: voice.clone(), title: title.clone(), wake };
@@ -202,6 +227,52 @@ impl Core {
             self.announce_step(&m);
         }
         report
+    }
+
+    /// Send a sound whole to players that can all play it over their music.
+    fn announce_direct(&mut self, m: &str, hear: &[String], voice: &Arc<Voice>) -> bool {
+        let frames = voice.frames();
+        let able = |id: &String| self.players.get(id).is_some_and(|p| p.helo.cap("TrillSounds") == Some("1")
+            // Room for all of it, and for what the player needs besides.
+            && p.conn.as_ref().is_some_and(|c| c.tx.capacity() > frames.len() + 32));
+        if self.announcing.contains_key(m) || !hear.iter().all(|id| able(id) && !self.announce_away(id)) { return false; }
+        for id in hear {
+            let woken = !self.players[id].power;
+            if woken { self.set_power(id, true); }
+            // An amplifier that was off takes a moment to come on.
+            let lead = if woken { 800 } else { 0 };
+            let volume = self.announce_volume(id).unwrap_or_else(|| self.output_volume(id));
+            self.send(id, slimproto::sound_head(48_000, voice.samples(48_000).len(), volume, crate::announce::mix::DUCK, lead));
+            for frame in frames { self.send(id, frame.clone()); }
+            let until = Instant::now() + Duration::from_millis(u64::from(voice.ms) + u64::from(lead));
+            let woken = woken || self.sounding.get(id).is_some_and(|s| s.woken);
+            self.sounding.insert(id.clone(), Sounding { until, woken });
+        }
+        tracing::debug!("{m}: a sound over whatever is playing on {} player(s)", hear.len());
+        true
+    }
+
+    /// Cut off any sound sent whole to these players: a message is coming.
+    fn announce_hush(&mut self, ids: &[String]) {
+        for id in ids {
+            let Some(sounding) = self.sounding.get_mut(id) else { continue };
+            sounding.until = Instant::now();
+            self.send(id, slimproto::sound_stop());
+        }
+    }
+
+    /// Forget sounds that have finished, and switch players back off.
+    fn sounds_tick(&mut self) {
+        let over: Vec<String> = self.sounding.iter()
+            .filter(|(id, s)| Instant::now() >= s.until + if s.woken { AWAKE } else { Duration::ZERO } && !self.announcing.contains_key(&self.master_of(id)))
+            .map(|(id, _)| id.clone()).collect();
+        let woken: Vec<String> = over.iter().filter(|id| self.sounding.remove(*id).is_some_and(|s| s.woken)).cloned().collect();
+        let off: Vec<String> = woken.iter().filter(|id| {
+            // Someone who has started something on a player we woke wants it on.
+            let m = self.master_of(id);
+            !(self.players.get(&m).is_some_and(|p| p.mode == Mode::Play) && self.active_members(&m).iter().all(|id| woken.contains(id)))
+        }).cloned().collect();
+        self.announce_sleep(&off);
     }
 
     /// If a sound is playing on `m`, or about to, go straight on to the next
@@ -245,6 +316,7 @@ impl Core {
 
     /// See every message through; four times a second.
     pub(super) fn announce_tick(&mut self) {
+        self.sounds_tick();
         let busy: Vec<String> = self.announcing.keys().cloned().collect();
         for m in busy {
             self.announce_step(&m);
@@ -660,7 +732,8 @@ impl Core {
 
     /// Before the server stops: players switched on for a message go off.
     pub(super) fn announce_stop(&mut self) {
-        let woken: Vec<String> = self.announcing.values_mut().filter_map(|a| a.now.as_mut()).flat_map(|n| std::mem::take(&mut n.woken)).collect();
+        let woken: Vec<String> = self.announcing.values_mut().filter_map(|a| a.now.as_mut()).flat_map(|n| std::mem::take(&mut n.woken))
+            .chain(std::mem::take(&mut self.sounding).into_iter().filter(|(_, s)| s.woken).map(|(id, _)| id)).collect();
         self.announce_sleep(&woken);
     }
 
@@ -787,9 +860,14 @@ mod tests {
             seq
         }
 
+        /// Press a sound for A; `ago`: the press took that long to arrive.
+        async fn press(&self, ms: u32, ago: u64) -> Report {
+            self.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, true), "x".into(), Instant::now() - Duration::from_millis(ago))).await
+        }
+
         async fn announce(&self, players: Option<Vec<&str>>, force: Force) -> Report {
             let players = players.map(|p| p.into_iter().map(String::from).collect());
-            self.0.call(move |c| c.announce(players, force, Force::Admin, Voice::test(1000), "Announcement from Ada".into())).await
+            self.0.call(move |c| c.announce(players, force, Force::Admin, Voice::test(1000), "Announcement from Ada".into(), Instant::now())).await
         }
 
         /// The commands sent to a player since last asked: `v40` for a
@@ -800,6 +878,7 @@ mod tests {
                 match &f[2..6] {
                     b"audg" => out.push(format!("v{}", (u32::from_be_bytes(f[6..10].try_into().unwrap()) * 100).div_ceil(128))),
                     b"strm" if f[6] != b't' => out.push((f[6] as char).to_string()),
+                    b"trls" if f[6] != b'd' => out.push(format!("sound {}", f[6] as char)),
                     b"aude" => out.push(format!("power{}", f[6])),
                     _ => {}
                 }
@@ -853,6 +932,49 @@ mod tests {
         f.0.call(|c| c.cmd_stop(A)).await;
         f.until("forgotten", |c| c.announced.is_empty()).await;
         assert!(mix.forgotten());
+    }
+
+    #[tokio::test]
+    async fn sounds_go_whole_to_players_that_can_play_them_over_music() {
+        let mut f = Fixture::new().await;
+        f.0.call(|c| c.players.get_mut(A).unwrap().helo.caps_kv.push(("TrillSounds".into(), "1".into()))).await;
+        let seq = f.play(A, false, 30_000).await;
+        // Mashed: each goes at once, and nothing happens to the music.
+        for _ in 0..3 { assert_eq!(f.press(5_000, 0).await.sent.len(), 1); }
+        assert_eq!(f.heard(A), ["sound s"; 3]);
+        // One that was pressed earlier but took longer to get ready is left out.
+        f.press(5_000, 500).await;
+        assert!(f.heard(A).is_empty());
+        assert!(f.0.call(move |c| c.announcing.is_empty() && c.players[A].cur.as_ref().is_some_and(|c| c.seq == seq && c.mix.is_none())).await);
+        // A message cuts it off and goes the usual way; a sound waits behind it.
+        f.announce(Some(vec![A]), Force::Nobody).await;
+        assert_eq!(f.heard(A)[0], "sound q");
+        f.press(500, 0).await;
+        f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
+        assert!(!f.heard(A).contains(&"sound s".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_player_woken_for_sounds_goes_off_after_them() {
+        let mut f = Fixture::new().await;
+        f.0.call(|c| {
+            c.players.get_mut(A).unwrap().helo.caps_kv.push(("TrillSounds".into(), "1".into()));
+            c.players.get_mut(A).unwrap().power = false;
+        }).await;
+        f.heard(A);
+        f.press(50, 0).await;
+        assert_eq!(f.heard(A), ["power1", "sound s"]);
+        f.press(50, 0).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(f.heard(A), ["sound s"], "it stays on for another");
+        f.0.call(|c| c.sounding.get_mut(A).unwrap().until -= AWAKE).await;
+        f.until("off", |c| !c.players[A].power && c.sounding.is_empty()).await;
+        // Unless something else was started on it.
+        f.press(50, 0).await;
+        f.play(A, false, 1_000).await;
+        f.0.call(|c| c.sounding.get_mut(A).unwrap().until -= AWAKE * 2).await;
+        f.until("done", |c| c.sounding.is_empty()).await;
+        assert!(f.0.call(|c| c.players[A].power).await);
     }
 
     #[tokio::test]
@@ -957,7 +1079,7 @@ mod tests {
     async fn a_sound_gives_way_to_whatever_is_next() {
         let mut f = Fixture::new().await;
         let send = async |f: &Fixture, ms: u32, sound: bool| {
-            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, sound), "x".into())).await
+            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, sound), "x".into(), Instant::now())).await
         };
         let ends = |c: &mut Core| c.players[A].cur.as_ref().and_then(|c| c.mix.as_ref()).map(|m| m.voice_end_ms());
         f.play(A, false, 5_000).await;
@@ -985,7 +1107,7 @@ mod tests {
         let mut f = Fixture::new().await;
         f.play(A, true, 90_000).await;
         let send = async |f: &Fixture, ms: u32| {
-            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, true), "x".into())).await
+            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, true), "x".into(), Instant::now())).await
         };
         send(&f, 1_000).await;
         f.until("alone", |c| c.announcing_alone(A)).await;
@@ -1013,7 +1135,7 @@ mod tests {
             c.players.get_mut(B).unwrap().bedtime_end = None;
             c.server.state.lock().players.entry(B.into()).or_default().bedtime_off_until = Some(chrono::Utc::now().timestamp() + 600);
         }).await;
-        let asked = f.0.call(|c| c.announce(Some(vec![B.into()]), Force::Adult, Force::Adult, Voice::test(100), "x".into())).await;
+        let asked = f.0.call(|c| c.announce(Some(vec![B.into()]), Force::Adult, Force::Adult, Voice::test(100), "x".into(), Instant::now())).await;
         assert!(asked.sent.is_empty() && !asked.skipped[0].can_force);
         f.stat(B, b"STMs", 0).await;
         f.stat(B, b"STMu", 1_200).await;

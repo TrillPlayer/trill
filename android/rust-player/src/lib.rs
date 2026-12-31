@@ -198,6 +198,7 @@ pub unsafe extern "C" fn trill_rust_play(
             local_volume: !HOST_VOLUME.load(Ordering::Relaxed),
             host_volume: HOST_VOLUME.load(Ordering::Relaxed),
             slow_status: !HOST_VOLUME.load(Ordering::Relaxed),
+            sounds: false,
         };
         let route = ROUTE.lock().expect("Android player route").get_or_insert_with(|| Route::new(config.server)).clone();
         trill_slimproto_player::play_on_route(&config, &mut Device::default(), &STOP, &route)
@@ -979,6 +980,7 @@ mod tests {
             local_volume: true,
             host_volume: false,
             slow_status: true,
+            sounds: false,
         };
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds));

@@ -241,7 +241,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_server_carries_on_with_the_playing_stream() {
         let (server, _rx) = crate::server::Server::new(crate::config::Config { data_dir: test_dir("adopt"), ..Default::default() });
-        let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: 5, dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(), announcing: Default::default(), announced: vec![], announcements: 0 };
+        let mut core = Core { server: server.clone(), players: BTreeMap::new(), seq: 5, dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(), announcing: Default::default(), announced: vec![], announcements: 0, sounding: Default::default(), pressed: Default::default() };
         let mac = "aa:bb:cc:00:00:01";
         let item = Item::Url { url: "http://example.invalid/a.mp3".into(), title: "A".into() };
         // The previous process's player: playing stream 41, 30 s in.
@@ -290,7 +290,7 @@ mod tests {
     #[tokio::test]
     async fn a_note_says_when_a_stream_cannot_be_carried() {
         let (server, _rx) = crate::server::Server::new(crate::config::Config { data_dir: test_dir("note"), ..Default::default() });
-        let mut core = Core { server, players: BTreeMap::new(), seq: 5, dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(), announcing: Default::default(), announced: vec![], announcements: 0 };
+        let mut core = Core { server, players: BTreeMap::new(), seq: 5, dirty: HashSet::new(), ir_last: Default::default(), fades: Default::default(), announcing: Default::default(), announced: vec![], announcements: 0, sounding: Default::default(), pressed: Default::default() };
         let mac = "aa:bb:cc:00:00:02";
         let (tx, _out) = mpsc::channel(64);
         core.on_connect(helo(mac), 1, tx, "127.0.0.1".parse().unwrap());

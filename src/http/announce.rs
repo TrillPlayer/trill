@@ -28,8 +28,10 @@ const SETTINGS: &[&str] = &["announce.piper", "announce.voice", "announce.speake
 const SPEEDS: std::ops::RangeInclusive<u64> = 100..=300;
 /// Messages one person can send, and have spoken for them to check, a minute.
 const SENDS: usize = 10;
-/// Sounds are quicker to send, and shorter.
-const SOUNDS: usize = 90;
+/// Sounds are there to be mashed.
+const SOUNDS: usize = 400;
+/// Enough of them for Activity to say what was going on.
+const SOUND_NOTES: usize = 20;
 const SPOKEN: usize = 30;
 
 pub(super) fn routes() -> Router<Arc<Server>> {
@@ -100,6 +102,49 @@ async fn sound(server: &Server, id: String) -> Result<(String, Vec<u8>), String>
     tokio::task::spawn_blocking(move || clips::read(&dir, &id)).await.map_err(|_| "Trill couldn't read that sound".to_string())?
 }
 
+/// Sounds that have been played lately, ready to play again without a wait.
+#[derive(Default)]
+struct Ready(Vec<(u64, Instant, Arc<announce::Voice>)>);
+static READY: Mutex<Ready> = Mutex::new(Ready(vec![]));
+const READY_BYTES: usize = 48 << 20;
+const READY_FOR: Duration = Duration::from_secs(600);
+
+impl Ready {
+    /// By what's in the file, so one that has been replaced is read again.
+    fn key(clip: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        clip.hash(&mut hasher);
+        hasher.finish()
+    }
+    fn get(&mut self, key: u64) -> Option<Arc<announce::Voice>> {
+        let at = self.0.iter().position(|(k, ..)| *k == key)?;
+        let (_, _, voice) = self.0.remove(at);
+        self.0.push((key, Instant::now(), voice.clone()));
+        Some(voice)
+    }
+    fn put(&mut self, key: u64, voice: Arc<announce::Voice>) {
+        self.0.retain(|(k, ..)| *k != key);
+        self.0.push((key, Instant::now(), voice));
+        while self.0.iter().map(|(_, _, v)| v.size()).sum::<usize>() > READY_BYTES { self.0.remove(0); }
+    }
+}
+
+async fn ready_sound(clip: Vec<u8>) -> Result<Arc<announce::Voice>, String> {
+    let key = Ready::key(&clip);
+    if let Some(voice) = READY.lock().get(key) { return Ok(voice); }
+    let voice = {
+        let _turn = BUSY.acquire().await;
+        announce::prepare(clip.into(), announce::MAX_SECS, true).await?
+    };
+    READY.lock().put(key, voice.clone());
+    tokio::spawn(async {
+        tokio::time::sleep(READY_FOR + Duration::from_secs(1)).await;
+        READY.lock().0.retain(|(_, used, _)| used.elapsed() < READY_FOR);
+    });
+    Ok(voice)
+}
+
 async fn overview(State(server): S, headers: HeaderMap) -> Response {
     let out = match sender(&server, &headers) {
         Err((_, reason)) => json!({"allowed": false, "reason": reason}),
@@ -135,6 +180,7 @@ struct Announcement {
 }
 
 async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>) -> Response {
+    let pressed = Instant::now();
     let user = match sender(&server, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
     if a.players.as_ref().is_some_and(|p| p.is_empty() || p.len() > 200) {
         return refuse(StatusCode::BAD_REQUEST, "Choose a player");
@@ -160,18 +206,16 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
         },
         _ => return refuse(StatusCode::BAD_REQUEST, "Type a message, record one or choose a sound"),
     };
-    let voice = {
+    let voice = if is_sound { ready_sound(clip).await } else {
         let _turn = BUSY.acquire().await;
-        match announce::prepare(clip.into(), max_secs, is_sound).await {
-            Ok(voice) => voice,
-            Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
-        }
+        announce::prepare(clip.into(), max_secs, false).await
     };
+    let voice = match voice { Ok(voice) => voice, Err(error) => return refuse(StatusCode::BAD_REQUEST, error) };
     let may = may_force(&user);
     let force = if a.force { may } else { Force::Nobody };
     let players = a.players.map(|p| p.into_iter().map(|id| id.to_ascii_lowercase()).collect());
-    let report = server.call(move |c| c.announce(players, force, may, voice, title)).await;
-    if !report.sent.is_empty() {
+    let report = server.call(move |c| c.announce(players, force, may, voice, title, pressed)).await;
+    if !report.sent.is_empty() && (!is_sound || within_limit(user.id, "sound note", SOUND_NOTES)) {
         server.audit("announcement", Some(&user), None, format!("{kind} on {}", report.sent.join(", ")));
     }
     Json(json!(report)).into_response()
@@ -367,6 +411,19 @@ mod tests {
         assert_eq!(f.ask("POST", home, Some(f.2), message.clone()).await.0, StatusCode::BAD_REQUEST);
         allow(f.1, false);
         assert_eq!(f.ask("POST", home, Some(f.1), message).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn sounds_stay_ready_until_there_are_too_many() {
+        let mut ready = Ready::default();
+        let long = announce::Voice::tone(30_000, true);
+        let fit = (READY_BYTES / long.size()) as u64;
+        for key in 0..fit { ready.put(key, long.clone()); }
+        // The one used longest ago makes way.
+        assert!(ready.get(0).is_some());
+        ready.put(fit, long.clone());
+        assert!(ready.get(0).is_some() && ready.get(1).is_none() && ready.get(fit).is_some());
+        assert_ne!(Ready::key(b"a"), Ready::key(b"b"));
     }
 
     #[tokio::test]

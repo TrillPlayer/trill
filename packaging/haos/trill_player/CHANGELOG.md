@@ -1,3 +1,7 @@
+# 0.1.13
+
+- Play sounds from Trill's soundboard the moment they're pressed, over whatever is playing. Each press used to change to a new stream, which left about a third of a second of silence. Needs a Trill server newer than 0.1.16.
+
 # 0.1.12
 
 - Play short sounds, such as announcements, through to the end. Sound cards that take nearly 2 s of audio at once, as Raspberry Pi ones can, ran dry just after a start, and part of the sound was skipped or never played. The player now gathers 2.1 s before it starts.

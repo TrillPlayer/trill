@@ -17,7 +17,13 @@ several or all of them. Choose the players first.
 Choose **Soundboard** in the same window, then press a sound to play it on the
 players you've chosen. It plays over the music just as a message does. Press
 another and it cuts off the first straight away. A message does too, but a
-sound never cuts off a message. Turn on
+sound never cuts off a message.
+
+[Trill's own player](/docs/home-assistant/) plays sounds the moment you press them,
+over whatever is on, including audiobooks. Other players can only play one
+thing at a time, so there's a short pause while they change over to each sound.
+
+Turn on
 **Play on this device only** to hear sounds yourself first.
 
 Trill comes with no sounds: each server has its own. Put audio files in the
@@ -84,7 +90,7 @@ says so. An adult can choose **Announce anyway**. Only an admin can announce
 on a player during its off-times.
 
 Trill notes in **Activity** who announced and where, but not what they said. For
-a sound, it notes which one.
+a sound, it notes which one, for the first 20 in a minute.
 Recordings are kept in memory and dropped once the song they played over has
 finished.
 

@@ -318,6 +318,33 @@ pub fn audg(vol: u8, digital_volume: bool) -> Bytes {
     frame(b"audg", &b)
 }
 
+/// A sound for a player that can play one over its music (`TrillSounds=1`),
+/// sent whole. `slimproto-player/src/sound.rs` describes it. The samples are
+/// framed apart, as they're the same for every player.
+pub fn sound_head(rate: u32, samples: usize, volume: u8, duck: f32, lead_ms: u16) -> Bytes {
+    let mut b = BytesMut::with_capacity(19);
+    b.put_u8(b's');
+    b.put_u32(rate);
+    b.put_u32(samples as u32);
+    b.put_u32(volume_to_gain(volume));
+    b.put_u32((duck * 65_536.0) as u32);
+    b.put_u16(lead_ms);
+    frame(b"trls", &b)
+}
+
+pub fn sound_data(samples: &[f32]) -> Vec<Bytes> {
+    samples.chunks(30_000).map(|part| {
+        let mut b = Vec::with_capacity(1 + part.len() * 2);
+        b.push(b'd');
+        b.extend(part.iter().flat_map(|s| ((s * 32_767.0) as i16).to_be_bytes()));
+        frame(b"trls", &b)
+    }).collect()
+}
+
+pub fn sound_stop() -> Bytes {
+    frame(b"trls", b"q")
+}
+
 pub fn aude(enable: bool) -> Bytes {
     frame(b"aude", &[enable as u8, enable as u8])
 }

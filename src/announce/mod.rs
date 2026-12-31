@@ -48,9 +48,20 @@ pub struct Voice {
     pub ms: u32,
     /// Off the soundboard: whatever is sent next cuts it off.
     pub sound: bool,
+    /// Framed for players that are sent it whole.
+    frames: std::sync::OnceLock<Vec<bytes::Bytes>>,
 }
 
 impl Voice {
+    pub fn frames(&self) -> &[bytes::Bytes] {
+        self.frames.get_or_init(|| crate::slimproto::sound_data(&self.at_48k))
+    }
+
+    /// About how much memory it takes.
+    pub fn size(&self) -> usize {
+        self.at_44k.len() * 4 + self.at_48k.len() * 6
+    }
+
     pub fn samples(&self, rate: u32) -> &[f32] {
         if rate == 48_000 { &self.at_48k } else { &self.at_44k }
     }
@@ -64,7 +75,7 @@ impl Voice {
     pub fn tone(ms: u32, sound: bool) -> Arc<Voice> {
         let tone = |rate: u32| (0..rate as usize * ms as usize / 1000)
             .map(|i| VOICE_PEAK * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin()).collect();
-        Arc::new(Voice { at_44k: tone(44_100), at_48k: tone(48_000), ms, sound })
+        Arc::new(Voice { at_44k: tone(44_100), at_48k: tone(48_000), ms, sound, frames: Default::default() })
     }
 }
 
@@ -179,7 +190,7 @@ pub async fn prepare(clip: bytes::Bytes, max_secs: u32, sound: bool) -> Result<A
     let (a, b) = (a?, b?);
     // Both are cut at the same moments, so players in a group stay together.
     let extent = extent(&b, 48_000).ok_or("There was nothing to hear in that recording")?;
-    let voice = Voice { at_44k: assemble(&a, 44_100, extent), at_48k: assemble(&b, 48_000, extent), ms: 0, sound };
+    let voice = Voice { at_44k: assemble(&a, 44_100, extent), at_48k: assemble(&b, 48_000, extent), ms: 0, sound, frames: Default::default() };
     let ms = (voice.at_48k.len() / 48) as u32;
     Ok(Arc::new(Voice { ms, ..voice }))
 }

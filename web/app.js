@@ -2833,12 +2833,14 @@ async function openAnnounce() {
   const text = h("textarea", { class: "inp", rows: 2, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
 
   // Send one message; true if it went. `what` is { text }, { audio } or { sound }.
-  const deliver = async (what, to, force) => {
+  // `latest`: is it still the last one pressed?
+  const deliver = async (what, to, force, latest = () => true) => {
     left.replaceChildren();
     say("Sending…");
     const r = await api("POST", "/api/announce", { ...what, ...(to === "all" ? {} : { players: to }), force });
     if (r.error) throw new Error(r.error);
     if (!force) ANNOUNCE.players = to;
+    if (!latest()) return true;
     const sent = r.sent || [], skipped = r.skipped || [];
     say(sent.length ? `Sent to ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}.`
       : skipped.length ? "Not sent." : "No players are on. Choose one by name to wake it.");
@@ -2911,19 +2913,28 @@ async function openAnnounce() {
   // The soundboard: one press plays a sound on the chosen players.
   const sounds = info.sounds || [];
   const justHere = h("input", { type: "checkbox" });
+  const heard = new Map(); // sounds already fetched to play here
+  let presses = 0;
   const playSound = (s) => {
     listenHere.stop();
+    const press = ++presses, latest = () => press === presses;
     if (justHere.checked) {
       left.replaceChildren();
-      return api("POST", "/api/announce/preview", { sound: s.id }).then(async (r) => {
+      const get = heard.has(s.id) ? Promise.resolve(heard.get(s.id)) : api("POST", "/api/announce/preview", { sound: s.id }).then((r) => {
         if (r.error) throw new Error(r.error);
-        await listenHere.play(r.audio, () => { if (status.textContent === HERE) say(""); });
-        say(HERE);
-      }).catch((e) => say(e.message));
+        heard.set(s.id, r.audio);
+        return r.audio;
+      });
+      return get.then(async (audio) => {
+        if (!latest() || !dlg.isConnected) return;
+        await listenHere.play(audio, () => { if (latest() && status.textContent === HERE) say(""); });
+        if (latest()) say(HERE);
+      }).catch((e) => { if (latest()) say(e.message); });
     }
     const to = chosen();
     if (!to.length) { say("Choose a player first."); return; }
-    queue = queue.then(() => deliver({ sound: s.id }, to, false)).catch((e) => say(`Not sent: ${e.message}`));
+    // At once: the last one pressed is the one to hear, so they don't queue.
+    deliver({ sound: s.id }, to, false, latest).catch((e) => { if (latest()) say(`Not sent: ${e.message}`); });
   };
   const groups = [...new Set(sounds.map((s) => s.group))].map((group) => h("section", { "aria-label": group || "Sounds" },
     group ? h("h3", {}, group) : null,
