@@ -104,9 +104,10 @@ Beyond the LMS compatibility layer described in the README:
 * Player menu with grouping and move-here as icons, a dot showing whether the
   audio goes to the player as it is or is converted by the server (and why).
 * A sidebar showing what the server is working on (scans, artwork, lookups).
-* The expanded sidebar has a button at the right of Music that opens the random
+* The logo opens and closes the sidebar. Music's own pages sit under it either
+  way (as small icons when closed), including Random, which opens the random
   album grid (also on the Music page, by Random picks).
-* A Christmas page from 1 December to 6 January, with a mix and a "best of".
+* A Christmas page from 1 to 26 December, with a mix and a "best of".
 * A Classical section (shown once the library has classical albums): composers
   by period, a page per composer and per work with every recording and a
   "Play work" button, and programme notes in Now Playing instead of lyrics

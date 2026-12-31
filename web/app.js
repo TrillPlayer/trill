@@ -1525,19 +1525,19 @@ $("#search").addEventListener("input", () => {
 
 // ---------------------------------------------------------------- routing
 const view = $("#view");
-// The Christmas menu shows from 1 December to Twelfth Night.
+// The Christmas menu shows from 1 to 26 December.
 const christmasLink = $('.side-music a[href="#/christmas"]');
-{
-  const d = new Date(), m = d.getMonth();
-  const season = m === 11 || (m === 0 && d.getDate() <= 6);
-  christmasLink.hidden = !season;
+function syncChristmas() {
+  const d = new Date();
+  christmasLink.hidden = !(d.getMonth() === 11 && d.getDate() <= 26);
 }
 let currentSection = "";
 function setSection(sec) {
   currentSection = sec;
+  syncChristmas(); // a tab can stay open past the end of the season
   $('.side-music a[href="#/favourites"]').hidden = !S.pid && !S.me;
   const subpage = (/^#\/(?:tour|guide)\//.test(location.hash) || location.hash === "#/tours") ? "#/guides" : location.hash;
-  const active = sec === "music" && !$(".app").classList.contains("sidebar-collapsed")
+  const active = sec === "music"
     && [...document.querySelectorAll(".side-music a")].find((a) => !a.hidden && a.hash === subpage);
   for (const a of document.querySelectorAll("[data-sec], .side-music a")) {
     const current = active && a.closest(".side") ? a === active : a.dataset.sec === sec;
@@ -1545,14 +1545,15 @@ function setSection(sec) {
   }
 }
 
-// The mobile logo opens the desktop navigation as a modal. Keep the
+// The logo at the top of the menu opens and closes it. On phones, the
+// top bar's logo opens the desktop navigation as a modal. Keep the
 // desktop collapse preference independent of the drawer.
 const sidebar = $("#sections"), sidebarToggle = $("#side-toggle"), sideDrawer = $(".side-drawer");
 const mobileLogo = $(".mobile-logo"), searchPlaceholder = $("#search").placeholder;
 function syncSidebar() {
   const collapsed = !phone() && store.get("sidebar_collapsed") === "1";
   $(".app").classList.toggle("sidebar-collapsed", collapsed);
-  sidebarToggle.title = phone() ? "Close navigation" : collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggle.title = phone() ? "Close menu" : collapsed ? "Open menu" : "Close menu";
   sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
   sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
   $("#search").placeholder = phone() ? "Search" : searchPlaceholder;
@@ -2188,23 +2189,25 @@ function guideImport() {
   const artwork = h("input", { type: "checkbox", checked: true });
   const submit = h("button", { class: "btn", type: "submit" }, "Import");
   const status = h("div", { role: "status", class: "muted" });
+  // Closing the dialog leaves an import running; its button says so.
   const watch = async (job) => {
     submit.disabled = true;
+    label.textContent = "Importing…";
     try {
-      while (panel.isConnected) {
+      while (open.isConnected) {
         const p = await api("GET", `${path}?job=${enc(job)}`);
         if (p.error) throw new Error(p.error);
         if (!p.running) {
           const r = p.result;
           toast(`Saved ${r.total} entries and ${r.images} images`);
-          if (panel.isConnected) location.hash = r.link;
+          if (dialog.open) location.hash = r.link; else if (open.isConnected) route();
           return;
         }
         status.textContent = p.pictures_total ? `Saving artwork · ${p.pictures_checked} of ${p.pictures_total}` : `Reading article · ${p.entries} entries`;
         await new Promise(resolve => setTimeout(resolve, 1400));
       }
-    } catch (e) { status.textContent = e.message; }
-    finally { submit.disabled = false; }
+    } catch (e) { status.textContent = e.message; if (!dialog.open) toast(e.message, true); }
+    finally { submit.disabled = false; label.textContent = "Import"; }
   };
   const form = h("form", { class: "bar-row", onsubmit: act(async e => {
     e.preventDefault();
@@ -2224,20 +2227,26 @@ function guideImport() {
       if (!res.ok) throw new Error(j.error || "Invalid guide");
       toast("Guide added"); location.hash = `#/guide/${j.id}`;
     }) }));
-  const panel = h("details", { class: "guide-import" }, h("summary", {}, "Import a guide"),
-    form, status, h("div", { class: "bar-row" }, file, h("small", { class: "muted" }, "Accepts guide and legacy tour JSON files.")));
+  const dialog = h("dialog", { class: "dlg guide-import", "aria-label": "Import a guide" },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Import a guide")),
+    h("div", { class: "dlg-body" }, form, status,
+      h("div", { class: "bar-row" }, file, h("small", { class: "muted" }, "Accepts guide and legacy tour JSON files."))),
+    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
+  dialog.addEventListener("close", () => dialog.remove());
+  const label = h("span", {}, "Import");
+  const open = h("button", { class: "btn quiet tour-add guide-import-open", type: "button", "aria-haspopup": "dialog",
+    onclick: () => { document.body.append(dialog); dialog.showModal(); } }, svgIcon("add"), label);
   api("GET", path).then(p => {
-    if (p?.running && !submit.disabled) { panel.open = true; watch(p.job); }
+    if (p?.running && !submit.disabled) watch(p.job);
   }).catch(() => {});
-  return panel;
+  return open;
 }
 async function toursView() {
   const r = await refreshTourNavigation();
   if (!r?.enabled) return empty("Listening Guides are switched off", "Enable Listening Guides in Settings → Plugins.");
   return h("div", { class: "tours" },
-    h("header", { class: "head" }, h("h1", {}, "Listening Guides")),
+    h("header", { class: "head" }, h("h1", {}, "Listening Guides"), S.admin ? guideImport() : null),
     h("p", { class: "muted tours-lede" }, "Play a whole list, explore one album or read the story behind a song."),
-    S.admin ? guideImport() : null,
     r.tours.length ? h("div", { class: "tour-grid" }, r.tours.map((t) => h("a", { class: "tour-card", href: `#/guide/${enc(t.id)}` },
       h("img", { src: tourCover(t), alt: "", loading: "lazy" }),
       h("div", { class: "tour-card-text" },

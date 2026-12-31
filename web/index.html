@@ -29,7 +29,6 @@
   <symbol id="icon-bin" viewBox="0 0 24 24"><path d="M4 6.5h16M9.5 6V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6 6.5l1 13A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5l1-13M10 10.5v6.5m4-6.5v6.5"/></symbol>
   <symbol id="icon-medic" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="14" rx="3"/><path d="M8.5 6V4.5A1.5 1.5 0 0 1 10 3h4a1.5 1.5 0 0 1 1.5 1.5V6M12 10v7m-3.5-3.5h7"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M10 2.5h4l.7 2.5 2 1.2 2.5-.7 2 3.5-1.8 1.8v2.4l1.8 1.8-2 3.5-2.5-.7-2 1.2-.7 2.5h-4L9.3 19l-2-1.2-2.5.7-2-3.5 1.8-1.8v-2.4L2.8 9l2-3.5 2.5.7 2-1.2z"/></symbol>
-  <symbol id="icon-sidebar" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16m7.5-11-3 3 3 3"/></symbol>
   <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
   <symbol id="icon-dj" viewBox="0 0 24 24"><path d="M2.5 15v-2.5a9.5 9.5 0 0 1 19 0V15"/><rect x="2.5" y="12" width="4" height="8.5" rx="2"/><rect x="17.5" y="12" width="4" height="8.5" rx="2"/><path d="M9.5 13v3m2.5-6v9m2.5-6v3" stroke-width="1.6"/></symbol>
   <symbol id="icon-ask" viewBox="0 0 24 24"><path d="M6 4h12a3.5 3.5 0 0 1 3.5 3.5v7A3.5 3.5 0 0 1 18 18H9l-5.5 3v-4A3.5 3.5 0 0 1 2.5 14.5v-7A3.5 3.5 0 0 1 6 4Z"/><path d="M8 11h.01M12 11h.01M16 11h.01" stroke-width="2.5"/></symbol>
@@ -75,22 +74,19 @@
 </svg>
 <div class="app">
   <nav class="side" id="sections" aria-label="Sections">
-    <div class="side-head">
-      <a class="brand" href="#/music" aria-label="Trill home" title="Trill home">
-        <span class="brand-bird" aria-hidden="true"></span>
-        <span id="server-name">Trill</span>
-      </a>
-      <button class="side-toggle" id="side-toggle" type="button" aria-controls="sections" aria-label="Collapse sidebar" title="Collapse sidebar">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-sidebar"/></svg>
-      </button>
-    </div>
-    <a href="#/music" data-sec="music" title="Music" aria-label="Music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
-    <div class="side-music" role="group" aria-label="Music">
-      <a href="#/music/new">New</a>
-      <button type="button" id="side-random" aria-haspopup="dialog">Random</button>
-      <a href="#/favourites" hidden>Favourites</a>
-      <a href="#/guides" hidden>Guides</a>
-      <a href="#/christmas" hidden>Christmas</a>
+    <button class="side-head" id="side-toggle" type="button" aria-controls="sections">
+      <span class="brand-bird" aria-hidden="true"></span>
+      <span id="server-name">Trill</span>
+    </button>
+    <div class="side-group">
+      <a href="#/music" data-sec="music" title="Music" aria-label="Music"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+      <div class="side-music" role="group" aria-label="Music">
+        <a href="#/music/new" title="New"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-albumShelves"/></svg><span>New</span></a>
+        <button type="button" id="side-random" aria-haspopup="dialog" title="Random"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-dice"/></svg><span>Random</span></button>
+        <a href="#/favourites" title="Favourites" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-favourite"/></svg><span>Favourites</span></a>
+        <a href="#/guides" title="Guides" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-tours"/></svg><span>Guides</span></a>
+        <a href="#/christmas" title="Christmas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-christmas"/></svg><span>Christmas</span></a>
+      </div>
     </div>
     <a href="#/classical" data-sec="classical" title="Classical" aria-label="Classical" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-classical"/></svg><span>Classical</span></a>
     <a href="#/books" data-sec="books" title="Audiobooks" aria-label="Audiobooks"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-books"/></svg><span>Audiobooks</span></a>

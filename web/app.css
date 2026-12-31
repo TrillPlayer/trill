@@ -81,29 +81,30 @@ svg[viewBox] {
 .side a { padding: 9px 12px; border-radius: var(--r-s); color: var(--ink); text-decoration: none; font-size: 19px; font-weight: 600; }
 .side a[data-sec] { display: flex; align-items: center; gap: 10px; }
 .side a[data-sec] svg { width: 20px; height: 20px; }
-.side-music { display: grid; margin: 0 0 6px 10px; padding-left: 32px; }
+/* Music's own pages hang off a line under its icon. Collapsed, they are smaller
+   icons in the same tray as Music, so they still read as part of it. */
+.side-group { display: grid; flex: none; }
+.side-music { display: grid; margin: 2px 0 8px 21px; padding-left: 13px; border-left: 2px solid var(--line-2); }
 .side-music a, .side-music button { padding: 5px 10px; border: 0; border-radius: var(--r-s); background: none; color: var(--ink); font-size: 17px; font-weight: 500; text-align: start; }
-.side a:hover, .side-music button:hover, .side-toggle:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.side-music svg { display: none; width: 18px; height: 18px; }
+.side a:hover, .side-music button:hover, .side-head:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .side a[aria-current="page"] { background: var(--chosen); color: var(--chosen-ink); }
 .music-shortcuts { display: flex; gap: 6px; }
 .music-shortcuts:not(:has(a:not([hidden]))) { display: none; }
 .music-shortcuts svg { width: 16px; height: 16px; vertical-align: middle; margin-right: 5px; }
 @media (min-width: 861px) {
-  .app:not(.sidebar-collapsed) .music-shortcuts { display: none; }
+  .music-shortcuts { display: none; }
 }
-.side-head { display: flex; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 12px; }
-.side .brand { display: flex; align-items: center; gap: 8px; padding: 0 0 0 4px; min-width: 0; font-size: 32px; font-weight: 700; line-height: 1; letter-spacing: -.02em; }
-.side .brand:hover { background: none; }
-.side-toggle { display: grid; place-items: center; flex: none; width: 34px; height: 36px; color: var(--ink-2); border: 0; border-radius: var(--r-s); background: transparent; }
-.side-toggle:hover { color: var(--ink); }
-.side-toggle svg { width: 20px; height: 20px; }
+.side-head { display: flex; align-items: center; flex: none; gap: 8px; margin-bottom: 12px; padding: 0 4px; min-width: 0; border: 0; border-radius: var(--r-s); background: none; color: var(--ink); font-size: 32px; font-weight: 700; line-height: 1; letter-spacing: -.02em; text-align: start; }
 .sidebar-collapsed { --sidebar-width: 66px; }
 .sidebar-collapsed .side { padding-inline: 10px; }
-.sidebar-collapsed .side-head { flex-direction: column; gap: 6px; }
-.sidebar-collapsed .side .brand { padding: 0; }
-.sidebar-collapsed .side-toggle svg { transform: scaleX(-1); }
+.sidebar-collapsed .side-head { justify-content: center; padding: 0; }
 .sidebar-collapsed .side a[data-sec] { justify-content: center; padding: 12px 0; }
-.sidebar-collapsed .side-music, .sidebar-collapsed .side a[data-sec] span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
+.sidebar-collapsed .side-group { margin-bottom: 6px; border-radius: var(--r-s); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.sidebar-collapsed .side-music { margin: 0; padding: 0 0 4px; border: 0; }
+.sidebar-collapsed .side-music :is(a, button):not([hidden]) { display: grid; place-items: center; padding: 8px 0; }
+.sidebar-collapsed .side-music svg { display: block; }
+.sidebar-collapsed .side a span, .sidebar-collapsed .side-music span, .sidebar-collapsed #server-name, .sidebar-collapsed .activity { display: none; }
 .brand-bird { flex: none; width: 46px; height: 46px; background: var(--brand-bird) center / contain no-repeat; }
 #server-name { min-width: 0; padding-block: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -1483,9 +1484,8 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .mobile-logo { display: block; flex: none; width: 48px; padding: 0; border: 0; background: var(--card) var(--brand-bird) center / 38px 38px no-repeat; }
   .mobile-logo:focus-visible { outline-offset: -3px; }
   .side > *:not(.grow) { flex: none; }
-  .side-head { margin-bottom: 4px; justify-content: flex-start; }
-  .side .brand-bird, .side-toggle svg { display: none; }
-  .side .side-toggle { order: -1; width: 44px; height: 44px; background: var(--brand-bird) center / 38px 38px no-repeat; }
+  .side-head { margin-bottom: 4px; min-height: 44px; }
+  .side .brand-bird { width: 38px; height: 38px; }
   .side a[data-sec] { min-height: 44px; }
   .side-music a, .side-music button { min-height: 40px; }
   .side-drawer {
@@ -2078,9 +2078,10 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .tour-sources { margin-top: 24px; font-size: 16.5px; }
 .tour-sources ul { padding-left: 18px; }
 .tour-missing-list { margin: 0; padding-left: 18px; line-height: 1.6; }
-.guide-import { margin: 0 0 18px; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-s); }
-.guide-import summary { cursor: pointer; font-weight: 600; color: var(--ink); }
-.guide-import .bar-row { margin-top: 12px; }
+.guide-import .dlg-body { padding-block: 16px; }
+.guide-import .bar-row { flex-wrap: wrap; }
+.guide-import .bar-row + .bar-row { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.guide-import-open { margin-inline-start: auto; }
 .guide-import [role=status]:not(:empty) { margin: 8px 0; }
 .guide-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 0; position: sticky; top: 0; z-index: 2; background: var(--alloy); border-bottom: 1px solid var(--line); }
 .guide-filter input, .guide-filter select, .guide-import input[type=url], .guide-import select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); padding: 8px 10px; border-radius: var(--r-s); min-width: 0; }

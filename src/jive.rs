@@ -51,11 +51,11 @@ pub fn remote_icon(url: &str) -> String {
     }
 }
 
-/// Christmas shows from 1 December to Twelfth Night (as in the web app).
+/// Christmas shows from 1 to 26 December (as in the web app).
 fn christmas_season() -> bool {
     use chrono::Datelike;
     let d = chrono::Local::now();
-    d.month() == 12 || (d.month() == 1 && d.day() <= 6)
+    d.month() == 12 && d.day() <= 26
 }
 
 /// The audiobook menu's entries (under Audiobooks, and the same list when
