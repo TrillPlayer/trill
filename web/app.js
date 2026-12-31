@@ -3004,14 +3004,6 @@ async function openAnnounce() {
   let pressedOutside = false;
   dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
   dlg.addEventListener("click", (e) => { if (pressedOutside && outside(e) && !talk?.busy()) dlg.close(); });
-  // So does the background, unless the press began inside, as selecting text can.
-  const outside = (e) => {
-    const { left, right, top, bottom } = dlg.getBoundingClientRect();
-    return e.target === dlg && (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom);
-  };
-  let pressedOutside = false;
-  dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
-  dlg.addEventListener("click", (e) => { if (pressedOutside && outside(e) && !talk?.busy()) dlg.close(); });
   dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
   show(ANNOUNCE.view);
