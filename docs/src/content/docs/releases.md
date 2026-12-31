@@ -3,6 +3,18 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
+## Next release
+
+- When a bedtime story starts, one bar shows what played last time, from when
+  you last touched it, so you can find the place you remember.
+- **Activity** names the programmes, stations, podcasts and plugin songs that
+  were played and links to them. A **What was played** filter leaves out
+  everything else, close volume changes are one entry, and the Trill app is
+  named as the device its commands came from.
+- The logo opens and closes the side menu, and Music’s own pages stay in it.
+- Import a Listening Guide from the button at the top right of Guides.
+- Christmas leaves the menus on 27 December.
+
 ## v0.1.16
 
 ### Guides and awards

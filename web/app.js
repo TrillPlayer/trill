@@ -1028,7 +1028,7 @@ function renderBar() {
   }
   const label = st?.live_input ? "Stop sharing" : playing ? "Pause" : "Play";
   const icon = st?.live_input ? ICONS.stop : playing ? ICONS.pausePlayback : ICONS.play;
-  for (const button of [$("#b-play"), $("#now-ctl [data-bind=play]"), $("#book-now [data-bind=play]")]) if (button) {
+  for (const button of [$("#b-play"), $("#now-ctl [data-bind=play]"), ...document.querySelectorAll("#book-now [data-bind=play]")]) if (button) {
     button.setAttribute("aria-label", label);
     button.querySelector("svg").innerHTML = icon;
   }
@@ -7027,6 +7027,75 @@ function paintListeningPane() {
   nav.dataset.shown = pane;
 }
 
+// Starting a bedtime story: one bar of what played last time, from when the
+// listener last did something to where it stopped, to find the place they
+// remember. The story is already playing from the usual few minutes back.
+// Choosing a place, or five minutes of playing, brings the usual controls.
+const awhile = (ms) => {
+  const m = Math.round(Math.abs(ms) / 60000);
+  return m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+};
+function bedtimePicker(title, partAt) {
+  let night = null, at = 0, holding = false, target = null, sent = 0;
+  const range = h("input", { type: "range", min: 0, max: 1, step: 1000, "aria-label": "Where to start" });
+  const since = h("b", {}), where = h("small", {});
+  const first = h("span", {}), last = h("span", {});
+  const clock = (secs) => new Date(secs * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const set = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+  const paint = () => {
+    const after = at - night.touched_ms;
+    const text = Math.abs(after) < 30000 ? "When you last touched it"
+      : `${awhile(after)} ${after < 0 ? "before" : "after"} you last touched it`;
+    set(since, text);
+    set(where, [partAt(at), fmtMs(at)].filter(Boolean).join(" · "));
+    range.setAttribute("aria-valuetext", `${text}, ${fmtMs(at)}`);
+    if (Number(range.value) !== at) range.value = at;
+  };
+  const go = (ms) => {
+    at = Math.min(night.to_ms, Math.max(night.from_ms, Math.round(ms)));
+    target = at; sent = Date.now();
+    paint();
+    cmd(["bookseek", String(at)]);
+  };
+  range.addEventListener("input", () => { holding = true; at = Number(range.value); paint(); });
+  range.addEventListener("change", () => { holding = false; go(Number(range.value)); });
+  const step = (minutes) => h("button", { type: "button", class: "btn quiet", "aria-label": `${minutes < 0 ? "Back" : "Forward"} ${Math.abs(minutes)} minutes`,
+    onclick: () => go(at + minutes * 60000) }, `${minutes < 0 ? "−" : "+"}${Math.abs(minutes)} min`);
+  const confirm = h("button", { type: "button", class: "btn bed-confirm", onclick: act(async () => {
+    confirm.disabled = true;
+    try {
+      await rpc(S.pid, ["bedtime", "confirm"]);
+      await refreshStatus();
+    } finally { confirm.disabled = false; }
+  }) }, svgIcon("moon"), "Start bedtime from here");
+  const el = h("section", { class: "bed-pick", hidden: true, "aria-label": `Find your place in ${title}` },
+    h("h2", {}, "What do you remember?"),
+    h("p", { class: "bed-place" }, since, where),
+    range,
+    h("div", { class: "bed-ends" }, first, last),
+    h("div", { class: "bed-steps" }, step(-10), step(-1), nowPlayButton(), step(1), step(10)),
+    confirm,
+    h("p", { class: "bed-note" }, "Or leave it playing for 5 minutes."));
+  // Follow the player, except while a finger is on the bar or a move is
+  // still on its way.
+  el.update = (next, ms) => {
+    el.hidden = !next;
+    if (!next) { night = null; return; }
+    if (!night || night.from_ms !== next.from_ms || night.to_ms !== next.to_ms) {
+      range.min = next.from_ms; range.max = next.to_ms;
+      const from = next.ended - (next.to_ms - next.touched_ms) / 1000;
+      first.textContent = next.from_ms < next.touched_ms ? "" : `Last touched, about ${clock(from)}`;
+      last.textContent = `Stopped, ${clock(next.ended)}`;
+    }
+    night = next;
+    if (target != null && (Math.abs(ms - target) < 5000 || Date.now() - sent > 4000)) target = null;
+    if (holding || target != null) return;
+    at = Math.min(night.to_ms, Math.max(night.from_ms, Math.round(ms)));
+    paint();
+  };
+  return el;
+}
+
 function renderListeningNow(book, podcast) {
   const player = S.pid;
   const key = JSON.stringify([player, book?.album_id, podcast?.url, podcast?.title, podcast?.artist, podcast?.artwork_url]);
@@ -7050,6 +7119,7 @@ function renderListeningNow(book, podcast) {
     if (part) seek(part);
   };
   const skips = [-1, 1].map(skipSecondsButton);
+  const picker = book ? bedtimePicker(book.title, (ms) => parts.findLast((part) => ms >= part.start_ms)?.title) : null;
   const author = book ? book.author : podcast.artist;
   // Author and series become links once the book's details arrive.
   const authorLine = h("p", { class: "book-author" }, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author);
@@ -7070,6 +7140,7 @@ function renderListeningNow(book, podcast) {
             : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
         author ? authorLine : null,
         seriesLine),
+      picker,
       // Position and controls: on a phone, at the bottom of the screen as
       // for any other playing. The player bar has them on a computer.
       h("div", { class: "book-player" },
@@ -7083,6 +7154,10 @@ function renderListeningNow(book, podcast) {
         sleepButton(player, S.status),
         nowVolumeButton("book-volume"),
         paneButton("queue", "queue", "Queue")))));
+  panel.updatePicker = (night, ms) => {
+    picker?.update(night, ms);
+    panel.classList.toggle("picking", !!night);
+  };
   panel.updateTransport = (st) => {
     if (book) return;
     previous.disabled = Number(st.playlist_cur_index) <= 0;
@@ -7150,6 +7225,7 @@ function tickListening() {
     if (heading.textContent !== named) heading.textContent = named;
   }
   panel.updateTransport(st);
+  panel.updatePicker(book?.last_night, whole);
   // The sleep timer is set from other places too: follow its deadline.
   const secs = Number(st.will_sleep_in ?? st.sleep ?? 0);
   const sleepKey = String(secs > 0 ? Math.round((Date.now() + secs * 1000) / 60000) : 0);

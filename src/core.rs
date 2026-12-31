@@ -257,6 +257,10 @@ pub struct PlayerRt {
     bedtime_volume_active: bool,
     /// Book time where the current listening began (for sessions).
     pub book_listen_from: Option<u64>,
+    /// The listener has just done something: the session notes the place.
+    book_touched: bool,
+    /// A bedtime story whose starting place is still being found.
+    bedtime_pick: Option<books::BedtimePick>,
 }
 
 impl PlayerRt {
@@ -682,6 +686,8 @@ impl Core {
                 bedtime_end,
                 bedtime_volume_active,
                 book_listen_from: None,
+                book_touched: false,
+                bedtime_pick: None,
             };
             if p.sleep_at.is_some() || p.bedtime_end.is_some() {
                 tracing::info!("{mac}: carried timers over a restart (sleep {:?}, bedtime {:?})",
@@ -1210,10 +1216,10 @@ impl Core {
             0x7689807f => self.cmd_volume_rel(&id, 2),
             0x768900ff => self.cmd_volume_rel(&id, -2),
             _ if repeat => {}
-            0x768910ef => self.cmd_play(&id),
-            0x768920df => self.cmd_pause(&id, None),
-            0x7689a05f => self.cmd_jump_rel(&id, 1),
-            0x7689c03f => self.cmd_jump_rel(&id, -1),
+            0x768910ef => { self.cmd_play(&id); self.book_touched(&id); }
+            0x768920df => { self.cmd_pause(&id, None); self.book_touched(&id); }
+            0x7689a05f => { self.cmd_jump_rel(&id, 1); self.book_touched(&id); }
+            0x7689c03f => { self.cmd_jump_rel(&id, -1); self.book_touched(&id); }
             0x768940bf => {
                 let on = self.players.get(&id).map(|p| !p.power).unwrap_or(true);
                 let _ = self.cmd_power(&id, on);
@@ -2730,7 +2736,8 @@ impl Core {
                             let chapter = ids.iter().position(|x| x == t).unwrap_or(0);
                             let pos = self.book_position(&m).map(|(_, ms)| ms);
                             r.insert("audiobook".into(), json!({"album_id": al.id, "title": al.title, "author": al.artist,
-                                "duration_ms": al.duration_ms, "position_ms": pos, "chapter": chapter + 1, "chapters": ids.len()}));
+                                "duration_ms": al.duration_ms, "position_ms": pos, "chapter": chapter + 1, "chapters": ids.len(),
+                                "last_night": mp.bedtime_pick.as_ref().filter(|pick| pick.album == al.id)}));
                         }
                     }
                     r.insert("remote".into(), json!(0));

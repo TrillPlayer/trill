@@ -9,6 +9,34 @@ use super::*;
 use crate::library::books::hms;
 use chrono::{TimeZone, Timelike};
 
+/// Leaving the story playing this long settles where it starts.
+const PICK_SETTLES: Duration = Duration::from_secs(5 * 60);
+/// Looking for the place ends after this long, whatever happens.
+const PICK_LASTS: Duration = Duration::from_secs(30 * 60);
+
+/// A bedtime story has started, and the listener can look through what
+/// played last time for the place they remember.
+#[derive(serde::Serialize)]
+pub struct BedtimePick {
+    #[serde(skip)]
+    pub album: u32,
+    /// The stretch to look through, in book time.
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// Where the listener last did something, and so was still awake.
+    pub touched_ms: u64,
+    /// When it stopped (unix seconds).
+    pub ended: i64,
+    /// How long the story lasts, to start again from the chosen place.
+    #[serde(skip)]
+    story: Duration,
+    /// How long it has played since the listener last did something.
+    #[serde(skip)]
+    played: Duration,
+    #[serde(skip)]
+    since: Instant,
+}
+
 /// Start a new listening session if the last update was this long ago.
 const SESSION_GAP: Duration = Duration::from_secs(30 * 60);
 
@@ -77,22 +105,41 @@ impl Core {
             lib.save_book_progress(&self.server.listener_key(&id), album, track, offset, book_ms);
         }
         // Listening session ("night") for the master.
+        let listener = self.server.listener_key(m);
         let p = self.players.get_mut(m).unwrap();
         let now = Instant::now();
+        let touched = std::mem::take(&mut p.book_touched);
         let fresh = match p.book_session {
             Some((sid, a, last)) if a == album && now.duration_since(last) < SESSION_GAP => {
                 lib.update_book_session(sid, book_ms);
                 Some((sid, a, now))
             }
             _ => {
-                let from = p.book_listen_from.take().unwrap_or(book_ms).min(book_ms);
-                lib.start_book_session(&self.server.listener_key(m), album, from).and_then(|sid| {
+                let from = p.book_listen_from.take();
+                // Nobody started this one: it carried on through a restart.
+                let open = from.is_none().then(|| lib.open_book_session(&listener, album, book_ms, SESSION_GAP.as_secs() as i64)).flatten();
+                open.or_else(|| lib.start_book_session(&listener, album, from.unwrap_or(book_ms).min(book_ms))).and_then(|sid| {
                     lib.update_book_session(sid, book_ms);
                     Some((sid, album, now))
                 })
             }
         };
         p.book_session = fresh;
+        if let Some((sid, ..)) = fresh.filter(|_| touched) {
+            lib.touch_book_session(sid, book_ms);
+        }
+    }
+
+    /// The listener did something to a book that's playing: resumed it,
+    /// skipped or moved. Pausing or stopping doesn't count, as someone who
+    /// wakes in the night to switch it off had been asleep.
+    pub fn book_touched(&mut self, id: &str) {
+        let m = self.master_of(id);
+        let Some(p) = self.players.get_mut(&m) else { return };
+        if p.mode == Mode::Play && p.cur.as_ref().is_some_and(|c| c.book.is_some()) {
+            p.book_touched = true;
+            if let Some(pick) = &mut p.bedtime_pick { pick.played = Duration::ZERO; }
+        }
     }
 
     /// Called every second: save positions while playing.
@@ -199,7 +246,7 @@ impl Core {
     pub fn cmd_book_play(&mut self, id: &str, album: u32, position: Option<u64>) -> Result<serde_json::Value, String> {
         let last = position.unwrap_or_else(|| self.book_resume_ms(id, album));
         if self.server.bedtime_now(&self.master_of(id)) {
-            let message = self.start_bedtime(id, album, last, position.is_none())?;
+            let message = self.start_bedtime(id, album, last, position.is_none(), position.is_none())?;
             Ok(json!({"message": message}))
         } else {
             self.book_play(id, album, last, &[]).map(|at| json!({"resumed_at": at}))
@@ -208,15 +255,18 @@ impl Core {
 
     pub fn cmd_bedtime(&mut self, id: &str, album: u32, from_ms: Option<u64>) -> Result<String, String> {
         let last = from_ms.unwrap_or_else(|| self.book_resume_ms(id, album));
-        self.start_bedtime(id, album, last, true)
+        self.start_bedtime(id, album, last, true, from_ms.is_none())
     }
 
-    fn start_bedtime(&mut self, id: &str, album: u32, last: u64, recap: bool) -> Result<String, String> {
+    fn start_bedtime(&mut self, id: &str, album: u32, last: u64, recap: bool, pick: bool) -> Result<String, String> {
         let lib = self.lib();
         let book = lib.album(album).filter(|a| a.kind == crate::library::Kind::Audiobook).ok_or("Unknown book")?;
         let (recap_min, new_min) = self.server.bedtime_minutes(&self.master_of(id));
         // A second go tonight carries on where the last one stopped.
-        let extend = lib.bedtime_tonight(&self.server.listener_key(&self.master_of(id)), album);
+        let listener = self.server.listener_key(&self.master_of(id));
+        let extend = lib.bedtime_tonight(&listener, album);
+        // What played last time, to find the place in, if it led to here.
+        let heard = lib.last_listen(&listener, album).filter(|(_, to, _)| pick && !extend && to.abs_diff(last) < 5 * 60_000);
         let recap = recap && !extend;
         let start = if recap { last.saturating_sub(u64::from(recap_min) * 60_000) } else { last };
         let story = Duration::from_millis(last - start + u64::from(new_min) * 60_000);
@@ -226,7 +276,12 @@ impl Core {
         let cut = self.parental_deadline(id).filter(|until| *until - now < story.as_secs() as i64);
         let total = cut.map_or(story, |until| Duration::from_secs(until.saturating_sub(now).max(0) as u64));
         let label = self.book_play(id, album, start, &[(id.to_string(), Instant::now() + total)])?;
-        let listener = self.server.listener_key(&self.master_of(id));
+        let m = self.master_of(id);
+        self.players.get_mut(&m).unwrap().bedtime_pick = heard.map(|(touched_ms, to, ended)| BedtimePick {
+            album, from_ms: touched_ms.min(start), to_ms: to.max(last), touched_ms, ended, story,
+            played: Duration::ZERO, since: Instant::now(),
+        });
+        let listener = self.server.listener_key(&m);
         if let Err(e) = lib.set_bedtime_book(&listener, album, false) {
             tracing::error!("saving current bedtime book: {e}");
         }
@@ -238,6 +293,44 @@ impl Core {
         tracing::info!("{id}: {msg}");
         self.notify(id, &["bedtime", "start", &book.title]);
         Ok(msg)
+    }
+
+    /// The listener has found their place: the story starts from here, so it
+    /// lasts as long as it would have from the start.
+    pub fn confirm_bedtime(&mut self, id: &str) -> Result<(), String> {
+        let m = self.master_of(id);
+        let Some(pick) = self.players.get_mut(&m).and_then(|p| p.bedtime_pick.take()) else { return Ok(()) };
+        for member in self.group(&m) {
+            if self.players[&member].bedtime_end.is_none() { continue; }
+            let left = self.parental_deadline(&member)
+                .map(|until| Duration::from_secs(until.saturating_sub(chrono::Utc::now().timestamp()).max(0) as u64));
+            self.players.get_mut(&member).unwrap().bedtime_end = Some(Instant::now() + left.map_or(pick.story, |left| left.min(pick.story)));
+        }
+        self.book_touched(&m);
+        self.pick_done(&m);
+        Ok(())
+    }
+
+    fn pick_done(&mut self, m: &str) {
+        for member in self.group(m) {
+            self.mark(&member);
+            self.notify(&member, &["bedtime", "confirm"]);
+        }
+    }
+
+    /// Called every second: a story left playing has found its place.
+    fn pick_tick(&mut self) {
+        let mut settled = vec![];
+        for (id, p) in &mut self.players {
+            let Some(pick) = &mut p.bedtime_pick else { continue };
+            if p.mode == Mode::Play { pick.played += Duration::from_secs(1); }
+            let elsewhere = p.cur.as_ref().is_some_and(|c| c.book.is_none_or(|(album, _)| album != pick.album));
+            if elsewhere || pick.played >= PICK_SETTLES || pick.since.elapsed() >= PICK_LASTS {
+                p.bedtime_pick = None;
+                settled.push(id.clone());
+            }
+        }
+        for id in settled { self.pick_done(&id); }
     }
 
     /// When parental rules next stop this player (unix seconds): a parent's
@@ -258,6 +351,7 @@ impl Core {
 
     /// Called every second: end bedtime stories when their time is up.
     pub(super) fn bedtime_tick(&mut self) {
+        self.pick_tick();
         let now = Instant::now();
         let due: Vec<String> = self.players.iter().filter(|(id, p)| {
             p.bedtime_end.is_some_and(|t| now >= t)
@@ -285,6 +379,7 @@ impl Core {
     pub(super) fn end_bedtime(&mut self, id: &str) {
         if let Some(p) = self.players.get_mut(id) {
             p.bedtime_end = None;
+            p.bedtime_pick = None;
         }
         self.mark(id);
         self.restore_bedtime_volume(id);
@@ -302,5 +397,85 @@ impl Core {
             self.send_volume(id, self.output_volume(id));
             self.notify(id, &["mixer", "volume"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{Format, Kind, scan::{self, RawTrack}};
+    use std::path::PathBuf;
+
+    const PLAYER: &str = "02:aa:00:00:00:02";
+
+    #[tokio::test]
+    async fn finding_the_place_at_bedtime() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-bedtime-{}", crate::security::random_hex(8)));
+        let (server, core) = Server::new(cfg);
+        let task = tokio::spawn(run(server.clone(), core));
+        let lib = &server.lib;
+        let chapter = RawTrack {
+            path: PathBuf::from("/test/Novel/1.mp3"), title: "Part 1".into(), kind: Some(Kind::Audiobook), album: "Novel".into(),
+            artists: vec!["Author".into()], album_artists: vec!["Author".into()], track_no: 1, duration_ms: 36_000_000,
+            format: Some(Format::Mp3), ..Default::default()
+        };
+        lib.db.write(|c| scan::apply(c, &[(PathBuf::from("/test/Novel"), Kind::Audiobook)], vec![chapter], &[])).unwrap();
+        let book: u32 = lib.db.read(|c| c.query_row("SELECT id FROM albums", [], |r| r.get(0))).unwrap();
+        let track = lib.album_track_ids(book)[0];
+        let _rx = server.call(|c| {
+            let (tx, rx) = mpsc::channel(256);
+            c.on_connect(Helo { device_id: 12, mac: PLAYER.into(), caps: vec!["mp3".into()], ..Default::default() },
+                1, tx, "127.0.0.1".parse().unwrap());
+            rx
+        }).await;
+        // Two nights ago they started at 0:10:00, resumed at 0:30:00, and it stopped at 2:00:00.
+        const MIN: u64 = 60_000;
+        let session = lib.start_book_session(PLAYER, book, 10 * MIN).unwrap();
+        lib.touch_book_session(session, 30 * MIN);
+        lib.update_book_session(session, 120 * MIN);
+        lib.db.write(|c| c.execute("UPDATE book_sessions SET ended = ended - 172800, started = started - 180000", [])).unwrap();
+        lib.save_book_progress(PLAYER, book, track, 120 * MIN as u32, 120 * MIN);
+
+        let rpc = async |cmd: &[&str]| {
+            let args: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+            crate::commands::execute(&server, &Default::default(), Some(PLAYER), &args).await.unwrap()
+        };
+        let last_night = async || rpc(&["status", "-", "1"]).await["audiobook"]["last_night"].clone();
+        rpc(&["bedtime", &format!("album_id:{book}")]).await;
+        let shown = last_night().await;
+        assert_eq!((shown["from_ms"].as_u64(), shown["touched_ms"].as_u64(), shown["to_ms"].as_u64()),
+            (Some(30 * MIN), Some(30 * MIN), Some(120 * MIN)));
+        // It starts the usual 20 minutes back.
+        let place = async || server.call(|c| c.book_position(PLAYER).unwrap().1 / MIN).await;
+        assert_eq!(place().await, 100);
+
+        // Moving keeps it open and starts the five minutes again.
+        server.call(|c| c.players.get_mut(PLAYER).unwrap().bedtime_pick.as_mut().unwrap().played = PICK_SETTLES - Duration::from_secs(2)).await;
+        rpc(&["bookseek", &(45 * MIN).to_string()]).await;
+        assert_eq!(place().await, 45);
+        assert!(server.call(|c| c.players[PLAYER].bedtime_pick.as_ref().unwrap().played < Duration::from_secs(5)).await);
+        // Confirming gives a whole story from here and notes the place.
+        server.call(|c| c.players.get_mut(PLAYER).unwrap().bedtime_end = Some(Instant::now() + Duration::from_secs(60))).await;
+        rpc(&["bedtime", "confirm"]).await;
+        assert!(last_night().await.is_null());
+        let left = server.call(|c| c.players[PLAYER].bedtime_end.unwrap() - Instant::now()).await;
+        assert!(left > Duration::from_secs(119 * 60), "{left:?}");
+        let touched = server.call(|c| {
+            c.players.get_mut(PLAYER).unwrap().cur.as_mut().unwrap().started = true;
+            c.save_book_position(PLAYER, false);
+            c.lib().db.read(|c| c.query_row("SELECT touched_ms FROM book_sessions ORDER BY id DESC LIMIT 1", [], |r| r.get::<_, Option<i64>>(0))).unwrap()
+        }).await;
+        assert_eq!(touched.map(|ms| ms as u64 / MIN), Some(45));
+
+        // Left alone, it settles by itself.
+        server.call(move |c| {
+            c.players.get_mut(PLAYER).unwrap().bedtime_pick = Some(BedtimePick { album: book, from_ms: 0, to_ms: 1, touched_ms: 0, ended: 0,
+                story: Duration::ZERO, played: PICK_SETTLES - Duration::from_secs(1), since: Instant::now() });
+            c.pick_tick();
+            assert!(c.players[PLAYER].bedtime_pick.is_none());
+        }).await;
+        task.abort();
+        let _ = std::fs::remove_dir_all(&server.cfg.data_dir);
     }
 }

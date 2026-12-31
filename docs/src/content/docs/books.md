@@ -49,6 +49,23 @@ set), the story stops then instead, and the start message says so. A story
 started at 8:30 pm on a player that may play until 9 pm runs for 30 minutes,
 not two hours.
 
+### Finding your place
+
+You rarely remember the last thing that played. When a bedtime story starts,
+Now Playing first shows one bar of what played last time. It begins where you
+last did something, such as resuming, skipping or extending bedtime, because
+you were awake then, and ends where the story stopped. Volume changes and
+switching off don't count.
+
+The story starts playing at your usual few minutes back. Drag along the bar,
+or step by 1 or 10 minutes, until you reach something you remember. The place
+is given as time since you last touched it. Then select **Start bedtime from
+here**: the full bedtime counts from that point, within any parental limits.
+If you leave it playing for 5 minutes, that counts as your choice and the
+usual controls come back.
+
+Extending bedtime on the same night carries on where it stopped, without the bar.
+
 ### Bedtime mode
 
 While a bedtime story runs on the player you've chosen, Trill shows only the

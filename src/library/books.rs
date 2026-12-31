@@ -511,6 +511,34 @@ impl Library {
         let _ = self.db.write(|c| c.execute("UPDATE book_sessions SET end_ms = ?2, ended = ?3 WHERE id = ?1", params![id, end_ms as i64, now]));
     }
 
+    /// The listener did something at this place (resumed, skipped or moved),
+    /// so they were awake there.
+    pub fn touch_book_session(&self, id: i64, ms: u64) {
+        let _ = self.db.write(|c| c.execute("UPDATE book_sessions SET touched_ms = ?2 WHERE id = ?1", params![id, ms as i64]));
+    }
+
+    /// The last session of any length: where the listener last did something
+    /// (at the least, started it), where it stopped and when.
+    pub fn last_listen(&self, player: &str, album: AlbumId) -> Option<(u64, u64, i64)> {
+        self.db.read(|c| c.query_row(
+            "SELECT COALESCE(touched_ms, start_ms), end_ms, ended FROM book_sessions WHERE player = ?1 AND album_id = ?2
+               AND end_ms >= COALESCE(touched_ms, start_ms) + 120000 ORDER BY ended DESC, id DESC LIMIT 1",
+            params![player, album],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get(2)?)),
+        ).optional()).ok().flatten()
+    }
+
+    /// The session that stopped here within `gap` seconds, to carry on with
+    /// after a restart.
+    pub fn open_book_session(&self, player: &str, album: AlbumId, at_ms: u64, gap: i64) -> Option<i64> {
+        self.db.read(|c| c.query_row(
+            "SELECT id FROM (SELECT id, end_ms, ended FROM book_sessions WHERE player = ?1 AND album_id = ?2 ORDER BY ended DESC, id DESC LIMIT 1)
+             WHERE ended >= ?3 AND abs(end_ms - ?4) <= 120000",
+            params![player, album, chrono::Utc::now().timestamp() - gap, at_ms as i64],
+            |r| r.get(0),
+        ).optional()).ok().flatten()
+    }
+
     /// Listening sessions of a book on a player, most recent first.
     pub fn book_sessions(&self, player: &str, album: AlbumId, n: usize) -> Vec<Session> {
         self.db

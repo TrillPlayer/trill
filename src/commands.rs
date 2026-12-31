@@ -85,6 +85,16 @@ pub fn execute<'a>(
     Box::pin(async move {
         let note = Note::default();
         let result = dispatch(server, caller, player, cmd, &note).await;
+        // Where someone last did something to a book is where they were awake.
+        let word = |i: usize| cmd.get(i).map_or("", String::as_str);
+        let control = match word(0) {
+            "play" | "pause" | "time" | "gototime" | "bookseek" | "button" => true,
+            "playlist" => matches!(word(1), "index" | "jump"),
+            _ => false,
+        };
+        if control && result.is_ok() && !cmd.iter().any(|c| c == "?") && let Some(player) = player.map(str::to_owned) {
+            server.call(move |c| if let Some(id) = c.resolve_player(&player) { c.book_touched(&id) }).await;
+        }
         // Recorded once it's known to have worked: a blocked programme
         // wasn't listened to.
         if let Some((player, entry, source)) = note.into_inner() {
@@ -206,7 +216,7 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
         "playlistcontrol" => a.tag("cmd").unwrap_or("load") == "load",
         "savedplaylists" => a.p(1) == "play" && a.tag("cmd").unwrap_or("load") == "load",
         "play" => true,
-        "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time"),
+        "bedtime" => !matches!(a.p(1), "select" | "prompt" | "dismiss" | "time" | "confirm"),
         "christmas" | "bestof" | "era" => a.p(1) == "play",
         "queuehistory" => a.p(1) == "restore" && a.tag("play") == Some("1"),
         "playlist" => matches!(a.p(1), "play" | "load" | "resume" | "index" | "jump" | "loadtracks" | "playtracks"),
@@ -2271,6 +2281,9 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         "display" | "displaynow" | "show" => Ok(server.call(move |c| c.display_lines(&pid)).await),
         "bedtime" => {
             let key = who.as_deref().unwrap_or(&pid);
+            if c1 == "confirm" {
+                return server.call(move |c| c.confirm_bedtime(&pid)).await.map(|()| json!({}));
+            }
             let album = a.tag_u32("album_id");
             if c1 == "select" {
                 let book = album.and_then(|a| lib.album(a)).filter(|b| b.kind == Kind::Audiobook && b.tracks > 0).ok_or("Unknown book")?;

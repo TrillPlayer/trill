@@ -356,6 +356,7 @@ impl Core {
             }
             _ => {}
         }
+        if matches!(key, Key::Play | Key::Pause | Key::Next | Key::Previous) { self.book_touched(id); }
         self.paint_display(id);
     }
 

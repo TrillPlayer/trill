@@ -163,7 +163,7 @@ pub(super) async fn describe(server: &Arc<Server>, a: &Args, pid: &str, user: Op
             let list = crate::users::playlists(&server.lib.db, user?).ok()?.into_iter().find(|p| p.id == id)?;
             return put_on(a.tag("cmd").unwrap_or("load"), Thing::new(format!("the playlist “{}”", list.name), Some(format!("#/playlist/{id}"))));
         }
-        ("bedtime", how, _) if !matches!(how, "select" | "prompt" | "dismiss" | "time" | "last" | "confirm") => {
+        ("bedtime", how, _) if !matches!(how, "select" | "prompt" | "dismiss" | "time" | "confirm") => {
             let id = pid.to_owned();
             let listener = match user {
                 Some(id) => crate::users::user_key(id),

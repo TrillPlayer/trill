@@ -433,6 +433,10 @@ impl Db {
             )?;
             tx.commit()?;
         }
+        // Listening sessions remember where the listener last did something.
+        if !w.prepare("SELECT 1 FROM pragma_table_info('book_sessions') WHERE name = 'touched_ms'")?.exists([])? {
+            w.execute_batch("ALTER TABLE book_sessions ADD COLUMN touched_ms INTEGER")?;
+        }
         // Activity gained where each event came from.
         if !w.prepare("SELECT 1 FROM pragma_table_info('audit_event') WHERE name = 'source'")?.exists([])? {
             w.execute_batch("ALTER TABLE audit_event ADD COLUMN source TEXT")?;
