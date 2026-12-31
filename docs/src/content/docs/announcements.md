@@ -15,7 +15,9 @@ several or all of them. Choose the players first.
 ## Soundboard
 
 Choose **Soundboard** in the same window, then press a sound to play it on the
-players you've chosen. It plays over the music just as a message does. Turn on
+players you've chosen. It plays over the music just as a message does. Press
+another and it cuts off the first straight away. A message does too, but a
+sound never cuts off a message. Turn on
 **Play on this device only** to hear sounds yourself first.
 
 Trill comes with no sounds: each server has its own. Put audio files in the
@@ -50,7 +52,7 @@ characters.
 
 ## What happens to what's playing
 
-- **Music and live radio** fade out for about half a second, play on quietly
+- **Music and live radio** fade out for a moment, play on quietly
   under the message, then come back up. The queue doesn't change.
 - **Audiobooks and podcasts** pause, then carry on from the same place.
 - **Players that are doing nothing** play the message and stop.

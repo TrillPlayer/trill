@@ -2,7 +2,7 @@
 //! it and back.
 //!
 //! **Music and live radio** play on under the voice. The players fade out
-//! over a third of a second, and while they're silent change to a stream of
+//! over a tenth of a second, and while they're silent change to a stream of
 //! the same song from the same place with the voice mixed in
 //! (`announce::mix`). They stay on that stream to the song's end, so there's
 //! nothing more to change. It is the same queue entry with the same stream
@@ -15,7 +15,8 @@
 //! A group shares one stream, so a message to one of its players is heard on
 //! all of them.
 //!
-//! Every message waits its turn behind others for the same players, and
+//! Every message waits its turn behind others for the same players, except
+//! that anything cuts off a sound from the soundboard ([`Core::announce_cut`]).
 //! [`Core::announce_tick`] sees each one through: whatever happens to the
 //! player meanwhile, its volume goes back to where it was.
 
@@ -24,8 +25,8 @@ use crate::announce::{Mix, Voice, mix::Out};
 
 /// How long to wait for a song that is just starting, or a station.
 const SETTLE: Duration = Duration::from_secs(8);
-const FADE_STEPS: u8 = 6;
-const FADE_STEP: Duration = Duration::from_millis(45);
+const FADE_STEPS: u8 = 4;
+const FADE_STEP: Duration = Duration::from_millis(20);
 /// How much a player is turned up for a voice unless it's set otherwise: 20
 /// is 10 dB, or about twice as loud.
 const LOUDER: u8 = 20;
@@ -181,7 +182,11 @@ impl Core {
                 }
                 continue;
             }
-            let waiting = self.announcing.get(&m).map_or(0, |a| a.queue.len());
+            // Sounds don't wait to be heard one after another.
+            let waiting = self.announcing.get_mut(&m).map_or(0, |a| {
+                a.queue.retain(|q| !q.voice.sound);
+                a.queue.len()
+            });
             if waiting >= QUEUE {
                 for id in &chosen {
                     report.skipped.push(Skip { id: id.clone(), name: name(id), reason: "already has messages waiting".into(), can_force: false });
@@ -193,9 +198,49 @@ impl Core {
             self.announcements += 1;
             let message = Message { id: self.announcements, voice: voice.clone(), title: title.clone(), wake };
             self.announcing.entry(m.clone()).or_default().queue.push_back(message);
+            self.announce_cut(&m);
             self.announce_step(&m);
         }
         report
+    }
+
+    /// If a sound is playing on `m`, or about to, go straight on to the next
+    /// message instead.
+    fn announce_cut(&mut self, m: &str) {
+        let Some(a) = self.announcing.get_mut(m) else { return };
+        if a.queue.is_empty() || !a.now.as_ref().is_some_and(|n| n.message.voice.sound) { return; }
+        let (Some(mut now), Some(mut message)) = (a.now.take(), a.queue.pop_front()) else { return };
+        let playing = self.players.get(m).filter(|p| p.mode == Mode::Play).and_then(|p| p.cur.as_ref());
+        match &now.stage {
+            Stage::Waiting => return self.announce_next(m, message, now.displaced, now.woken),
+            // The fade carries on, by the number it began with.
+            Stage::Fading { .. } if message.wake.is_empty() => {
+                message.id = now.message.id;
+                now.message = message;
+                self.announcing.entry(m.into()).or_default().now = Some(now);
+                return;
+            }
+            // The music is already down, so there's nothing to fade.
+            Stage::Mixed { seq, mix } if message.wake.is_empty()
+                && playing.is_some_and(|c| c.seq == *seq && c.mix.as_ref().is_some_and(|x| Arc::ptr_eq(x, mix))) =>
+            {
+                let (seq, id) = (*seq, message.id);
+                self.announced.push((m.into(), mix.clone()));
+                let members = self.active_members(m);
+                for gone in now.raised.iter().filter(|id| !members.contains(id)) {
+                    self.send_volume(gone, self.output_volume(gone));
+                }
+                let next = Active { message, stage: Stage::Fading { seq }, since: Instant::now(), woken: now.woken, raised: vec![], displaced: now.displaced };
+                self.announcing.entry(m.into()).or_default().now = Some(next);
+                return self.announce_swap(m, id);
+            }
+            _ => {}
+        }
+        let alone = match &now.stage { Stage::Alone { seq, .. } => Some(*seq), _ => None };
+        let a = self.announcing.entry(m.into()).or_default();
+        a.queue.push_front(message);
+        a.now = Some(now);
+        if alone.is_some_and(|seq| self.input_active(m, seq)) { self.announce_ended(m) } else { self.announce_done(m) }
     }
 
     /// See every message through; four times a second.
@@ -442,7 +487,7 @@ impl Core {
         }
         let raised = self.announce_volumes(&members);
         // An amplifier that was off takes a moment to come on.
-        let mix = Mix::alone(voice, if woken { 800 } else { 150 });
+        let mix = Mix::alone(voice, if woken { 800 } else { 100 });
         let pos = self.players[m].cur.as_ref().map_or(self.players[m].index, |c| c.pos);
         let mut cur = self.make_playing(m, pos, Item::Url { url: ITEM.into(), title: title.clone() }, 0);
         let tee = crate::shared::Tee::new();
@@ -794,7 +839,7 @@ mod tests {
             (cur.offset_ms, cur.seq == seq && cur.started && cur.input.is_none(), c.plan_for(A, seq).unwrap())
         }).await;
         assert!(same, "still the same play of the same item");
-        assert!((30_200..31_500).contains(&offset), "{offset}");
+        assert!((30_050..31_500).contains(&offset), "{offset}");
         assert!(matches!(plan, Plan::Mixed { start_ms: 0, rate: 44_100, out: Out::Flac, token: None, .. }));
         // It reports where it is from there.
         f.stat(A, b"STMs", 0).await;
@@ -906,6 +951,52 @@ mod tests {
             c.announce_volume(A)
         })).await;
         assert_eq!(unset, [Some(60), Some(100), Some(0)], "louder than the player, unless it's silent");
+    }
+
+    #[tokio::test]
+    async fn a_sound_gives_way_to_whatever_is_next() {
+        let mut f = Fixture::new().await;
+        let send = async |f: &Fixture, ms: u32, sound: bool| {
+            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, sound), "x".into())).await
+        };
+        let ends = |c: &mut Core| c.players[A].cur.as_ref().and_then(|c| c.mix.as_ref()).map(|m| m.voice_end_ms());
+        f.play(A, false, 5_000).await;
+        // One still fading in is replaced, and nothing is played twice.
+        send(&f, 1_000, true).await;
+        send(&f, 2_000, true).await;
+        f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
+        let lead = f.0.call(ends).await.unwrap() - 2_000;
+        f.heard(A);
+        // One that's playing stops there and then, without another fade.
+        send(&f, 3_000, true).await;
+        assert_eq!(f.0.call(ends).await, Some(3_000 + lead));
+        assert_eq!(f.heard(A), ["q", "v40", "s"]);
+        // A message cuts off a sound too...
+        send(&f, 4_000, false).await;
+        assert_eq!(f.0.call(ends).await, Some(4_000 + lead));
+        // ...but nothing cuts off a message. Only the last sound waits for it.
+        for ms in [500, 600, 700] { assert_eq!(send(&f, ms, true).await.sent.len(), 1); }
+        assert_eq!(f.0.call(ends).await, Some(4_000 + lead));
+        assert_eq!(f.0.call(|c| c.announcing[A].queue.iter().map(|q| q.voice.ms).collect::<Vec<_>>()).await, [700]);
+    }
+
+    #[tokio::test]
+    async fn sounds_by_themselves_give_way_and_then_the_book_carries_on() {
+        let mut f = Fixture::new().await;
+        f.play(A, true, 90_000).await;
+        let send = async |f: &Fixture, ms: u32| {
+            f.0.call(move |c| c.announce(Some(vec![A.into()]), Force::Nobody, Force::Nobody, Voice::tone(ms, true), "x".into())).await
+        };
+        send(&f, 1_000).await;
+        f.until("alone", |c| c.announcing_alone(A)).await;
+        send(&f, 2_000).await;
+        let ms = f.0.call(|c| c.players[A].cur.as_ref().unwrap().mix.as_ref().unwrap().voice_end_ms()).await;
+        assert!((2_000..2_500).contains(&ms), "{ms}");
+        assert!(f.0.call(|c| c.playback_place(A).unwrap().ms >= 90_000).await, "the book is still what comes back");
+        f.stat(A, b"STMs", 0).await;
+        f.stat(A, b"STMu", 2_200).await;
+        f.until("the book", |c| !c.announcing_alone(A) && c.players[A].mode == Mode::Play).await;
+        assert!(f.0.call(|c| c.elapsed_ms(A) >= 90_000).await);
     }
 
     #[tokio::test]

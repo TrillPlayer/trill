@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 
 /// The music's level under a voice: 20 dB down.
 pub const DUCK: f32 = 0.1;
-/// The music comes in over this long before the voice starts.
-const LEAD_MS: u32 = 300;
+/// The music comes in over this long before the voice starts: enough not to
+/// click, and no longer, as someone is waiting to hear it.
+const LEAD_MS: u32 = 60;
 /// After the voice, the music waits this long...
 const HOLD_MS: u32 = 200;
 /// A voice by itself is followed by this much silence, for players that stop
@@ -357,7 +358,7 @@ mod tests {
         let mix = Mix::over(Voice::test(200), 0, false, None);
         let mut out = open(mix, 44_100, 0, 1.0, Base::Live(rx), Out::Pcm).unwrap();
         let mut heard = false;
-        for _ in 0..5 { heard |= out.blocking_recv().unwrap().unwrap().iter().any(|b| *b != 0); }
+        for _ in 0..3 { heard |= out.blocking_recv().unwrap().unwrap().iter().any(|b| *b != 0); }
         assert!(heard);
         tx.blocking_send(Ok(song(100).into())).unwrap();
         drop(tx);

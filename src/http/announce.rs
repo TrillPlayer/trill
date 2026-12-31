@@ -29,7 +29,7 @@ const SPEEDS: std::ops::RangeInclusive<u64> = 100..=300;
 /// Messages one person can send, and have spoken for them to check, a minute.
 const SENDS: usize = 10;
 /// Sounds are quicker to send, and shorter.
-const SOUNDS: usize = 30;
+const SOUNDS: usize = 90;
 const SPOKEN: usize = 30;
 
 pub(super) fn routes() -> Router<Arc<Server>> {
@@ -139,7 +139,8 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
     if a.players.as_ref().is_some_and(|p| p.is_empty() || p.len() > 200) {
         return refuse(StatusCode::BAD_REQUEST, "Choose a player");
     }
-    let (what, limit) = if a.sound.is_some() { ("sound", SOUNDS) } else { ("send", SENDS) };
+    let is_sound = a.sound.is_some();
+    let (what, limit) = if is_sound { ("sound", SOUNDS) } else { ("send", SENDS) };
     if !within_limit(user.id, what, limit) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "That's a lot of announcements. Try again in a minute.");
     }
@@ -161,7 +162,7 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
     };
     let voice = {
         let _turn = BUSY.acquire().await;
-        match announce::prepare(clip.into(), max_secs).await {
+        match announce::prepare(clip.into(), max_secs, is_sound).await {
             Ok(voice) => voice,
             Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
         }

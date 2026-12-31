@@ -46,6 +46,8 @@ pub struct Voice {
     at_44k: Vec<f32>,
     at_48k: Vec<f32>,
     pub ms: u32,
+    /// Off the soundboard: whatever is sent next cuts it off.
+    pub sound: bool,
 }
 
 impl Voice {
@@ -55,9 +57,14 @@ impl Voice {
 
     #[cfg(test)]
     pub fn test(ms: u32) -> Arc<Voice> {
+        Voice::tone(ms, false)
+    }
+
+    #[cfg(test)]
+    pub fn tone(ms: u32, sound: bool) -> Arc<Voice> {
         let tone = |rate: u32| (0..rate as usize * ms as usize / 1000)
             .map(|i| VOICE_PEAK * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin()).collect();
-        Arc::new(Voice { at_44k: tone(44_100), at_48k: tone(48_000), ms })
+        Arc::new(Voice { at_44k: tone(44_100), at_48k: tone(48_000), ms, sound })
     }
 }
 
@@ -166,13 +173,13 @@ fn assemble(samples: &[f32], rate: u32, (from, to, gain): (u32, u32, f32)) -> Ve
     out
 }
 
-/// Get a clip ready to play.
-pub async fn prepare(clip: bytes::Bytes, max_secs: u32) -> Result<Arc<Voice>, String> {
+/// Get a clip ready to play. `sound`: it's off the soundboard.
+pub async fn prepare(clip: bytes::Bytes, max_secs: u32, sound: bool) -> Result<Arc<Voice>, String> {
     let (a, b) = tokio::join!(decode(clip.clone(), 44_100, max_secs), decode(clip, 48_000, max_secs));
     let (a, b) = (a?, b?);
     // Both are cut at the same moments, so players in a group stay together.
     let extent = extent(&b, 48_000).ok_or("There was nothing to hear in that recording")?;
-    let voice = Voice { at_44k: assemble(&a, 44_100, extent), at_48k: assemble(&b, 48_000, extent), ms: 0 };
+    let voice = Voice { at_44k: assemble(&a, 44_100, extent), at_48k: assemble(&b, 48_000, extent), ms: 0, sound };
     let ms = (voice.at_48k.len() / 48) as u32;
     Ok(Arc::new(Voice { ms, ..voice }))
 }

@@ -1914,13 +1914,14 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .announce-sounds h3 { margin: 0 0 6px; font-size: 17px; }
 .sound-pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 8px; }
 .sound-pads .btn { min-height: 48px; padding: 6px 8px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; touch-action: manipulation; }
-/* What happened to a sound stays in sight however far down its button is. */
-.announce-sounds:not([hidden]) ~ .announce-status { position: sticky; bottom: -12px; padding: 6px 0; background: var(--card); }
 .announce-write { display: grid; gap: 8px; }
 .announce-write textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 .announce-acts { display: flex; justify-content: flex-end; gap: 10px; }
 .announce-dlg .dlg-body > p { margin: 0; }
-.announce-status { min-height: 1.5em; text-align: center; color: var(--ink-2); }
+.announce-dlg .dlg-foot { flex-wrap: wrap; align-items: center; }
+.announce-dlg .dlg-foot > ul { flex: 1 0 100%; max-height: 30vh; overflow-y: auto; }
+/* Room for two lines, so the dialog keeps still as what it says changes. */
+.announce-status { flex: 1; min-width: 0; min-height: 2.5em; margin: 0; display: flex; align-items: center; line-height: 1.25; color: var(--ink-2); }
 /* The button stays in the middle; the bin appears beside it while it's held. */
 .talk { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: center; padding: 10px 0; }
 .talk-btn { grid-column: 2; display: grid; justify-items: center; align-content: center; gap: 6px; width: 132px; height: 132px; border: 0; border-radius: 50%; background: var(--chosen); color: var(--chosen-ink); font: inherit; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

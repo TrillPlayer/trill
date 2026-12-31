@@ -2958,9 +2958,8 @@ async function openAnnounce() {
         players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, h("small", {}, small(p)))))),
       tabs,
       message,
-      board,
-      status, left, kept),
-    h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Done")));
+      board),
+    h("div", { class: "dlg-foot" }, left, kept, status, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Done")));
   function draw() {
     const words = !!text.value.trim();
     hear.textContent = hear.dataset.playing ? "Stop" : "Listen here";

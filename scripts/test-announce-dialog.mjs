@@ -68,7 +68,7 @@ for (const [label, options] of [
   check("the sleep timer is shown", layout.text.includes("sleep timer"));
   check("the talk button is on screen", layout.talkSeen);
   check("the long name is there in full", layout.text.includes("SyncTestB in the upstairs study"));
-  await page.click(".announce-dlg .dlg-foot .btn");
+  await page.click(".announce-dlg .dlg-foot > .btn");
   crowd = true; await open(); crowd = false;
   const many = await page.evaluate(() => {
     const talk = document.querySelector(".talk-btn").getBoundingClientRect(), list = document.querySelector(".announce-players");
@@ -76,7 +76,7 @@ for (const [label, options] of [
   });
   check("eleven players: the talk button is still above the foot", many.talkEnds <= many.foot, many);
   check("away and off are shown, and nothing is cut off", many.away && many.off && !many.cut);
-  await page.click(".announce-dlg .dlg-foot .btn");
+  await page.click(".announce-dlg .dlg-foot > .btn");
   await open();
 
   const button = await middle(".talk-btn");
@@ -151,7 +151,7 @@ for (const [label, options] of [
     check("and its second press sends", (await count(7)) === 7);
   }
 
-  await page.click(".announce-dlg .dlg-foot .btn");
+  await page.click(".announce-dlg .dlg-foot > .btn");
   maxSecs = 2;
   await open(); await box(A).check();
   const again = await middle(".talk-btn"), before = sent.length;
