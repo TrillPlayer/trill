@@ -5,7 +5,7 @@
 //! would be speaking as them.
 use super::settings::{Change, settings_of, tidy};
 use super::{S, check_admin, session_token};
-use crate::announce::{self, pace, piper};
+use crate::announce::{self, clips, pace, piper};
 use crate::core::Force;
 use crate::server::Server;
 use crate::tours::{base64_decode, base64_encode};
@@ -23,11 +23,13 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::{net::SocketAddr, sync::Arc, time::{Duration, Instant}};
 
-const SETTINGS: &[&str] = &["announce.piper", "announce.voice", "announce.speaker", "announce.speed", "announce.chime"];
+const SETTINGS: &[&str] = &["announce.piper", "announce.voice", "announce.speaker", "announce.speed"];
 /// Words a minute someone can choose, besides 0 for Piper's own speed.
 const SPEEDS: std::ops::RangeInclusive<u64> = 100..=300;
 /// Messages one person can send, and have spoken for them to check, a minute.
 const SENDS: usize = 10;
+/// Sounds are quicker to send, and shorter.
+const SOUNDS: usize = 30;
 const SPOKEN: usize = 30;
 
 pub(super) fn routes() -> Router<Arc<Server>> {
@@ -92,13 +94,24 @@ fn audio(wav: &[u8]) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({"audio": base64_encode(wav)}))).into_response()
 }
 
+/// Read a sound off the soundboard: its name and the file.
+async fn sound(server: &Server, id: String) -> Result<(String, Vec<u8>), String> {
+    let dir = clips::dir(&server.cfg.data_dir);
+    tokio::task::spawn_blocking(move || clips::read(&dir, &id)).await.map_err(|_| "Trill couldn't read that sound".to_string())?
+}
+
 async fn overview(State(server): S, headers: HeaderMap) -> Response {
     let out = match sender(&server, &headers) {
         Err((_, reason)) => json!({"allowed": false, "reason": reason}),
         Ok(user) => {
             let force = may_force(&user);
             let players = server.call(move |c| c.announce_players(force)).await;
-            json!({"allowed": true, "players": players, "typed": !server.announce.read().piper.is_empty(),
+            let dir = clips::dir(&server.cfg.data_dir);
+            // Only an admin can do anything with where they go.
+            let folder = (user.role == Role::Admin).then(|| dir.display().to_string());
+            let sounds: Vec<Value> = tokio::task::spawn_blocking(move || clips::list(&dir)).await.unwrap_or_default().into_iter()
+                .map(|c| json!({"id": c.id, "group": c.group, "name": c.name})).collect();
+            json!({"allowed": true, "players": players, "sounds": sounds, "sounds_folder": folder, "typed": !server.announce.read().piper.is_empty(),
                 "max_text": announce::MAX_TEXT, "max_secs": announce::MAX_SECS})
         }
     };
@@ -112,8 +125,10 @@ struct Announcement {
     players: Option<Vec<String>>,
     /// What to say...
     text: Option<String>,
-    /// ...or a recording, in base64.
+    /// ...or a recording, in base64...
     audio: Option<String>,
+    /// ...or a sound on the soundboard.
+    sound: Option<String>,
     /// Announce where a bedtime book or timer (or, for admins, an off-time) says not to.
     #[serde(default)]
     force: bool,
@@ -124,51 +139,61 @@ async fn send(State(server): S, headers: HeaderMap, Json(a): Json<Announcement>)
     if a.players.as_ref().is_some_and(|p| p.is_empty() || p.len() > 200) {
         return refuse(StatusCode::BAD_REQUEST, "Choose a player");
     }
-    if !within_limit(user.id, "send", SENDS) {
+    let (what, limit) = if a.sound.is_some() { ("sound", SOUNDS) } else { ("send", SENDS) };
+    if !within_limit(user.id, what, limit) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "That's a lot of announcements. Try again in a minute.");
     }
-    let (clip, kind, max_secs) = match (a.text, a.audio) {
-        (Some(text), None) => match speak(&server, &text).await {
-            Ok(clip) => (clip, "typed", announce::MAX_SPOKEN_SECS),
+    let from = format!("Announcement from {}", user.name);
+    let (clip, kind, title, max_secs) = match (a.text, a.audio, a.sound) {
+        (Some(text), None, None) => match speak(&server, &text).await {
+            Ok(clip) => (clip, "A typed message".to_string(), from, announce::MAX_SPOKEN_SECS),
             Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
         },
-        (None, Some(audio)) => match base64_decode(&audio) {
-            Some(clip) if clip.len() <= announce::MAX_CLIP => (clip, "spoken", announce::MAX_SECS),
+        (None, Some(audio), None) => match base64_decode(&audio) {
+            Some(clip) if clip.len() <= announce::MAX_CLIP => (clip, "A spoken message".to_string(), from, announce::MAX_SECS),
             _ => return refuse(StatusCode::BAD_REQUEST, "Trill couldn't read that recording"),
         },
-        _ => return refuse(StatusCode::BAD_REQUEST, "Type a message or record one"),
+        (None, None, Some(id)) => match sound(&server, id).await {
+            Ok((name, clip)) => (clip, format!("The sound “{name}”"), format!("{name} (from {})", user.name), announce::MAX_SECS),
+            Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
+        },
+        _ => return refuse(StatusCode::BAD_REQUEST, "Type a message, record one or choose a sound"),
     };
-    let chime = server.announce.read().chime;
     let voice = {
         let _turn = BUSY.acquire().await;
-        match announce::prepare(clip.into(), chime, max_secs).await {
+        match announce::prepare(clip.into(), max_secs).await {
             Ok(voice) => voice,
             Err(error) => return refuse(StatusCode::BAD_REQUEST, error),
         }
     };
     let may = may_force(&user);
     let force = if a.force { may } else { Force::Nobody };
-    let title = format!("Announcement from {}", user.name);
     let players = a.players.map(|p| p.into_iter().map(|id| id.to_ascii_lowercase()).collect());
     let report = server.call(move |c| c.announce(players, force, may, voice, title)).await;
     if !report.sent.is_empty() {
-        server.audit("announcement", Some(&user), None, format!("A {kind} message on {}", report.sent.join(", ")));
+        server.audit("announcement", Some(&user), None, format!("{kind} on {}", report.sent.join(", ")));
     }
     Json(json!(report)).into_response()
 }
 
 #[derive(Deserialize)]
 struct Preview {
-    text: String,
+    text: Option<String>,
+    sound: Option<String>,
 }
 
-/// A typed message as it will sound, for the sender's own device.
+/// A typed message or a sound, as it will be heard, for the sender's own device.
 async fn preview(State(server): S, headers: HeaderMap, Json(p): Json<Preview>) -> Response {
     let user = match sender(&server, &headers) { Ok(user) => user, Err((status, error)) => return refuse(status, error) };
     if !within_limit(user.id, "preview", SPOKEN) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, "Try again in a minute");
     }
-    match speak(&server, &p.text).await {
+    let clip = match (p.text, p.sound) {
+        (Some(text), None) => speak(&server, &text).await,
+        (None, Some(id)) => sound(&server, id).await.map(|(_, clip)| clip),
+        _ => Err("Type a message or choose a sound".into()),
+    };
+    match clip {
         Ok(wav) => audio(&wav),
         Err(error) => refuse(StatusCode::BAD_REQUEST, error),
     }
@@ -201,7 +226,6 @@ async fn save_settings(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAd
             ("announce.piper", Value::String(v)) => address(v),
             ("announce.voice" | "announce.speaker", Value::String(v)) if v.len() <= 200 => Ok(()),
             ("announce.speed", Value::Number(v)) if v.as_u64().is_some_and(|v| v == 0 || SPEEDS.contains(&v)) => Ok(()),
-            ("announce.chime", Value::Bool(_)) => Ok(()),
             _ => Err(format!("{key} can't be set to that")),
         };
         if let Err(error) = checked { return bad(error); }
@@ -312,6 +336,14 @@ mod tests {
         // Nobody signed in, even from an address linked to an adult.
         assert_eq!(f.ask("POST", home, None, message.clone()).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(f.ask("GET", home, None, json!(null)).await.1["allowed"], false);
+        // Sounds are there for anyone who may announce; where they're kept, for admins.
+        let horns = clips::dir(&f.0.cfg.data_dir).join("Horns");
+        std::fs::create_dir_all(&horns).unwrap();
+        std::fs::write(horns.join("Sad.mp3"), b"x").unwrap();
+        let seen = f.ask("GET", home, Some(f.1), json!(null)).await.1;
+        assert_eq!(seen["sounds"], json!([{"id": "Horns/Sad.mp3", "group": "Horns", "name": "Sad"}]));
+        assert_eq!(seen["sounds_folder"], Value::Null);
+        assert_eq!(f.ask("POST", home, Some(f.2), json!({"sound": "Horns/Sad.mp3"})).await.0, StatusCode::FORBIDDEN);
         // An adult can (and gets as far as there being no Piper).
         let (status, said) = f.ask("POST", home, Some(f.1), message.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -344,7 +376,7 @@ mod tests {
         assert_eq!(message_text(" Tea's\n ready ").unwrap(), "Tea's ready");
         assert!(address("tank:10200").is_ok() && address("[::1]:10200").is_ok());
         assert!(address("tank").is_err() && address("http://tank:1").is_err() && address(":1").is_err());
-        for bad in [json!({}), json!({"text": "x", "audio": "AAAA"}), json!({"audio": "?!"}), json!({"text": "x", "players": []})] {
+        for bad in [json!({}), json!({"text": "x", "audio": "AAAA"}), json!({"text": "x", "sound": "Horn.mp3"}), json!({"sound": "Horn.mp3"}), json!({"sound": "../trill.db"}), json!({"audio": "?!"}), json!({"text": "x", "players": []})] {
             assert_eq!(f.ask("POST", home, Some(f.1), bad).await.0, StatusCode::BAD_REQUEST);
         }
         let huge = json!({"audio": "A".repeat(announce::MAX_CLIP * 4 / 3 + 70_000)});

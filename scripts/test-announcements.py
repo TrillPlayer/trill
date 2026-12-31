@@ -304,6 +304,20 @@ def main():
         spoke = sum(abs(v) > 0.02 for v in record(files[A], since[A])) / RATE
         check("speech is played", spoke > 0.3, round(spoke, 2))
 
+        print("soundboard")
+        horns = os.path.join(tmp, "data/soundboard/Horns"); os.makedirs(horns)
+        open(os.path.join(horns, "Toot!.wav"), "wb").write(base64.b64decode(message["audio"]))
+        sounds = api("GET", "/api/announce", None, cookie)["sounds"]
+        check("a new file is listed", sounds == [{"id": "Horns/Toot!.wav", "group": "Horns", "name": "Toot!"}], sounds)
+        preview = api("POST", "/api/announce/preview", {"sound": "Horns/Toot!.wav"}, cookie)
+        check("it can be heard here first", preview.get("audio") == message["audio"], preview.get("error", ""))
+        play(A); since[A] = now(A)
+        sent = api("POST", "/api/announce", {"sound": "Horns/Toot!.wav", "players": [A]}, cookie)
+        check("sent", sent.get("sent") == ["SyncTestA"], sent)
+        time.sleep(9)
+        measure("sound", files[A], since[A])
+        rpc(A, ["stop"])
+
         print("live radio")
         station = f"http://127.0.0.1:{media.server_port}"
         api("PUT", "/api/internet-radio", {"action": "enable", "enabled": True}, cookie)

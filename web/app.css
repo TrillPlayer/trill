@@ -1906,6 +1906,14 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .announce-players input { width: 20px; height: 20px; margin: 0; flex: none; }
 .announce-players span { min-width: 0; overflow-wrap: anywhere; }
 .announce-players small { display: block; color: var(--ink-2); }
+.announce-message, .announce-sounds { display: grid; gap: 12px; }
+.announce-message[hidden], .announce-sounds[hidden] { display: none; }
+.announce-message > p, .announce-sounds > p { margin: 0; }
+.announce-sounds h3 { margin: 0 0 6px; font-size: 17px; }
+.sound-pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); gap: 8px; }
+.sound-pads .btn { min-height: 48px; padding: 6px 8px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere; touch-action: manipulation; }
+/* What happened to a sound stays in sight however far down its button is. */
+.announce-sounds:not([hidden]) ~ .announce-status { position: sticky; bottom: -12px; padding: 6px 0; background: var(--card); }
 .announce-write { display: grid; gap: 8px; }
 .announce-write textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 .announce-acts { display: flex; justify-content: flex-end; gap: 10px; }

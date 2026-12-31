@@ -156,9 +156,6 @@
 # as Piper says them.
 #speed = 155
 
-# Play two notes before each message.
-#chime = true
-
 
 [podcasts]
 # Two-letter country code for the podcast charts and search, e.g. "gb", "us",

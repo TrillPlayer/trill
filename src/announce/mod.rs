@@ -1,16 +1,18 @@
-//! Announcements: a typed message or a recording, spoken on players over
-//! whatever they are playing.
+//! Announcements: a typed message, a recording or a sound from the
+//! soundboard, played on players over whatever they are playing.
 //!
 //! * [`prepare`] turns a clip into a [`Voice`]: decoded in the sandboxed
-//!   audio worker, levelled, and given a chime.
+//!   audio worker and levelled.
 //! * [`mix`] plays a voice over a turned-down song, in one continuous stream.
 //! * [`piper`] speaks typed messages, through a Wyoming server such as Piper.
+//! * [`clips`] are the soundboard's sounds.
 //! * [`pace`] has them spoken at a comfortable speed.
 //! * `core::announce` decides when, and moves players on and off the mix.
 //!
-//! Clips are only ever in memory, and go when the song they were mixed into
+//! Recordings are only ever in memory, and go when the song they were mixed into
 //! does.
 
+pub mod clips;
 pub mod mix;
 pub mod pace;
 pub mod piper;
@@ -19,7 +21,7 @@ pub use mix::Mix;
 
 use std::sync::Arc;
 
-/// The longest recording.
+/// The longest recording, or sound.
 pub const MAX_SECS: u32 = 30;
 /// The longest typed message, spoken: enough for all of `MAX_TEXT`, slowly.
 pub const MAX_SPOKEN_SECS: u32 = 75;
@@ -34,7 +36,6 @@ pub const VOICE_PEAK: f32 = 0.8;
 const _: () = assert!(VOICE_PEAK + mix::DUCK < 1.0);
 /// A quiet recording is turned up by at most this much.
 const MAX_GAIN: f32 = 10.0;
-const CHIME_MS: u32 = 700;
 
 /// A message ready to play: mono, at both the rates players are sent.
 pub struct Voice {
@@ -108,44 +109,25 @@ fn extent(samples: &[f32], rate: u32) -> Option<(u32, u32, f32)> {
     Some((first.saturating_sub(5) as u32 * 10, last as u32 * 10 + AFTER_MS, peak))
 }
 
-/// Two soft notes, so people know to listen.
-fn chime(rate: u32) -> Vec<f32> {
-    let n = rate as usize * CHIME_MS as usize / 1000;
-    let note = |t: f32, at: f32, freq: f32| {
-        let t = t - at;
-        if t < 0.0 { return 0.0; }
-        let shape = (t / 0.008).min(1.0) * (-t * 6.0).exp();
-        let w = std::f32::consts::TAU * freq * t;
-        shape * (w.sin() + 0.25 * (2.0 * w).sin())
-    };
-    (0..n).map(|i| {
-        let t = i as f32 / rate as f32;
-        let end = ((n - i) as f32 / (rate as f32 * 0.05)).min(1.0);
-        0.3 * end * (note(t, 0.0, 659.3) + note(t, 0.22, 880.0))
-    }).collect()
-}
-
-fn assemble(samples: &[f32], rate: u32, (from, to, peak): (u32, u32, f32), with_chime: bool) -> Vec<f32> {
+fn assemble(samples: &[f32], rate: u32, (from, to, peak): (u32, u32, f32)) -> Vec<f32> {
     let at = |ms: u32| (rate as usize * ms as usize / 1000).min(samples.len());
     let gain = (VOICE_PEAK / peak).min(MAX_GAIN);
     let speech = &samples[at(from)..at(to)];
     let edge = rate as usize / 200;
-    let mut out = if with_chime { chime(rate) } else { vec![] };
-    out.extend(speech.iter().enumerate().map(|(i, s)| {
+    speech.iter().enumerate().map(|(i, s)| {
         let soft = (i.min(speech.len() - i) as f32 / edge as f32).min(1.0);
         // The two rates peak a touch differently.
         (s * gain * soft).clamp(-VOICE_PEAK, VOICE_PEAK)
-    }));
-    out
+    }).collect()
 }
 
 /// Get a clip ready to play.
-pub async fn prepare(clip: bytes::Bytes, with_chime: bool, max_secs: u32) -> Result<Arc<Voice>, String> {
+pub async fn prepare(clip: bytes::Bytes, max_secs: u32) -> Result<Arc<Voice>, String> {
     let (a, b) = tokio::join!(decode(clip.clone(), 44_100, max_secs), decode(clip, 48_000, max_secs));
     let (a, b) = (a?, b?);
     // Both are cut at the same moments, so players in a group stay together.
     let extent = extent(&b, 48_000).ok_or("There was nothing to hear in that recording")?;
-    let voice = Voice { at_44k: assemble(&a, 44_100, extent, with_chime), at_48k: assemble(&b, 48_000, extent, with_chime), ms: 0 };
+    let voice = Voice { at_44k: assemble(&a, 44_100, extent), at_48k: assemble(&b, 48_000, extent), ms: 0 };
     let ms = (voice.at_48k.len() / 48) as u32;
     Ok(Arc::new(Voice { ms, ..voice }))
 }
@@ -179,13 +161,14 @@ mod tests {
         clip.extend(vec![0.0; rate as usize]);
         let found = extent(&clip, rate).unwrap();
         assert!((900..1000).contains(&found.0) && (2000..2150).contains(&found.1), "{found:?}");
-        let out = assemble(&clip, rate, found, true);
+        let out = assemble(&clip, rate, found);
         let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((peak - VOICE_PEAK).abs() < 0.01, "{peak}");
-        assert!(chime(rate).iter().all(|s| s.abs() < VOICE_PEAK));
+        // Nothing goes before the speech.
+        assert_eq!(out.len(), (rate * (found.1 - found.0) / 1000) as usize);
         assert!(extent(&vec![0.0; 48_000], rate).is_none());
         // A hiss isn't blown up to full volume.
-        let quiet = assemble(&[0.01; 4800], rate, (0, 100, 0.01), false);
+        let quiet = assemble(&[0.01; 4800], rate, (0, 100, 0.01));
         assert!(quiet.iter().all(|s| s.abs() <= 0.1001));
     }
 

@@ -300,13 +300,11 @@ pub struct AnnounceConfig {
     pub speaker: String,
     /// Words a minute, or 0 for as fast as Piper says them.
     pub speed: u32,
-    /// Two notes before each message.
-    pub chime: bool,
 }
 
 impl Default for AnnounceConfig {
     fn default() -> Self {
-        AnnounceConfig { piper: String::new(), voice: String::new(), speaker: String::new(), speed: 155, chime: true }
+        AnnounceConfig { piper: String::new(), voice: String::new(), speaker: String::new(), speed: 155 }
     }
 }
 
@@ -570,6 +568,9 @@ pub fn parse(text: &str) -> anyhow_lite::Result<(Config, toml::Table)> {
         if t.remove(key).is_some() {
             warnings.push(format!("\"{key}\" is ignored: Trill no longer uses FFmpeg. Delete it."));
         }
+    }
+    if take_path(&mut t, "announce.chime").is_some() {
+        warnings.push("\"chime\" in [announce] is ignored: announcements no longer start with a chime. Delete it.".into());
     }
     if let Some(v) = t.remove("require_ffmpeg_sandbox") {
         if t.contains_key("require_media_sandbox") {

@@ -2642,9 +2642,9 @@ function grid(items, tile, emptyMsg) {
 }
 // Small row button: icon and label; phones show just the icon.
 // ---------------------------------------------------------------- Announcements
-// Type or say something, hear it here, and send it to players. The server
+// Type or say something, or choose a sound, and send it to players. The server
 // decides who may (src/http/announce.rs) and mixes it over the music.
-const ANNOUNCE = { players: null };
+const ANNOUNCE = { players: null, view: "message" };
 async function announceInit() {
   const btn = $("#announce-btn");
   const info = await webFetch("/api/announce", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -2657,7 +2657,7 @@ const toBase64 = (bytes) => {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };
-/** Plays WAV sound (base64) on this device only. One at a time; returns how to stop it. */
+/** Plays a sound file (base64) on this device only. One at a time; returns how to stop it. */
 const listenHere = (() => {
   let context = null, source = null;
   const stop = () => { try { source?.stop(); } catch { /* ended */ } source = null; };
@@ -2832,7 +2832,7 @@ async function openAnnounce() {
   const left = h("ul", { class: "announce-left" });
   const text = h("textarea", { class: "inp", rows: 2, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
 
-  // Send one message; true if it went. `what` is { text } or { audio }.
+  // Send one message; true if it went. `what` is { text }, { audio } or { sound }.
   const deliver = async (what, to, force) => {
     left.replaceChildren();
     say("Sending…");
@@ -2908,18 +2908,57 @@ async function openAnnounce() {
     if (await deliver({ text: words }, chosen(), false).catch((e) => { throw new Error(`Not sent: ${e.message}`); }) && text.value.trim() === words) text.value = "";
   })) }, "Send");
 
+  // The soundboard: one press plays a sound on the chosen players.
+  const sounds = info.sounds || [];
+  const justHere = h("input", { type: "checkbox" });
+  const playSound = (s) => {
+    listenHere.stop();
+    if (justHere.checked) {
+      left.replaceChildren();
+      return api("POST", "/api/announce/preview", { sound: s.id }).then(async (r) => {
+        if (r.error) throw new Error(r.error);
+        await listenHere.play(r.audio, () => { if (status.textContent === HERE) say(""); });
+        say(HERE);
+      }).catch((e) => say(e.message));
+    }
+    const to = chosen();
+    if (!to.length) { say("Choose a player first."); return; }
+    queue = queue.then(() => deliver({ sound: s.id }, to, false)).catch((e) => say(`Not sent: ${e.message}`));
+  };
+  const groups = [...new Set(sounds.map((s) => s.group))].map((group) => h("section", { "aria-label": group || "Sounds" },
+    group ? h("h3", {}, group) : null,
+    h("div", { class: "sound-pads" }, sounds.filter((s) => s.group === group).map((s) => h("button", { type: "button", class: "btn quiet", onclick: () => playSound(s) }, s.name)))));
+  const board = h("div", { class: "announce-sounds" }, sounds.length
+    ? [h("label", { class: "switch" }, justHere, "Play on this device only"), groups]
+    : h("p", { class: "muted" }, "There are no sounds yet. Put audio files in ", h("code", {}, info.sounds_folder || "soundboard"), " on the server, in a folder for each group. Each button is named after its file."));
+
   const small = (p) => [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null,
     p.away ? "Away from home" : null, p.rule ? p.rule[0].toUpperCase() + p.rule.slice(1) : null].filter(Boolean).join(". ");
+  const message = h("div", { class: "announce-message" },
+    info.typed ? h("div", { class: "announce-write" }, text, h("div", { class: "announce-acts" }, hear, send))
+      : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
+    talk ? talk.box : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
+      : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."));
+  // Someone with no sounds to play, and no way to add any, sees no switch.
+  const views = sounds.length || info.sounds_folder ? [["message", "Message", message], ["sounds", "Soundboard", board]] : [["message", "Message", message]];
+  if (!views.some(([key]) => key === ANNOUNCE.view)) ANNOUNCE.view = "message";
+  const show = (view) => {
+    ANNOUNCE.view = view;
+    message.hidden = view !== "message";
+    board.hidden = view !== "sounds";
+    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(views[i][0] === view)));
+  };
+  const tabs = h("div", { class: "seg", hidden: views.length < 2 ? true : null }, views.map(([key, name]) =>
+    h("button", { type: "button", onclick: () => { if (key !== ANNOUNCE.view) { talk?.drop(); listenHere.stop(); say(""); show(key); } } }, name)));
   const dlg = h("dialog", { class: "dlg announce-dlg", "aria-labelledby": "announce-title" },
     h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement")),
     h("div", { class: "dlg-body" },
       h("fieldset", { class: "announce-players" }, h("legend", {}, "Players"),
         h("label", { class: "all" }, all, h("span", {}, "All players", h("small", {}, "Except any that are off or away from home"))),
         players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, h("small", {}, small(p)))))),
-      info.typed ? h("div", { class: "announce-write" }, text, h("div", { class: "announce-acts" }, hear, send))
-        : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
-      talk ? talk.box : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
-        : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."),
+      tabs,
+      message,
+      board,
       status, left, kept),
     h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Done")));
   function draw() {
@@ -2935,9 +2974,10 @@ async function openAnnounce() {
   dlg.addEventListener("cancel", (e) => { if (talk?.busy()) { e.preventDefault(); talk.drop(); } });
   dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
+  show(ANNOUNCE.view);
   document.body.append(dlg);
   dlg.showModal();
-  if (info.typed && !mobile) text.focus();
+  if (info.typed && !mobile && !message.hidden) text.focus();
 }
 
 // ------------------------------------------------------------------ Ask
@@ -9355,7 +9395,6 @@ async function announceSettingsCard() {
     if (!paces.some(([v]) => v === pace)) paces.unshift([pace, "Custom"]);
     const speed = h("select", { "aria-label": "Speaking speed", disabled: !!fixed("announce.speed") }, paces.map(([v, name]) =>
       h("option", { value: v, selected: v === pace ? true : null }, v === "0" ? name : `${name} (${v} words a minute)`)));
-    const chime = h("input", { type: "checkbox", "aria-label": "Chime first", checked: (value("announce.chime") ?? true) ? true : null });
     const status = h("p", { class: problem ? "warn" : "muted", role: "status" }, problem || (voices ? `Connected: ${voices.length} voices.` : "Enter the address of a Piper server for typed messages. Recorded messages work without it."));
     const sample = h("input", { type: "text", maxlength: 200, value: edited.sample ?? "Dinner's ready. Come and get it!", "aria-label": "Words to try" });
     const chosen = () => ({ piper: address.value.trim(), voice: voice.value, speaker: speakerField.hidden ? "" : speaker.value, speed: Number(speed.value), sample: sample.value });
@@ -9376,8 +9415,8 @@ async function announceSettingsCard() {
     const form = h("form", { onsubmit: act(async (e) => {
       e.preventDefault();
       const now = chosen(), set = {};
-      const want = { "announce.piper": now.piper || null, "announce.voice": now.voice || null, "announce.speaker": now.speaker || null, "announce.speed": now.speed, "announce.chime": chime.checked };
-      for (const [key, v] of Object.entries(want)) if (!fixed(key) && v !== (key === "announce.chime" ? value(key) ?? true : key === "announce.speed" ? value(key) ?? 155 : value(key) || null)) set[key] = v;
+      const want = { "announce.piper": now.piper || null, "announce.voice": now.voice || null, "announce.speaker": now.speaker || null, "announce.speed": now.speed };
+      for (const [key, v] of Object.entries(want)) if (!fixed(key) && v !== (key === "announce.speed" ? value(key) ?? 155 : value(key) || null)) set[key] = v;
       if (!Object.keys(set).length) { toast("Nothing changed"); return; }
       const r = await api("PUT", "/api/settings/announce", { set });
       if (!r.ok) throw new Error(r.error || "Couldn't save the settings");
@@ -9391,10 +9430,9 @@ async function announceSettingsCard() {
       h("label", { class: "field" }, h("span", {}, "Voice"), voice), speakerField,
       h("label", { class: "field" }, h("span", {}, "Speaking speed"), speed),
       h("div", { class: "field" }, h("span", {}, "Try it", h("small", {}, "Plays on this device only.")), h("div", { class: "bar-row" }, sample, listen)),
-      h("div", { class: "field" }, h("span", {}, "Chime first"), h("label", { class: "switch" }, chime, "Two notes before each message")),
       h("div", { class: "bar-row library-settings-save" }, h("span", { class: "muted" }, "Saved into ", h("code", {}, data.file || "the config file"), "."), h("span", { class: "grow" }), save));
     fill(card, h("h2", {}, "Announcements"),
-      h("p", {}, "Send a typed or spoken message to your players from the walkie-talkie button. Music plays on quietly underneath; audiobooks and podcasts pause and carry on. Choose who can in ",
+      h("p", {}, "Send a typed or spoken message, or a sound from the soundboard, to your players from the walkie-talkie button. Music plays on quietly underneath; audiobooks and podcasts pause and carry on. Choose who can in ",
         h("a", { href: "#/settings/security" }, "Security"), ", and how loud on each ", h("a", { href: "#/settings/devices" }, "player"), "."),
       data.file ? form : h("p", {}, "Trill was started without --config, so there's no file to save settings in."));
   };

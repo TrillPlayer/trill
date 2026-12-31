@@ -1,6 +1,6 @@
 ---
 title: Announcements
-description: Type or say something and hear it on your players, over the music.
+description: Say something, or play a silly sound, on your players over the music.
 ---
 
 The walkie-talkie button at the top of Trill sends a message to one player,
@@ -11,6 +11,33 @@ several or all of them. Choose the players first.
   sends nothing, and neither does a recording that's interrupted.
 - **To type**, write the message and choose **Send**. **Listen here** plays it
   on the device you're holding first.
+
+## Soundboard
+
+Choose **Soundboard** in the same window, then press a sound to play it on the
+players you've chosen. It plays over the music just as a message does. Turn on
+**Play on this device only** to hear sounds yourself first.
+
+Trill comes with no sounds: each server has its own. Put audio files in the
+`soundboard` folder of Trill's data directory
+(`~/.local/share/trill/soundboard` unless you've moved it), with a folder for
+each group:
+
+```text
+soundboard/
+  Horns/
+    Air horn.mp3
+    Sad trombone.mp3
+  Animals/
+    Quack.wav
+```
+
+Each button is named after its file. Trill plays MP3, M4A, Ogg, Opus, FLAC and
+WAV files of up to 30 seconds and 6 MB, and evens out their loudness. Open the
+window again to see new files; there's no need to restart Trill. Automatic
+backups cover the database only, so keep your own copy of the sounds.
+
+## Sending and retrying
 
 The window stays open for the next message and says who the last one went
 to. If one can't be sent, choose **Retry**, or **Send** again for typed
@@ -54,7 +81,8 @@ Trill leaves out players with a bedtime book or a sleep timer running, and
 says so. An adult can choose **Announce anyway**. Only an admin can announce
 on a player during its off-times.
 
-Trill notes in **Activity** who announced and where, but not what they said.
+Trill notes in **Activity** who announced and where, but not what they said. For
+a sound, it notes which one.
 Recordings are kept in memory and dropped once the song they played over has
 finished.
 
@@ -84,7 +112,6 @@ which can take a while. The settings are also in `trill.toml`:
 piper = "192.168.1.10:10200"
 voice = "en_GB-alba-medium"
 speed = 155
-chime = true
 ```
 
 ## Louder messages
