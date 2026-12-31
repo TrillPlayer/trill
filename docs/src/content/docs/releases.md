@@ -14,6 +14,12 @@ description: The main changes in each Trill release.
 - The logo opens and closes the side menu, and Music’s own pages stay in it.
 - Import a Listening Guide from the button at the top right of Guides.
 - Christmas leaves the menus on 27 December.
+- Add artists, audiobooks, genres, years, saved playlists, streams and plugin
+  songs to **Favourites**, as well as songs, albums, stations and podcasts. Use
+  an item’s menu, its page, the queue or Now Playing. A favourite audiobook
+  carries on where you left it.
+- **Favourites** suggests what you play a lot. To add a station by its address,
+  go to **Radio → Internet Radio**.
 
 ## v0.1.16
 

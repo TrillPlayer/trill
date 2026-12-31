@@ -181,6 +181,10 @@ writes that file and caps its size. It backs up its database once a day into
 ### Radio, podcasts and audiobooks
 
 * **Favourites** include internet radio stations and `.pls` or `.m3u` playlists.
+  Library items other than songs are saved by id (`trill:album:N`, `artist`,
+  `genre`, `year` and `playlist`; see `commands/favourites.rs`). `favorites
+  suggest` lists what the listener has put on at least twice in 90 days, from
+  the activity log's `item` column.
 * **Internet radio** from the [Radio Browser](https://www.radio-browser.info/)
   directory, turned on by an admin under Radio → Internet Radio. Anyone allowed
   live radio can search it by name and filter by genre, country, language and

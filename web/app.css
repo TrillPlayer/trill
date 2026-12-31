@@ -705,6 +705,7 @@ a.chip { color: var(--ink); text-decoration: none; }
 }
 .book-shelf .grid[data-layout=list] .ta:not(.main) { display: none; }
 .book-shelf .grid[data-layout=list] .ta.main { box-shadow: none; }
+.book-shelf .grid[data-layout=list] .collection-more { right: 42px; top: calc(50% - 17px); }
 @media (max-width: 560px) {
   .book-shelf .grid, .radio-overview .grid {
     grid-template-columns: repeat(auto-fill, minmax(min(26vw, 100%), 1fr)); gap: 12px 9px;

@@ -2634,12 +2634,17 @@ function bookTile(b) {
   const id = b.album_id ?? b.id;
   const started = b.position_ms != null && b.position_ms > 0;
   const pct = b.duration_ms ? Math.min(100, (100 * (b.position_ms || 0)) / b.duration_ms) : 0;
-  return h("div", { class: "tile" },
+  const title = b.title || b.album;
+  return withMenu(h("div", { class: "tile" },
     h("a", { class: "tile-link", href: `#/book/${id}` },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id), srcset: coverSrcset(b.artwork_track_id), sizes: TILE_SIZES }),
         started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
       h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
-    bookAction(id, b.title || b.album, started ? "Continue" : "Play"));
+    bookAction(id, title, started ? "Continue" : "Play")), title, (close) => [
+    h("p", {}, h("b", {}, title)),
+    menuChoice(started ? "Continue" : "Play", close, () => play([`album_id:${id}`, "book:1"])),
+    favouriteOption("album", [`album_id:${id}`], title)(close),
+  ]);
 }
 async function forgetBook(id, title) {
   if (!confirm(`Forget your place in ${title}?`)) return;
@@ -2991,6 +2996,14 @@ async function openAnnounce() {
   // Escape drops a recording before it closes anything.
   dlg.addEventListener("keydown", (e) => { if (e.key === "Escape" && talk?.busy()) { e.preventDefault(); e.stopPropagation(); talk.drop(); } });
   dlg.addEventListener("cancel", (e) => { if (talk?.busy()) { e.preventDefault(); talk.drop(); } });
+  // So does the background, unless the press began inside, as selecting text can.
+  const outside = (e) => {
+    const { left, right, top, bottom } = dlg.getBoundingClientRect();
+    return e.target === dlg && (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom);
+  };
+  let pressedOutside = false;
+  dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+  dlg.addEventListener("click", (e) => { if (pressedOutside && outside(e) && !talk?.busy()) dlg.close(); });
   dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
   show(ANNOUNCE.view);
@@ -3347,13 +3360,28 @@ function collectionMenu(title, params, extras) {
     h("p", {}, h("b", {}, title)),
     menuChoice("Play", close, () => play(params)),
     menuChoice("Shuffle", close, () => play([...params, "order:shuffle"])),
-    queueActions(params, close), extras?.(close),
+    queueActions(params, close), selectionFavourite(title, params, close), extras?.(close),
   ];
 }
+// Artists, genres, years and saved playlists, by what plays them.
+const FAVOURITE_SELECTIONS = { artist_id: "artist", genre_id: "genre", year: "year", playlist_id: "playlist" };
+function selectionFavourite(title, [first], close) {
+  const [key, id] = first.split(":");
+  const kind = FAVOURITE_SELECTIONS[key];
+  return kind ? favouriteOption("item", [`url:trill:${kind}:${id}`], title)(close) : null;
+}
+// Anything in the queue or a saved playlist: a song in the library, or a
+// plugin's song, an episode, a station or a stream by its address.
+function itemFavourite(it) {
+  if (!it.remote && Number(it.id) >= 0) return ["song", [`track_id:${it.id}`]];
+  return it.url ? ["item", [`url:${it.url}`, `title:${it.title || it.url}`]] : null;
+}
 function collection(el, title, params, extras) {
+  return withMenu(el, title, collectionMenu(title, params, extras));
+}
+function withMenu(el, title, menu) {
   el.classList.add("collection");
   const link = el.matches("a") ? el : $("a", el);
-  const menu = collectionMenu(title, params, extras);
   if (link !== el) {
     el.addEventListener("click", e => { if (!e.target.closest("button,a") && !e.defaultPrevented) link.click(); });
     const more = rowOptions(title, "More", menu);
@@ -3379,6 +3407,7 @@ function albumExtras(a) {
 }
 function trackRow(t, start, lead, opts = {}) {
   const params = opts.selection || [`track_id:${t.id}`];
+  const favourite = !opts.chapters && itemFavourite(t);
   const choose = close => [
     h("p", {}, h("b", {}, t.title)),
     menuChoice(opts.chapters ? "Play Chapter" : "Play", close, start),
@@ -3386,7 +3415,7 @@ function trackRow(t, start, lead, opts = {}) {
     !opts.chapters && t.album_id && menuChoice("Go to Album", close, () => { location.hash = `#/album/${t.album_id}`; }),
     !opts.chapters && (t.artist_credits?.length ? t.artist_credits : t.artist_id ? [[t.artist_id, t.artist]] : [])
       .map(([id, name]) => menuChoice(`Go to ${name || "Artist"}`, close, () => { location.hash = `#/artist/${id}`; })),
-    !opts.chapters && !t.remote && favouriteOption("song", [`track_id:${t.id}`], t.title)(close),
+    favourite && favouriteOption(...favourite, t.title)(close),
     !opts.chapters && !t.remote && mobile?.downloadButton("track", t.id, t.title),
   ];
   const shortcut = (action, label, icon) => h("button", { type: "button", "aria-label": label, title: label,
@@ -4480,7 +4509,8 @@ async function composerView(id) {
       h("p", { class: "crumb" }, h("a", { href: "#/classical" }, "Classical"), c.period ? [" · ", h("a", { href: `#/classical/works/era:${enc(c.period)}` }, `${c.period} era`)] : null),
       h("h1", {}, c.short),
       h("p", { class: "hero-name" }, [c.name !== c.short ? c.name : null, c.life, c.nation].filter(Boolean).join(" · ")),
-      h("div", { class: "bar-row" }, playGroup(selection), moreButton(c.name, (close) => queueActions(selection, close)),
+      h("div", { class: "bar-row" }, playGroup(selection), moreButton(c.name, (close) => [queueActions(selection, close),
+          c.artist_id ? selectionFavourite(c.name, [`artist_id:${c.artist_id}`], close) : null]),
         c.artist_id ? pluginActions("artist", { artist: c.name, artist_id: c.artist_id }) : null));
   const bio = h("div", { class: "artist-bio composer-bio" });
   rpc(S.pid, ["classical", "about", `composer_id:${id}`]).then((info) => {
@@ -4650,7 +4680,7 @@ async function playlistView(id) {
     h("p", { class: "hero-name" }, [`${items.length} ${items.length === 1 ? "track" : "tracks"}`, minutes ? `${minutes} min` : null,
       missing ? `${missing} unavailable` : null].filter(Boolean).join(", ")),
     h("div", { class: "bar-row hero-acts" }, playGroup(params), moreButton(name, close => [
-      queueActions(params, close), playlistActions(id, name, close)])));
+      queueActions(params, close), selectionFavourite(name, params, close), playlistActions(id, name, close)])));
   const albums = new Map();
   for (const t of items) if (t.album_id && !t.remote && !albums.has(t.album_id)) albums.set(t.album_id, t.id);
   hero.setMosaic([...albums.values()].map((t) => cover(t, albums.size >= 4 ? 450 : 900)));
@@ -5514,7 +5544,7 @@ async function artistView(id, label) {
   const tile = (a) => albumTile(a, isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
   const selection = [filter, `source:${title}`];
   const head = h("div", { class: "head" }, h("h1", {}, title),
-      h("div", { class: "bar-row" }, playGroup(selection), moreButton(title, close => queueActions(selection, close)),
+      h("div", { class: "bar-row" }, playGroup(selection), moreButton(title, close => [queueActions(selection, close), selectionFavourite(title, selection, close)]),
         filter.startsWith("year:") && Number(id.slice(5)) > 0 ? eraMixButton("year", Number(id.slice(5))) : null,
         isArtist ? pluginActions("artist", { artist: title, artist_id: id }) : null));
   const albums = [
@@ -5983,6 +6013,7 @@ async function bookView(id) {
         pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
         S.me && !mobile?.demo ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
       ]),
+      favouriteToggle("album", [`album_id:${id}`], b.title, { class: "btn quiet favourite-toggle", text: true }),
       mobile?.downloadButton("album", id, b.title),
       pluginActions("book", { author: b.author || b.artist || "", title: b.title || b.album || "", album_id: id, year: b.year || "" }),
       !S.admin ? null : h("button", { class: "btn quiet icon-only", title: "Edit details", "aria-label": "Edit details", onclick: () => editAlbum(id) }, svgIcon("edit"))));
@@ -6787,12 +6818,19 @@ async function savedFavourites(player) {
   }
 }
 
+// Things with a page open it; the rest play.
 function favouriteItem(f, player, style, ...label) {
-  const album = f.url?.match(/^trill:album:(\d+)$/);
-  if (album) return albumCollection({ id: album[1], album: f.name }, h("a", { class: style, href: `#/album/${album[1]}` }, label));
-  if (f.url?.startsWith("podcast:show:")) {
-    return h("a", { class: style, href: podcastPath(f.url.slice("podcast:show:".length)) }, label);
+  const [, kind, id] = f.url?.match(/^trill:(album|artist|genre|year|playlist):(\d+)$/) || [];
+  const link = (href) => h("a", { class: style, href }, label);
+  if (f.book) return link(`#/book/${id}`);
+  if (kind === "album") return albumCollection({ id, album: f.name }, link(`#/album/${id}`));
+  if (kind === "playlist") return collection(link(`#/playlist/${id}`), f.name, [`playlist_id:${id}`]);
+  if (kind) {
+    const page = kind === "artist" ? id : `${kind}:${id}/${enc(f.name)}`;
+    return collection(link(`#/artist/${page}`), f.name, [`${kind === "year" ? "year" : `${kind}_id`}:${id}`, `source:${f.name}`]);
   }
+  if (f.url?.startsWith("podcast:show:")) return link(podcastPath(f.url.slice("podcast:show:".length)));
+  if (f.id == null) return h("button", { class: style, onclick: playUrl(f.url, f.name) }, label);
   return h("button", { class: style, onclick: act(async () => {
     if (!player) throw new Error("Choose a player first");
     const guard = await playbackGuard(player);
@@ -6804,23 +6842,25 @@ function favouriteItem(f, player, style, ...label) {
 }
 async function favouritesView() {
   const P = S.pid;
-  const fav = await rpc(P, ["favorites", "items", 0, 500]);
-  const add = h("form", { class: "bar-row", onsubmit: act(async (e) => {
-    e.preventDefault();
-    const url = e.target.url.value.trim(), title = e.target.title.value.trim();
-    if (!url) return;
-    await rpc(P, ["favorites", "add", `url:${url}`, `title:${title || url}`, ...(e.target.everyone.checked ? ["everyone:1"] : [])]);
-    toast("Saved"); route();
-  }) }, h("input", { name: "title", class: "inp", placeholder: "Name, e.g. Radio Paradise", style: "max-width:240px" }), h("input", { name: "url", class: "inp", placeholder: "Stream address (http…)" }),
-    h("label", { class: "switch" }, h("input", { type: "checkbox", name: "everyone" }), "For every player"), h("button", { class: "btn" }, "Save"));
-  const items = fav.loop_loop || [];
+  const [fav, often] = await Promise.all([
+    rpc(P, ["favorites", "items", 0, 500]),
+    rpc(P, ["favorites", "suggest"]).catch(() => null),
+  ]);
+  const items = fav.loop_loop || [], suggested = often?.items || [];
+  const change = (...command) => act(async () => { await rpc(P, ["favorites", ...command]); route(); });
   return h("div", {}, h("h1", {}, "Favourites"),
     h("p", { class: "muted" }, "Favourites you add are yours unless you share them with everyone."),
     items.length ? h("ul", { class: "list" }, items.map((f) => h("li", {}, h("span", { class: "n" }),
       favouriteItem(f, P, "main-col", h("b", {}, f.name), h("small", {}, !f.player ? "Everyone" : f.player.startsWith("u:") ? "Just you" : `Only on ${playerName(f.player)}`)),
-      h("button", { class: "mini", onclick: act(async () => { await rpc(P, ["favorites", "share", `item_id:${f.id}`, `everyone:${f.player ? 1 : 0}`]); route(); }) }, f.player ? "Share with everyone" : "Just for me"),
-      h("button", { class: "mini", onclick: act(async () => { await rpc(P, ["favorites", "delete", `item_id:${f.id}`]); route(); }) }, "Remove")))) : empty("No favourites yet", "Save a stream below, or add favourites from a Squeezebox."),
-    h("h2", {}, "Add an internet radio station"), h("section", { class: "card" }, add));
+      f.url?.startsWith("trill:playlist:") ? null
+        : h("button", { class: "mini", onclick: change("share", `item_id:${f.id}`, `everyone:${f.player ? 1 : 0}`) }, f.player ? "Share with everyone" : "Just for me"),
+      h("button", { class: "mini", onclick: change("delete", `item_id:${f.id}`) }, "Remove"))))
+      : empty("No favourites yet", "Add songs, albums, artists, audiobooks, playlists and stations from their menus or from Now Playing."),
+    suggested.length ? h("section", {}, h("h2", {}, S.me ? "You play these a lot" : `Played a lot on ${playerName(P)}`),
+      h("ul", { class: "list" }, suggested.map((f) => h("li", {}, h("span", { class: "n" }),
+        favouriteItem(f, P, "main-col", h("b", {}, f.name), h("small", {}, `${f.about}, played ${f.plays} times`)),
+        h("button", { class: "mini", "aria-label": `Add ${f.name} to favourites`,
+          onclick: change("item", `url:${f.url}`, `title:${f.name}`, "save:1") }, "Add"))))) : null);
 }
 
 // ---------------------------------------------------------------- now playing
@@ -6902,8 +6942,8 @@ function renderNow() {
           stationProvider
             ? favouriteToggle("station", [`id:${cur.url.slice(stationProvider.prefix.length)}`,
               `title:${st.programme?.station || cur.artist || cur.title}`, `provider:${stationProvider.id}`], "Radio station")
-            : cur && !cur.remote && Number(cur.id) >= 0 ? favouriteToggle("song", [`track_id:${cur.id}`], cur.title)
-            : S.admin && isPluginTrack(cur?.url) ? h("button", { class: "btn quiet keep-btn", type: "button", title: "Keep this song in the library",
+            : cur && itemFavourite(cur) ? favouriteToggle(...itemFavourite(cur), cur.title) : null,
+          S.admin && isPluginTrack(cur?.url) ? h("button", { class: "btn quiet keep-btn", type: "button", title: "Keep this song in the library",
                 onclick: () => keepTrack(cur) }, svgIcon("download"), h("span", {}, "Keep")) : null),
         h("p", { class: "now-by" }, nowBy(st, cur)),
         h("p", { class: "dj-note", id: "dj-note", hidden: true }),
@@ -7135,9 +7175,9 @@ function renderListeningNow(book, podcast) {
         book ? h("p", { class: "book-chapter" }, h("span", { id: "chapter-number" }), h("span", { id: "chapter-title" })) : null,
         h("div", { class: "now-heading" },
           h("h1", {}, book ? h("a", { href: `#/book/${book.album_id}` }, book.title) : podcast.title),
-          podcast ? podcast.url?.startsWith("podcast:ep:")
+          book ? favouriteToggle("album", [`album_id:${book.album_id}`], book.title) : podcast.url?.startsWith("podcast:ep:")
             ? favouriteToggle("episode", [`id:${podcast.url.slice("podcast:ep:".length)}`], podcast.title)
-            : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title) : null),
+            : favouriteToggle("radio_episode", [`url:${podcast.url}`], podcast.title)),
         author ? authorLine : null,
         seriesLine),
       picker,
@@ -7433,11 +7473,13 @@ async function loadQueue(status) {
   };
   const row = (i, it) => {
     const chapter = bookSource && it.queue_role === "source";
+    const favourite = !chapter && itemFavourite(it);
     const move = to => act(() => edit("move", i, to));
     const menu = close => [
       h("p", {}, h("b", {}, it.title)),
       movable(i) && movable(i - 1) && menuChoice("Move Up", close, move(i - 1)),
       movable(i) && movable(i + 1) && menuChoice("Move Down", close, move(i + 1)),
+      favourite && favouriteOption(...favourite, it.title)(close),
       !chapter && Number(it.id) >= 0 && moreLikeActions(close, it, player, stamp),
     ];
     const more = !chapter && rowOptions(it.title, "Queue item options", menu);

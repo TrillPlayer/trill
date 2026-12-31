@@ -90,16 +90,17 @@ impl Server {
         player: Option<&str>,
         detail: impl Into<String>,
     ) {
-        self.record(kind, user, player, detail.into(), None, None);
+        self.record(kind, user, player, detail.into(), None, None, None);
     }
 
     /// A player command that worked, with where it came from (a device or
-    /// address) and, when it played something, a link to that.
-    pub fn audit_command(&self, kind: &'static str, user: Option<&User>, player: &str, detail: String, link: Option<String>, source: Option<String>) {
-        self.record(kind, user, Some(player), detail, link, source);
+    /// address) and, when it played something, a link to that and its address
+    /// (what a favourite saves).
+    pub fn audit_command(&self, kind: &'static str, user: Option<&User>, player: &str, detail: String, link: Option<String>, item: Option<String>, source: Option<String>) {
+        self.record(kind, user, Some(player), detail, link, item, source);
     }
 
-    fn record(&self, kind: &'static str, user: Option<&User>, player: Option<&str>, detail: String, link: Option<String>, source: Option<String>) {
+    fn record(&self, kind: &'static str, user: Option<&User>, player: Option<&str>, detail: String, link: Option<String>, item: Option<String>, source: Option<String>) {
         let user = user.map(|u| (u.id, u.name.clone()));
         let player = player.map(str::to_owned);
         let lib = Arc::clone(&self.lib);
@@ -113,8 +114,8 @@ impl Server {
                     None => (at, detail),
                 };
                 tx.execute(
-                    "INSERT INTO audit_event(at_ms, kind, user_id, user_name, player, detail, source, link) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![at, kind, user_id, user.as_ref().map(|u| &u.1), player, detail, source, link])?;
+                    "INSERT INTO audit_event(at_ms, kind, user_id, user_name, player, detail, source, link, item) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![at, kind, user_id, user.as_ref().map(|u| &u.1), player, detail, source, link, item])?;
                 tx.commit()
             });
             if let Err(error) = result {

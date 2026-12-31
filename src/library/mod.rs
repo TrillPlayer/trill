@@ -451,6 +451,10 @@ impl Db {
                  COMMIT;",
             )?;
         }
+        // And the address of what was played, for suggesting favourites.
+        if !w.prepare("SELECT 1 FROM pragma_table_info('audit_event') WHERE name = 'item'")?.exists([])? {
+            w.execute_batch("ALTER TABLE audit_event ADD COLUMN item TEXT")?;
+        }
         w.execute_batch("CREATE INDEX IF NOT EXISTS audit_event_kind ON audit_event(kind, id DESC)")?;
         // Favourites gained an owner (NULL = everyone).
         let has_player: bool = w.prepare("SELECT 1 FROM pragma_table_info('favorites') WHERE name = 'player'")?.exists([])?;

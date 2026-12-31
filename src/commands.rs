@@ -3,6 +3,7 @@
 //! Commands are arrays like `["playlist", "index", "+1"]` with optional
 //! `key:value` tagged parameters, exactly as LMS apps send them.
 
+mod favourites;
 mod log;
 
 pub(crate) use log::fill_in as fill_in_activity;
@@ -104,7 +105,7 @@ pub fn execute<'a>(
                 Ok(_) if entry.plays => ("player.play", entry.detail),
                 Ok(_) => ("player.command", entry.detail),
             };
-            server.audit_command(kind, caller.user.as_ref(), &player, detail, entry.link, source);
+            server.audit_command(kind, caller.user.as_ref(), &player, detail, entry.link, entry.item, source);
         }
         result
     })
@@ -944,12 +945,6 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
             let key = a.p(1).parse::<u8>().map_err(|_| "Presets are 1 to 6")?;
             let player2 = player.clone();
             let preset = server.call(move |c| c.preset(&player2, key)).await.ok_or("Nothing is saved on that preset")?;
-            let book = preset.url.strip_prefix("trill:album:").and_then(|id| id.parse().ok())
-                .and_then(|id| lib.album(id)).filter(|al| al.kind == Kind::Audiobook);
-            if let Some(book) = book {
-                if !book_allowed(&lib, v, book.id) { return err("Blocked by parental controls"); }
-                return server.call(move |c| c.cmd_book_play(&player, book.id, None)).await;
-            }
             play_saved(server, &player, who.as_deref(), v, &remote_rules(), &preset.url, &preset.title, &Args::default()).await
         }
         // Popups are pushed to these subscribers as things happen (cometd.rs).
@@ -1456,7 +1451,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 }
                 "album" => {
                     let album = a.tag_u32("album_id").and_then(|id| server.lib.album(id))
-                        .filter(|a| a.kind.is_music()).ok_or("Unknown music album")?;
+                        .ok_or("Unknown album")?;
                     let url = format!("trill:album:{}", album.id);
                     if view.is_some() && resolve_url(&server.lib, view, &url, &album.title).is_empty() {
                         return err("This album is blocked by parental controls");
@@ -1497,23 +1492,42 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 }
             };
             check_favorite_access(server, rules, &url)?;
-            let mut state = server.state.lock();
-            let matches = |f: &crate::state::Favorite| f.player.as_deref() == Some(owner) && f.url == url;
-            let saved = state.favorites.iter().any(matches);
-            let (saved, changed) = match a.tag("save") {
-                Some("1") if !saved => {
-                    state.favorites.push(crate::state::Favorite { title, url, player: Some(owner.to_owned()) });
-                    (true, true)
-                }
-                Some("0") if saved => {
-                    state.favorites.retain(|f| !matches(f));
-                    (false, true)
-                }
-                _ => (saved, false),
-            };
-            drop(state);
-            if changed { server.mark_dirty(); }
+            let saved = favourites::save(server, owner, &url, title, a.tag("save"));
             Ok(json!({"saved": saved}))
+        }
+        // Anything else, by its address: artists, genres, years, playlists,
+        // plugin songs and streams.
+        "item" => {
+            let owner = who.or(pid).ok_or("No listener selected")?;
+            let url = a.tag("url").ok_or("missing url")?;
+            // A stream's title on screen can be the song that's on: save it
+            // under the name it was queued with.
+            let queued = if let Some(pid) = pid.filter(|_| url.starts_with("http")) {
+                let (pid, url) = (pid.to_owned(), url.to_owned());
+                server.call(move |c| c.players.get(&c.master_of(&pid))?.queue.iter().find_map(|item| match item {
+                    Item::Url { url: u, title } if *u == url && !title.is_empty() => Some(title.clone()),
+                    _ => None,
+                })).await
+            } else { None };
+            let title = favourites::title(server, who, view, url, queued.as_deref().or(a.tag("title")))?;
+            check_favorite_access(server, rules, url)?;
+            let saved = favourites::save(server, owner, url, title, a.tag("save"));
+            Ok(json!({"saved": saved}))
+        }
+        // What the listener plays most and hasn't saved.
+        "suggest" => {
+            let Some(owner) = who.or(pid) else { return Ok(json!({"items": []})) };
+            let known: std::collections::HashSet<String> = server.state.lock().favorites.iter().filter(|f| visible(f)).map(|f| f.url.clone()).collect();
+            let (server2, owner2) = (server.clone(), owner.to_owned());
+            let often = tokio::task::spawn_blocking(move || favourites::often_played(&server2, &owner2)).await.map_err(|e| e.to_string())?;
+            let items: Vec<Value> = often.into_iter().filter(|(url, _)| !known.contains(url))
+                .filter_map(|(url, plays)| {
+                    check_favorite_access(server, rules, &url).ok()?;
+                    let title = favourites::title(server, who, view, &url, None).ok()?;
+                    Some(json!({"name": title, "url": url, "plays": plays, "about": favourites::about(server, &url), "book": favourites::book(&server.lib, &url).is_some()}))
+                })
+                .take(a.num(2, 8)).collect();
+            Ok(json!({"items": items}))
         }
         "items" => {
             // Everyone's favourites plus this player's own. Ids are positions
@@ -1525,7 +1539,8 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
                 .map(|(i, f)| {
                     let show = f.url.starts_with("podcast:show:");
                     json!({"id": format!("{i}"), "name": f.title, "url": f.url, "isaudio": u8::from(!show),
-                        "hasitems": u8::from(show), "type": if show { "link" } else { "audio" }, "player": f.player, "personal": own(f)})
+                        "hasitems": u8::from(show), "type": if show { "link" } else { "audio" }, "player": f.player, "personal": own(f),
+                        "book": favourites::book(&server.lib, &f.url).is_some()})
                 })
                 .collect();
             // SqueezePlay shows an empty list unless a menu says its `offset`,
@@ -1571,6 +1586,7 @@ async fn favorites(server: &Arc<Server>, pid: Option<&str>, who: Option<&str>, r
             let idx: usize = a.tag("item_id").and_then(|i| i.parse().ok()).ok_or("missing item_id")?;
             let mut st = server.state.lock();
             if let Some(f) = st.favorites.get_mut(idx).filter(|f| visible(f)) {
+                if f.url.starts_with(favourites::PLAYLIST) { return err("Saved playlists are personal, so they can't be shared"); }
                 f.player = if a.tag("everyone") == Some("1") { None } else { who.or(pid).map(|p| p.to_string()) };
             }
             drop(st);
@@ -1615,8 +1631,17 @@ async fn play_saved(server: &Arc<Server>, pid: &str, who: Option<&str>, view: Op
     }
     let pid = pid.to_string();
     let lib = server.lib.clone();
+    // A book carries on where it was left.
+    if !matches!(a.p(2), "add" | "insert") && let Some(book) = favourites::book(&lib, url) {
+        if !book_allowed(&lib, view, book) { return err("Blocked by parental controls"); }
+        let revision = a.tag("queue_revision").map(str::to_owned);
+        return server.call(move |c| {
+            c.check_revision(&pid, revision.as_deref())?;
+            c.cmd_book_play(&pid, book, None)
+        }).await;
+    }
     let player_view = server.view_for_player(&pid);
-    let mut items = resolve_url(&lib, view, url, title);
+    let mut items = favourites::resolve(server, who, view, rules, url, title);
     if let Some(v) = player_view {
         items.retain(|item| !matches!(item, Item::Track(track) if !v.tracks.get(*track)));
     }
@@ -1804,6 +1829,14 @@ fn server_mac() -> String {
 pub fn resolve_url(lib: &Library, v: Option<&View>, url: &str, title: &str) -> Vec<Item> {
     if let Some(id) = url.strip_prefix("trill:album:").and_then(|id| id.parse().ok()) {
         return lib.album_track_ids(id).into_iter().filter(|&id| v.is_none_or(|v| v.tracks.get(id))).map(Item::Track).collect();
+    }
+    let of = |kind: &str| url.strip_prefix(kind).and_then(|id| id.parse::<u32>().ok());
+    let music = TrackQuery { kind: Some(Kind::Music), ..Default::default() };
+    let several = if let Some(id) = of(favourites::ARTIST) { Some(TrackQuery { artist: Some(id), ..music }) }
+        else if let Some(id) = of(favourites::GENRE) { Some(TrackQuery { genre: Some(id), ..music }) }
+        else { of(favourites::YEAR).map(|year| TrackQuery { year: Some(year as u16), ..music }) };
+    if let Some(query) = several {
+        return lib.track_ids(v, &query).into_iter().map(Item::Track).collect();
     }
     if url.starts_with("http://") || url.starts_with("https://") || crate::plugins::is_source(url)
         || url.starts_with("podcast:ep:") || url.starts_with(crate::radio::PREFIX) {
@@ -2589,7 +2622,11 @@ async fn saved_playlists(server: &Arc<Server>, user: i64, player: Option<String>
             Ok(json!({"count": count, "missing": saved.len() - count}))
         }
         "delete" => {
-            crate::users::delete_playlist(&lib.db, user, playlist_id()?)?;
+            let id = playlist_id()?;
+            crate::users::delete_playlist(&lib.db, user, id)?;
+            let url = format!("{}{id}", favourites::PLAYLIST);
+            server.state.lock().favorites.retain(|f| f.url != url);
+            server.mark_dirty();
             Ok(json!({}))
         }
         _ => err("Unknown saved playlists command"),
@@ -2618,7 +2655,8 @@ async fn playlist_command(server: &Arc<Server>, lib: &Arc<Library>, v: Option<&V
     };
     match sub.as_str() {
         "play" | "load" | "add" | "append" | "insert" | "insertlist" => {
-            let items = resolve_url(lib, v, &arg, &arg3);
+            let rules: Vec<_> = server.profile_for_player(&pid).into_iter().map(|(_, profile)| profile).collect();
+            let items = favourites::resolve(server, who, v, &rules, &arg, &arg3);
             if items.is_empty() {
                 return err("nothing to play (not found or blocked)");
             }
@@ -3014,6 +3052,50 @@ mod radio_menu_tests {
         let menu = run(press(&listed, 0, "more")).await.unwrap();
         run(press(&menu, row(&menu, "Remove from Favorites"), "go")).await.unwrap();
         assert!(favorites().is_empty());
+
+        // Artists and years are favourites too, by address, and play.
+        let artist = format!("trill:artist:{}", lib.artists(None, &ArtistQuery::default(), 0, 1).1[0].id);
+        for save in ["save:1", "save:1"] {
+            assert_eq!(run(args(&["favorites", "item", &format!("url:{artist}"), save])).await.unwrap()["saved"], true);
+        }
+        assert_eq!(favorites(), [(artist.clone(), Some("u:7".to_string()))]);
+        let before = queue().await.len();
+        run(args(&["favorites", "playlist", "add", "item_id:0"])).await.unwrap();
+        assert_eq!(queue().await.len(), before + 3);
+        for unknown in ["trill:artist:999", "trill:playlist:1", "trill:year:0", "file:///nowhere.mp3"] {
+            assert!(run(args(&["favorites", "item", &format!("url:{unknown}"), "save:1"])).await.is_err(), "{unknown}");
+        }
+        assert_eq!(run(args(&["favorites", "item", &format!("url:{artist}"), "save:0"])).await.unwrap()["saved"], false);
+
+        // What's played more than once is suggested, until it's saved.
+        // Plays before 2027 are known by the words of the log alone.
+        let old = favourites::WORDS_UNTIL - 1000;
+        let recent = chrono::Utc::now().timestamp_millis();
+        let song = fields::track_url(&lib.track(two).unwrap().path);
+        // (The log has this test's own plays by now, written on other threads.)
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lib.db.write(|c| {
+            c.execute("DELETE FROM audit_event", [])?;
+            for (at, user, item, detail) in [(recent, None, Some(&song), "Played"), (recent, Some(7), Some(&song), "Played"),
+                (recent, Some(8), Some(&artist), "Played"), (recent, Some(8), Some(&artist), "Played"),
+                (old, Some(7), None, "Played “Record” by Band"), (old, Some(7), None, "Played “Record” by Band"), (old, Some(7), None, "Played “Record” by Band")] {
+                c.execute("INSERT INTO audit_event(at_ms, kind, user_id, player, detail, item) VALUES (?1, 'player.play', ?2, ?3, ?4, ?5)",
+                    rusqlite::params![at, user, ID, detail, item])?;
+            }
+            Ok(())
+        }).unwrap();
+        let suggest = || async {
+            let found = run(args(&["favorites", "suggest"])).await.unwrap();
+            found["items"].as_array().unwrap().iter().map(|i| (i["url"].as_str().unwrap().to_owned(), i["plays"].as_i64().unwrap())).collect::<Vec<_>>()
+        };
+        let record = format!("trill:album:{album}");
+        let album_first = suggest().await;
+        assert!(album_first.contains(&(song.clone(), 2)) && !album_first.iter().any(|(url, _)| *url == artist), "{album_first:?}");
+        // (Real time moves on, and old plays drop out of the 90 days.)
+        if recent - old < 80 * 86_400_000 { assert_eq!(album_first[0], (record, 3)); }
+        run(args(&["favorites", "item", &format!("url:{song}"), "save:1"])).await.unwrap();
+        assert!(!suggest().await.iter().any(|(url, _)| *url == song));
+        run(args(&["favorites", "delete", "item_id:0"])).await.unwrap();
 
         // Now Playing's + names only the queue position; streams work too.
         let station = queue().await.iter().position(|i| matches!(i, Item::Url { .. })).unwrap();
