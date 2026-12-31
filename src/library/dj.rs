@@ -168,7 +168,8 @@ impl Library {
         }
     }
 
-    pub fn dj_tracks(&self, views: &[&View], seeds: Seeds<'_>) -> Vec<TrackId> {
+    /// Up to `count` songs, each by a different artist.
+    pub fn dj_tracks(&self, views: &[&View], seeds: Seeds<'_>, count: usize) -> Vec<TrackId> {
         let ids = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let mut w = Where::default();
         // Stay in the library the music came from: classical leads to
@@ -253,7 +254,7 @@ impl Library {
         candidates
             .into_iter()
             .filter(|(_, a, _)| *a == 0 || picked.insert(*a))
-            .take(3)
+            .take(count)
             .map(|x| x.0)
             .collect()
     }
@@ -312,6 +313,7 @@ mod tests {
                 clean: true,
                 ..Default::default()
             },
+            3,
         );
         assert_eq!(r, vec![ids[2], ids[5]]);
         // A similar artist outweighs a better match in energy, but not the rules.
@@ -320,12 +322,12 @@ mod tests {
             l.db.write(|c| c.execute("UPDATE track_analysis SET energy = ? WHERE track_id = ?", rusqlite::params![if i == 4 { 0.2 } else { 0.1 }, ids[i]])).unwrap();
         }
         let similar = [(artist(4), 1.0), (artist(3), 1.0), (artist(1), 1.0)];
-        let r = l.dj_tracks(&[], Seeds { manual: &ids[..1], recent: &ids[..1], rejected: &ids[1..2], exclude: &ids[..1], clean: true, similar: &similar, ..Default::default() });
+        let r = l.dj_tracks(&[], Seeds { manual: &ids[..1], recent: &ids[..1], rejected: &ids[1..2], exclude: &ids[..1], clean: true, similar: &similar, ..Default::default() }, 3);
         assert_eq!(r[0], ids[4]);
         assert!(!r.contains(&ids[3]) && !r.contains(&ids[1]));
         // Keeping the anchors' genre out leaves nothing here.
         let folk = l.tracks_info(&ids[..1])[0].genres[0].0;
-        let none = l.dj_tracks(&[&v], Seeds { manual: &ids[..1], recent: &ids[..1], avoid: &[folk], ..Default::default() });
+        let none = l.dj_tracks(&[&v], Seeds { manual: &ids[..1], recent: &ids[..1], avoid: &[folk], ..Default::default() }, 3);
         assert!(none.is_empty());
         assert!(l.dj_explain(&Seeds { manual: &ids[..1], avoid: &[folk], ..Default::default() }).genres.is_empty());
         drop(l);

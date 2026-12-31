@@ -16,7 +16,7 @@ Medic checks MusicBrainz IDs and can compare track names, credits, duration and 
 
 Local analysis samples up to 36 seconds, normally in three windows. Trill implements the input features in Rust and runs Discogs EffNet and classification heads through ONNX Runtime. It preserves existing BPM, mood and identifiers. See [portable tags and identity](track-analysis.md). The worker uses no Essentia library. A recording too short to analyse can still have catalogue proposals.
 
-**DJ** reads the indexed scores immediately. Seed a queue with a few songs and enable DJ. The last eight manual choices anchor the sound. Recent playback smooths transitions, and a new manual pick has extra weight. Removing a suggestion excludes that track and discourages similar choices for the current queue. Clearing the queue resets feedback. Feedback is in memory. Explicit filters and all grouped players’ library restrictions still apply.
+**DJ** reads the indexed scores immediately. Seed a queue with a few songs and enable DJ. The last eight manual choices anchor the sound. Recent playback smooths transitions, and a new manual pick has extra weight. It keeps ten songs coming up. Removing a suggestion excludes that track, adds another in its place and discourages similar choices for the current queue. Clearing the queue resets feedback. Feedback is in memory. Explicit filters and all grouped players’ library restrictions still apply.
 
 ## Edits not in the files yet
 

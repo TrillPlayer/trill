@@ -223,6 +223,8 @@ pub struct PlayerRt {
     dj_last_attempt: Option<(u32, Instant)>,
     /// The DJ is waiting for similar artists since then, before adding songs.
     dj_waiting: Option<Instant>,
+    /// When songs were last removed from the queue (see `DJ_SETTLE`).
+    dj_trimmed: Option<Instant>,
     pub cur: Option<Playing>,
     pub next: Option<Playing>,
     pub sync_wait: Option<Instant>,
@@ -350,6 +352,13 @@ const RESUME_NEAR_END_MS: u32 = 3000;
 
 /// How long a player may sit on and not playing before it switches off.
 const IDLE_OFF: Duration = Duration::from_secs(10 * 60);
+
+/// Songs DJ mode keeps coming up after the one playing.
+const DJ_AHEAD: usize = 10;
+
+/// DJ mode waits this long after a removal before it adds songs: adding
+/// changes the queue's revision, which would refuse the listener's next tap.
+const DJ_SETTLE: Duration = Duration::from_secs(5);
 
 fn server_ms32(server: &Server, at: Instant) -> u32 {
     server.ms_at(at) as u32
@@ -647,6 +656,7 @@ impl Core {
                 shuffle: prefs.shuffle,
                 dj_last_attempt: None,
                 dj_waiting: None,
+                dj_trimmed: None,
                 cur: None,
                 next: None,
                 sync_wait: None,
@@ -1809,17 +1819,25 @@ impl Core {
         }
     }
 
-    /// Add a short run of music when the DJ queue is about to run out. With
-    /// `wait`, give similar artists a moment to be worked out first: the tick
-    /// calls again.
+    /// Keep `DJ_AHEAD` songs coming up while DJ mode is on, so there's time to
+    /// remove the unwanted ones. With `wait`, give similar artists a moment to
+    /// be worked out first: the tick calls again. Without, only add songs if
+    /// nothing is left to play.
     fn fill_dj_queue(&mut self, m: &str, prefetch: bool, wait: bool) {
+        let Some(mp) = self.players.get(m) else { return };
+        let Some(cur) = mp.cur.as_ref() else { return };
+        let ahead = mp.queue.len().saturating_sub(cur.pos + 1);
+        if ahead >= DJ_AHEAD || ahead > 0 && (!wait || mp.dj_trimmed.is_some_and(|at| at.elapsed() < DJ_SETTLE)) {
+            return;
+        }
+        // Short of suitable songs, look again less often while some are left.
+        let retry = Duration::from_secs(if ahead == 0 { 15 } else { 60 });
         let waiting = self.players.get_mut(m).and_then(|p| p.dj_waiting.take());
         let Some(mp) = self.players.get(m) else { return };
         let Some(cur) = mp.cur.as_ref() else { return };
         let Item::Track(track) = cur.item else { return };
         if !mp.prefs.queue_dj.unwrap_or(mp.prefs.dstm) || mp.mode != Mode::Play || mp.repeat != 0 || cur.book.is_some()
-            || cur.pos + 1 != mp.queue.len()
-            || mp.dj_last_attempt.is_some_and(|(seq, at)| seq == cur.seq && at.elapsed() < Duration::from_secs(15))
+            || mp.dj_last_attempt.is_some_and(|(seq, at)| seq == cur.seq && at.elapsed() < retry)
             || self.time_check(m).is_err()
         {
             return;
@@ -1829,7 +1847,10 @@ impl Core {
         let members = self.active_members(m);
         if members.is_empty() { return; }
         let views: Vec<_> = members.iter().filter_map(|id| self.server.view_for_player(id)).collect();
-        if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){return;}
+        if !lib.tracks_info(&[track]).iter().any(|t|t.kind==crate::library::Kind::Music){
+            self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
+            return;
+        }
         let Some(seeds) = self.dj_seeds(m) else { return };
         if seeds.similar.is_none() {
             if waiting.is_none() {
@@ -1841,7 +1862,7 @@ impl Core {
                 return;
             }
         }
-        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), seeds.seeds());
+        let picks = lib.dj_tracks(&views.iter().map(AsRef::as_ref).collect::<Vec<_>>(), seeds.seeds(), DJ_AHEAD - ahead);
         self.players.get_mut(m).unwrap().dj_last_attempt = Some((seq, Instant::now()));
         if picks.is_empty() {
             return;
@@ -2158,7 +2179,7 @@ impl Core {
                 }
                 let player = &self.players[id];
                 if player.prefs.queue_dj.unwrap_or(player.prefs.dstm) && self.master_of(id) == *id
-                    && player.cur.as_ref().is_some_and(|c| c.started && player.dj_waiting.is_some() || c.duration_ms.saturating_sub(self.elapsed_ms(id)) <= 60_000)
+                    && player.cur.as_ref().is_some_and(|c| c.started)
                 {
                     self.fill_dj_queue(id, true, true);
                 }
@@ -3579,8 +3600,9 @@ impl Core {
         if let Item::Track(t) = removed && suggested {
             p.queue.rejected.push(t);
             if p.queue.rejected.len()>64 {p.queue.rejected.remove(0);}
-            p.dj_last_attempt=None;
         }
+        p.dj_last_attempt = None;
+        p.dj_trimmed = Some(Instant::now());
         let was_current = p.cur.as_ref().map(|c| c.pos == pos).unwrap_or(false) && p.mode != Mode::Stop;
         if was_current {
             p.cur = None;
@@ -3717,6 +3739,8 @@ impl Core {
         if removed.is_empty() {
             return 0;
         }
+        p.dj_last_attempt = None;
+        p.dj_trimmed = Some(Instant::now());
         if current.is_some() {
             p.cur = None;
         }

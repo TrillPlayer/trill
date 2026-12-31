@@ -19,8 +19,8 @@ start immediately. To get that behaviour back, set **Clicking a title
 or play button** to **Play from here**.
 
 * **Clicking a title or play button** defaults to **Ask**. Choose whether to play from here, play just this item now, play it next or add it to the queue. This applies to songs, audiobook chapters, radio programmes and podcast episodes. For episodes, **Play from here** follows the list in order through the last loaded episode. Clicking an item in the playing queue still jumps to it.
-* **DJ mode for new queues**: when a queue you start runs out, keep adding
-  similar music. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue. The **DJ** button in the header shows and corrects the steering (below).
+* **DJ mode for new queues**: keep adding similar music to a queue you start,
+  so there are always about ten songs coming up. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue. The **DJ** button in the header shows and corrects the steering (below).
 * **Protect new queues**: a protected queue isn't replaced. What you play
   next goes on the end of it. Use **Protect** beside the queue to turn it off.
 * **Replacing a queue**: ask before playing something would replace a queue
@@ -37,6 +37,10 @@ The **DJ** button in the header lights up when DJ mode is on for the
 player's queue. Tap it to see everything steering the songs the DJ adds next,
 and to correct it. Corrections belong to the queue: a new queue starts with
 none, and **Reset steering** clears them.
+
+The DJ keeps about ten songs coming up after the one playing. Remove any you
+don't want: a few seconds after you stop, it adds others in their place.
+Steering changes what it adds next, and the songs already queued stay.
 
 * **DJ on / off** turns DJ mode on or off for this queue.
 * **Steering from** lists the songs you chose, latest first; the latest

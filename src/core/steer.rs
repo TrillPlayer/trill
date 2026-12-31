@@ -164,3 +164,74 @@ impl Core {
         self.mark(&m);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{Format, Kind, scan::{self, RawTrack}};
+    use std::path::PathBuf;
+
+    const PLAYER: &str = "02:ab:00:00:00:02";
+
+    #[tokio::test]
+    async fn dj_keeps_songs_ahead_and_replaces_removed_ones() {
+        let mut cfg = crate::config::Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("trill-ahead-{}", crate::security::random_hex(8)));
+        let dir = cfg.data_dir.clone();
+        let (server, core) = Server::new(cfg);
+        let task = tokio::spawn(run(server.clone(), core));
+        let tracks = (0..40).map(|i| RawTrack {
+            path: PathBuf::from(format!("/test/{i}.mp3")),
+            title: format!("Song {i}"),
+            kind: Some(Kind::Music),
+            album: "Hits".into(),
+            artists: vec![format!("Artist {i}")],
+            genres: vec!["Folk".into()],
+            duration_ms: 120_000,
+            format: Some(Format::Mp3),
+            ..Default::default()
+        }).collect();
+        server.lib.db.write(|c| scan::apply(c, &[(PathBuf::from("/test"), Kind::Music)], tracks, &[])).unwrap();
+        let first = server.lib.find_track_by_path(&PathBuf::from("/test/0.mp3")).unwrap();
+        let _rx = server.call(|c| {
+            let (tx, rx) = mpsc::channel(1024);
+            c.on_connect(Helo { device_id: 12, mac: PLAYER.into(), caps: vec!["mp3".into()], ..Default::default() }, 1, tx, "127.0.0.1".parse().unwrap());
+            rx
+        }).await;
+        let args = ["playlistcontrol".to_string(), "cmd:load".into(), format!("track_id:{first}")];
+        crate::commands::execute(&server, &Default::default(), Some(PLAYER), &args).await.unwrap();
+        server.call(|c| {
+            // As the tick does, once it has waited long enough for similar artists.
+            fn fill(c: &mut Core) {
+                c.players.get_mut(PLAYER).unwrap().dj_waiting = Instant::now().checked_sub(Duration::from_secs(6));
+                c.fill_dj_queue(PLAYER, true, true);
+            }
+            fn songs(c: &Core) -> Vec<Item> { c.players[PLAYER].queue.iter().cloned().collect() }
+            c.players.get_mut(PLAYER).unwrap().prefs.queue_dj = Some(true);
+            fill(c);
+            let full = songs(c);
+            assert_eq!(full.len(), 1 + DJ_AHEAD);
+            fill(c);
+            assert_eq!(songs(c), full);
+
+            // Removing several in a row isn't interrupted by songs being added.
+            c.queue_delete(PLAYER, 3);
+            fill(c);
+            c.queue_delete(PLAYER, 3);
+            fill(c);
+            assert_eq!(songs(c).len(), DJ_AHEAD - 1);
+            c.players.get_mut(PLAYER).unwrap().dj_trimmed = Instant::now().checked_sub(DJ_SETTLE);
+            fill(c);
+            let refilled = songs(c);
+            assert_eq!(refilled.len(), 1 + DJ_AHEAD);
+            assert!(!refilled.contains(&full[3]) && !refilled.contains(&full[4]));
+
+            // With nothing left to play, it doesn't wait.
+            while c.players[PLAYER].queue.len() > 1 { c.queue_delete(PLAYER, 1); }
+            fill(c);
+            assert_eq!(songs(c).len(), 1 + DJ_AHEAD);
+        }).await;
+        task.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

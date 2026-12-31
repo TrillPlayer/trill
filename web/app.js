@@ -8591,7 +8591,7 @@ async function preferencesView(section) {
     h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
     h("section", { class: "card", id: "prefs-playing" }, h("h2", {}, "Playing music"),
       field("Clicking a title or play button", "Radio programmes and podcast episodes.", pick("track_click", TRACK_CLICK)),
-      field("DJ mode for new queues", "Keeps adding similar music when a queue you start runs out.", tri("new_queue_dj", "On", "Off")),
+      field("DJ mode for new queues", "Keeps about ten similar songs coming up in a queue you start.", tri("new_queue_dj", "On", "Off")),
       field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
       h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs")),
       soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
