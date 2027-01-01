@@ -20,8 +20,11 @@ need a reminder.
 A book's page spreads its cover across the top, with the title, author,
 narrators, how far you've got and **Play** or **Continue** over it. The ▾
 beside that button holds the bedtime story, **Start over** and **Forget
-progress**. The synopsis and earlier listening sessions sit beside the
-chapters on a wide screen, and above them on a phone.
+progress**. Press and hold a book's cover (or right-click it) for a menu
+that also has **Start over** and **Forget progress** once you've started it. On
+a series, the menu is for the book you're up to. The synopsis and earlier
+listening sessions sit beside the chapters on a wide screen, and above them on
+a phone.
 
 Now Playing shows the cover, the chapter you're in, the book and author, and
 how long is left in the book. **Chapters** and **Queue** open beside it when

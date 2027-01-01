@@ -19,6 +19,11 @@ description: The main changes in each Trill release.
   button under the lyrics on Now Playing. Trill looks them up again and lists
   what it finds, marking explicit words. An album’s menu does the same for all its
   songs. You can also choose no lyrics, or go back to the ones you had before.
+- Press and hold a book’s cover to start it over, forget your progress, go to its
+  author or add it to **Favourites**. Menus for books, albums and songs show the
+  author or artist under the title.
+- Opening an album from a genre shows only the songs with that genre first, with
+  a button for the whole album.
 - The assistant can look up and change a song’s or an album’s lyrics.
 - The logo opens and closes the side menu, and Music’s own pages stay in it.
 - Import a Listening Guide from the button at the top right of Guides.

@@ -1325,6 +1325,8 @@ a.chip { color: var(--ink); text-decoration: none; }
 .moremenu button small { display: block; margin-top: 2px; color: var(--ink-2); font-size: 14.5px; }
 .moremenu p { margin: 6px 10px 8px; font-size: 15.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .moremenu p b { color: var(--ink); }
+.moremenu .menu-heading :is(b, span) { display: block; overflow: hidden; text-overflow: ellipsis; }
+.moremenu .menu-heading span { margin-top: 1px; font-size: 14.5px; }
 .moremenu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 10px; border-radius: var(--r-m); font: inherit; color: inherit; }
 .moremenu button:hover { background: var(--alloy); }
 .queue .vlist li { position: absolute; left: 0; right: 0; height: 52px; box-sizing: border-box; }

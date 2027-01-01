@@ -1690,7 +1690,7 @@ async function showRandomGrid() {
       "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`, ...(entry.filters || []),
     ], { signal }),
     close: closeRandomGrid,
-    options: (album, anchor) => openMoreMenu(anchor, collectionMenu(album.album, [`album_id:${album.id}`], albumExtras(album))),
+    options: (album, anchor) => openMoreMenu(anchor, collectionMenu(album.album, [`album_id:${album.id}`], albumExtras(album), album.artist)),
     fullscreen: mobile?.setGridFullscreen,
     open: (album) => { location.hash = `#/album/${enc(album.id)}`; },
   });
@@ -1773,7 +1773,7 @@ async function routeNow() {
       case "music": content = await musicView(arg || "featured"); break;
       case "mix": content = await mixView(arg, b); break;
       case "playlist": content = await playlistView(arg); break;
-      case "album": content = await albumView(arg, b); break;
+      case "album": content = await albumView(arg, b, c); break;
       case "artist": content = arg === "name" ? await outsideArtistView(decodeURIComponent(b || ""))
         // A composer's artist page is their composer page.
         : !b && S.composerArtists?.[arg] ? await composerView(S.composerArtists[arg]) : await artistView(arg, b); break;
@@ -2089,12 +2089,13 @@ function seriesTile(se, prog) {
   const p = prog[cur.album_id];
   const part = cur.part ? `Book ${cur.part}` : cur.title;
   const note = p?.next_in_series ? `Up next · ${part}` : p ? `${part} under way` : catalogueCount(se.count, "book");
-  return h("div", { class: "tile series-tile" },
+  // Its menu is for the book that its play button starts.
+  return bookCollection({ ...cur, position_ms: p?.position_ms }, h("div", { class: "tile series-tile" },
     h("a", { class: "tile-link", href: `#/series/${enc(se.name)}` },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(artwork), srcset: coverSrcset(artwork), sizes: TILE_SIZES }),
         p?.position_ms ? h("span", { class: "art-meter" }, h("span", { style: `width:${Math.min(100, (100 * (p.position_ms || 0)) / (p.duration_ms || 1))}%` })) : null),
       h("b", {}, se.name), h("small", {}, note)),
-    bookAction(cur.album_id, cur.title, p?.position_ms ? "Continue" : "Play"));
+    bookAction(cur.album_id, cur.title, p?.position_ms ? "Continue" : "Play")));
 }
 // Christmas: the albums, the stray songs, and two ways to just put it on.
 async function christmasView() {
@@ -2643,21 +2644,34 @@ function bookTile(b) {
   const started = b.position_ms != null && b.position_ms > 0;
   const pct = b.duration_ms ? Math.min(100, (100 * (b.position_ms || 0)) / b.duration_ms) : 0;
   const title = b.title || b.album;
-  return withMenu(h("div", { class: "tile" },
+  return bookCollection(b, h("div", { class: "tile" },
     h("a", { class: "tile-link", href: `#/book/${id}` },
       h("span", { class: "art" }, h("img", { loading: "lazy", alt: "", src: cover(b.artwork_track_id), srcset: coverSrcset(b.artwork_track_id), sizes: TILE_SIZES }),
         started ? h("span", { class: "art-meter", title: `${fmtMs(b.position_ms)} of ${fmtMs(b.duration_ms)}` }, h("span", { style: `width:${pct}%` })) : null),
       h("b", {}, b.title || b.album), h("small", {}, [b.label, started ? `${fmtMs(Math.max(0, b.duration_ms - b.position_ms))} left` : b.label ? null : b.author || b.artist || ""].filter(Boolean).join(", "))),
-    bookAction(id, title, started ? "Continue" : "Play")), title, (close) => [
-    h("p", {}, h("b", {}, title)),
-    menuChoice(started ? "Continue" : "Play", close, () => play([`album_id:${id}`, "book:1"])),
-    favouriteOption("album", [`album_id:${id}`], title)(close),
-  ]);
+    bookAction(id, title, started ? "Continue" : "Play")));
 }
+// A book's menu, wherever the book is shown. Books come from several lists,
+// each with its own names for the same things.
+function bookMenu(b) {
+  const id = b.album_id ?? b.id, title = b.title || b.album, author = b.author || b.artist;
+  const authorId = b.author_id ?? b.artist_id, started = b.position_ms > 0;
+  return close => [
+    menuHeading(title, author),
+    menuChoice(started ? "Continue" : "Play", close, () => play([`album_id:${id}`, "book:1"])),
+    started && menuChoice("Start over", close, () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning")),
+    started && menuChoice("Forget progress", close, act(() => forgetBook(id, title))),
+    authorId && menuChoice(`Go to ${author || "Author"}`, close, () => { location.hash = `#/books/${authorId}`; }),
+    favouriteOption("album", [`album_id:${id}`], title)(close),
+    mobile?.downloadButton("album", id, title),
+  ];
+}
+const bookCollection = (b, el) => withMenu(el, b.title || b.album, bookMenu(b));
 async function forgetBook(id, title) {
   if (!confirm(`Forget your place in ${title}?`)) return;
   await rpc(S.pid, ["books", "forget", `album_id:${id}`]);
   toast(`Forgot your place in ${title}`);
+  route();
 }
 function grid(items, tile, emptyMsg) {
   return items.length ? h("div", { class: "grid" }, items.map(tile)) : empty(...emptyMsg);
@@ -3273,6 +3287,8 @@ const trackThumbnail = (id) => h("img", { class: "track-thumbnail", src: cover(i
 function menuChoice(label, close, run) {
   return h("button", { type: "button", onclick: () => { close(); run(); } }, label);
 }
+// What a menu is about: its title, with the artist or author beneath.
+const menuHeading = (title, by) => h("p", { class: "menu-heading" }, h("b", {}, title), by && by !== title ? h("span", {}, by) : null);
 function queueActions(params, close) {
   const key = S.status?.queue_key || "";
   const after = key.startsWith("album:") ? "Play After Album" : key.startsWith("playlist:") ? "Play After Playlist" : "Play After Source";
@@ -3363,9 +3379,9 @@ function itemGestures(el, anchor, menu, swipe = false) {
   return el;
 }
 
-function collectionMenu(title, params, extras) {
+function collectionMenu(title, params, extras, by) {
   return close => [
-    h("p", {}, h("b", {}, title)),
+    menuHeading(title, by),
     menuChoice("Play", close, () => play(params)),
     menuChoice("Shuffle", close, () => play([...params, "order:shuffle"])),
     queueActions(params, close), selectionFavourite(title, params, close), extras?.(close),
@@ -3384,8 +3400,8 @@ function itemFavourite(it) {
   if (!it.remote && Number(it.id) >= 0) return ["song", [`track_id:${it.id}`]];
   return it.url ? ["item", [`url:${it.url}`, `title:${it.title || it.url}`]] : null;
 }
-function collection(el, title, params, extras) {
-  return withMenu(el, title, collectionMenu(title, params, extras));
+function collection(el, title, params, extras, by) {
+  return withMenu(el, title, collectionMenu(title, params, extras, by));
 }
 function withMenu(el, title, menu) {
   el.classList.add("collection");
@@ -3403,7 +3419,7 @@ function albumCollection(a, el) {
     el.dataset.album = a.id;
     markAlbum(el);
   }
-  return collection(el, a.album, [`album_id:${a.id}`], albumExtras(a));
+  return collection(el, a.album, [`album_id:${a.id}`], albumExtras(a), a.artist);
 }
 function albumExtras(a) {
   return close => [
@@ -3418,7 +3434,7 @@ function trackRow(t, start, lead, opts = {}) {
   const params = opts.selection || [`track_id:${t.id}`];
   const favourite = !opts.chapters && itemFavourite(t);
   const choose = close => [
-    h("p", {}, h("b", {}, t.title)),
+    menuHeading(t.title, opts.chapters ? null : t.artist),
     menuChoice(opts.chapters ? "Play Chapter" : "Play", close, start),
     !opts.chapters && queueActions(params, close),
     !opts.chapters && t.album_id && menuChoice("Go to Album", close, () => { location.hash = `#/album/${t.album_id}`; }),
@@ -3652,11 +3668,8 @@ function listeningTile(item) {
       h("b", {}, title), h("span", {}, artist),
       h("small"), h("span", { class: "listening-meter", role: "progressbar", "aria-label": title }, h("span"))));
   paintListening(tile, item);
-  if (!book) {
-    const album = { id: album_id, album: title };
-    itemGestures(tile, $("a", tile), collectionMenu(title, [`album_id:${album_id}`], albumExtras(album)));
-  }
-  return tile;
+  return itemGestures(tile, $("a", tile), book ? bookMenu(item)
+    : collectionMenu(title, [`album_id:${album_id}`], albumExtras({ id: album_id, album: title }), artist));
 }
 setInterval(() => {
   if (!document.hidden && S.status?.mode === "play" && !mobile?.local) S.refreshListening?.();
@@ -5449,12 +5462,13 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
   if (initialFile) useFile(initialFile);
 }
 
-// `onlyArtist`: arriving from an artist's page at a compilation, show just
-// their songs first (with a way to see the whole album).
-async function albumView(id, onlyArtist, showAll) {
-  const P = S.pid;
+// `only`: arriving from an artist's page at a compilation (their id), or from
+// a genre's page (`genre:<id>`, with its name as `label`), show just the songs
+// that match first (with a way to see the whole album).
+async function albumView(id, only, label, showAll) {
+  const P = S.pid, genre = only?.startsWith("genre:");
   const [al, tr, mine] = await Promise.all([rpc(P, ["albums", 0, 1, `album_id:${id}`, "tags:lyjaSEdk"]), rpc(P, ["titles", 0, 500, `album_id:${id}`, "tags:adtiaSWE", "sort:tracknum"]),
-    onlyArtist ? rpc(P, ["titles", 0, 500, `album_id:${id}`, `artist_id:${onlyArtist}`, "tags:a"]) : null]);
+    only ? rpc(P, ["titles", 0, 500, `album_id:${id}`, genre ? `genre_id:${only.slice(6)}` : `artist_id:${only}`, "tags:a"]) : null]);
   const a = al.albums_loop?.[0];
   if (!a) return empty("That album isn't available", "It may have been removed, or it's blocked for this player.");
   const all = tr.titles_loop;
@@ -5564,8 +5578,8 @@ async function albumView(id, onlyArtist, showAll) {
   return h("div", { class: "hero-wrap" }, hero, splitPage("album-page", [
     unsavedNote(id),
     filtered ? h("div", { class: "bar-row", style: "margin-bottom:12px" },
-      h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones with ${mine.titles_loop[0]?.artist || "this artist"}.`),
-      h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, onlyArtist, true)) }, "Show the whole album")) : null,
+      h("span", { class: "muted" }, `Showing ${mineIds.size} of ${all.length} songs, the ones ${genre ? `tagged ${decodeURIComponent(label || "with this genre")}` : `with ${mine.titles_loop[0]?.artist || "this artist"}`}.`),
+      h("button", { class: "btn quiet", onclick: async () => view.replaceChildren(await albumView(id, only, label, true)) }, "Show the whole album")) : null,
   ], h("section", { class: "split-side album-songs" }, songs), [albumGuideLinks(id, "album-guides"), facts, about, credits, files].filter(Boolean)));
 }
 // How popular each song is, as a faint bar behind its row (like Top tracks),
@@ -5649,7 +5663,8 @@ async function artistView(id, label) {
   // artists' records).
   const own = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) === id) : r.albums_loop;
   const guest = isArtist ? r.albums_loop.filter((a) => String(a.artist_id) !== id) : [];
-  const tile = (a) => albumTile(a, isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
+  const tile = (a) => albumTile(a, id.startsWith("genre:") ? `#/album/${a.id}/${id}/${enc(title)}`
+    : isArtist && String(a.artist_id) !== id ? `#/album/${a.id}/${id}` : undefined);
   const selection = [filter, `source:${title}`];
   const head = h("div", { class: "head" }, h("h1", {}, title),
       h("div", { class: "bar-row" }, playGroup(selection), moreButton(title, close => [queueActions(selection, close), selectionFavourite(title, selection, close)]),
@@ -5855,19 +5870,19 @@ function nameMatcher(term) {
 async function searchView(term) {
   if ($("#search").value.trim() !== term) $("#search").value = term;
   const P = S.pid;
-  const [ar, al, tr, bk, sr, best] = await Promise.all([
+  const [ar, al, tr, bk, sr, best, { prog }] = await Promise.all([
     rpc(P, ["artists", 0, 30, `search:${term}`]), rpc(P, ["albums", 0, 24, `search:${term}`, "tags:lyjaSEk"]),
-    rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaS", "library_id:audiobooks"]),
+    rpc(P, ["titles", 0, 50, `search:${term}`, "tags:adles"]), rpc(P, ["albums", 0, 12, `search:${term}`, "tags:lyjaSd", "library_id:audiobooks"]),
     rpc(P, ["books", "series"]).catch(() => ({ series_loop: [] })),
-    rpc(P, ["bestof", "suggest", `term:${term}`]).then((r) => r.suggest_loop || []).catch(() => [])]);
+    rpc(P, ["bestof", "suggest", `term:${term}`]).then((r) => r.suggest_loop || []).catch(() => []), bookPlaces(P)]);
   const matches = nameMatcher(term);
   const series = (sr.series_loop || []).filter((se) => matches(se.name));
   const sections = [
     ["artists", ar.count, "Artist", "Artists", () => h("div", { class: "names" }, ar.artists_loop.map((a) => collection(h("a", { href: `#/artist/${a.id}` }, a.artist), a.artist, [`artist_id:${a.id}`, `source:${a.artist}`])))],
     ["albums", al.count, "Album", "Albums", () => grid(al.albums_loop, albumTile, ["", ""])],
     ["songs", tr.count, "Song", "Songs", () => trackList(tr.titles_loop, t => play([`track_id:${t.id}`]), { meta: true, numbers: false })],
-    ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, {}), ["", ""])],
-    ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist })), (b) => bookTile(b), ["", ""])],
+    ["series", series.length, "Book series", "Book series", () => grid(series, (se) => seriesTile(se, prog), ["", ""])],
+    ["audiobooks", bk.count, "Audiobook", "Audiobooks", () => grid(bk.albums_loop.map((b) => ({ ...b, title: b.album, author: b.artist, duration_ms: (b.duration || 0) * 1000, position_ms: prog[b.id]?.position_ms })), (b) => bookTile(b), ["", ""])],
   ].filter(([, count]) => count > 0);
   const nav = h("nav", { class: "chips search-summary", "aria-label": "Search results" });
   // "Best of" and part of an artist, genre or decade offers mixes to play.
@@ -6118,7 +6133,7 @@ async function bookView(id) {
           route();
         }) },
         pos ? { label: "Start over", run: () => play([`album_id:${id}`, "book:1", "restart:1"], "load", "Playing from the beginning") } : null,
-        pos ? { label: "Forget progress", run: act(async () => { await forgetBook(id, b.title); route(); }) } : null,
+        pos ? { label: "Forget progress", run: act(() => forgetBook(id, b.title)) } : null,
         S.me && !mobile?.demo ? { label: "Bedtime minutes…", run: () => (location.hash = "#/settings/preferences/bedtime") } : null,
       ]),
       favouriteToggle("album", [`album_id:${id}`], b.title, { class: "btn quiet favourite-toggle", text: true }),
@@ -6927,10 +6942,10 @@ async function savedFavourites(player) {
 }
 
 // Things with a page open it; the rest play.
-function favouriteItem(f, player, style, ...label) {
+function favouriteItem(f, player, places, style, ...label) {
   const [, kind, id] = f.url?.match(/^trill:(album|artist|genre|year|playlist):(\d+)$/) || [];
   const link = (href) => h("a", { class: style, href }, label);
-  if (f.book) return link(`#/book/${id}`);
+  if (f.book) return bookCollection(places?.[id] || { id, title: f.name }, link(`#/book/${id}`));
   if (kind === "album") return albumCollection({ id, album: f.name }, link(`#/album/${id}`));
   if (kind === "playlist") return collection(link(`#/playlist/${id}`), f.name, [`playlist_id:${id}`]);
   if (kind) {
@@ -6955,18 +6970,20 @@ async function favouritesView() {
     rpc(P, ["favorites", "suggest"]).catch(() => null),
   ]);
   const items = fav.loop_loop || [], suggested = often?.items || [];
+  // How far through each book is, for its menu.
+  const places = [...items, ...suggested].some((f) => f.book) ? (await bookPlaces(P)).prog : null;
   const change = (...command) => act(async () => { await rpc(P, ["favorites", ...command]); route(); });
   return h("div", {}, h("h1", {}, "Favourites"),
     h("p", { class: "muted" }, "Favourites you add are yours unless you share them with everyone."),
     items.length ? h("ul", { class: "list" }, items.map((f) => h("li", {}, h("span", { class: "n" }),
-      favouriteItem(f, P, "main-col", h("b", {}, f.name), h("small", {}, !f.player ? "Everyone" : f.player.startsWith("u:") ? "Just you" : `Only on ${playerName(f.player)}`)),
+      favouriteItem(f, P, places, "main-col", h("b", {}, f.name), h("small", {}, !f.player ? "Everyone" : f.player.startsWith("u:") ? "Just you" : `Only on ${playerName(f.player)}`)),
       f.url?.startsWith("trill:playlist:") ? null
         : h("button", { class: "mini", onclick: change("share", `item_id:${f.id}`, `everyone:${f.player ? 1 : 0}`) }, f.player ? "Share with everyone" : "Just for me"),
       h("button", { class: "mini", onclick: change("delete", `item_id:${f.id}`) }, "Remove"))))
       : empty("No favourites yet", "Add songs, albums, artists, audiobooks, playlists and stations from their menus or from Now Playing."),
     suggested.length ? h("section", {}, h("h2", {}, S.me ? "You play these a lot" : `Played a lot on ${playerName(P)}`),
       h("ul", { class: "list" }, suggested.map((f) => h("li", {}, h("span", { class: "n" }),
-        favouriteItem(f, P, "main-col", h("b", {}, f.name), h("small", {}, `${f.about}, played ${f.plays} times`)),
+        favouriteItem(f, P, places, "main-col", h("b", {}, f.name), h("small", {}, `${f.about}, played ${f.plays} times`)),
         h("button", { class: "mini", "aria-label": `Add ${f.name} to favourites`,
           onclick: change("item", `url:${f.url}`, `title:${f.name}`, "save:1") }, "Add"))))) : null);
 }
@@ -7584,7 +7601,7 @@ async function loadQueue(status) {
     const favourite = !chapter && itemFavourite(it);
     const move = to => act(() => edit("move", i, to));
     const menu = close => [
-      h("p", {}, h("b", {}, it.title)),
+      menuHeading(it.title, it.artist),
       movable(i) && movable(i - 1) && menuChoice("Move Up", close, move(i - 1)),
       movable(i) && movable(i + 1) && menuChoice("Move Down", close, move(i + 1)),
       favourite && favouriteOption(...favourite, it.title)(close),
