@@ -70,10 +70,7 @@ impl Core {
                 if p.profile.is_some() {
                     return None;
                 }
-                let customised = p.casting == Some(true) || p.name.is_some() || p.assumed_user.is_some() || p.sync_master.is_some()
-                    || st.players.values().any(|o| o.sync_master.as_deref() == Some(id))
-                    || st.favorites.iter().any(|f| f.player.as_deref() == Some(id));
-                let days = if customised { cfg.forget_customised_after_days } else { cfg.forget_after_days };
+                let days = if st.customised(id) { cfg.forget_customised_after_days } else { cfg.forget_after_days };
                 let away = now - p.last_seen.unwrap_or(now);
                 (days > 0 && away > i64::from(days) * DAY).then(|| {
                     let name = p.name.clone().or_else(|| p.last_name.clone()).unwrap_or_else(|| id.clone());

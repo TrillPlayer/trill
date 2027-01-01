@@ -1002,6 +1002,7 @@ a.chip { color: var(--ink); text-decoration: none; }
 /* players */
 .rooms .head { margin-bottom: 12px; }
 .rooms .offline-toggle, .player-heading a { margin-left: auto; font-size: 16.5px; white-space: nowrap; }
+.player-heading a + a { margin-left: 0; }
 .rooms .offline-toggle[aria-pressed="true"], .guide-filter .btn[aria-pressed=true] { background: var(--chosen); color: var(--chosen-ink); border-color: var(--chosen); }
 .player-heading { flex-wrap: nowrap; }
 .player-heading h2 { overflow-wrap: anywhere; }

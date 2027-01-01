@@ -11,6 +11,10 @@ description: The main changes in each Trill release.
   were played and links to them. A **What was played** filter leaves out
   everything else, close volume changes are one entry, and the Trill app is
   named as the device its commands came from.
+- Players stay in **Settings → Devices** while they're switched off, with when
+  they were last seen. Open one to change its settings or see its
+  **Activity**, which now names players that aren't connected too. A
+  disconnected player can be forgotten from its settings.
 - **Choose lyrics** when a song has the wrong words. Use the song’s menu, or the
   button under the lyrics on Now Playing. Trill looks them up again and lists
   what it finds, marking explicit words. An album’s menu does the same for all its

@@ -82,6 +82,24 @@ pub fn summary(db: &Db, filter: &Filter) -> rusqlite::Result<Value> {
     })
 }
 
+/// What each player was called when it last connected, disconnected or was
+/// forgotten: the only record of a name for browsers and forgotten players.
+pub fn player_names(db: &Db) -> rusqlite::Result<std::collections::BTreeMap<String, String>> {
+    db.read(|conn| {
+        // With a lone max(), SQLite takes the other columns from that row.
+        // A nameless player is forgotten under its id, which is no name.
+        conn.prepare_cached("SELECT player, kind, detail, max(id) FROM audit_event
+            WHERE player IS NOT NULL AND kind IN ('player.connected', 'player.disconnected', 'player.forgotten')
+              AND detail NOT LIKE player || ': %' GROUP BY player")?
+            .query_map([], |r| {
+                let (player, kind, detail): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                let name = if kind == "player.connected" { detail.rsplit_once(" (") } else { detail.split_once(": ") }
+                    .map_or(detail.as_str(), |(name, _)| name);
+                Ok((player, name.to_owned()))
+            })?.collect()
+    })
+}
+
 impl Server {
     pub fn audit(
         &self,
@@ -156,6 +174,28 @@ fn merge_volume(conn: &rusqlite::Connection, at: i64, user: Option<i64>, player:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_come_from_the_last_connection() {
+        let dir = std::env::temp_dir().join(format!("trill-audit-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        db.write(|c| {
+            for (kind, player, detail) in [
+                ("player.connected", "a", "Radio 3ddd (10.0.0.2)"),
+                ("player.disconnected", "a", "Katie: Player closed the connection"),
+                ("player.command", "a", "Paused"),
+                ("player.connected", "b", "Firefox (Linux) (10.0.0.3)"),
+                ("player.forgotten", "b", "b: not seen for 30 days"),
+            ] {
+                c.execute("INSERT INTO audit_event(at_ms, kind, player, detail) VALUES (0, ?1, ?2, ?3)", params![kind, player, detail])?;
+            }
+            Ok(())
+        }).unwrap();
+        let names = player_names(&db).unwrap();
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), [("a".into(), "Katie".into()), ("b".into(), "Firefox (Linux)".to_string())]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn volume_changes_close_together_are_one() {

@@ -31,6 +31,15 @@ trill-player --name Study --pulse
 Discovery searches the LAN. Pass `--server 192.168.1.10:3483` before
 `--pulse` for a specific server. If two systems answer, pin the one you want.
 
+## Players that are switched off
+
+A player you've customised, such as a child's Radio, stays in **Settings →
+Devices** while it's off, with when it was last seen. Any other player stays
+for two weeks after it was last connected, and **Show older players** lists the
+rest. Choose a player's name to change its settings: they apply when it comes
+back. An admin can open **Activity** from there to see what it has been doing.
+The Activity page names every player in the log, whether or not it's connected.
+
 ## Players that have gone away
 
 Players that stop connecting, such as an old browser or a speaker you gave
@@ -40,7 +49,8 @@ it or giving it its own favourites, is kept for 180 days. A player with
 parental controls is never forgotten automatically, so a child's player can't
 come back without its restrictions. A forgotten player that reconnects starts
 with fresh settings; its audiobook places are kept. Change the periods in the
-`[players]` section of `trill.toml`.
+`[players]` section of `trill.toml`. To forget a disconnected player straight
+away, open its settings and choose **Forget this player**.
 
 ## Share Android phone audio
 

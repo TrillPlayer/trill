@@ -123,8 +123,9 @@ async fn dispatch(server: &Arc<Server>, caller: &Caller, player: Option<&str>, c
     let book_query = matches!((a.p(0), a.p(1)),
         ("bookinfo" | "bookextra", _) | ("books", "series" | "seriesinfo" | "inprogress" | "browse"));
     // A saved player can supply listening history and parental rules even
-    // before it has reconnected since a restart. Never use it for playback.
-    let browse = book_query || matches!(a.p(0), "listening" | "mixes" | "albums" | "artists" | "genres" | "years");
+    // before it has reconnected since a restart, and can be forgotten. Never
+    // use it for playback.
+    let browse = book_query || (a.p(0), a.p(1)) == ("client", "forget") || matches!(a.p(0), "listening" | "mixes" | "albums" | "artists" | "genres" | "years");
     // Resolve player reference (mac, index or name).
     let pid = match player.filter(|p| !p.is_empty() && *p != "-") {
         Some(p) => {
@@ -2304,9 +2305,13 @@ async fn player_command(server: &Arc<Server>, caller: &Caller, lib: &Arc<Library
         }
         "client" if c1 == "forget" => {
             need_admin(server, caller, &pid)?;
+            let user = caller.user.clone();
             server
                 .call(move |c| {
-                    c.forget_player(&pid);
+                    let name = c.server.state.lock().players.get(&pid).and_then(|p| p.name.clone().or_else(|| p.last_name.clone()));
+                    if c.forget_player(&pid) {
+                        c.server.audit("player.forgotten", user.as_ref(), Some(&pid), format!("{}: removed from the players list", name.as_deref().unwrap_or(&pid)));
+                    }
                 })
                 .await;
             Ok(json!({}))

@@ -742,10 +742,29 @@ async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
     match crate::audit::list(&server.lib.db, &filter).and_then(|events| summary.map(|s| (events, s))) {
         Ok((mut events, summary)) => {
             for event in &mut events { crate::commands::fill_in_activity(&server, event); }
-            axum::Json(json!({"events":events, "summary":summary})).into_response()
+            // With the summary (not each time the page follows along), what
+            // every player in the log is called, connected or not.
+            let players = match summary {
+                Some(_) => Some(activity_players(&server).await),
+                None => None,
+            };
+            axum::Json(json!({"events":events, "summary":summary, "players":players})).into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
     }
+}
+
+/// Player names by id: the current one where Trill still knows the player,
+/// else the last one in the log.
+async fn activity_players(server: &Arc<Server>) -> std::collections::BTreeMap<String, String> {
+    let mut names = crate::audit::player_names(&server.lib.db).unwrap_or_default();
+    for (id, prefs) in &server.state.lock().players {
+        if let Some(name) = prefs.name.as_ref().or(prefs.last_name.as_ref()) {
+            names.insert(id.clone(), name.clone());
+        }
+    }
+    names.extend(server.call(|c| c.players.iter().map(|(id, p)| (id.clone(), p.name.clone())).collect::<Vec<_>>()).await);
+    names
 }
 
 /// Where an album's songs are on disk, for admins only: the album page
@@ -2465,6 +2484,7 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
     let genres: Vec<String> = server.lib.genres(None, None, 0, usize::MAX).1.into_iter().map(|g| g.1).collect();
     let callers: Vec<access::Seen> = server.callers.lock().iter().take(30).cloned().collect();
     let now = chrono::Utc::now().timestamp();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let st = server.state.lock();
     let prefs: serde_json::Map<String, Value> = st
         .players
@@ -2473,7 +2493,8 @@ async fn api_state(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>,
             let active = v.stop_at.is_some() && v.resume_at.map(|r| r > now).unwrap_or(true);
             (
                 k.clone(),
-                json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model,
+                json!({"name": v.name.as_ref().or(v.last_name.as_ref()), "modelname": v.last_model, "last_seen": v.last_seen,
+                       "listened_today_min": if v.listened.0 == today { v.listened.1 / 60 } else { 0 },
                        "profile": v.profile, "sync_delay_ms": v.sync_delay_ms, "replay_gain": v.replay_gain, "dstm": v.dstm, "crossfade_secs": v.crossfade_secs,
                        "soften": v.soften, "even_out": v.even_out, "balance": v.balance, "sound_all": v.sound_all, "keep_queue": v.keep_queue, "announce_volume": v.announce_volume.unwrap_or(0),
                        "casting": v.casting.unwrap_or(false), "baby_mode": v.baby_mode, "network_mode": v.network_mode, "network_buffer_secs": v.network_buffer_secs,
@@ -2658,6 +2679,8 @@ async fn api_remembered_players(State(server): S, ConnectInfo(addr): ConnectInfo
         "model": prefs.last_model_key,
         "casting": prefs.casting.unwrap_or(false),
         "connected": 0,
+        "last_seen": prefs.last_seen,
+        "customised": st.customised(id),
         "settings_locked": prefs.profile.as_ref().and_then(|name| st.profiles.get(name)).is_some_and(|profile| profile.lock_settings),
     })).collect();
     axum::Json(json!({"players": players})).into_response()
@@ -2714,7 +2737,7 @@ async fn api_get_player_prefs(State(server): S, ConnectInfo(addr): ConnectInfo<S
         return (StatusCode::NOT_FOUND, axum::Json(json!({"error": "Unknown player"}))).into_response();
     };
     axum::Json(json!({
-        "name": p.name.or(p.last_name), "modelname": p.last_model, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
+        "name": p.name.or(p.last_name), "modelname": p.last_model, "last_seen": p.last_seen, "sync_delay_ms": p.sync_delay_ms, "replay_gain": p.replay_gain, "dstm": p.dstm, "crossfade_secs": p.crossfade_secs,
         "soften": p.soften, "even_out": p.even_out, "balance": p.balance, "sound_all": p.sound_all, "keep_queue": p.keep_queue, "announce_volume": p.announce_volume.unwrap_or(0),
         "casting": p.casting.unwrap_or(false), "baby_mode": p.baby_mode, "network_mode": p.network_mode, "network_buffer_secs": p.network_buffer_secs,
     })).into_response()

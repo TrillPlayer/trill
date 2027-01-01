@@ -308,6 +308,15 @@ fn digest(salt: &str, pin: &str) -> String {
 }
 
 impl Persisted {
+    /// Whether someone chose settings for this player in Trill, so it's one
+    /// of the household's own and not a passing visitor.
+    pub fn customised(&self, id: &str) -> bool {
+        self.players.get(id).is_some_and(|p| {
+            p.profile.is_some() || p.casting == Some(true) || p.name.is_some() || p.assumed_user.is_some() || p.sync_master.is_some()
+        }) || self.players.values().any(|o| o.sync_master.as_deref() == Some(id))
+            || self.favorites.iter().any(|f| f.player.as_deref() == Some(id))
+    }
+
     pub fn load(db: &Db) -> Persisted {
         let mut p = Persisted::default();
         let r = db.read(|c| {

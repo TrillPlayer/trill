@@ -54,7 +54,7 @@ const artOf = (it, size) => !it ? NOTHING_PLAYING : it.artwork_url
   : (Number(it.id) >= 0 ? cover(it.id, size) : "/imageproxy/none");
 const enc = encodeURIComponent;
 
-const S = { players: [], pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, coverBust: store.get("covers"), lyrics: { id: null, data: null } };
+const S = { players: [], known: new Map(), pid: new URLSearchParams(location.search).get("player") || store.get("player"), status: null, providers: [], pin: null, seeking: false, volDrag: false, admin: false, coverBust: store.get("covers"), lyrics: { id: null, data: null } };
 
 async function rpc(player, cmd, { signal } = {}) {
   const headers = { "content-type": "application/json" };
@@ -396,9 +396,17 @@ function paintBedtime() {
   if (label.textContent !== text) label.textContent = text;
 }
 const playerName = (id) => mobile?.isPhone(id) ? "This phone" : S.players.find((p) => p.playerid === id)?.name
-  || (id === store.get("player") ? store.get("player_name") : null) || id;
+  || S.known.get(id)?.name || (id === store.get("player") ? store.get("player_name") : null) || id;
+// Players come and go (S.players are the connected ones). S.known keeps what
+// the others are called, for anything that mentions them.
+async function rememberPlayers() {
+  const { players = [] } = await api("GET", "/api/players/remembered").catch(() => ({}));
+  for (const p of players) S.known.set(p.playerid, p);
+  return players;
+}
 function receivePlayers(players, states, local) {
   S.players = players || [];
+  for (const { playerid, name, model, modelname } of S.players) S.known.set(playerid, { playerid, name, model, modelname, connected: 0 });
   S.localPlayer = local;
   setPickerStates(states);
   const before = S.pid;
@@ -1800,7 +1808,7 @@ async function routeNow() {
       case "player": location.replace(arg ? playerSettingsUrl(arg) : "#/settings/devices"); return;
       case "household": location.replace("#/settings/parental"); return;
       case "medic": content = await medicView(arg, b); break;
-      case "settings": content = await settingsView(arg === "players" ? "devices" : arg || "preferences", ["players", "devices", "preferences", "security"].includes(arg) && b ? decodeURIComponent(b) : null); break;
+      case "settings": content = await settingsView(arg === "players" ? "devices" : arg || "preferences", ["players", "devices", "preferences", "security", "activity"].includes(arg) && b ? decodeURIComponent(b) : null); break;
       default: content = await musicView("featured");
     }
     const bedtime = top === "music" || (top === "books" && !arg);
@@ -8011,7 +8019,7 @@ async function playersView(remembered) {
           !p.dormant ? h("span", { class: p.casting ? "room-sync" : "room-current" }, p.casting ? "Casting on" : "Casting off") : null),
         song ? h("small", {}, [song.title, song.artist].filter(Boolean).join(" · ")) : null),
       h("div", { class: "room-device" }, deviceDescription(p),
-        h("small", {}, p.address || (p.connected === 0 ? "" : p.ip?.replace(/:3483$/, "")))),
+        h("small", {}, p.address || (p.connected === 0 ? (p.last_seen ? `Last seen ${ago(p.last_seen)}` : "") : p.ip?.replace(/:3483$/, "")))),
       h("div", { class: "room-link" }, roomNetworkStatus(id, p.network, p.battery)),
       h("div", { class: "room-status" }, h("span", { class: status === "Playing" ? "playing" : null }, status),
         state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
@@ -8056,14 +8064,17 @@ async function playersView(remembered) {
     for (const p of members) {
       const row = roomRow(p, group, syncNumber);
       all.push(row);
-      if (group || members.length > 1 || p.connected !== 0 || p.dormant) visible.push(row);
+      // The household's own players stay listed while they're off. Visitors
+      // and old test players drop out after a fortnight.
+      if (group || members.length > 1 || p.connected !== 0 || p.dormant || p.customised
+        || p.last_seen > Date.now() / 1000 - 14 * 86400) visible.push(row);
     }
   }
   const list = h("ul", { class: "room-list", id: "device-rows" });
   const toggle = h("button", { type: "button", class: "btn quiet offline-toggle", "aria-controls": list.id, onclick: () => {
     S.showOfflinePlayers = !S.showOfflinePlayers;
     renderRows();
-  } }, "Show Offline");
+  } }, "Show older players");
   const none = empty("No players connected", "Switch on a player or start Trill on another device to connect it.");
   const board = h("div", { class: "rooms" },
     h("div", { class: "head" }, h("h2", {}, "Players"),
@@ -8545,9 +8556,10 @@ async function playerView(id) {
   })();
   return h("div", {},
     h("div", { class: "head player-heading" }, h("h2", {}, name),
+      S.admin ? h("a", { href: `#/settings/activity/${enc(id)}` }, "Activity") : null,
       h("a", { href: "#/settings/devices" }, "All devices")),
     offline ? null : playerDiagnostics(id),
-    h("section", { class: "card" }, h("p", {}, [offline ? "Disconnected" : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null].filter(Boolean).join(", ")),
+    h("section", { class: "card" }, h("p", {}, [offline ? (pr.last_seen ? `Disconnected, last seen ${ago(pr.last_seen)}` : "Disconnected") : null, p.modelname || p.model || pr.modelname, p.firmware ? `firmware ${p.firmware}` : null].filter(Boolean).join(", ")),
       h("label", { class: "field" }, h("span", {}, "Name", pr.locked ? h("small", {}, "Locked by parental rules: only an admin can change it.") : null), h("input", { type: "text", value: name, onchange: (e) => act(async () => { if (offline) { await save({ name: e.target.value }, "Renamed"); route(); }
         else { await rpc(id, ["name", e.target.value]); toast("Renamed"); refreshPlayers(); } })() })),
       S.admin ? h("div", { class: "field" },
@@ -8610,11 +8622,18 @@ async function playerView(id) {
           h("option", { value: "0" }, "Whoever last played here"),
           house.people.map((u) => h("option", { value: u.id, selected: pr.assumed_user === u.id ? true : null }, u.name)))) : null,
       h("label", { class: "field" }, h("span", {}, "Rule set"), h("select", { onchange: (e) => save({ profile: e.target.value || null }, e.target.value ? `Applied ${e.target.value}` : "Rules removed") }, h("option", { value: "" }, "No restrictions"), Object.keys(house.profiles).map((n) => h("option", { value: n, selected: pr.profile === n ? true : null }, n)))),
-      h("div", { class: "field" }, h("span", {}, "Listened today"), h("span", {}, `${house.players.find((x) => x.id === id)?.listened_today_min ?? 0} minutes`)),
+      h("div", { class: "field" }, h("span", {}, "Listened today"), h("span", {}, `${(offline ? pr : house.players.find((x) => x.id === id))?.listened_today_min ?? 0} minutes`)),
       stopTimer(pr, id),
       h("div", { class: "field" }, h("span", {}), h("a", { href: "#/settings/parental" }, "Edit rule sets in Settings"))) : null,
     house ? h("section", { class: "card" }, h("h2", {}, "Remove this player"), h("p", {}, "Blocking disconnects it and stops it joining again until you unblock it in Settings, Security."),
-      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player")) : null);
+      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player"),
+      offline ? [h("p", { style: "margin-top:16px" }, "Forgetting it clears its settings and queue and takes it off the list. If it connects again it starts afresh."),
+        h("button", { class: "btn danger", onclick: act(async () => {
+          if (!confirm(`Forget ${name} and its settings?`)) return;
+          await rpc(id, ["client", "forget"]);
+          toast(`${name} forgotten`);
+          location.hash = "#/settings/devices";
+        }) }, "Forget this player")] : null) : null);
 }
 
 // ---------------------------------------------------------------- settings
@@ -8650,7 +8669,7 @@ async function settingsView(tab, player) {
   else if (tab === "devices") {
     if (player) body = await playerView(player);
     else {
-      const { players: remembered = [] } = await api("GET", "/api/players/remembered");
+      const remembered = await rememberPlayers();
       const known = new Map([...remembered, ...S.players].map((p) => [p.playerid, p]));
       // Songboards are asked over the network, so the players don't wait for
       // them: the section fills in when they answer, and a redraw keeps the
@@ -8679,7 +8698,7 @@ async function settingsView(tab, player) {
   else if (tab === "announcements") body = await announceSettingsCard();
   else if (tab === "agent") body = await agentSettingsCard();
   else if (tab === "plugins") body = await pluginsView();
-  else if (tab === "activity") body = await activityView();
+  else if (tab === "activity") body = await activityView(player);
   else body = await libraryTab(house);
   return h("div", {},
     h("div", { class: "head" }, h("h1", {}, "Settings"),
@@ -8864,7 +8883,8 @@ async function preferencesView(section) {
   const hours = [17, 18, 19, 20, 21, 22].map((hr) => [hr, new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })]);
   const reminder = h("input", { type: "time", class: "inp", value: pr.bedtime_reminder || (S.me.role === "child" ? "19:00" : "21:00"),
     onchange: (e) => e.target.value && act(async () => { await savePrefs({ bedtime_reminder: e.target.value }); refreshBedtimeBanner(); })() });
-  const players = [...S.players].sort((a, b) => a.name.localeCompare(b.name));
+  const off = (await rememberPlayers()).filter((p) => !S.players.some((c) => c.playerid === p.playerid) && (p.customised || p.playerid === pr.home_player));
+  const players = [...S.players, ...off.map((p) => ({ ...p, name: `${p.name} (off)` }))].sort((a, b) => a.name.localeCompare(b.name));
   if (pr.home_player && !players.some((p) => p.playerid === pr.home_player)) players.push({ playerid: pr.home_player, name: "A player that isn't connected" });
   const page = h("div", { class: "prefs" },
     h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
@@ -8958,11 +8978,29 @@ function mergeVolume(events) {
 const localInput = (ms) => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 const fromLocalInput = (value) => value ? new Date(value).getTime() : null;
 
-async function activityView() {
-  const st = { range: "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
+async function activityView(only) {
+  const st = { range: only ? "30d" : "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
   const search = h("input", { class: "inp", type: "search", placeholder: "Search", "aria-label": "Search activity" });
-  const player = h("select", { class: "inp", "aria-label": "Player" }, h("option", { value: "" }, "All players"),
-    S.players.map((p) => h("option", { value: p.playerid }, playerOption(p))));
+  const player = h("select", { class: "inp", "aria-label": "Player" });
+  // Every player the log mentions, whether or not it's connected now.
+  function fillPlayers() {
+    const chosen = player.value || only || "";
+    const connected = new Set(S.players.map((p) => p.playerid));
+    const off = [...S.known.values()].filter((p) => !connected.has(p.playerid));
+    if (chosen && !connected.has(chosen) && !S.known.has(chosen)) off.push({ playerid: chosen, name: playerName(chosen) });
+    off.sort((a, b) => (a.name || a.playerid).localeCompare(b.name || b.playerid));
+    const uses = new Map();
+    for (const p of [...S.players, ...off]) uses.set(playerOption(p), (uses.get(playerOption(p)) || 0) + 1);
+    const option = (p) => {
+      const label = playerOption(p);
+      return h("option", { value: p.playerid }, uses.get(label) > 1 ? `${label}, ${p.modelname || p.playerid}` : label);
+    };
+    fill(player, h("option", { value: "" }, "All players"), S.players.map(option),
+      off.length ? h("optgroup", { label: "Not connected" }, off.map(option)) : null);
+    player.value = chosen;
+    only = null;
+  }
+  fillPlayers();
   const person = h("select", { class: "inp", "aria-label": "Person" }, h("option", { value: "" }, "Everyone"),
     (S.people || []).map((p) => h("option", { value: p.name }, p.name)));
   const kind = h("select", { class: "inp", "aria-label": "Kind of event" },
@@ -9110,6 +9148,8 @@ async function activityView() {
     st.busy = false;
     st.summary = result.summary;
     st.events = result.events;
+    for (const [id, name] of Object.entries(result.players || {})) S.known.set(id, { ...S.known.get(id), playerid: id, name });
+    fillPlayers();
     st.older = result.events.length >= 150;
     st.newer = st.at != null;
     latest.hidden = st.at == null;
@@ -9187,7 +9227,7 @@ async function activityView() {
   from.addEventListener("change", act(async () => { st.since = fromLocalInput(from.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
   to.addEventListener("change", act(async () => { st.until = fromLocalInput(to.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
 
-  st.since = now() - 86400e3;
+  st.since = now() - ACTIVITY_RANGES.find(([id]) => id === st.range)[2];
   paintRange();
   await reload();
   setTimeout(follow, 4000);
@@ -10615,7 +10655,7 @@ function profileEditor(house, name) {
     // Everything the first page needs, at once rather than one after another.
     refreshAlbumGuides();
     const players = refreshPlayers();
-    const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players, refreshClassical()]);
+    const [asked] = await Promise.all([whoIsListening(), refreshPluginNavigation(), players, refreshClassical(), rememberPlayers()]);
     // Someone just signed in: what they may see can differ.
     if (asked) await refreshPlayers();
     // Their preferences: the player to control and the page to open at.
