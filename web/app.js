@@ -1726,7 +1726,8 @@ async function showRandomGrid() {
       "albums", offset, batch, "tags:aj", "sort:random", `shuffle_seed:${seed}`, ...(entry.filters || []),
     ], { signal }),
     close: closeRandomGrid,
-    options: (album, anchor) => openMoreMenu(anchor, collectionMenu(album.album, [`album_id:${album.id}`], albumExtras(album), album.artist)),
+    options: (album, anchor, event) => afterPress(event, () =>
+      openMoreMenu(anchor, collectionMenu(album.album, [`album_id:${album.id}`], albumExtras(album), album.artist))),
     fullscreen: mobile?.setGridFullscreen,
     open: (album) => { location.hash = `#/album/${enc(album.id)}`; },
   });
@@ -3356,6 +3357,13 @@ document.addEventListener("pointerdown", e => {
 document.addEventListener("keydown", e => {
   if (revealedRow && (e.key === "Escape" || !revealedRow.contains(e.target))) revealRow(null);
 });
+// Where a right click asks for its menu on the press (Linux and macOS), the
+// release would count as a click outside the popover and close it: open it
+// once the button is up. Holds and the keyboard open it straight away.
+function afterPress(event, open) {
+  if (!event?.buttons || ["touch", "pen"].includes(event.pointerType)) return open();
+  addEventListener("pointerup", () => setTimeout(open), { once: true, capture: true });
+}
 function itemGestures(el, anchor, menu, swipe = false) {
   let press, timer, suppress = false;
   const show = () => {
@@ -3366,7 +3374,7 @@ function itemGestures(el, anchor, menu, swipe = false) {
   el.addEventListener("contextmenu", e => {
     if (e.target.closest(".track-actions")) return;
     e.preventDefault();
-    if (!suppress) show();
+    if (!suppress) afterPress(e, show);
     suppress = true;
     cancel();
   });

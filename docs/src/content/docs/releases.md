@@ -22,6 +22,7 @@ description: The main changes in each Trill release.
 - Press and hold a book’s cover to start it over, forget your progress, go to its
   author or add it to **Favourites**. Menus for books, albums and songs show the
   author or artist under the title.
+- Right-click menus stay open in Firefox on Linux.
 - Opening an album from a genre shows only the songs with that genre first, with
   a button for the whole album.
 - The assistant can look up and change a song’s or an album’s lyrics.

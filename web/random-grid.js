@@ -307,7 +307,7 @@ export function mountRandomGrid(session, { make, closeIcon, cover, load, close, 
   let hold, held = false;
   function showOptions(event) {
     const album = event ? session.cells.get(cellKey(...cellAt(event))) : headingAlbum;
-    if (album) options?.(album, canvas);
+    if (album) options?.(album, canvas, event);
   }
   canvas.addEventListener("contextmenu", event => {
     event.preventDefault();
