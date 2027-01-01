@@ -378,7 +378,6 @@ function showBedtime() {
   const { on } = bedtimeMode;
   document.documentElement.toggleAttribute("data-bedtime", on);
   applyTheme();
-  mobile?.setDarkBars?.(on);
   $(".bedtime-bar")?.remove();
   if (on) {
     $(".app").prepend(h("header", { class: "bedtime-bar" }, svgIcon("moon"),
@@ -1593,7 +1592,19 @@ phoneLayout.addEventListener("change", () => {
   if (sideDrawer.open) sideDrawer.close();
   syncSidebar();
 });
-landscapeLayout.addEventListener("change", () => { syncSidebar(); placeHeadTools(); tickLyrics(lyricTime(), true); });
+landscapeLayout.addEventListener("change", () => { syncSidebar(); placeHeadTools(); tickLyrics(lyricTime(), true); syncBars(); });
+// The app colours the phone's own edges, around the page. They go dark with
+// bedtime mode, and with Now Playing when it fills a phone on its side.
+let barsColour = null;
+function syncBars() {
+  if (!mobile?.setDarkBars) return;
+  const dark = bedtimeMode.on || (landscape() && view.classList.contains("now"));
+  const colour = dark ? getComputedStyle(document.documentElement).getPropertyValue("--glass").trim() : null;
+  if (colour === barsColour) return;
+  barsColour = colour;
+  mobile.setDarkBars(colour);
+}
+new MutationObserver(syncBars).observe(view, { attributes: true, attributeFilter: ["class"] });
 // On its side a phone has one row for a page's title and tabs, which stays put.
 // The page's tools scroll with what they sort: below that row, or with the
 // recent albums on Featured.
@@ -8777,6 +8788,7 @@ function applyTheme() {
   const shown = bedtimeMode.on ? "dark" : theme;
   if (shown === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = shown;
+  syncBars();
 }
 applyTheme();
 if (bedtimeMode.on) showBedtime();

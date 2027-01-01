@@ -224,10 +224,12 @@ class MainActivity : ComponentActivity() {
         setLayerHeight(1, (96 * resources.displayMetrics.density).toInt())
     }
 
-    // Bedtime mode is dark to the edges, whatever the phone's own theme.
-    private fun setDarkBars(enabled: Boolean) {
+    // Bedtime mode, and Now Playing on its side, are dark to the edges whatever
+    // the phone's own theme. An empty colour puts the usual ones back.
+    private fun setDarkBars(colour: String) {
+        val enabled = colour.isNotEmpty()
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        webFrame.background = if (enabled) barColours("#0A0C0B", "#0A0C0B")
+        webFrame.background = if (enabled) barColours(colour, colour)
             else barColours(if (dark) "#232826" else "#FFFFFF", if (dark) "#1C201E" else "#F3F5F4")
         WindowCompat.getInsetsController(window, webFrame).run {
             isAppearanceLightStatusBars = !enabled && !dark
@@ -418,7 +420,7 @@ class MainActivity : ComponentActivity() {
             contextState()
         }
         "request" -> request(data)
-        "darkBars" -> { setDarkBars(data.getBoolean("enabled")); true }
+        "darkBars" -> { setDarkBars(data.getString("colour")); true }
         "gridFullscreen" -> { setGridFullscreen(data.getBoolean("enabled")); true }
         "shareFile" -> shareFile(data)
         "shareAudio" -> { audioShare.choose(api, requireAccount()); true }

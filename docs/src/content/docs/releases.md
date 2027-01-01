@@ -28,7 +28,8 @@ description: The main changes in each Trill release.
 - Turn your phone on its side for a layout made for it. The player is a column
   on the right, and the page’s title, tabs and search share one row, so there’s
   much more room for your music. Now Playing fills the screen, with the cover and
-  controls beside the lyrics or the queue.
+  controls beside the lyrics or the queue, and in the Android app it’s dark right
+  to the edges.
 - The logo opens and closes the side menu, and Music’s own pages stay in it.
 - Import a Listening Guide from the button at the top right of Guides.
 - Christmas leaves the menus on 27 December.

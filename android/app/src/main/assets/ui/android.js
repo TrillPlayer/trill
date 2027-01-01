@@ -471,7 +471,8 @@ window.TrillAndroid = (() => {
       if (!enabled) for (const edge of ["top", "right", "bottom"]) root.style.removeProperty(`--grid-cutout-${edge}`);
       call("gridFullscreen", { enabled }).catch(() => {});
     },
-    setDarkBars: (enabled) => { call("darkBars", { enabled }).catch(() => {}); },
+    // A dark colour for the edges around the page, or null for the usual ones.
+    setDarkBars: (colour) => { call("darkBars", { colour: colour || "" }).catch(() => {}); },
     setGridInsets: (top, right, bottom) => {
       for (const [edge, inset] of Object.entries({ top, right, bottom })) {
         root.style.setProperty(`--grid-cutout-${edge}`, `${inset}px`);
