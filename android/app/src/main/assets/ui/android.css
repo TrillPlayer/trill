@@ -32,13 +32,13 @@
 .android-offline-controls .book-transport { justify-content: center; margin-bottom: 8px; }
 .android-offline-controls .buttons { justify-content: center; }
 /* On a phone it takes the places the player has online. The Downloads tab stands in for the link. */
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .android-offline-controls { display: contents; }
   .android-offline-controls > .linkish { display: none; }
   .android-offline-controls .book-chapter { grid-area: player; }
   .android-offline-controls .book-transport { grid-area: actions; }
 }
-@media (min-width: 861px) {
+@media (min-width: 861px) and (min-height: 500.02px) {
   .android-app .app:not(.queue-docked):has(.view.now) { grid-template-rows: 64px minmax(0, 1fr); }
   .android-app .app:not(.queue-docked):has(.view.now) .bar { display: none; }
   .android-app .app:not(.queue-docked) .now-controls { display: flex; grid-column: 1 / -1; }

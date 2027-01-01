@@ -749,7 +749,7 @@ a.chip { color: var(--ink); text-decoration: none; }
 .activity .act.done b { font-weight: 500; color: var(--ink-2); }
 @keyframes act-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .activity .act::before { animation: none; } }
-@media (max-width: 860px) { .activity { display: none; } }
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) { .activity { display: none; } }
 
 /* podcasts */
 .e-badge { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 3px; background: var(--ink-2); color: var(--card); font-size: 13px; font-weight: 600; line-height: 1; text-decoration: none; vertical-align: 2px; flex: none; }
@@ -1495,7 +1495,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
   .lyrics { max-height: none; height: 100%; padding: 14vh 8px 30vh 0; }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   /* The content scrolls between the header and the two bottom rows.
      An absent mini player leaves its auto-sized row empty. */
   .app { position: relative; grid-template-columns: minmax(0, 1fr); grid-template-rows: 60px minmax(0, 1fr) auto auto; }
@@ -1738,7 +1738,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 /* (kept last so it overrides the desktop header and list rules) */
 /* page headers on narrow screens: cover and title side by side, everything
    else (description, progress, buttons) full width underneath */
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .hero { grid-template-columns: 96px minmax(0, 1fr); align-items: center; column-gap: 14px; row-gap: 10px; }
   .hero > div { display: contents; }
   .hero > img { width: 96px; height: 96px; grid-row: 1 / span 2; align-self: start; }
@@ -1756,7 +1756,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .mini svg { display: block; width: 16px; height: 16px; }
 .mini:has(svg) { padding: 6px; }
 .mini svg ~ span { display: none; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .eps li.ep { --episode-thumb: 40px; gap: 10px; }
   .list li { grid-template-columns: 2em minmax(0, 1fr) auto; }
   .list li .d { display: none; }
@@ -1929,7 +1929,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 /* On: red, with a lamp lit. */
 .dj-btn[aria-pressed="true"] svg { color: var(--link); }
 .dj-btn[aria-pressed="true"]::after { content: ""; position: absolute; top: 10px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 2px var(--card); }
-@media (max-width: 860px) { .top:has(.search:focus-within) .dj-btn { display: none; } :is(.dj-btn, .ask-btn) { padding: 0 11px; } .dj-btn span { display: none; } }
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) { .top:has(.search:focus-within) .dj-btn { display: none; } :is(.dj-btn, .ask-btn) { padding: 0 11px; } .dj-btn span { display: none; } }
 
 /* Announcements */
 #announce-btn { padding: 0 11px; }
@@ -2037,7 +2037,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .ask { position: fixed; z-index: 40; top: 0; right: 0; bottom: 88px; width: min(420px, 100vw); display: flex; flex-direction: column;
   background: var(--panel); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgb(17 19 18 / .18); }
 .ask[hidden] { display: none; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .ask { position: absolute; grid-row: 1 / 3; bottom: 0; }
 }
 .ask-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 18px; border-bottom: 1px solid var(--line); }
@@ -2132,7 +2132,7 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .guide-slot { display: flow-root; }
 .guide-slot:empty { height: 470px; }
 .guide-filter .btn { font-size: 16.5px; min-width: 7em; padding-inline: 10px; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   /* Keep the opening inset on the article so the filter sticks flush to the app header. */
   .view:has(> .tour-page) { padding-top: 0; }
   .tour-page { padding-top: 16px; }
@@ -2286,7 +2286,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .catalogue-sections { grid-column: 1; grid-row: 1; min-width: 0; }
 .catalogue-sections > section + section { margin-top: 14px; }
 .catalogue-sections > section > h2 { font-size: 20px; margin: 0 0 6px; padding-bottom: 2px; border-bottom: 1px solid var(--line); scroll-margin-top: 6px; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .catalogue-az { max-height: calc(100dvh - 214px); }
 }
 @media (max-width: 530px) {
@@ -2388,7 +2388,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 @media (hover: hover) {
   .collection:not(:hover, :focus-within) > .collection-more { opacity: 0; pointer-events: none; }
 }
-@media (max-width: 860px), (hover: none) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px), (hover: none) {
   .collection > .collection-more { display: none; }
 }
 .list li.music-track { position: relative; display: block; padding: 0; overflow: hidden; }
@@ -2475,7 +2475,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .app.queue-docked ~ .toast { bottom: 20px; }
 
 .queue-tools .queue-settings { display: none; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .show-queue .now-text { grid-template-columns: 48px minmax(0, 1fr); padding: 8px 12px; gap: 0 10px; }
   .show-queue .now-text::before { width: 48px; height: 48px; border-radius: var(--r-m); }
   .show-queue .now-text h1, .show-queue .now-by { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
@@ -2670,7 +2670,7 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
 .programme-notes h3 { margin: 22px 0 6px; color: var(--glass-ink); }
 .programme-notes h4 { margin: 14px 0 4px; color: var(--glass-ink); }
 .programme-notes a { color: inherit; }
-@media (max-width: 860px) {
+@media (max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px) {
   .recording { grid-template-columns: 48px minmax(0, 1fr); }
   .recording-art img { width: 48px; height: 48px; }
   .recording-head { flex-wrap: wrap; }
@@ -2690,3 +2690,136 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   border-radius: 0;
 }
 .outside-artist .art img, .outside-artist .no-art { border-radius: 50%; }
+
+/* ------------------------------------------------------------ phones on their side
+   Wide but very short, so nothing runs along the top or bottom. The player is a
+   column on the right, headed by the player selector; the page's title and tabs
+   stay in one row with the search beside them. These screens are left out of the
+   phone rules above (LANDSCAPE and PHONE in app.js are the same conditions). */
+.now-panes, #now-close { display: none; }
+@media (min-width: 560px) and (max-width: 1100px) and (max-height: 500px) {
+  .app { --rail: 56px; --player: 190px; position: relative; grid-template-columns: var(--rail) minmax(0, 1fr) var(--player); grid-template-rows: auto minmax(0, 1fr);
+    background: linear-gradient(to left, var(--glass) var(--player), transparent 0); }
+  .app > .side { grid-area: 1 / 1 / -1 / 2; padding: 2px 5px; gap: 0; scrollbar-width: none; }
+  .app .side-head { margin-bottom: 0; }
+  .app .side-group { margin-bottom: 2px; }
+  .app .brand-bird { width: 36px; height: 36px; }
+  .app .side a[data-sec] { padding: 7px 0; }
+  .app .side-music { padding-bottom: 0; }
+  .app .side-music :is(a, button):not([hidden]) { padding: 5px 0; }
+  .app > .view { grid-area: 1 / 2 / -1 / 3; --view-gutter: 16px; --view-padding: 16px var(--view-gutter) 20px; }
+  .view h1 { font-size: 34px; }
+  .music-shortcuts { display: none; }
+
+  /* The player selector and its buttons, at the head of the player. */
+  .top { display: contents; }
+  .device-bar { grid-area: 1 / 3; flex-wrap: wrap; align-content: start; background: var(--glass); }
+  .player-chip { order: -1; flex: 1 0 100%; max-width: none; height: 44px; gap: 8px; padding: 4px 12px; }
+  .player-chip small { display: none; }
+  .player-chip .label { flex: 1; }
+  .player-chip b { font-size: 18px; }
+  .player-chip .dot { width: 30px; height: 30px; }
+  .player-chip .dot svg { width: 17px; height: 17px; }
+  :is(.dj-btn, .ask-btn) { flex: 1; justify-content: center; height: 36px; padding: 0; border: 0; background: none; color: var(--glass-ink-2); }
+  .device-bar > :is(.dj-btn, .ask-btn):is(:hover, :active, [aria-expanded="true"]) { background: var(--glass-2); color: var(--glass-ink); }
+  :is(.dj-btn, .ask-btn) span { display: none; }
+  .dj-btn[aria-pressed="true"] svg { color: var(--phosphor); }
+  .dj-btn[aria-pressed="true"]::after { top: 5px; right: calc(50% - 17px); background: var(--phosphor); box-shadow: 0 0 0 2px var(--glass); }
+
+  /* A magnifier in the corner of the page, opening over its title. */
+  .search { position: absolute; z-index: 6; top: 0; right: var(--player); width: 48px; height: 48px; padding: 0 13px; gap: 0; border-radius: 0 0 0 var(--r-l); cursor: pointer; }
+  .search svg { flex: none; }
+  .search:focus-within, .search:has(#search:not(:placeholder-shown)) { width: calc(100% - var(--player) - var(--rail)); padding: 0 16px; gap: 10px; border-radius: 0; cursor: auto; }
+  .view > * > .head:first-child { position: sticky; z-index: 5; top: -16px; min-height: 48px; margin: -16px calc(-1 * var(--view-gutter)) 10px; padding: 0 54px 0 var(--view-gutter); gap: 0 8px; background: var(--card); }
+  .view > * > .head:first-child h1 { margin: 0; font-size: 28px; white-space: nowrap; }
+  .view > * > .head:first-child > .seg { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .settings-tabs > .seg { flex-wrap: nowrap; }
+  .head:first-child > .seg :is(a, button) { flex: none; padding-inline: 9px; font-size: 17px; }
+  .view > * > .head:first-child > .catalogue-tools { flex-basis: 100%; }
+
+  /* The player: cover, song, position, buttons, volume. */
+  :root:not([data-bedtime]) .app > .bar { grid-area: 2 / 3; display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-height: 0; padding: 4px 14px 8px; }
+  :root:not([data-bedtime]) .app > .bar::before, :root:not([data-bedtime]) .app > .bar::after { content: none; }
+  .bar .np { flex: 1 1 0; min-height: 0; flex-direction: column; justify-content: center; gap: 6px; text-align: center; }
+  .bar .np img { flex: 0 1 140px; min-height: 0; width: auto; height: 140px; max-width: 100%; aspect-ratio: 1; }
+  .np-text { flex: none; width: 100%; }
+  .np-text b { font-size: 18px; line-height: 1.2; }
+  .hero-cover-edit { right: 60px; }
+  .bar .bar-track { position: relative; inset: auto; order: 1; flex: none; margin: 8px 0 2px; }
+  .bar .transport { order: 2; gap: 0; }
+  .bar .transport .progress { order: -1; justify-content: space-between; }
+  .bar .transport .sep { display: none; }
+  .bar .extras { order: 3; flex-wrap: wrap; justify-content: center; }
+  .bar .vol { width: 100%; }
+  .bar .vol input { min-width: 0; }
+  .toast { bottom: 16px; }
+  .ask { right: var(--player, 190px); bottom: 0; }
+  .picker { max-height: calc(100dvh - 60px); }
+
+  /* Now Playing has the whole screen: the cover and controls, then the words
+     or the queue at full height. */
+  .app:has(.view.now) > :is(.side, .bar) { display: none !important; }
+  .app > .view.now { grid-area: 1 / 1 / -1 / -1; }
+  .app:has(.view.now) > .ask { right: 0; }
+  .app:has(.view.now) .device-bar { position: absolute; z-index: 6; top: 6px; right: 12px; background: none; }
+  .app:has(.view.now) :is(.search, .dj-btn, .ask-btn) { display: none; }
+  .app:has(.view.now) .player-chip { flex: none; max-width: 220px; height: 38px; border-radius: var(--r-m); background: var(--glass-2); }
+  .app:has(.view.now) .player-chip .dot { width: 20px; height: 20px; }
+  .app:has(.view.now) #now-close { display: grid; position: fixed; z-index: 6; top: 2px; left: 6px; margin: 0; }
+  .app:has(.view.now) .mobile-logo { display: none; }
+  .view.now:not(.now-listening) { grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); grid-template-rows: 50px minmax(0, 1fr) auto auto; column-gap: 12px;
+    grid-template-areas: "art panes" "art words" "text words" "ctl words"; }
+  .view.now:not(.now-listening) :is(.now-main, .now-art) { display: contents; }
+  .now-art > img { grid-area: art; place-self: center; width: auto; height: calc(100% - 20px); max-width: 100%; margin-top: 12px; min-height: 0; }
+  .now-text { grid-area: text; padding: 0 20px; text-align: center; }
+  .now-art .now-heading { justify-content: center; }
+  .now-art h1 { margin: 0; font-size: 25px; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .now-favourite { margin-top: 0; }
+  .now-art .now-by { font-size: 17px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .now-text .prog-info { margin: 2px auto 0; }
+  .now-text .prog-info :is(b, p) { display: none; }
+  .now-controls { grid-area: ctl; display: flex; gap: 0; margin: 0; padding: 0 20px 8px; }
+  .now-controls .scrubber { height: 26px; }
+  .now-controls .ico.main { width: 50px; height: 50px; }
+  .now-controls .now-pane-toggle { display: none; }
+  .vol-btn { display: grid; }
+  .bar .vol-btn { display: none; }
+  .now-panes { grid-area: panes; display: flex; align-items: center; gap: 4px; }
+  .now-panes button { padding: 5px 14px; border: 0; border-radius: var(--r-m); background: none; color: var(--glass-ink-2); font-size: 17px; font-weight: 600; }
+  .now-panes button[aria-pressed="true"] { background: var(--glass-ink); color: var(--glass); }
+  .view.now > .queue, .lyrics { grid-area: words; min-height: 0; }
+  .view.now.show-queue .lyrics, .view.now.show-words > .queue { display: none; }
+  .view.now > .queue { border: 0; }
+  .lyrics { max-height: none; height: 100%; padding: 12vh 20px 35vh 0; }
+  .lyrics p { font-size: 29px; margin-bottom: 15px; }
+  .lyrics.plain { padding: 4px 20px 20px 0; }
+  .lyrics.plain p { font-size: 20px; }
+  .sync-nudge { grid-area: words; align-self: end; margin: 0; padding: 6px 0; background: var(--glass); }
+  .show-queue .sync-nudge { display: none; }
+
+  /* Audiobooks and podcasts keep the cover beside their own controls. */
+  .book-now { padding: 10px 24px 10px 52px; }
+  .book-stage { grid-template-columns: min(100dvh - 90px, 40cqw) minmax(0, 440px); gap: 28px; }
+  .book-identity h1 { font-size: 28px; padding-top: 0; }
+  .book-identity p { margin-top: 2px; font-size: 18px; }
+  .book-identity p.book-chapter { margin-bottom: 2px; }
+  .book-player { display: block; }
+  .book-listening > .book-left { display: none; }
+  .book-times .book-left { display: block; margin: 0; }
+  .book-transport { margin: 2px 0; }
+  .book-actions { margin-top: 2px; }
+  .book-actions .book-volume { display: grid; }
+  .listening-pane .book-stage { grid-template-columns: minmax(0, 440px); }
+  .listening-pane .book-cover { display: none; }
+  .book-navigation { padding-top: 46px; }
+  .book-navigation .book-pane-title { padding-top: 4px; font-size: 21px; }
+
+  /* Bedtime shows Now Playing alone; these are its controls. */
+  :root[data-bedtime] .app { background: none; }
+  :root[data-bedtime] .app > .bar { display: none; }
+}
+/* Shorter still: the cover keeps its size and the volume goes behind a button. */
+@media (min-width: 560px) and (max-width: 1100px) and (max-height: 335px) {
+  .bar .vol { display: none; }
+  .bar .vol-btn { display: grid; }
+}

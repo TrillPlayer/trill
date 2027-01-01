@@ -25,6 +25,10 @@ description: The main changes in each Trill release.
 - Opening an album from a genre shows only the songs with that genre first, with
   a button for the whole album.
 - The assistant can look up and change a song’s or an album’s lyrics.
+- Turn your phone on its side for a layout made for it. The player is a column
+  on the right, and the page’s title, tabs and search share one row, so there’s
+  much more room for your music. Now Playing fills the screen, with the cover and
+  controls beside the lyrics or the queue.
 - The logo opens and closes the side menu, and Music’s own pages stay in it.
 - Import a Listening Guide from the button at the top right of Guides.
 - Christmas leaves the menus on 27 December.

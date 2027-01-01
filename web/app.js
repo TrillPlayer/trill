@@ -28,7 +28,11 @@ const h = (tag, attrs = {}, ...kids) => {
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const hh = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, "0"); return hh ? `${hh}:${String(m).padStart(2, "0")}:${x}` : `${m}:${x}`; };
 const fmtMs = (ms) => fmt((ms || 0) / 1000);
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-const phoneLayout = matchMedia("(max-width: 860px)");
+// PHONE and LANDSCAPE, as in app.css. A phone on its side is neither a phone
+// held upright nor a desktop: its player is a column on the right.
+const phoneLayout = matchMedia("(max-width: 559.98px), (max-width: 860px) and (min-height: 500.02px)");
+const landscapeLayout = matchMedia("(min-width: 560px) and (max-width: 1100px) and (max-height: 500px)");
+const landscape = () => landscapeLayout.matches;
 const phone = () => phoneLayout.matches;
 // Browsers keep covers a while, so their addresses change when any cover does.
 const coverBust = () => (S.coverBust ? `?v=${S.coverBust}` : "");
@@ -1205,7 +1209,7 @@ let seeks = 0; // so an earlier seek finishing doesn't let go of a later drag
 function attachScrub(el, { slider = false } = {}) {
   let start = null, dragging = false, frac = 0;
   let startY = 0;
-  const fracAt = (x) => { const r = (el.querySelector(".scrub-track") || el).getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
+  const fracAt = (x) => { const r = (el.querySelector(".scrub-track, .bar-track") || el).getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)); };
   const show = (f) => { S.scrubPreview = f; paintProgress(f); tickListening(); };
   const begin = (e) => { seeks++; dragging = true; S.seeking = true; try { el.setPointerCapture(e.pointerId); } catch {} el.classList.add("scrubbing"); frac = fracAt(e.clientX); show(frac); };
   const seekTo = (f) => {
@@ -1249,7 +1253,7 @@ function attachScrub(el, { slider = false } = {}) {
     if (start == null) return;
     if (dragging && e.type === "pointerup") seekTo(frac);
     else if (dragging) setTimeout(() => (S.seeking = false), 0);
-    else if (e.type === "pointerup" && e.pointerType === "mouse" && e.clientY - el.getBoundingClientRect().top <= 16 && progressInfo()?.seekable) {
+    else if (e.type === "pointerup" && e.pointerType === "mouse" && (e.target.closest(".bar-track") || e.clientY - el.getBoundingClientRect().top <= 16) && progressInfo()?.seekable) {
       S.seeking = true; show(fracAt(e.clientX)); seekTo(fracAt(e.clientX));
     }
     start = null; dragging = false; el.classList.remove("scrubbing");
@@ -1559,11 +1563,12 @@ function setSection(sec) {
 const sidebar = $("#sections"), sidebarToggle = $("#side-toggle"), sideDrawer = $(".side-drawer");
 const mobileLogo = $(".mobile-logo"), searchPlaceholder = $("#search").placeholder;
 function syncSidebar() {
-  const collapsed = !phone() && store.get("sidebar_collapsed") === "1";
+  const collapsed = landscape() || !phone() && store.get("sidebar_collapsed") === "1";
   $(".app").classList.toggle("sidebar-collapsed", collapsed);
-  sidebarToggle.title = phone() ? "Close menu" : collapsed ? "Open menu" : "Close menu";
+  sidebarToggle.title = landscape() ? "Home" : phone() ? "Close menu" : collapsed ? "Open menu" : "Close menu";
   sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
-  sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  if (landscape()) sidebarToggle.removeAttribute("aria-expanded");
+  else sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
   $("#search").placeholder = phone() ? "Search" : searchPlaceholder;
   setSection(currentSection);
 }
@@ -1574,6 +1579,7 @@ mobileLogo.addEventListener("click", () => {
 });
 sidebarToggle.addEventListener("click", () => {
   if (sideDrawer.open) return sideDrawer.close();
+  if (landscape()) { location.hash = "#/music"; return; } // always collapsed here
   store.set("sidebar_collapsed", $(".app").classList.contains("sidebar-collapsed") ? "0" : "1");
   syncSidebar();
 });
@@ -1587,6 +1593,25 @@ phoneLayout.addEventListener("change", () => {
   if (sideDrawer.open) sideDrawer.close();
   syncSidebar();
 });
+landscapeLayout.addEventListener("change", () => { syncSidebar(); placeHeadTools(); tickLyrics(lyricTime(), true); });
+// On its side a phone has one row for a page's title and tabs, which stays put.
+// The page's tools scroll with what they sort: below that row, or with the
+// recent albums on Featured.
+let headTools = null;
+function placeHeadTools() {
+  if (headTools && !view.contains(headTools.tools)) headTools = null;
+  if (!landscape()) {
+    if (headTools) headTools.head.append(headTools.tools);
+    headTools = null;
+    return;
+  }
+  const tools = view.querySelector(":scope > * > .head:first-child > .catalogue-tools");
+  if (!tools) return;
+  headTools = { head: tools.parentElement, tools };
+  const shelves = tools.classList.contains("recent-layout") && $(".featured-shelves", view);
+  if (shelves) shelves.before(tools); else headTools.head.after(tools);
+}
+$("#now-close").addEventListener("click", () => closeNowPlaying());
 syncSidebar();
 // ---------------------------------------------------------------- scroll memory
 // Pages scroll inside #view, so the browser can't restore the position on
@@ -1813,6 +1838,7 @@ async function routeNow() {
     }
     const bedtime = top === "music" || (top === "books" && !arg);
     view.replaceChildren(...(bedtime ? [h("div", { class: "bedtime-slot", hidden: true })] : []), content);
+    placeHeadTools();
     // The last music and radio tabs can sit off the edge of a phone.
     const currentTab = view.querySelector(".head > nav.seg [aria-current=page]");
     if (currentTab && currentTab.parentNode.scrollWidth > currentTab.parentNode.clientWidth) {
@@ -6993,6 +7019,7 @@ function showNowPane(which) {
   store.set("nowPane", which);
   view.classList.toggle("show-words", which === "words");
   view.classList.toggle("show-queue", which === "queue");
+  view.querySelectorAll(".now-panes button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.pane === which)));
   const toggle = $(".now-pane-toggle", view);
   if (toggle) {
     const label = which === "queue" ? "Show lyrics" : "Show queue";
@@ -7010,7 +7037,7 @@ function showNowPane(which) {
 let nowTouch;
 view.addEventListener("touchstart", (event) => {
   nowTouch = null;
-  if (event.touches.length !== 1 || !view.classList.contains("now") || !matchMedia("(max-width: 860px)").matches) return;
+  if (event.touches.length !== 1 || !view.classList.contains("now") || !(phone() || landscape())) return;
   const target = event.target;
   const inPane = !view.classList.contains("now-listening") && target.closest("#lyrics, #queue .queue-items");
   const onHeader = view.scrollTop === 0 && target.closest(".now-text, .book-cover, .book-identity")
@@ -7076,6 +7103,8 @@ function renderNow() {
           h("span", { class: "prog-when" }, `${pg.station}, ${clock(pg.start_ms)} to ${clock(pg.end_ms)}`),
           pg.title !== cur.title ? h("b", {}, pg.title) : null,
           pg.synopsis ? h("p", {}, pg.synopsis) : null); })() : null)),
+      h("div", { class: "now-panes", role: "group", "aria-label": "Show" }, [["words", "Lyrics"], ["queue", "Queue"]].map(([key, label]) =>
+        h("button", { type: "button", "data-pane": key, "aria-pressed": String(pane === key), onclick: () => showNowPane(key) }, label))),
       h("div", { class: "lyrics", id: "lyrics" }, h("p", { class: "none" }, cur ? "Looking for lyrics…" : "")),
       controls));
   // Whether there are words to show: a station without them has its art large.
