@@ -2811,15 +2811,33 @@ a[data-sec=medic] i { position:relative; display:grid; place-items:center; font-
   .book-actions .book-volume { display: grid; }
   .listening-pane .book-stage { grid-template-columns: minmax(0, 440px); }
   .listening-pane .book-cover { display: none; }
+  .picking .book-identity p, .bed-note { display: none; }
+  .bed-pick { margin-top: 6px; }
+  .bed-place { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin: 0; }
+  .bed-place b { font-size: 22px; }
+  .bed-pick input[type=range] { height: 34px; }
+  .bed-steps { margin: 4px 0 8px; }
+  .bed-steps .ico.main { width: 48px; height: 48px; }
+  .bed-confirm { min-height: 44px; }
   .book-navigation { padding-top: 46px; }
   .book-navigation .book-pane-title { padding-top: 4px; font-size: 21px; }
 
   /* Bedtime shows Now Playing alone; these are its controls. */
   :root[data-bedtime] .app { background: none; }
   :root[data-bedtime] .app > .bar { display: none; }
+  .bedtime-bar { padding: 3px 16px; }
+  .bedtime-bar .bedtime-copy { display: flex; align-items: baseline; gap: 12px; }
+  .bedtime-bar .btn { min-height: 38px; }
+  :root[data-bedtime] .book-now { padding-left: 24px; }
+  :root[data-bedtime] .book-player { margin-top: 10px; }
+  :root[data-bedtime] .view:not(.listening-pane) .book-stage { grid-template-columns: min(100dvh - 66px, 40cqw) minmax(0, 440px); }
+  :root[data-bedtime] .book-navigation { padding-top: 0; }
 }
 /* Shorter still: the cover keeps its size and the volume goes behind a button. */
 @media (min-width: 560px) and (max-width: 1100px) and (max-height: 335px) {
   .bar .vol { display: none; }
   .bar .vol-btn { display: grid; }
+  .view .book-identity p.book-series { display: none; }
+  .book-transport .ico.main { width: 46px; height: 46px; }
+  .bed-pick h2 { display: none; }
 }
