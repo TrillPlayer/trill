@@ -20,8 +20,9 @@ another and it cuts off the first straight away. A message does too, but a
 sound never cuts off a message.
 
 [Trill's own player](/docs/home-assistant/) plays sounds the moment you press them,
-over whatever is on, including audiobooks. Other players can only play one
-thing at a time, so there's a short pause while they change over to each sound.
+over whatever is on, including audiobooks. Squeezeboxes and squeezelite play the
+next one about a quarter of a second after you press it, without a gap. Cast
+speakers and the phone and TV apps pause briefly between sounds.
 
 Turn on
 **Play on this device only** to hear sounds yourself first.

@@ -4,10 +4,15 @@
 //! silent. The music comes in quietly under the voice, then rises to exactly
 //! its own level and stays on this stream to the end of the song, so there is
 //! no second change to hear.
+//!
+//! A sound off the soundboard can be *live*: the stream is sent only just
+//! ahead of being heard, so another sound can go into it ([`Mix::press`])
+//! without the player starting a new one.
 
 use super::Voice;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// The music's level under a voice: 20 dB down.
@@ -27,9 +32,33 @@ const RISE_MS: u32 = 1200;
 const DIP_MS: u32 = 250;
 const GAP_MS: u32 = 900;
 
+/// How long a live mix waits for another sound: over music, and by itself.
+const LIVE_HOLD_MS: u32 = 600;
+const LIVE_TAIL_MS: u32 = 1500;
+/// A live mix is sent this far ahead to begin with, for the player to start
+/// on, and then this far. The player adds the time it took to start.
+const AHEAD_MS: f32 = 200.0;
+const STEADY_MS: f32 = 110.0;
+/// And this much at a time.
+const PIECE_MS: u32 = 20;
+
+/// What is said, and when.
+struct Said {
+    /// Each from its moment in the mix (ms), cutting off the one before.
+    voices: Vec<(u32, Arc<Voice>)>,
+    /// When the last of them ends.
+    end_ms: u32,
+    /// Live: how far any player's copy has been mixed, when the first began,
+    /// and whether it's too late for another sound.
+    mixed_ms: u32,
+    began: Option<Instant>,
+    closed: bool,
+}
+
 pub struct Mix {
-    voice: Mutex<Option<Arc<Voice>>>,
-    voice_ms: u32,
+    said: Mutex<Said>,
+    /// See [`Mix::press`].
+    pub live: bool,
     /// Where in the song (ms) the mix begins.
     pub at_ms: u32,
     lead_ms: u32,
@@ -42,55 +71,70 @@ pub struct Mix {
 
 impl std::fmt::Debug for Mix {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Mix").field("at_ms", &self.at_ms).field("voice_ms", &self.voice_ms).finish_non_exhaustive()
+        f.debug_struct("Mix").field("at_ms", &self.at_ms).field("voice_ms", &(self.voice_end_ms() - self.lead_ms)).field("live", &self.live).finish_non_exhaustive()
     }
 }
 
 impl Mix {
-    pub fn over(voice: Arc<Voice>, at_ms: u32, gap: bool, fresh: Option<(String, u32)>) -> Arc<Mix> {
-        Arc::new(Mix { voice_ms: voice.ms, voice: Mutex::new(Some(voice)), at_ms, lead_ms: LEAD_MS, gap, fresh })
+    pub fn over(voice: Arc<Voice>, at_ms: u32, gap: bool, fresh: Option<(String, u32)>, live: bool) -> Arc<Mix> {
+        Arc::new(Mix { said: Mutex::new(Said::new(voice, LEAD_MS)), live, at_ms, lead_ms: LEAD_MS, gap, fresh })
     }
 
     /// A voice by itself, after `lead_ms` of silence.
-    pub fn alone(voice: Arc<Voice>, lead_ms: u32) -> Arc<Mix> {
-        Arc::new(Mix { voice_ms: voice.ms, voice: Mutex::new(Some(voice)), at_ms: 0, lead_ms, gap: false, fresh: None })
+    pub fn alone(voice: Arc<Voice>, lead_ms: u32, live: bool) -> Arc<Mix> {
+        Arc::new(Mix { said: Mutex::new(Said::new(voice, lead_ms)), live, at_ms: 0, lead_ms, gap: false, fresh: None })
     }
+
+    /// Cut to this sound in the stream that's playing. False if the mix isn't
+    /// live, or has gone too far.
+    pub fn press(&self, voice: Arc<Voice>) -> bool {
+        let mut said = self.said.lock();
+        if !self.live || said.closed || said.voices.is_empty() { return false; }
+        let from = said.mixed_ms.max(self.lead_ms);
+        said.end_ms = from + voice.ms;
+        said.voices.push((from, voice));
+        true
+    }
+
+    fn hold_ms(&self) -> u32 { if self.live { LIVE_HOLD_MS } else { HOLD_MS } }
+    fn tail_ms(&self) -> u32 { if self.live { LIVE_TAIL_MS } else { TAIL_MS } }
 
     /// When the voice ends, in ms from the start of the mix.
     pub fn voice_end_ms(&self) -> u32 {
-        self.lead_ms + self.voice_ms
+        self.said.lock().end_ms
     }
 
     /// The silent moment in which the volume can go back: (from, to).
     pub fn quiet_ms(&self) -> Option<(u32, u32)> {
-        let from = self.voice_end_ms() + HOLD_MS + DIP_MS;
+        let from = self.voice_end_ms() + self.hold_ms() + DIP_MS;
         self.gap.then_some((from, from + GAP_MS))
     }
 
     /// When the music is back to its own level.
     pub fn full_ms(&self) -> u32 {
-        self.quiet_ms().map_or(self.voice_end_ms() + HOLD_MS, |(_, to)| to) + RISE_MS
+        self.quiet_ms().map_or_else(|| self.voice_end_ms() + self.hold_ms(), |(_, to)| to) + RISE_MS
     }
 
     /// The announcement is over and its song has gone: drop the recording.
     pub fn forget(&self) {
-        *self.voice.lock() = None;
+        self.said.lock().voices.clear();
     }
 
     #[cfg(test)]
     pub fn forgotten(&self) -> bool {
-        self.voice.lock().is_none()
+        self.said.lock().voices.is_empty()
     }
 
-    /// The music's level `ms` into the mix.
-    fn level(&self, ms: f32) -> f32 {
+    /// The music's level `ms` into the mix, with the last voice ending at `end`.
+    fn level(&self, end: u32, ms: f32) -> f32 {
         let smooth = |x: f32| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
-        let hold = (self.voice_end_ms() + HOLD_MS) as f32;
+        let hold = (end + self.hold_ms()) as f32;
         if ms < self.lead_ms as f32 {
             DUCK * smooth(ms / self.lead_ms as f32)
         } else if ms < hold {
             DUCK
-        } else if let Some((from, to)) = self.quiet_ms() {
+        } else if self.gap {
+            let (from, to) = (hold as u32 + DIP_MS, hold as u32 + DIP_MS + GAP_MS);
             if ms < from as f32 { DUCK * (1.0 - smooth((ms - hold) / DIP_MS as f32)) } else { smooth((ms - to as f32) / RISE_MS as f32) }
         } else {
             DUCK + (1.0 - DUCK) * smooth((ms - hold) / RISE_MS as f32)
@@ -98,23 +142,43 @@ impl Mix {
     }
 }
 
+impl Said {
+    fn new(voice: Arc<Voice>, from: u32) -> Said {
+        Said { end_ms: from + voice.ms, voices: vec![(from, voice)], mixed_ms: 0, began: None, closed: false }
+    }
+}
+
 /// Mixes stereo frames, from any point of the mix.
 struct Mixer {
     mix: Arc<Mix>,
-    voice: Option<Arc<Voice>>,
     rate: u32,
     /// The song's own level (replay gain).
     song: f32,
     frame: u64,
-    voice_from: u64,
-    full_from: u64,
+    /// A base to come after the sounds; if not, the stream ends with them.
+    alone: bool,
 }
 
 impl Mixer {
-    fn new(mix: Arc<Mix>, rate: u32, start_ms: u32, song: f32) -> Mixer {
-        let frames = |ms: u32| u64::from(ms) * u64::from(rate) / 1000;
-        let voice = mix.voice.lock().clone();
-        Mixer { voice, rate, song, frame: frames(start_ms), voice_from: frames(mix.lead_ms), full_from: frames(mix.full_ms()) + 1, mix }
+    fn new(mix: Arc<Mix>, rate: u32, start_ms: u32, song: f32, alone: bool) -> Mixer {
+        Mixer { rate, song, frame: u64::from(start_ms) * u64::from(rate) / 1000, alone, mix }
+    }
+
+    /// Live: wait until the next piece should go. False if the player went.
+    fn pace(&self, gone: impl Fn() -> bool) -> bool {
+        loop {
+            let wait = {
+                let mut said = self.mix.said.lock();
+                if !self.mix.live || said.closed { return true; }
+                let began = *said.began.get_or_insert_with(Instant::now);
+                let ms = (self.frame as f64 * 1000.0 / f64::from(self.rate)) as f32;
+                let ahead = AHEAD_MS - (AHEAD_MS - STEADY_MS) * (ms / 1000.0).min(1.0);
+                ms - ahead - began.elapsed().as_secs_f32() * 1000.0
+            };
+            if wait <= 0.0 { return true; }
+            if gone() { return false; }
+            std::thread::sleep(Duration::from_secs_f32(wait.min(50.0) / 1000.0));
+        }
     }
 
     /// Did the voice end more than `ms` ago?
@@ -125,15 +189,28 @@ impl Mixer {
     /// Mix the voice over `music` (interleaved stereo), adding to `out`.
     fn push(&mut self, music: impl Iterator<Item = (f32, f32)>, out: &mut Vec<f32>) {
         let mix = self.mix.clone();
-        let voice = self.voice.clone();
-        let samples = voice.as_ref().map_or(&[][..], |v| v.samples(self.rate));
+        let (count, _) = music.size_hint();
+        let frames = |ms: u32| u64::from(ms) * u64::from(self.rate) / 1000;
+        let (voices, end) = {
+            let mut said = mix.said.lock();
+            if mix.live {
+                // Nothing goes into what has been mixed for any player.
+                let to = ((self.frame + count as u64) * 1000).div_ceil(u64::from(self.rate)) as u32;
+                said.mixed_ms = said.mixed_ms.max(to);
+                said.closed |= to >= said.end_ms + if self.alone { mix.tail_ms() } else { mix.hold_ms() };
+            }
+            (said.voices.iter().map(|(from, v)| (frames(*from), v.clone())).collect::<Vec<_>>(), said.end_ms)
+        };
+        let full_from = frames(mix.full_ms()) + 1;
+        let mut at = 0;
         for (l, r) in music {
-            let (level, voice) = if self.frame >= self.full_from {
+            while voices.get(at + 1).is_some_and(|(from, _)| *from <= self.frame) { at += 1; }
+            let (level, voice) = if self.frame >= full_from {
                 (self.song, 0.0)
             } else {
                 let ms = (self.frame as f64 * 1000.0 / f64::from(self.rate)) as f32;
-                let spoken = self.frame.checked_sub(self.voice_from).and_then(|i| samples.get(i as usize)).copied().unwrap_or(0.0);
-                (self.song * mix.level(ms), spoken)
+                let spoken = voices.get(at).and_then(|(from, v)| v.samples(self.rate).get(self.frame.checked_sub(*from)? as usize)).copied().unwrap_or(0.0);
+                (self.song * mix.level(end, ms), spoken)
             };
             out.push(l * level + voice);
             out.push(r * level + voice);
@@ -175,7 +252,7 @@ pub fn open(mix: Arc<Mix>, rate: u32, start_ms: u32, song: f32, base: Base, out:
     let (tx, rx) = mpsc::channel(4);
     // Encoding is steady work, for as long as the song takes to send.
     std::thread::Builder::new().name("announce-mix".into()).spawn(move || {
-        if let Err(e) = run(Mixer::new(mix, rate, start_ms, song), base, out, &tx)
+        if let Err(e) = run(Mixer::new(mix, rate, start_ms, song, matches!(base, Base::None)), base, out, &tx)
             && !tx.is_closed()
         {
             tracing::warn!("announcement mix: {e}");
@@ -192,7 +269,6 @@ enum Next {
 }
 
 fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::Bytes, std::io::Error>>) -> Result<(), String> {
-    use std::time::{Duration, Instant};
     let mut encoder = match out {
         Out::Pcm => Encoder::Pcm,
         Out::Flac => Encoder::Flac(Box::new(crate::audio::job::FlacStream::new(mixer.rate, 16, 2).map_err(|e| e.to_string())?)),
@@ -204,6 +280,7 @@ fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::B
         Base::Live(rx) => (Some(rx), true),
     };
     let mut rest = Vec::<u8>::new();
+    let mut music = Vec::new();
     let mut mixed = Vec::new();
     let mut packet = Vec::new();
     let silence = mixer.rate as usize / 10;
@@ -229,38 +306,47 @@ fn run(mut mixer: Mixer, base: Base, out: Out, tx: &mpsc::Sender<Result<bytes::B
                 None => Next::End,
             },
         };
-        mixed.clear();
+        music.clear();
         let ended = match next {
             Next::Audio(b) => {
                 rest.extend_from_slice(&b);
                 let whole = rest.len() & !3;
                 let sample = |c: &[u8]| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32_767.0;
-                mixer.push(rest[..whole].chunks_exact(4).map(|c| (sample(c), sample(&c[2..]))), &mut mixed);
+                music.extend(rest[..whole].chunks_exact(4).map(|c| (sample(c), sample(&c[2..]))));
                 rest.drain(..whole);
                 false
             }
             // The song ran out, or hasn't come yet: the voice carries on.
-            Next::Late => { mixer.push(std::iter::repeat_n((0.0, 0.0), silence), &mut mixed); false }
+            Next::Late => { music.resize(silence, (0.0, 0.0)); false }
             Next::End => {
                 base = None;
-                let over = mixer.voice_over(TAIL_MS);
-                if !over { mixer.push(std::iter::repeat_n((0.0, 0.0), silence), &mut mixed); }
+                let over = mixer.voice_over(mixer.mix.tail_ms());
+                if !over { music.resize(silence, (0.0, 0.0)); }
                 over
             }
         };
-        match &mut encoder {
-            Encoder::Flac(encoder) => {
-                encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
-                if ended { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
+        let piece = if mixer.mix.live { (mixer.rate * PIECE_MS / 1000) as usize } else { music.len().max(1) };
+        let pieces = music.len().div_ceil(piece).max(1);
+        for n in 0..pieces {
+            let last = ended && n + 1 == pieces;
+            let part = &music[(n * piece).min(music.len())..((n + 1) * piece).min(music.len())];
+            if !mixer.pace(|| tx.is_closed()) { return Ok(()); }
+            mixed.clear();
+            mixer.push(part.iter().copied(), &mut mixed);
+            match &mut encoder {
+                Encoder::Flac(encoder) => {
+                    encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
+                    if last { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
+                }
+                Encoder::Aac(encoder) => {
+                    encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
+                    if last { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
+                }
+                Encoder::Pcm => packet.extend(mixed.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())),
             }
-            Encoder::Aac(encoder) => {
-                encoder.push(&mixed, 2, &mut packet).map_err(|e| e.to_string())?;
-                if ended { encoder.finish(2, &mut packet).map_err(|e| e.to_string())?; }
+            if !packet.is_empty() && tx.blocking_send(Ok(std::mem::take(&mut packet).into())).is_err() {
+                return Ok(());
             }
-            Encoder::Pcm => packet.extend(mixed.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())),
-        }
-        if !packet.is_empty() && tx.blocking_send(Ok(std::mem::take(&mut packet).into())).is_err() {
-            return Ok(());
         }
         if ended {
             return Ok(());
@@ -298,7 +384,7 @@ mod tests {
 
     #[test]
     fn never_clips_and_gives_the_song_back_exactly() {
-        let mix = Mix::over(Voice::test(2000), 60_000, false, None);
+        let mix = Mix::over(Voice::test(2000), 60_000, false, None, false);
         let song = song(44_100 * 6);
         let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 65_533)), Out::Pcm).unwrap()));
         let song = samples(&song);
@@ -314,13 +400,13 @@ mod tests {
         let peak = hold.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / 32_767.0;
         assert!((peak - DUCK).abs() < 0.001, "{peak}");
         // It never jumps on the way back up.
-        let levels: Vec<f32> = (0..mix.full_ms() + 10).map(|ms| mix.level(ms as f32)).collect();
+        let levels: Vec<f32> = (0..mix.full_ms() + 10).map(|ms| mix.level(mix.voice_end_ms(), ms as f32)).collect();
         assert!(levels.windows(2).all(|w| (w[1] - w[0]).abs() < 0.005));
     }
 
     #[test]
     fn starts_part_way_like_a_player_rejoining() {
-        let mix = Mix::over(Voice::test(1000), 0, false, None);
+        let mix = Mix::over(Voice::test(1000), 0, false, None, false);
         let song = song(48_000 * 4);
         let whole = all(open(mix.clone(), 48_000, 0, 0.7, Base::File(base(&song, 4096)), Out::Pcm).unwrap());
         let at = 48 * 700 * 4;
@@ -330,7 +416,7 @@ mod tests {
 
     #[test]
     fn volume_goes_back_in_silence() {
-        let mix = Mix::over(Voice::test(500), 0, true, None);
+        let mix = Mix::over(Voice::test(500), 0, true, None, false);
         let (from, to) = mix.quiet_ms().unwrap();
         assert!(to - from >= 800);
         let out = samples(&all(open(mix.clone(), 48_000, 0, 1.0, Base::File(base(&song(48_000 * 5), 9999)), Out::Pcm).unwrap()));
@@ -340,10 +426,10 @@ mod tests {
 
     #[test]
     fn a_voice_outlasts_its_song_and_speaks_without_one() {
-        let mix = Mix::over(Voice::test(1500), 0, false, None);
+        let mix = Mix::over(Voice::test(1500), 0, false, None, false);
         let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song(4410), 4410)), Out::Pcm).unwrap()));
         assert!(out.len() / 2 > mix.voice_end_ms() as usize * 441 / 10);
-        let mix = Mix::alone(Voice::test(300), 100);
+        let mix = Mix::alone(Voice::test(300), 100, false);
         let out = samples(&all(open(mix.clone(), 44_100, 0, 1.0, Base::None, Out::Pcm).unwrap()));
         assert!(out[..8000].iter().all(|s| *s == 0) && out.iter().any(|s| *s > 20_000));
         // Once forgotten, nothing is left to hear.
@@ -353,9 +439,32 @@ mod tests {
     }
 
     #[test]
+    fn a_live_mix_takes_sound_after_sound_the_same_for_every_player() {
+        let mix = Mix::alone(Voice::tone(1000, true), 100, true);
+        let began = Instant::now();
+        let players = [0, 1].map(|_| open(mix.clone(), 44_100, 0, 1.0, Base::None, Out::Pcm).unwrap());
+        let hear = players.map(|rx| std::thread::spawn(move || samples(&all(rx))));
+        let mut pressed = vec![];
+        for _ in 0..4 {
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(mix.press(Voice::tone(200, true)));
+            pressed.push((began.elapsed().as_millis() as u32, mix.voice_end_ms() - 200));
+        }
+        // Each goes in just ahead of what has been sent.
+        assert!(pressed.iter().all(|(at, from)| (100..260).contains(&(from - at))), "{pressed:?}");
+        let [one, two] = hear.map(|t| t.join().unwrap());
+        assert!(one == two);
+        let loud = |ms: u32| one[ms as usize * 441 / 10 * 2..][..1764].iter().any(|s| s.abs() > 20_000);
+        let (first, last) = (pressed[0].1, mix.voice_end_ms());
+        assert!((first..last - 20).step_by(20).all(loud), "no gap between them");
+        assert!(!loud(last + 20));
+        assert!(!mix.press(Voice::tone(200, true)), "the stream has ended");
+    }
+
+    #[test]
     fn a_stalled_station_doesnt_hold_up_the_voice() {
         let (tx, rx) = mpsc::channel(4);
-        let mix = Mix::over(Voice::test(200), 0, false, None);
+        let mix = Mix::over(Voice::test(200), 0, false, None, false);
         let mut out = open(mix, 44_100, 0, 1.0, Base::Live(rx), Out::Pcm).unwrap();
         let mut heard = false;
         for _ in 0..3 { heard |= out.blocking_recv().unwrap().unwrap().iter().any(|b| *b != 0); }
@@ -367,7 +476,7 @@ mod tests {
 
     #[test]
     fn compressed_audio_is_the_same_every_time() {
-        let mix = Mix::over(Voice::test(400), 0, false, None);
+        let mix = Mix::over(Voice::test(400), 0, false, None, false);
         let song = song(44_100 * 3);
         for (out, begins) in [(Out::Flac, &b"fLaC"[..]), (Out::Aac(192_000), &[0xff, 0xf1][..])] {
             let one = all(open(mix.clone(), 44_100, 0, 1.0, Base::File(base(&song, 4096)), out).unwrap());

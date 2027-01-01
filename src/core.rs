@@ -1425,7 +1425,7 @@ impl Core {
             fmt,
             // A player on a slow link gathers more before it starts, to
             // ride out the gaps.
-            threshold_kb: if matches!(plan, Plan::Mixed { base: None, .. }) { 32 } else if matches!(&plan, Plan::Mixed { base: Some(base), .. } if !base.resumable()) { 16 } else if matches!(plan, Plan::Shared { .. } | Plan::Live { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
+            threshold_kb: if matches!(&plan, Plan::Mixed { mix, .. } if mix.live) { 12 } else if matches!(plan, Plan::Mixed { base: None, .. }) { 32 } else if matches!(&plan, Plan::Mixed { base: Some(base), .. } if !base.resumable()) { 16 } else if matches!(plan, Plan::Shared { .. } | Plan::Live { .. }) { 64 } else if p.tr.network.slow() { 255 } else { 128 },
             spdif: b'0',
             trans_period: xfade,
             trans_type: if xfade > 0 { b'1' } else { b'0' },

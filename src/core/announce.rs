@@ -20,6 +20,9 @@
 //! whole and nothing else about them changes, so it's heard at once. Other
 //! players have a single stream, and get sounds as they do messages.
 //!
+//! Squeezeboxes and squeezelite get sounds in a stream that is mixed as it
+//! plays, so that another can go into it without a new stream.
+//!
 //! Every message waits its turn behind others for the same players, except
 //! that anything cuts off a sound from the soundboard ([`Core::announce_cut`]).
 //! [`Core::announce_tick`] sees each one through: whatever happens to the
@@ -280,6 +283,22 @@ impl Core {
     fn announce_cut(&mut self, m: &str) {
         let Some(a) = self.announcing.get_mut(m) else { return };
         if a.queue.is_empty() || !a.now.as_ref().is_some_and(|n| n.message.voice.sound) { return; }
+        // Into the stream that's playing, if it can go there.
+        let cur = self.players.get(m).filter(|p| p.mode == Mode::Play).and_then(|p| p.cur.as_ref()).and_then(|c| c.mix.as_ref());
+        if let (Some(now), Some(message)) = (&mut a.now, a.queue.front())
+            && message.voice.sound && message.wake.is_empty()
+            && let Stage::Mixed { mix, .. } | Stage::Alone { mix, .. } = &now.stage
+            && cur.is_some_and(|x| Arc::ptr_eq(x, mix)) && mix.press(message.voice.clone())
+        {
+            let alone = matches!(now.stage, Stage::Alone { .. });
+            now.message = a.queue.pop_front().unwrap();
+            if alone {
+                let title = now.message.title.clone();
+                self.players.get_mut(m).unwrap().remote_title = Some(title.clone());
+                self.announce_shown(m, &title);
+            }
+            return;
+        }
         let (Some(mut now), Some(mut message)) = (a.now.take(), a.queue.pop_front()) else { return };
         let playing = self.players.get(m).filter(|p| p.mode == Mode::Play).and_then(|p| p.cur.as_ref());
         match &now.stage {
@@ -517,7 +536,8 @@ impl Core {
         // player that applies volume ahead of a long buffer has dropped that
         // buffer with the old stream, so the fade can't land on the voice.
         let raised = self.announce_volumes(&members);
-        let mix = Mix::over(voice, at, !raised.is_empty(), fresh.unwrap_or_default());
+        let live = voice.sound && self.announce_live(&members);
+        let mix = Mix::over(voice, at, !raised.is_empty(), fresh.unwrap_or_default(), live);
         tracing::info!("{m}: announcement over stream {} at {at} ms on {} player(s)", cur.seq, members.len());
         cur.offset_ms = at;
         cur.started_at = Some(Instant::now());
@@ -559,7 +579,8 @@ impl Core {
         }
         let raised = self.announce_volumes(&members);
         // An amplifier that was off takes a moment to come on.
-        let mix = Mix::alone(voice, if woken { 800 } else { 100 });
+        let live = voice.sound && self.announce_live(&members);
+        let mix = Mix::alone(voice, if woken { 800 } else if live { 20 } else { 100 }, live);
         let pos = self.players[m].cur.as_ref().map_or(self.players[m].index, |c| c.pos);
         let mut cur = self.make_playing(m, pos, Item::Url { url: ITEM.into(), title: title.clone() }, 0);
         let tee = crate::shared::Tee::new();
@@ -584,6 +605,16 @@ impl Core {
         }
         self.launch(m, &cur);
         self.announce_shown(m, &title);
+    }
+
+    /// Do these all start on a stream that comes only as fast as it's heard?
+    /// Trill's own players and Cast gather seconds first.
+    fn announce_live(&self, members: &[String]) -> bool {
+        members.iter().all(|id| {
+            let p = &self.players[id];
+            p.native_session().is_none() && p.model != "trill-player" && p.model != "ariacast" && p.model != crate::webplayer::MODEL
+                && !self.is_cast(id) && !crate::casting::is_output(&p.model) && !self.announce_away(id)
+        })
     }
 
     fn announce_shown(&mut self, m: &str, title: &str) {
@@ -741,7 +772,10 @@ impl Core {
     pub(super) fn mixed_plan(&self, id: &str, playing: &Playing, mix: &Arc<Mix>) -> Option<(Plan, StrmFormat)> {
         let p = self.players.get(id)?;
         let start_ms = playing.offset_ms.saturating_sub(mix.at_ms);
-        let flac = p.caps.has("flc") && p.model != crate::webplayer::MODEL && !crate::casting::is_output(&p.model)
+        // A player waits for so many bytes before it starts, and a short
+        // message compressed can be fewer than that in all.
+        let short = self.is_announcement(playing) && p.native_session().is_none();
+        let flac = !mix.live && !short && p.caps.has("flc") && p.model != crate::webplayer::MODEL && !crate::casting::is_output(&p.model)
             && !(self.server.cfg.sync.squeezebox_pcm && p.hardware_network() && self.active_members(&self.master_of(id)).len() > 1);
         let mut song = 1.0;
         let file = |path: std::path::PathBuf, info: SourceInfo, sound| {
@@ -1089,10 +1123,10 @@ mod tests {
         f.until("mixed", |c| c.players[A].cur.as_ref().is_some_and(|c| c.mix.is_some())).await;
         let lead = f.0.call(ends).await.unwrap() - 2_000;
         f.heard(A);
-        // One that's playing stops there and then, without another fade.
+        // Another goes into the stream that's playing.
         send(&f, 3_000, true).await;
         assert_eq!(f.0.call(ends).await, Some(3_000 + lead));
-        assert_eq!(f.heard(A), ["q", "v40", "s"]);
+        assert!(f.heard(A).is_empty());
         // A message cuts off a sound too...
         send(&f, 4_000, false).await;
         assert_eq!(f.0.call(ends).await, Some(4_000 + lead));
