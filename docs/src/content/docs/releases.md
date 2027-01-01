@@ -25,6 +25,8 @@ description: The main changes in each Trill release.
   carries on where you left it.
 - **Favourites** suggests what you play a lot. To add a station by its address,
   go to **Radio → Internet Radio**.
+- Live station cards show more of the programme description, using the card's
+  full width.
 
 ## v0.1.16
 

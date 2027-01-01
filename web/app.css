@@ -939,7 +939,7 @@ a.chip { color: var(--ink); text-decoration: none; }
 
 .stations { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 12px; }
 .station-card { --station-art: 112px; --station-gap: 16px; position: relative; display: grid; min-width: 0; border: 1px solid var(--line); background: var(--panel); border-radius: var(--r-l); padding: 12px; }
-.station { display: grid; grid-template-columns: var(--station-art) minmax(0, 1fr); gap: var(--station-gap); align-items: start; text-align: left; border: 0; background: none; padding: 0 72px 0 0; color: var(--ink); }
+.station { display: grid; grid-template-columns: var(--station-art) minmax(0, 1fr); gap: var(--station-gap); align-items: start; text-align: left; border: 0; background: none; padding: 0; color: var(--ink); }
 .station:hover .st-prog { color: var(--link); }
 .station-actions { position: absolute; inset: 5px 5px auto auto; display: flex; }
 .programme-episodes:has(> .episode-more:not([hidden])) > .list { border-end-start-radius: 0; border-end-end-radius: 0; }
@@ -950,10 +950,12 @@ a.chip { color: var(--ink); text-decoration: none; }
 .st-art img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--r-s); background: var(--line); display: block; }
 .st-art .st-logo { position: absolute; right: -6px; bottom: -6px; width: 40px; height: 40px; border-radius: 50%; background: #fff; padding: 3px; object-fit: contain; box-shadow: 0 0 0 2px var(--panel); }
 .st-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* only the first two lines sit beside the favourite and catch-up buttons */
+.st-text > :nth-child(-n+2) { padding-right: 72px; }
 .st-name { font-size: 15.5px; font-weight: 600; color: var(--ink-2); }
 .st-prog { font-size: 19px; line-height: 1.25; }
 .st-text small { color: var(--ink-2); font-size: 15.5px; }
-.st-syn { font-size: 16.5px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }
+.st-syn { font-size: 16.5px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; }
 .st-track { font-size: 15.5px; color: var(--link); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Overview keeps now-playing information, with the full programme
    description available in the larger grid and on each provider page. */
@@ -971,7 +973,7 @@ a.chip { color: var(--ink); text-decoration: none; }
 .stations[data-layout=list] .st-logo { width: 23px; height: 23px; right: -3px; bottom: -3px; padding: 2px; }
 .stations[data-layout=list] .radio-mono { font-size: 25px; }
 .stations[data-layout=list] .st-text { gap: 0; }
-.stations[data-layout=list] .st-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stations[data-layout=list] .st-text > * { padding-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stations[data-layout=list] .st-prog { font-size: 17.5px; }
 .stations[data-layout=list] .st-track { margin-top: 0; }
 .stations[data-layout=list] .st-syn { display: none; }
