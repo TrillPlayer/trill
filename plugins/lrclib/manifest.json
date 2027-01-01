@@ -1,14 +1,15 @@
 {
   "id": "lrclib",
   "name": "LRCLIB",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "api": 1,
   "publisher": "Trill",
   "description": "Lyrics, timed where possible, from LRCLIB's free community database.",
-  "sends": "The artist, title, album and length of songs that have no lyrics yet, including songs heard on the radio.",
+  "sends": "The artist, title, album and length of songs that have no lyrics yet, including songs heard on the radio, and of songs you choose lyrics for.",
   "permissions": [
     { "id": "network", "name": "LRCLIB lyrics", "description": "Look up lyrics on lrclib.net." }
   ],
   "provides": ["lyrics"],
-  "http_hosts": ["lrclib.net"]
+  "http_hosts": ["lrclib.net"],
+  "request_gap_ms": 250
 }

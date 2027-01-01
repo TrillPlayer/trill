@@ -11,6 +11,11 @@ description: The main changes in each Trill release.
   were played and links to them. A **What was played** filter leaves out
   everything else, close volume changes are one entry, and the Trill app is
   named as the device its commands came from.
+- **Choose lyrics** when a song has the wrong words. Use the song’s menu, or the
+  button under the lyrics on Now Playing. Trill looks them up again and lists
+  what it finds, marking explicit words. An album’s menu does the same for all its
+  songs. You can also choose no lyrics, or go back to the ones you had before.
+- The assistant can look up and change a song’s or an album’s lyrics.
 - The logo opens and closes the side menu, and Music’s own pages stay in it.
 - Import a Listening Guide from the button at the top right of Guides.
 - Christmas leaves the menus on 27 December.

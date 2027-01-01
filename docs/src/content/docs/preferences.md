@@ -28,7 +28,8 @@ or play button** to **Play from here**.
 * **Explicit songs**: leave them out. They're hidden from song lists, and
   skipped on any player while you're the one listening, as in baby mode.
   Songs count as explicit when their advisory tag says so, or their lyrics
-  use a word from `lyrics.explicit_words`.
+  use a word from `lyrics.explicit_words`. If a song has the wrong lyrics, an
+  admin can use **Choose lyrics** in its menu, and Trill checks it again.
 
 
 ## Steering the DJ

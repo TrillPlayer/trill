@@ -441,8 +441,8 @@ a.chip { color: var(--ink); text-decoration: none; }
 .pick img, .pick-ph { width: 28px; height: 28px; border-radius: 50%; background: #fff; object-fit: contain; flex: none; }
 
 .sync-nudge { display: flex; align-items: center; gap: 10px; color: var(--glass-muted); font-size: 15.5px; margin-top: 6px; }
-.sync-nudge button { border: 1px solid var(--glass-2); background: none; color: var(--glass-ink-2); border-radius: var(--r-l); padding: 4px 12px; font-size: 15.5px; cursor: pointer; }
-.sync-nudge button:hover { color: var(--glass-ink); background: var(--glass-2); }
+.sync-nudge button, .lyrics-choose button { border: 1px solid var(--glass-2); background: none; color: var(--glass-ink-2); border-radius: var(--r-l); padding: 4px 12px; font-size: 15.5px; cursor: pointer; }
+.sync-nudge button:hover, .lyrics-choose button:hover { color: var(--glass-ink); background: var(--glass-2); }
 
 .bar-time { display: none; }
 .hero-acts .btn { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
@@ -1849,6 +1849,22 @@ input[type=range] { width: 100%; background: transparent; accent-color: var(--li
 .identify-options a { font-size: 15.5px; }
 .identify .dlg-foot { flex-wrap: wrap; }
 .identify .dlg-foot small { margin-right: auto; }
+/* Choosing lyrics: the button follows the last line */
+.lyrics-choose { margin-top: 24px; }
+.lyric-choice .dlg-body { overflow-wrap: anywhere; }
+.lyric-choice small { display: block; color: var(--ink-2); font-size: 15.5px; }
+.lyric-choice details { border-bottom: 1px solid var(--line-2); }
+.lyric-choice summary { padding: 12px 0; cursor: pointer; }
+.lyric-options { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); padding: 4px 0 16px; }
+.lyric-option { padding: 10px 12px; border-radius: var(--r-m); }
+.lyric-option:has(:checked) { background: var(--line-2); }
+.lyric-option label { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.lyric-option input { flex: none; margin-top: 4px; }
+.lyric-words { margin: 6px 0 0 26px; white-space: pre-line; }
+.lyric-words.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.lyric-option > .linkish { margin-left: 26px; }
+.lyric-choice .dlg-foot { flex-wrap: wrap; }
+.lyric-choice .dlg-foot small { margin-right: auto; align-self: center; }
 /* Issues: one dense, filterable table */
 .issues-kind { padding: 10px 14px; }
 .issues-kind .head { margin: 0; gap: 10px; }

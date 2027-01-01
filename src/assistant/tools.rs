@@ -53,6 +53,10 @@ pub fn list() -> Vec<Value> {
             json!({"player": {"type": "string", "description": PLAYER}, "kind": {"type": "string", "enum": ["dj", "tour"]}, "brief": {"type": "string"}}), &["player", "kind", "brief"]),
         tool("end_session", "Stop the DJ or tour session in this conversation (the music keeps playing).", json!({}), &[]),
         tool("medic", "The library health report from Trill's Medic: damaged tags, missing covers and genres, muddled track numbers, books without years, leftovers and disk space. Run listed fixes with trill_api POST /api/medic/fix/{action}.", json!({}), &[]),
+        tool("lyrics_options", "Look up afresh the lyrics a song, or every song on an album, could have. Each song lists its choices: the lyrics it has now (current), what the lyrics providers found, and ones replaced earlier, each with an id, the album and length of the recording they were written for, whether they're timed, whether they use explicit words, and their opening lines. best marks the likeliest match by name and length, which can still be the wrong words: compare the opening lines. An album can take a minute.",
+            json!({"track_id": {"type": "integer"}, "album_id": {"type": "integer", "description": "Instead of track_id."}, "query": {"type": "string", "description": "With track_id: search for these words instead of the song's own artist and title."}}), &[]),
+        tool("set_lyrics", "Give a song one of the choices from lyrics_options, or no lyrics. It replaces the song's lyrics files, updates whether the song counts as explicit, and automatic lookups leave the choice alone afterwards. The old lyrics stay among the choices, so it can be undone.",
+            json!({"track_id": {"type": "integer"}, "choice": {"type": "string", "description": "A choice's id, or \"none\" for no lyrics."}}), &["track_id", "choice"]),
         tool("list_folder", "Look inside a folder in the music or audiobook library: every file with its size and date, and for songs their length, bitrate and tags. hashes: true adds a SHA-256 per file and lists the files that are byte-for-byte identical. No path lists the library folders. Use it to sort out duplicates and stray files before remove_files or rename_file.",
             json!({"path": {"type": "string", "description": "Absolute, or relative to the first library folder."}, "hashes": {"type": "boolean"}}), &[]),
         tool("remove_files", "Move files out of the library (never deleted): they go to a dated batch in the removed-albums folder, which the owner empties, and restore_files puts a batch back. Up to 200 files. A song can only be removed as a duplicate: give keep, mapping each song being removed to the copy that stays (it must exist, stay, and be the same length). Other files (images, playlists, junk) need no keep. Check with list_folder first, and say what you removed.",
@@ -141,6 +145,18 @@ fn albums(v: &Value) -> Value {
     json!(v["albums_loop"].as_array().into_iter().flatten().map(|a| json!({
         "id": a["id"], "album": a["album"], "artist": a["artist"], "artist_id": a["artist_id"], "year": a["year"],
     })).collect::<Vec<_>>())
+}
+
+/// A song's lyric choices, with only enough of the words to tell them apart.
+fn lyrics_summary(found: &Value, most: usize) -> Value {
+    let seconds = |v: &Value| v.as_f64().map(|ms| (ms / 1000.0).round());
+    json!({"track_id": found["track_id"], "title": found["title"], "artist": found["artist"], "seconds": seconds(&found["duration_ms"]),
+        "chosen_by_hand": found["chosen"], "problem": found["problem"],
+        "choices": found["options"].as_array().into_iter().flatten().take(most).map(|o| json!({
+            "id": o["id"], "current": o["current"], "best": o["best"], "replaced_earlier": o["earlier"], "from": o["source"],
+            "title": o["title"], "artist": o["artist"], "album": o["album"], "seconds": seconds(&o["duration_ms"]), "timed": o["timed"], "explicit": o["explicit"],
+            "opening": o["text"].as_str().unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).take(2).collect::<Vec<_>>().join(" / ").chars().take(120).collect::<String>(),
+        })).collect::<Vec<_>>()})
 }
 
 pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> {
@@ -287,6 +303,35 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, String> 
             let sid = ctx.session.ok_or("Not in a Trill conversation")?;
             super::end_session(&ctx.server, sid, "ended by the assistant");
             Ok(json!({"ok": true}))
+        }
+        "lyrics_options" => {
+            use futures_util::StreamExt;
+            let one = n("track_id").and_then(|i| u32::try_from(i).ok());
+            let ids: Vec<u32> = match (one, n("album_id")) {
+                (Some(id), _) => vec![id],
+                (None, Some(album)) => exec(ctx, None, &["titles", "0", "500", &format!("album_id:{album}"), "sort:tracknum"]).await?["titles_loop"]
+                    .as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64().or_else(|| t["id"].as_str()?.parse().ok())).filter_map(|i| u32::try_from(i).ok()).collect(),
+                _ => return Err("Give a track_id or an album_id".into()),
+            };
+            let query = s("query").filter(|_| one.is_some());
+            // A whole album lists fewer choices for each song.
+            let most = if one.is_some() { 20 } else { 6 };
+            let songs: Vec<Value> = futures_util::stream::iter(ids).map(|id| async move {
+                match ctx.server.lib.lyrics_options(id, query).await {
+                    Ok(found) => lyrics_summary(&found, most),
+                    Err(e) => json!({"track_id": id, "error": e}),
+                }
+            }).buffered(2).collect().await;
+            Ok(json!({"songs": songs}))
+        }
+        "set_lyrics" => {
+            let id = n("track_id").and_then(|i| u32::try_from(i).ok()).ok_or("track_id is needed")?;
+            let choice = s("choice").ok_or("Give a choice's id from lyrics_options, or \"none\"")?.to_string();
+            let lib = ctx.server.lib.clone();
+            tokio::task::spawn_blocking(move || {
+                lib.choose_lyrics(id, (choice != "none").then_some(choice.as_str()))?;
+                Ok(json!({"ok": true, "explicit": lib.track(id).map(|t| t.explicit())}))
+            }).await.map_err(|e| e.to_string())?
         }
         "list_folder" => {
             let (server, args) = (ctx.server.clone(), args.clone());

@@ -5,6 +5,11 @@
 //! there is no album or duration to check, so credits are trimmed and a
 //! search by artist and title is used instead.
 //!
+//! With `"all": true` the result is `{"options": [...]}` instead: every
+//! record a person could choose from, best first, each with its own `title`,
+//! `artist`, `album` and `duration_ms`. `query` searches for those words
+//! rather than the song's artist and title.
+//!
 //! Result: `{"lrc": timed LRC text or null, "plain": text or null,
 //! "instrumental": bool}`, or null when nothing matches.
 
@@ -107,7 +112,70 @@ fn main_artist(artist: &str) -> String {
     artist[..cut].trim().to_string()
 }
 
+/// Everything LRCLIB has that could be this song, for choosing by hand: the
+/// same title and artist first, then timed lyrics, the same album and the
+/// closest length. Nothing is ruled out for its length, only put lower.
+fn options(input: &Value) -> Result<Value, String> {
+    let text = |key: &str| input[key].as_str().unwrap_or_default().trim().to_string();
+    let (artist, title, album, query) = (text("artist"), text("title"), text("album"), text("query"));
+    let duration_ms = input["duration_ms"].as_u64().unwrap_or(0) as f64;
+    let mut urls = Vec::new();
+    if !query.is_empty() {
+        urls.push(format!("https://lrclib.net/api/search?q={}", enc(&query)));
+    } else if !artist.is_empty() && !title.is_empty() {
+        let by_name = |a: &str, t: &str| format!("https://lrclib.net/api/search?artist_name={}&track_name={}", enc(a), enc(t));
+        urls.push(by_name(&artist, &title));
+        let (a2, t2) = (main_artist(&artist), strip_credits(&title));
+        if a2 != artist || t2 != title {
+            urls.push(by_name(&a2, &t2));
+        }
+        // A search returns 20 records at most, which can miss this very recording.
+        if !album.is_empty() && duration_ms > 0.0 {
+            urls.push(format!("https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
+                enc(&artist), enc(&title), enc(&album), (duration_ms / 1000.0).round()));
+        }
+    }
+    let (mut records, mut failed, mut answered): (Vec<Value>, _, _) = (Vec::new(), None, false);
+    for url in &urls {
+        match fetch(url) {
+            Ok(Some(Value::Array(found))) => { answered = true; records.extend(found); }
+            Ok(Some(one)) => { answered = true; records.push(one); }
+            Ok(None) => answered = true,
+            Err(error) => failed = Some(error),
+        }
+    }
+    if let (Some(error), false) = (failed, answered) {
+        return Err(error);
+    }
+    let (artist, title, album) = (fold(&artist), fold(&title), fold(&album));
+    let mut seen = Vec::new();
+    let mut hits: Vec<((bool, bool, bool, bool, u64), Value)> = records.iter().filter_map(|record| {
+        if seen.contains(&record["id"]) {
+            return None;
+        }
+        seen.push(record["id"].clone());
+        let (timed, mut found) = answer(record)?;
+        let length = record["duration"].as_f64().map(|s| s * 1000.0);
+        let difference = match length {
+            Some(length) if duration_ms > 0.0 => (length - duration_ms).abs().round() as u64,
+            _ => 0,
+        };
+        let is = |key: &str, want: &str| record[key].as_str().is_some_and(|s| fold(s) == want);
+        let same_song = is("trackName", &title) && is("artistName", &artist);
+        for (to, from) in [("title", "trackName"), ("artist", "artistName"), ("album", "albumName")] {
+            found[to] = record[from].clone();
+        }
+        found["duration_ms"] = json!(length.map(|l| l.round() as u64));
+        Some(((!same_song, difference > 2500, !timed, !is("albumName", &album), difference), found))
+    }).collect();
+    hits.sort_by_key(|(score, _)| *score);
+    Ok(json!({"options": hits.into_iter().map(|(_, found)| found).collect::<Vec<_>>()}))
+}
+
 fn lyrics(input: &Value) -> Result<Value, String> {
+    if input["all"] == true {
+        return options(input);
+    }
     let text = |key: &str| input[key].as_str().unwrap_or_default().trim().to_string();
     let (artist, title, album) = (text("artist"), text("title"), text("album"));
     if artist.is_empty() || title.is_empty() {

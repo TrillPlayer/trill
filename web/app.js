@@ -3405,6 +3405,7 @@ function albumExtras(a) {
     !a.singletons && !mobile?.demo && menuChoice("Edit album details", close, () => editAlbum(a.id)),
   ];
 }
+const canChooseLyrics = () => S.admin && !mobile?.demo;
 function trackRow(t, start, lead, opts = {}) {
   const params = opts.selection || [`track_id:${t.id}`];
   const favourite = !opts.chapters && itemFavourite(t);
@@ -3417,6 +3418,7 @@ function trackRow(t, start, lead, opts = {}) {
       .map(([id, name]) => menuChoice(`Go to ${name || "Artist"}`, close, () => { location.hash = `#/artist/${id}`; })),
     favourite && favouriteOption(...favourite, t.title)(close),
     !opts.chapters && !t.remote && mobile?.downloadButton("track", t.id, t.title),
+    !opts.chapters && !t.remote && canChooseLyrics() && menuChoice("Choose lyrics…", close, () => lyricsDialog([t.title, t.artist].filter(Boolean).join(", "), [t])),
   ];
   const shortcut = (action, label, icon) => h("button", { type: "button", "aria-label": label, title: label,
     onclick: () => { revealRow(null); play(params, action); } }, svgIcon(icon));
@@ -5086,6 +5088,103 @@ async function fileSingletons(id, saved) {
   await saved(result.album_id);
 }
 
+// Choose lyrics by hand, for one song or each song on an album. Every song is
+// looked up afresh; nothing changes until Save. `tracks` are {id, title}.
+function lyricsDialog(heading, tracks) {
+  const one = tracks.length === 1;
+  const picks = new Map(); // track id -> option id, or null for no lyrics
+  const status = h("small", { class: "muted", role: "status" });
+  const save = h("button", { type: "button", class: "btn", disabled: true }, "Save");
+  let busy = false, looked = 0;
+  const update = () => {
+    save.disabled = busy || !picks.size;
+    bestAll && (bestAll.disabled = busy || looked < tracks.length);
+    if (picks.size) dialog.dataset.dirty = "1"; else delete dialog.dataset.dirty;
+    if (busy) return;
+    status.textContent = looked < tracks.length ? (one ? "Looking up lyrics…" : `Looked up ${looked} of ${tracks.length} songs…`)
+      : picks.size && !one ? `${picks.size} ${picks.size === 1 ? "song" : "songs"} to change` : "";
+  };
+  const songs = tracks.map((t) => {
+    const now = h("small", {}, "Waiting…");
+    const list = h("div", { class: "lyric-options", role: "radiogroup", "aria-label": `Lyrics for ${t.title}` });
+    const box = one ? h("section", {}, now, list)
+      : h("details", {}, h("summary", {}, h("b", {}, t.title), now), list);
+    const song = { t, box, find, best: null };
+    let search = 0;
+    async function find(q) {
+      const turn = ++search;
+      now.textContent = "Looking up…";
+      const r = await api("GET", `/api/tracks/${t.id}/lyrics${q ? `?q=${enc(q)}` : ""}`).catch((e) => ({ error: e.message }));
+      if (turn !== search) return;
+      if (r.error) {
+        now.textContent = r.error;
+        list.replaceChildren(h("button", { type: "button", class: "mini", onclick: () => find(q) }, "Try again"));
+        return;
+      }
+      picks.delete(t.id); update();
+      const options = [...r.options, { id: null, current: !r.options.some((o) => o.current) }];
+      const about = (o) => o.id === null ? "No lyrics" : [o.timed ? "Timed" : "Not timed", o.explicit ? "explicit words" : null].filter(Boolean).join(", ");
+      const pick = (o) => {
+        if (o.current) picks.delete(t.id); else picks.set(t.id, o.id);
+        now.textContent = o.current ? `Now: ${about(o)}` : `Change to: ${[about(o), o.album].filter(Boolean).join(", ")}`;
+        update();
+      };
+      const off = (o) => {
+        const s = o.duration_ms && r.duration_ms ? Math.round((o.duration_ms - r.duration_ms) / 1000) : 0;
+        return Math.abs(s) > 2 ? `${Math.abs(s)} seconds ${s > 0 ? "longer" : "shorter"}` : null;
+      };
+      const rows = options.map((o) => {
+        const input = h("input", { type: "radio", name: `lyrics-${t.id}`, checked: o.current ? true : null, onchange: () => pick(o) });
+        if (o.best) song.best = () => { input.checked = true; pick(o); };
+        if (o.id === null) return h("div", { class: "lyric-option" }, h("label", {}, input, h("span", {}, h("b", {}, "No lyrics"))));
+        const words = h("p", { class: "lyric-words clamped" }, o.text);
+        const more = h("button", { type: "button", class: "linkish", onclick: () => { more.textContent = words.classList.toggle("clamped") ? "Show all" : "Show less"; } }, "Show all");
+        const name = [o.title, o.artist].filter(Boolean).join(", ");
+        const same = o.title && o.title.toLowerCase() === r.title.toLowerCase() && o.artist.toLowerCase() === r.artist.toLowerCase();
+        return h("div", { class: "lyric-option" },
+          h("label", {}, input, h("span", {},
+            h("b", {}, o.current ? "Current lyrics" : o.earlier ? "Used before" : o.best ? "Best match" : o.album || name || o.source, o.explicit ? [" ", explicitMark()] : null),
+            h("small", {}, [o.timed ? "Timed" : "Not timed", same ? null : name, o.current || o.best ? o.album : null, off(o), o.source].filter(Boolean).join(" · ")))),
+          words, o.text.split("\n").length > 4 ? more : null);
+      });
+      const term = h("input", { class: "inp", type: "search", value: q || [r.artist, r.title].filter(Boolean).join(" "), "aria-label": "Search for lyrics" });
+      list.replaceChildren(...(r.problem ? [h("p", { class: "warn" }, r.problem)] : []), ...rows,
+        h("form", { class: "cv-search", onsubmit: (e) => { e.preventDefault(); find(term.value.trim()); } }, term, h("button", { class: "btn quiet", type: "submit" }, "Search")));
+      now.textContent = `Now: ${about(options.find((o) => o.current))}`;
+    }
+    return song;
+  });
+  const bestAll = one ? null : h("button", { type: "button", class: "btn quiet", disabled: true, onclick: () => songs.forEach((s) => s.best?.()) }, "Use best matches");
+  const dialog = h("dialog", { class: "dlg dlg-wide lyric-choice", "aria-label": "Choose lyrics", onclose: () => dialog.remove() },
+    h("div", { class: "dlg-head" }, h("h2", {}, "Choose lyrics"), h("small", {}, heading)),
+    h("div", { class: "dlg-body" }, songs.map((s) => s.box)),
+    h("div", { class: "dlg-foot" }, status, bestAll, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save));
+  save.onclick = act(async () => {
+    busy = true; update();
+    const total = picks.size;
+    let done = 0;
+    try {
+      for (const [id, choice] of [...picks]) {
+        status.textContent = total > 1 ? `Saving ${done + 1} of ${total}…` : "Saving…";
+        const r = await api("PUT", `/api/tracks/${id}/lyrics`, { choice });
+        if (!r.ok) throw new Error(`${tracks.find((t) => t.id === id).title}: ${r.error || "Couldn't save the lyrics"}`);
+        picks.delete(id); done++;
+      }
+      toast(total === 1 ? "Lyrics changed" : `Lyrics changed for ${total} songs`);
+      dialog.close();
+    } finally {
+      busy = false; update();
+      // Now Playing may be showing the old words.
+      if (done && $("#lyrics")) { S.lyrics.id = null; loadLyrics(S.status?.playlist_loop?.[0]); }
+    }
+  });
+  document.body.append(dialog); dialog.showModal(); update();
+  // Two songs at a time, until they're all done or the dialog closes.
+  const waiting = [...songs];
+  const work = async () => { while (waiting.length && dialog.open) { await waiting.shift().find(); looked++; update(); } };
+  for (let i = 0; i < 2; i++) work();
+}
+
 async function identifyAlbum(id, saved) {
   const d = await api("GET", `/api/albums/${id}/details`);
   if (d.error) throw new Error(d.error);
@@ -5422,6 +5521,7 @@ async function albumView(id, onlyArtist, showAll) {
             favouriteOption("album", [`album_id:${id}`], a.album)(close),
             mobile?.downloadButton("album", id, a.album),
             !a.singletons && !mobile?.demo && h("button", { onclick: () => { close(); editAlbum(id); } }, "Edit album details"),
+            canChooseLyrics() && all.length && h("button", { onclick: () => { close(); lyricsDialog(a.album, all); } }, "Choose lyrics…"),
             !a.singletons ? await classicalMarkChoices(id, close) : null,
             S.admin && !a.singletons && !filtered && h("button", { onclick: act(async () => {
               close();
@@ -7660,15 +7760,17 @@ async function loadLyrics(cur) {
     if (S.lyrics.id !== key) return;
   }
   const d = S.lyrics.data;
-  if (!d || (!d.synced?.length && !d.plain)) { box.className = "lyrics"; box.replaceChildren(h("p", { class: "none" }, "No lyrics for this song.")); return; }
+  const choose = remote || !canChooseLyrics() ? [] : [h("div", { class: "lyrics-choose" },
+    h("button", { type: "button", onclick: () => lyricsDialog([cur.title, cur.artist].filter(Boolean).join(", "), [{ id: cur.id, title: cur.title }]) }, "Choose lyrics…"))];
+  if (!d || (!d.synced?.length && !d.plain)) { box.className = "lyrics"; box.replaceChildren(h("p", { class: "none" }, "No lyrics for this song."), ...choose); return; }
   if (d.synced?.length) {
-    box.className = "lyrics"; box.replaceChildren(...d.synced.map((l) => h("p", { "data-ms": l.ms }, l.text || "♪"))); tickLyrics(lyricTime(), true);
+    box.className = "lyrics"; box.replaceChildren(...d.synced.map((l) => h("p", { "data-ms": l.ms }, l.text || "♪")), ...choose); tickLyrics(lyricTime(), true);
     // Radio: the delay before audio reaches you can't be measured exactly,
     // so it can be tuned by ear. It's remembered for every station.
     if (remote && providerForUrl(cur.url)) $("#sync-nudge")?.remove(), box.after(h("div", { class: "sync-nudge", id: "sync-nudge" }, h("span", {}, "Lyrics out of time?"),
       h("button", { onclick: () => nudgeLyrics(1000) }, "They're early"), h("button", { onclick: () => nudgeLyrics(-1000) }, "They're late")));
   }
-  else { box.className = "lyrics plain"; box.replaceChildren(...d.plain.split("\n").map((l) => h("p", {}, l || " "))); }
+  else { box.className = "lyrics plain"; box.replaceChildren(...d.plain.split("\n").map((l) => h("p", {}, l || " ")), ...choose); }
 }
 // A recorded programme or podcast episode has no lyrics: show its
 // description there instead. Feeds often send HTML; only its text is used.
@@ -9300,7 +9402,7 @@ function dataProvidersCard(data, plugins, onChange) {
         settings.online ? null : h("b", {}, " Online lookups are off, so no plugin is asked anything.")),
       h("table", { class: `lookup-table${settings.online ? "" : " offline"}` }, h("tbody", {}, data.kinds.map(kindRow))),
       h("label", { class: "field" },
-        h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music are always used first, and are never removed.")),
+        h("span", {}, "Keep downloaded lyrics", h("small", {}, "Only changes where new downloads go. Lyric files already next to your music stay and are always used first.")),
         h("select", { class: "inp", onchange: (e) => { settings.lyrics_storage = e.target.value; save(); } },
           h("option", { value: "sidecar", selected: settings.lyrics_storage === "sidecar" ? true : null }, "Next to the music (.lrc and .txt files)"),
           h("option", { value: "database", selected: settings.lyrics_storage === "database" ? true : null }, "In Trill's lyrics database"))),

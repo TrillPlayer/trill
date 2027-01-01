@@ -65,6 +65,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/remote/devices/{id}", axum::routing::delete(api_remote_forget))
         .route("/api/books/{id}/child-safe", put(api_child_safe))
         .route("/api/tracks/{id}/explicit", put(api_track_explicit))
+        .route("/api/tracks/{id}/lyrics", get(api_lyrics_options).put(api_lyrics_choose))
         .route("/api/books/{id}/age-rating", put(api_book_age_rating))
         .route("/api/book-shelves", get(api_book_shelves))
         .route("/api/book-shelves/{band}", put(api_book_shelf_set))
@@ -1114,6 +1115,40 @@ async fn api_track_explicit(State(server): S, ConnectInfo(addr): ConnectInfo<Soc
     match explicit {
         Some(explicit) => axum::Json(json!({"ok": true, "explicit": explicit})).into_response(),
         None => (StatusCode::NOT_FOUND, axum::Json(json!({"error": "unknown track"}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LyricsSearch {
+    q: Option<String>,
+}
+
+/// The lyrics a song could have, to pick from (`q` searches for other words).
+async fn api_lyrics_options(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, Query(search): Query<LyricsSearch>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    match server.lib.lyrics_options(id, search.q.as_deref()).await {
+        Ok(found) => axum::Json(found).into_response(),
+        Err(e) => (StatusCode::NOT_FOUND, axum::Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LyricsChoice {
+    /// An option's id, or null for no lyrics.
+    choice: Option<String>,
+}
+
+async fn api_lyrics_choose(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<u32>, axum::Json(b): axum::Json<LyricsChoice>) -> Response {
+    if let Err(r) = check_admin(&server, addr, &headers).await {
+        return r;
+    }
+    let lib = server.lib.clone();
+    match tokio::task::spawn_blocking(move || lib.choose_lyrics(id, b.choice.as_deref())).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": e}))).into_response(),
     }
 }
 

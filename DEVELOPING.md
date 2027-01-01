@@ -176,7 +176,11 @@ writes that file and caps its size. It backs up its database once a day into
   household's **Recently played** albums appear below Random picks in My Music.
 * **Lyrics** use `.lrc` sidecars for timed lines and `.txt` for plain text.
   Trill can look up missing or untimed lyrics on LRCLIB and save the result
-  alongside the music.
+  alongside the music. An admin can choose a song's lyrics by hand, or have
+  none (`GET` and `PUT /api/tracks/{id}/lyrics`; the assistant has
+  `lyrics_options` and `set_lyrics`). A choice replaces the song's sidecars,
+  and automatic lookups then leave it alone. What it replaced is kept in
+  `lyrics.db` and offered again.
 
 ### Radio, podcasts and audiobooks
 

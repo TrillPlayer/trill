@@ -219,6 +219,12 @@ A `lyrics` operation receives `artist`, `title`, `album`, `duration_ms` and
 next to the music, or in its own `lyrics.db` (Settings decides). Changing that
 setting only affects new downloads.
 
+When someone chooses lyrics by hand, the input also has `"all": true`, and
+`query` when they search for other words. Return every match then, best first, as
+`{"options": [...]}`, each with the fields above and the record's `title`,
+`artist`, `album` and `duration_ms`. A provider that ignores `all` and gives its
+one answer still works.
+
 ### LRCLIB
 
 [LRCLIB](lrclib/) looks up lyrics, timed where possible, on lrclib.net.
