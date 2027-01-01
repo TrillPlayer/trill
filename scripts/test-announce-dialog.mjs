@@ -63,12 +63,11 @@ for (const [label, options] of [
     const talk = dlg.querySelector(".talk-btn").getBoundingClientRect();
     return { rows, wide: body.scrollWidth > body.clientWidth, talkSeen: talk.bottom <= innerHeight, text: dlg.querySelector(".announce-players").innerText };
   });
-  check("two columns", layout.rows.length === 2 && layout.rows[0].y === layout.rows[1].y && layout.rows[1].x > layout.rows[0].x, layout.rows);
-  check("rows are easy to tap, and nothing is cut off", layout.rows.every((r) => r.h >= 44 && !r.cut) && !layout.wide);
+  check("rows are easy to tap, and nothing is cut off", layout.rows.every((r) => r.h >= (touch ? 44 : 38) && !r.cut) && !layout.wide);
   check("the sleep timer is shown", layout.text.includes("sleep timer"));
   check("the talk button is on screen", layout.talkSeen);
   check("the long name is there in full", layout.text.includes("SyncTestB in the upstairs study"));
-  await page.click(".announce-dlg .dlg-foot > .btn");
+  await page.click(".announce-close");
   crowd = true; await open(); crowd = false;
   const many = await page.evaluate(() => {
     const talk = document.querySelector(".talk-btn").getBoundingClientRect(), list = document.querySelector(".announce-players");
@@ -76,7 +75,7 @@ for (const [label, options] of [
   });
   check("eleven players: the talk button is still above the foot", many.talkEnds <= many.foot, many);
   check("away and off are shown, and nothing is cut off", many.away && many.off && !many.cut);
-  await page.click(".announce-dlg .dlg-foot > .btn");
+  await page.click(".announce-close");
   await open();
 
   const button = await middle(".talk-btn");
@@ -151,7 +150,7 @@ for (const [label, options] of [
     check("and its second press sends", (await count(7)) === 7);
   }
 
-  await page.click(".announce-dlg .dlg-foot > .btn");
+  await page.click(".announce-close");
   maxSecs = 2;
   await open(); await box(A).check();
   const again = await middle(".talk-btn"), before = sent.length;

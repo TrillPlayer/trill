@@ -28,15 +28,16 @@ async function rpc(player, command, { signal } = {}) {
 }
 const volume = async (player) => (await request(player, ["mixer", "volume", "?"]))._volume;
 
-const sliders = cut("let volSending", "function setPopupVolume");
+const sliders = cut("let volSending", '$("#pv-range").addEventListener');
 const guard = cut("    if (volLatest.has(S.pid))", "    S.status = st;");
 const card = cut("      oninput: (event) => sendVolume", "\n    const power").replace(/\}\);\s*$/, "");
 const app = new Function("$", "S", "rpc", "volumeAvailable", "refreshStatus", "toast", `${sliders}
   return {
+    set: setPopupVolume,
     apply(st) {
       ${guard}
       S.status = st;
-      if (!S.volDrag) { $("#b-vol").value = selectedVolume(); paintVolumePopup(selectedVolume()); }
+      if (!S.volDrag) { paintVolumePopup(selectedVolume()); }
     },
     card: (id) => ({ ${card} }),
   };`)($, S, rpc, () => true, () => rpc(A, ["status", "-", 1]).then((st) => app.apply(st)), console.error);
@@ -52,7 +53,7 @@ const events = await fetch(`http://127.0.0.1:${port}/events?tags=a&player=${enco
       const status = JSON.parse(event.match(/^data: ?(.*)$/m)[1]);
       setTimeout(() => {
         app.apply(status);
-        const shown = Number($("#b-vol").value);
+        const shown = Number($("#pv-range").value);
         if (expected != null && shown !== expected) jumps.push(shown);
       }, eventDelay);
     }
@@ -62,8 +63,8 @@ await sleep(500);
 app.apply(await request(A, ["status", "-", 1]));
 
 const main = { player: A, other: B,
-  input(v) { $("#b-vol").value = expected = v; $("#b-vol").dispatchEvent(new Event("input")); },
-  change() { $("#b-vol").dispatchEvent(new Event("change")); } };
+  input(v) { expected = v; app.set(v); },
+  change() { app.set(Number($("#pv-range").value), true); } };
 const cardFor = (player, other) => {
   const handlers = app.card(player), target = { value: 0 };
   return { player, other, input(v) { target.value = v; handlers.oninput({ target }); }, change() { handlers.onchange({ target }); } };
@@ -80,7 +81,7 @@ async function run(name, slider, steps, gap) {
   const last = steps.at(-1), landed = await volume(slider.player);
   const closest = Math.min(...sent.slice(1).map((at, i) => at - sent[i]));
   const ok = landed === last && !jumps.length && closest >= 75 && await volume(slider.other) === other
-    && (slider !== main || Number($("#b-vol").value) === last);
+    && (slider !== main || Number($("#pv-range").value) === last);
   report(ok, `${name}: ${steps.length} moves, ${sent.length} sent, ended at ${landed} of ${last}, jumped to [${jumps}]`);
 }
 const drag = Array.from({ length: 60 }, (_, i) => 21 + Math.round(i * 50 / 59));

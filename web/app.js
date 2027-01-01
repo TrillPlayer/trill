@@ -189,6 +189,71 @@ function toast(msg, err, ms = 3200) {
   toastBox.addEventListener("pointerup", end);
   toastBox.addEventListener("pointercancel", end);
 }
+// ---------------------------------------------------------------- dialogs
+// Every dialog closes on its backdrop, Escape and Back. Each asks the dialog
+// with a cancelable "cancel" event, so one that has to stay open prevents it.
+// `data-dirty` (unsaved changes) asks first; `data-busy` ignores the backdrop.
+function showDialog(dialog) {
+  dialog.entry = history.state; // put back when Back closes it
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+function dismiss(dialog) {
+  if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+}
+// A yes or no question, in place of the browser's own confirm().
+function ask(message, yes) {
+  yes ||= /^(Forget|Delete|Remove|Clear|Block|Skip|Restart|Write|Revoke|Change|Restore|Move|Discard|Abandon|File|Re-read)\b/.exec(message)?.[1] || "Carry on";
+  return new Promise((resolve) => {
+    const dialog = h("dialog", { class: "dlg ask-dlg", role: "alertdialog", "aria-label": message },
+      h("form", { method: "dialog" },
+        h("div", { class: "dlg-body" }, message.split("\n\n").map((text) => h("p", {}, text))),
+        h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", value: "", autofocus: true }, "Cancel"),
+          h("button", { class: "btn", value: "yes" }, yes))));
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "yes"));
+    showDialog(dialog);
+  });
+}
+// Close a dialog and finish its work behind it. If that fails, it comes back
+// as it was. `work` gets a function that says if the same page is still open.
+async function inBackground(dialog, saving, work) {
+  const { dirty } = dialog.dataset, page = location.hash;
+  delete dialog.dataset.dirty;
+  dialog.close();
+  toast(saving, false, 120_000);
+  try { await work(() => location.hash === page); }
+  catch (e) {
+    if (dirty) dialog.dataset.dirty = dirty;
+    showDialog(dialog);
+    throw e;
+  }
+}
+document.addEventListener("cancel", (e) => {
+  const dialog = e.target;
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.dataset.dirty) return;
+  e.preventDefault();
+  e.stopPropagation();
+  ask("Close without saving your changes?", "Close").then((yes) => {
+    if (!yes) return;
+    delete dialog.dataset.dirty;
+    dialog.close();
+  });
+}, true);
+{
+  // The press has to begin outside too: selecting text can end there.
+  let pressed = null;
+  const outside = (e) => {
+    if (!(e.target instanceof HTMLDialogElement) || e.target.dataset.busy) return false;
+    const { left, right, top, bottom } = e.target.getBoundingClientRect();
+    return e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom;
+  };
+  document.addEventListener("pointerdown", (e) => {
+    // With a menu open, the press only closes the menu.
+    pressed = outside(e) && !document.querySelector(":popover-open:not(#toast)") ? e.target : null;
+  }, true);
+  document.addEventListener("click", (e) => { if (pressed === e.target && outside(e)) dismiss(pressed); });
+}
 const restoreQueue = (player, saved) => act(async () => {
   const guard = await playbackGuard(player, [], { canKeep: false, restore: true });
   if (!guard) return;
@@ -222,8 +287,7 @@ function replaceQueueDialog(count, player, restore) {
           h("button", { class: "btn quiet", value: "cancel", autofocus: true }, "Cancel"),
           h("button", { class: "btn", value: "replace" }, restore ? "Restore and Replace" : "Play and Replace"))));
     dialog.addEventListener("close", () => { dialog.remove(); resolve(dialog.returnValue === "replace"); });
-    document.body.append(dialog);
-    dialog.showModal();
+    showDialog(dialog);
   });
 }
 
@@ -834,11 +898,6 @@ $("#player-chip").addEventListener("click", openPicker);
     y0 = null;
   }, { passive: true });
 }
-$("#picker").addEventListener("click", (e) => {
-  if (e.target !== e.currentTarget) return;
-  const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
-  if (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom) closePicker();
-});
 
 // ---------------------------------------------------------------- status & bar
 const TAGS = "tags:alcdJKeyoTIrEWs";
@@ -1046,7 +1105,6 @@ function renderBar() {
   paintProgress();
   if (!S.volDrag) {
     const v = selectedVolume();
-    $("#b-vol").value = v;
     if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
   }
   const notice = st?.parental_message || (st?.parental_stop_in != null ? `Stops in ${mins(st.parental_stop_in)}` : "");
@@ -1450,15 +1508,12 @@ function setVol(v, done) {
   if (!volumeAvailable()) return;
   v = Math.max(0, Math.min(100, Math.round(v)));
   S.volDrag = !done;
-  $("#b-vol").value = v;
   if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
   const player = S.pid;
   if (S.status) S.status["mixer volume"] = v;
   sendVolume(player, v);
   if (done) setTimeout(refreshStatus, 1200);
 }
-$("#b-vol").addEventListener("input", (e) => setVol(e.target.value));
-$("#b-vol").addEventListener("change", (e) => setVol(e.target.value, true));
 function setPopupVolume(value, done) {
   const control = volumeTrigger?.volumeControl;
   if (!control) { setVol(value, done); return; }
@@ -1498,6 +1553,43 @@ function volumeKeyUp() {
   volumeKeyClose = setTimeout(() => { volumeKeyClose = null; $("#volpop").hidePopover(); }, 1500);
 }
 $("#volpop").addEventListener("pointerdown", () => { clearTimeout(volumeKeyClose); volumeKeyClose = null; });
+// The wheel over a volume button or the open pill. To be safe: a scroll that
+// began elsewhere (and is still coasting) doesn't count, a turn of the wheel is
+// 2 steps, and one continuous scroll can't raise the volume by more than 10.
+let wheelElsewhere = -Infinity, wheelAt = -Infinity, wheelSum = 0, wheelRise = 0, wheelDone;
+document.addEventListener("wheel", (e) => {
+  if (!e.target.closest?.('#volpop, [popovertarget="volpop"]')) wheelElsewhere = e.timeStamp;
+}, { passive: true, capture: true });
+function wheelVolume(el) {
+  el.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || !volumeAvailable()) return;
+    e.preventDefault();
+    if (e.timeStamp - wheelElsewhere < 250) { wheelElsewhere = e.timeStamp; return; }
+    if (e.timeStamp - wheelAt > 300) wheelSum = wheelRise = 0;
+    wheelAt = e.timeStamp;
+    wheelSum -= e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 100 : 1);
+    let steps = Math.max(-4, Math.min(4, Math.trunc(wheelSum / 50)));
+    if (!steps) return;
+    wheelSum %= 50;
+    if (steps > 0) { steps = Math.min(steps, 10 - wheelRise); wheelRise += steps; }
+    const popup = $("#volpop");
+    if (!popup.matches(":popover-open")) {
+      volumeTrigger = el;
+      popup.showPopover();
+      volumeKeyClose = 0;
+    }
+    clearTimeout(volumeKeyClose);
+    setPopupVolume(Number($("#pv-range").value) + steps);
+    clearTimeout(wheelDone);
+    wheelDone = setTimeout(() => {
+      if (volumeTrigger?.volumeControl) setPopupVolume(Number($("#pv-range").value), true);
+      volumeKeyUp();
+    }, 250);
+  }, { passive: false });
+  return el;
+}
+wheelVolume($("#volpop"));
+wheelVolume($("#b-volbtn"));
 document.addEventListener("click", (e) => {
   const trigger = e.target.closest('[popovertarget="volpop"]');
   if (trigger) volumeTrigger = trigger;
@@ -1583,7 +1675,7 @@ sidebarToggle.addEventListener("click", () => {
   syncSidebar();
 });
 sideDrawer.addEventListener("click", (e) => {
-  if (e.target === sideDrawer || e.target.closest("a, #side-random")) sideDrawer.close();
+  if (e.target.closest("a, #side-random")) sideDrawer.close();
 }, true);
 sideDrawer.addEventListener("close", () => {
   sideDrawer.before(sidebar);
@@ -1900,14 +1992,25 @@ async function refreshBedtimeBanner() {
 setInterval(refreshBedtimeBanner, 30_000);
 document.addEventListener("visibilitychange", refreshBedtimeBanner);
 // Moving through history closes menus and dialogs, as leaving a page
-// would. A dialog with unsaved changes asks first; if you stay, the
-// address goes back to where you were.
+// would. A dialog with unsaved changes asks first.
 let lastHash = location.hash;
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async () => {
   const open = [...document.querySelectorAll("dialog[open]")].filter((dialog) =>
     location.hash !== RANDOM_GRID_HASH || !dialog.classList.contains("random-grid-dialog"));
-  if (open.some((d) => d.dataset.dirty) && !confirm("You have unsaved changes. Leave without saving them?")) {
-    history.pushState(null, "", lastHash || "#/music");
+  const top = open.filter((dialog) => !dialog.classList.contains("random-grid-dialog")).at(-1);
+  // Back closes the dialog and stays on its page. (Only an entry that has
+  // been visited has a key: a link out of a dialog goes where it says.)
+  if (top && history.state?.k) {
+    history.pushState(top.entry ?? {}, "", lastHash || "#/music");
+    dismiss(top);
+    return;
+  }
+  if (open.some((d) => d.dataset.dirty)) {
+    const to = location.hash;
+    history.pushState(top.entry ?? {}, "", lastHash || "#/music");
+    if (!await ask("You have unsaved changes. Leave without saving them?", "Leave")) return;
+    for (const d of open) delete d.dataset.dirty;
+    location.hash = to;
     return;
   }
   for (const d of open) d.close();
@@ -1982,18 +2085,18 @@ function openDjPanel() {
   const target = S.status?.sync_master || player;
   const editable = canEditPlayer(target);
   let data = null, busy = false, seen = null;
-  const sub = h("p", {}, "Loading…");
-  const sw = h("button", { class: "dj-switch", type: "button", "aria-pressed": "false", disabled: !editable,
+  const sub = h("p", { class: "dj-about" }, "Loading…");
+  const sw = h("button", { class: "dj-switch", type: "button", "aria-label": "DJ", "aria-pressed": "false", disabled: !editable,
     onclick: act(async () => {
       await rpc(player, ["playlist", "mode", data?.on ? "off" : "on"]);
       await load();
       if (S.pid === player) await refreshStatus();
-    }) }, "DJ");
-  const body = h("div", { class: "dlg-body" });
+    }) }, "Off");
+  const body = h("div", { class: "dlg-body" }, sub);
   const reset = h("button", { class: "btn quiet", type: "button", disabled: !editable, title: "Forget every correction below and every removed suggestion",
     onclick: act(() => steer("reset")) }, "Reset steering");
   const dialog = h("dialog", { class: "dlg dj-dlg", "aria-label": "DJ steering" },
-    h("div", { class: "dlg-head" }, h("div", {}, h("h2", {}, "DJ"), sub), sw),
+    h("div", { class: "dlg-head" }, h("h2", {}, "DJ"), sw),
     body,
     h("div", { class: "dlg-foot" },
       h("button", { class: "btn quiet", type: "button", onclick: () => { dialog.close(); openRandomGrid({ player }); } }, svgIcon("dice"), " Random albums"),
@@ -2018,7 +2121,7 @@ function openDjPanel() {
     data = d;
     seen = null;
     sw.setAttribute("aria-pressed", String(d.on));
-    sw.textContent = d.on ? "DJ on" : "DJ off";
+    sw.textContent = d.on ? "On" : "Off";
     sub.textContent = d.on
       ? "When the queue runs out, it adds songs like the ones below."
       : "Off. Turn it on to keep music like this going when the queue runs out.";
@@ -2084,7 +2187,7 @@ function openDjPanel() {
       d.restricted ? "Only music this player’s rules allow." : null,
     ].filter(Boolean);
     const rules = section("Also", null, h("ul", { class: "muted" }, also.map((x) => h("li", {}, x))));
-    fill(body, editable ? null : h("p", { class: "muted" }, "An admin has locked this player’s settings, so you can see the steering but not change it."),
+    fill(body, sub, editable ? null : h("p", { class: "muted" }, "An admin has locked this player’s settings, so you can see the steering but not change it."),
       anchors, suggestions, genres, similar, energy, rejected, rules);
   }
   djPanel = {
@@ -2098,8 +2201,7 @@ function openDjPanel() {
     },
   };
   dialog.addEventListener("close", () => { dialog.remove(); if (djPanel?.dialog === dialog) djPanel = null; $("#dj-btn").setAttribute("aria-expanded", "false"); });
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
   $("#dj-btn").setAttribute("aria-expanded", "true");
   load().catch((e) => { fill(body, h("p", { class: "muted" }, e.message)); });
 }
@@ -2247,7 +2349,7 @@ function guideImport() {
         if (!p.running) {
           const r = p.result;
           toast(`Saved ${r.total} entries and ${r.images} images`);
-          if (dialog.open) location.hash = r.link; else if (open.isConnected) route();
+          if (open.isConnected) route();
           return;
         }
         status.textContent = p.pictures_total ? `Saving artwork · ${p.pictures_checked} of ${p.pictures_total}` : `Reading article · ${p.entries} entries`;
@@ -2263,6 +2365,8 @@ function guideImport() {
     try {
       const r = await api("POST", path, { url: url.value.trim(), kind: kind.value || undefined, images: artwork.checked });
       if (r.error) throw new Error(r.error);
+      dialog.close();
+      toast("Importing the guide…");
       await watch(r.job);
     } catch (e) { status.textContent = e.message; submit.disabled = false; }
   }) }, url, kind, h("label", {}, artwork, " Save artwork"), submit);
@@ -2276,13 +2380,12 @@ function guideImport() {
     }) }));
   const dialog = h("dialog", { class: "dlg guide-import", "aria-label": "Import a guide" },
     h("div", { class: "dlg-head" }, h("h2", {}, "Import a guide")),
-    h("div", { class: "dlg-body" }, form, status,
+    h("div", { class: "dlg-body" }, form,
       h("div", { class: "bar-row" }, file, h("small", { class: "muted" }, "Accepts guide and legacy tour JSON files."))),
-    h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
-  dialog.addEventListener("close", () => dialog.remove());
+    h("div", { class: "dlg-foot" }, status, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Close")));
   const label = h("span", {}, "Import");
   const open = h("button", { class: "btn quiet tour-add guide-import-open", type: "button", "aria-haspopup": "dialog",
-    onclick: () => { document.body.append(dialog); dialog.showModal(); } }, svgIcon("add"), label);
+    onclick: () => showDialog(dialog) }, svgIcon("add"), label);
   api("GET", path).then(p => {
     if (p?.running && !submit.disabled) watch(p.job);
   }).catch(() => {});
@@ -2610,7 +2713,7 @@ async function startTour(t, from = 0, single = false) {
         h("button", { class: "btn quiet", type: "button", onclick: () => { dialog.close(); resolve(false); } }, "Cancel"),
         h("button", { class: "btn", type: "button", onclick: () => { dialog.close(); resolve(true); } }, "Carry on")));
     dialog.addEventListener("close", () => { dialog.remove(); resolve(false); });
-    document.body.append(dialog); dialog.showModal();
+    showDialog(dialog);
   })) return;
   const player = S.pid, guard = await playbackGuard(player);
   if (!guard) return;
@@ -2706,7 +2809,7 @@ function bookMenu(b) {
 }
 const bookCollection = (b, el) => withMenu(el, b.title || b.album, bookMenu(b));
 async function forgetBook(id, title) {
-  if (!confirm(`Forget your place in ${title}?`)) return;
+  if (!await ask(`Forget your place in ${title}?`)) return;
   await rpc(S.pid, ["books", "forget", `album_id:${id}`]);
   toast(`Forgot your place in ${title}`);
   route();
@@ -2790,7 +2893,10 @@ function pushToTalk({ maxSecs, say, ready, send }) {
     label.textContent = !on ? "Hold to talk" : over ? "Let go to discard" : now.full ? "Time's up" : "Talk now";
     btn.setAttribute("aria-label", on && by === "press" ? "Send recording" : "Hold to talk");
     // Nothing on the page should scroll or be selected under a held thumb.
-    box.closest("dialog")?.classList.toggle("talking", by !== null && by !== "press");
+    const dialog = box.closest("dialog");
+    dialog?.classList.toggle("talking", by !== null && by !== "press");
+    // A stray press outside doesn't cost a recording.
+    if (dialog) { if (now) dialog.dataset.busy = "1"; else delete dialog.dataset.busy; }
   };
   async function start(how) {
     if (now) return;
@@ -3036,15 +3142,16 @@ async function openAnnounce() {
   const tabs = h("div", { class: "seg", hidden: views.length < 2 ? true : null }, views.map(([key, name]) =>
     h("button", { type: "button", onclick: () => { if (key !== ANNOUNCE.view) { talk?.drop(); listenHere.stop(); say(""); show(key); } } }, name)));
   const dlg = h("dialog", { class: "dlg announce-dlg", "aria-labelledby": "announce-title" },
-    h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement")),
+    h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement"), tabs,
+      h("button", { type: "button", class: "mini announce-close", title: "Close", "aria-label": "Close", onclick: () => dlg.close() }, svgIcon("close"))),
     h("div", { class: "dlg-body" },
       h("fieldset", { class: "announce-players" }, h("legend", {}, "Players"),
-        h("label", { class: "all" }, all, h("span", {}, "All players", h("small", {}, "Except any that are off or away from home"))),
-        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, h("small", {}, small(p)))))),
-      tabs,
+        h("label", { class: "all", title: "Except any that are off or away from home" }, all, h("span", {}, "All that are on")),
+        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, small(p) ? h("small", {}, small(p)) : null)))),
       message,
       board),
-    h("div", { class: "dlg-foot" }, left, kept, status, h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Done")));
+    // No buttons: each kind of announcement has its own.
+    h("div", { class: "dlg-foot" }, left, kept, status));
   function draw() {
     const words = !!text.value.trim();
     hear.textContent = hear.dataset.playing ? "Stop" : "Listen here";
@@ -3056,19 +3163,10 @@ async function openAnnounce() {
   // Escape drops a recording before it closes anything.
   dlg.addEventListener("keydown", (e) => { if (e.key === "Escape" && talk?.busy()) { e.preventDefault(); e.stopPropagation(); talk.drop(); } });
   dlg.addEventListener("cancel", (e) => { if (talk?.busy()) { e.preventDefault(); talk.drop(); } });
-  // So does the background, unless the press began inside, as selecting text can.
-  const outside = (e) => {
-    const { left, right, top, bottom } = dlg.getBoundingClientRect();
-    return e.target === dlg && (e.clientX < left || e.clientX >= right || e.clientY < top || e.clientY >= bottom);
-  };
-  let pressedOutside = false;
-  dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
-  dlg.addEventListener("click", (e) => { if (pressedOutside && outside(e) && !talk?.busy()) dlg.close(); });
   dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
   show(ANNOUNCE.view);
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
   if (info.typed && !mobile && !message.hidden) text.focus();
 }
 
@@ -3249,10 +3347,11 @@ async function keepTrack(cur) {
         const v = pluginFieldValues(event.target, fields);
         const body = { source: cur.url, title: v.title, artist: v.artist, album: v.album, album_artist: v.album_artist,
           year: v.year > 0 ? v.year : null, track: v.track > 0 ? v.track : null, art: t.art || cur.artwork_url || null };
-        const k = await api("POST", "/api/plugin-tracks/keep", body);
-        if (!k.ok) throw new Error(k.error || "Couldn't keep it");
-        toast(k.message || "Kept");
-        dialog.close();
+        await inBackground(dialog, `Keeping ${v.title || "it"}…`, async () => {
+          const k = await api("POST", "/api/plugin-tracks/keep", body);
+          if (!k.ok) throw new Error(k.error || "Couldn't keep it");
+          toast(k.message || "Kept");
+        });
       } finally { button.disabled = false; }
     }) },
       h("div", { class: "dlg-body" }, fields.map(pluginField)),
@@ -3260,8 +3359,7 @@ async function keepTrack(cur) {
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
         h("button", { class: "btn", type: "submit" }, "Keep"))));
   dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 function runPluginAction(a, ctx) {
   const fields = (a.form || []).map((f) => ({ ...f, value: typeof f.default === "string" ? fillIn(f.default, ctx) : f.default }));
@@ -3281,15 +3379,15 @@ function runPluginAction(a, ctx) {
       event.preventDefault();
       const button = event.target.querySelector("[type=submit]");
       button.disabled = true;
-      try { await send(pluginFieldValues(event.target, fields)); dialog.close(); } finally { button.disabled = false; }
+      const values = pluginFieldValues(event.target, fields);
+      try { await inBackground(dialog, `${a.label}…`, () => send(values)); } finally { button.disabled = false; }
     }) },
       h("div", { class: "dlg-body" }, fields.map(pluginField)),
       h("div", { class: "dlg-foot" },
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
         h("button", { class: "btn", type: "submit" }, a.submit || a.label))));
   dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 // A plugin answered with choices: pick one to run the action with it.
 function pluginChoices(a, r, run) {
@@ -3305,8 +3403,7 @@ function pluginChoices(a, r, run) {
         }) }, h("b", {}, c.label), c.detail ? h("small", {}, c.detail) : null))))),
     h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Done")));
   dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 // A slot that fills with a place's plugin actions when they arrive.
 // `mini`: small icon buttons for list rows.
@@ -4703,7 +4800,7 @@ async function classicalMarkChoices(id, close) {
   if (!r?.music) return null;
   return h("button", { onclick: act(async () => {
     close();
-    if (!confirm("Move this album's folder into the Classical library? It leaves Music, shuffles and the music DJ, and keeps its plays and details.")) return;
+    if (!await ask("Move this album's folder into the Classical library? It leaves Music, shuffles and the music DJ, and keeps its plays and details.")) return;
     const { moved } = await rpc(S.pid, ["classical", "move", `album_id:${id}`]);
     toast(moved?.length ? "Moved to Classical" : "Nothing was moved");
     await refreshClassical();
@@ -4730,7 +4827,7 @@ function playlistActions(id, name, close) {
       await refreshStatus();
     })),
     menuChoice("Delete Playlist", close, act(async () => {
-      if (!confirm(`Delete the saved playlist “${name}”?`)) return;
+      if (!await ask(`Delete the saved playlist “${name}”?`)) return;
       await rpc("", ["savedplaylists", "delete", `id:${id}`]);
       if (location.hash.startsWith("#/playlist/")) location.replace("#/music/playlists");
       else await route();
@@ -4776,8 +4873,7 @@ function savePlaylistDialog(player, stamp) {
     }) },
     h("div", { class: "dlg-body" }, h("label", { class: "field" }, h("span", {}, "Playlist name"), name)),
     h("div", { class: "dlg-foot" }, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save)));
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 // The available space between the sidebars determines whether the tracks
 // sit beside the details or between the main and late content.
@@ -4896,8 +4992,7 @@ async function whoIsListening(force) {
     };
     if (mobile) $(".dlg-body", dlg).append(h("button", { class: "btn quiet", onclick: () => { dlg.close(); done(); mobile.setup(); } }, "Change server"));
     dlg.addEventListener("cancel", (e) => e.preventDefault()); // someone has to be chosen
-    document.body.append(dlg);
-    dlg.showModal();
+    showDialog(dlg);
   });
   return true;
 }
@@ -4963,7 +5058,7 @@ async function peopleTab(house) {
     clients.map((c) => h("option", { value: c.ip }, `${c.ip} · ${c.user_agent || (c.via === "cli" ? "Telnet CLI" : "Control app")} · ${ago(c.last_seen)}`))) : null;
     const save = h("button", { class: "btn" }, u ? "Save" : "Add person");
     const error = h("p", { class: "person-error", role: "alert", hidden: true });
-    return h("form", { class: "person-row person-form", onsubmit: act(async (e) => {
+    const form = h("form", { id: "person-form", class: "person-row person-form", onsubmit: act(async (e) => {
       e.preventDefault();
       if (save.disabled) return;
       save.disabled = true;
@@ -4989,7 +5084,11 @@ async function peopleTab(house) {
     field("Name", name), field("Role", role), field("Rule set", profile), bookAgeField, field("PIN", pin),
     h("label", { class: "switch person-announce" }, announce, "Can make announcements on players"),
     h("div", { class: "person-addresses" }, field("Control app IPs", addresses), recentClients),
-    favorites, error, actions(save, button("Cancel", close)));
+    favorites);
+    save.setAttribute("form", form.id);
+    form.addEventListener("input", () => { form.closest("dialog").dataset.dirty = "1"; });
+    form.foot = h("div", { class: "dlg-foot" }, error, h("button", { type: "button", class: "btn quiet", onclick: close }, "Cancel"), save);
+    return form;
   };
 
   const row = (u) => {
@@ -4998,7 +5097,7 @@ async function peopleTab(house) {
     const edit = button("Edit", () => openPerson(u, (value) => { count.textContent = value; }));
     edit.setAttribute("aria-label", `Edit ${u.name}`);
     const remove = button("Remove", act(async () => {
-      if (!confirm(`Remove ${u.name}? Their audiobook places and podcasts stay in the database but won't be used.`)) return;
+      if (!await ask(`Remove ${u.name}? Their audiobook places and podcasts stay in the database but won't be used.`)) return;
       const result = await api("DELETE", `/api/people/${u.id}`);
       if (result.error) throw new Error(result.error);
       if (u.id === S.me?.id) await whoIsListening();
@@ -5023,13 +5122,13 @@ async function peopleTab(house) {
     const list = h("ul", { class: "person-favorites-list" });
     const message = h("p", { class: "muted", role: "status" }, "Loading favourites…");
     const favorites = u ? h("section", { class: "person-favorites" }, h("h3", {}, "Favourites"), message, list) : null;
+    const fields = form(u, () => dlg.close(), favorites);
     const dlg = h("dialog", { class: "dlg", "aria-label": title },
       h("div", { class: "dlg-head" }, h("h2", {}, title),
         people.length ? null : h("p", { class: "muted" }, "You'll be the first admin. Admins need a PIN.")),
-      h("div", { class: "dlg-body" }, form(u, () => dlg.close(), favorites)));
+      h("div", { class: "dlg-body" }, fields), fields.foot);
     dlg.addEventListener("close", () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
+    showDialog(dlg);
     dlg.querySelector("input")?.focus();
     if (!u) return;
     const path = `/api/people/${u.id}/favorites`;
@@ -5039,7 +5138,7 @@ async function peopleTab(house) {
       fill(list, items.map((favorite) => {
         const { index, title, url } = favorite;
         const remove = button("Remove", async () => {
-          if (!confirm(`Remove "${title}" from ${u.name}'s favourites?`)) return;
+          if (!await ask(`Remove "${title}" from ${u.name}'s favourites?`)) return;
           list.inert = true;
           try {
             const result = await api("DELETE", `${path}/${index}`, { title, url });
@@ -5116,7 +5215,7 @@ function unsavedButtons(f, then) {
   });
   return h("span", { class: "bar-row" },
     h("button", { type: "button", class: "mini", onclick: send("retry") }, "Try again"),
-    h("button", { type: "button", class: "mini", onclick: (e) => confirm(`Discard your changes to “${f.title}”? Trill goes back to what the files have.`) && send("discard")(e) }, "Discard changes"));
+    h("button", { type: "button", class: "mini", onclick: async (e) => await ask(`Discard your changes to “${f.title}”? Trill goes back to what the files have.`) && send("discard")(e) }, "Discard changes"));
 }
 // The same, on the album's or book's own page. Looks again while files are
 // still being written, so a failure just after saving shows here too.
@@ -5145,7 +5244,7 @@ async function fileSingletons(id, saved) {
   const d = await api("GET", `/api/albums/${id}/details`);
   if (d.error) throw new Error(d.error);
   if (d.album.kind !== "music") throw new Error("Only music can be filed as singletons");
-  if (!confirm(`File all ${d.tracks.length} songs from “${d.album.title}” as singletons?\n\nThis clears album, disc and track numbers and sets the album artist to Various Artists. Each song keeps its title, artist and year. Files stay in place.`)) return;
+  if (!await ask(`File all ${d.tracks.length} songs from “${d.album.title}” as singletons?\n\nThis clears album, disc and track numbers and sets the album artist to Various Artists. Each song keeps its title, artist and year. Files stay in place.`)) return;
   const result = await api("PUT", `/api/albums/${id}/details`, {
     album: { album: "", album_artist: "Various Artists", track: 0, disc: 0 },
   });
@@ -5226,25 +5325,23 @@ function lyricsDialog(heading, tracks) {
     h("div", { class: "dlg-body" }, songs.map((s) => s.box)),
     h("div", { class: "dlg-foot" }, status, bestAll, h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel"), save));
   save.onclick = act(async () => {
-    busy = true; update();
+    busy = true;
     const total = picks.size;
     let done = 0;
-    try {
+    await inBackground(dialog, "Saving lyrics…", async () => { try {
       for (const [id, choice] of [...picks]) {
-        status.textContent = total > 1 ? `Saving ${done + 1} of ${total}…` : "Saving…";
         const r = await api("PUT", `/api/tracks/${id}/lyrics`, { choice });
         if (!r.ok) throw new Error(`${tracks.find((t) => t.id === id).title}: ${r.error || "Couldn't save the lyrics"}`);
         picks.delete(id); done++;
       }
       toast(total === 1 ? "Lyrics changed" : `Lyrics changed for ${total} songs`);
-      dialog.close();
     } finally {
       busy = false; update();
       // Now Playing may be showing the old words.
       if (done && $("#lyrics")) { S.lyrics.id = null; loadLyrics(S.status?.playlist_loop?.[0]); }
-    }
+    } });
   });
-  document.body.append(dialog); dialog.showModal(); update();
+  showDialog(dialog); update();
   // Two songs at a time, until they're all done or the dialog closes.
   const waiting = [...songs];
   const work = async () => { while (waiting.length && dialog.open) { await waiting.shift().find(); looked++; update(); } };
@@ -5327,17 +5424,16 @@ async function identifyAlbum(id, saved) {
   scan.onclick = () => { if (busy) { scan.dataset.stop = "1"; scan.textContent = "Stopping…"; } else run(scans); };
   save.onclick = act(async () => {
     const tracks = [...changes.values()];
-    if (!tracks.length || !confirm(`Change the artist and title of ${tracks.length} selected song${tracks.length === 1 ? "" : "s"}?`)) return;
-    dialog.inert = true;
-    try {
+    if (!tracks.length || !await ask(`Change the artist and title of ${tracks.length} selected song${tracks.length === 1 ? "" : "s"}?`)) return;
+    await inBackground(dialog, "Saving…", async (here) => {
       const result = await api("PUT", `/api/albums/${id}/details`, { tracks });
       if (!result.ok) throw new Error(result.error || "Could not save changes");
-      dialog.close(); toast(`Updated ${result.files} song${result.files === 1 ? "" : "s"}`); saved();
-    } finally { dialog.inert = false; }
+      toast(`Updated ${result.files} song${result.files === 1 ? "" : "s"}`);
+      if (here()) saved();
+    });
   });
   update();
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 async function editAlbum(id, onSaved) {
@@ -5356,32 +5452,43 @@ async function editAlbum(id, onSaved) {
     h("td", {}, h("input", { class: "inp", name: "artist", value: t.artist, "aria-label": book ? "Author or narrator" : "Artist" })),
     h("td", {}, h("input", { class: "inp num", name: "disc", value: t.disc || "", inputmode: "numeric", "aria-label": "Disc" })),
     book ? null : h("td", {}, explicitBox(t))));
-  const form = h("form", { class: "dlg-body ed" },
+  // A book asks for each part's author only when they differ, and for discs
+  // only when there are several.
+  const authors = h("input", { type: "checkbox", checked: new Set(d.tracks.map((t) => t.artist)).size > 1 || /^various\b/i.test(a.album_artist || "") });
+  const discs = h("input", { type: "checkbox", checked: d.tracks.some((t) => Number(t.disc) > 1) });
+  const columns = () => {
+    form.classList.toggle("one-author", book && !authors.checked);
+    form.classList.toggle("one-disc", !discs.checked);
+  };
+  authors.onchange = discs.onchange = columns;
+  const form = h("form", { class: `dlg-body ed${book ? " ed-book" : ""}` },
     h("div", { class: "ed-top" },
       coverBtn,
       h("div", { class: "ed-fields" },
         field("album", book ? "Title" : "Album", a.title),
         field("album_artist", book ? "Author" : "Album artist", a.album_artist),
-        field("year", "Year", a.year, { inputmode: "numeric", style: "max-width:120px" }),
+        field("year", "Year", a.year, { inputmode: "numeric" }),
         genreField(id, a.genre),
-        book ? field("minimum_age", "Minimum listening age", a.age_rating?.minimum_age, { type: "number", min: 0, max: 18, step: 1, placeholder: "Unrated", title: "Sets the age band and the exact minimum age for playback" }) : null,
+        book ? field("minimum_age", "Minimum age", a.age_rating?.minimum_age, { type: "number", min: 0, max: 18, step: 1, placeholder: "Unrated", title: "Sets the age band and the exact minimum age for playback" }) : null,
         a.age_rating?.source ? h("small", { class: "muted" }, a.age_rating.source_url
           ? h("a", { href: a.age_rating.source_url, target: "_blank", rel: "noopener noreferrer" }, a.age_rating.source) : a.age_rating.source) : null,
         book ? h("div", { class: "ed-pair" }, field("series", "Series", a.series, { placeholder: "None", list: "ed-series-names", autocomplete: "off" }),
           h("datalist", { id: "ed-series-names" }, (a.known_series || []).map((name) => h("option", { value: name }))),
           field("series_part", "Number", a.series_part, { inputmode: "numeric", style: "max-width:90px" })) : null,
-        book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"))),
+        book ? null : h("label", { class: "switch" }, h("input", { type: "checkbox", name: "compilation", checked: a.compilation ? true : null }), "Compilation (various artists)"),
+        book ? h("label", { class: "switch" }, authors, "Parts by different authors") : null,
+        h("label", { class: "switch" }, discs, "Several discs"))),
     h("table", { class: "ed-tracks" }, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Title"), h("th", {}, book ? "Author" : "Artist"), h("th", {}, "Disc"), book ? null : h("th", {}, "Explicit"))), h("tbody", {}, rows)));
+  columns();
   const status = h("span", { class: "muted" }, "Changes show at once. Trill then writes them into the files.");
-  const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Edit album" },
+  const dlg = h("dialog", { class: "dlg dlg-wide ed-dlg", "aria-label": "Edit album" },
     h("div", { class: "dlg-head" }, h("h2", {}, book ? "Edit book details" : "Edit album details")),
     form,
     h("div", { class: "dlg-foot" }, status,
       h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"),
-      h("button", { class: "btn", onclick: act(async (e) => {
-        const btn = e.target.closest("button"); btn.disabled = true; status.textContent = "Saving…";
-        try {
-          if (!form.reportValidity()) { status.textContent = ""; btn.disabled = false; return; }
+      h("button", { class: "btn", onclick: act(async () => {
+        if (!form.reportValidity()) return;
+        await inBackground(dlg, "Saving…", async (here) => {
           const f = new FormData(form);
           const changed = (k, was) => { const v = String(f.get(k) ?? "").trim(); return v === String(was ?? "").trim() ? undefined : v; };
           const album = { album: changed("album", a.title), album_artist: changed("album_artist", a.album_artist), year: changed("year", a.year), genre: changed("genre", a.genre) };
@@ -5393,6 +5500,8 @@ async function editAlbum(id, onSaved) {
             const e2 = { id: t.id };
             if (q("title") !== t.title) e2.title = q("title");
             if (q("artist") !== t.artist) e2.artist = q("artist");
+            // One author for the whole book: the parts follow it.
+            else if (book && !authors.checked && album.album_artist && t.artist === a.album_artist) e2.artist = album.album_artist;
             if (Number(q("track") || 0) !== Number(t.track || 0)) e2.track = Number(q("track") || 0);
             if (Number(q("disc") || 0) !== Number(t.disc || 0)) e2.disc = Number(q("disc") || 0);
             if (Object.keys(e2).length > 1) tracks.push(e2);
@@ -5415,11 +5524,12 @@ async function editAlbum(id, onSaved) {
             const r = await api("PUT", `/api/books/${albumId}/age-rating`, { minimum_age: age === "" ? null : Number(age) });
             if (!r.ok) throw new Error(r.error || "Couldn't save the age rating");
           }
-          delete dlg.dataset.dirty; dlg.close(); toast("Saved");
+          toast("Saved");
           if (onSaved) { await onSaved(albumId); return; }
+          if (!here()) return;
           location.hash = `#/${book ? "book" : "album"}/${albumId}`;
           route();
-        } catch (err) { status.textContent = ""; btn.disabled = false; throw err; }
+        });
       }) }, "Save")));
   // Paste an image anywhere in the editor: open the cover dialog with it.
   dlg.addEventListener("paste", (e) => {
@@ -5428,8 +5538,7 @@ async function editAlbum(id, onSaved) {
   });
   dlg.addEventListener("close", () => dlg.remove());
   form.addEventListener("input", () => (dlg.dataset.dirty = "1"));
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
 }
 
 // Change an album's cover: online options, the previous cover, or an image
@@ -5474,7 +5583,6 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); useFile(e.dataTransfer.files[0]); });
-  const status = h("span", { class: "muted" });
   const save = async () => {
       let r;
       if (chosen.restore) r = await api("POST", `/api/albums/${id}/cover/restore`);
@@ -5484,8 +5592,7 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
       saved = true; toast("Cover changed"); coversChanged(r.covers); onSaved();
   };
   use.onclick = act(async () => {
-    use.disabled = true; status.textContent = "Saving…";
-    try { await save(); dlg.close(); } catch (err) { status.textContent = ""; use.disabled = false; throw err; }
+    await inBackground(dlg, "Saving the cover…", save);
   });
   if (saveOnClose) { use.textContent = "Done"; use.disabled = false; use.onclick = () => dlg.close(); }
   const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": "Change the cover" },
@@ -5495,15 +5602,14 @@ function coverDialog(id, a, onSaved, initialFile, saveOnClose) {
       h("div", { class: "cv-right" },
         h("h3", {}, "Online"), searchForm, online,
         a.has_previous_cover ? [h("h3", {}, "Previous"), previous] : null)),
-    h("div", { class: "dlg-foot" }, status, saveOnClose ? null : h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"), use));
+    h("div", { class: "dlg-foot" }, saveOnClose ? null : h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"), use));
   dlg.addEventListener("paste", (e) => {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
     if (item) { e.preventDefault(); e.stopPropagation(); useFile(item.getAsFile()); }
   });
   dlg.addEventListener("close", () => { dlg.remove(); if (saveOnClose && chosen && !saved) act(save)(); });
   if (a.title) dlg.querySelector(".dlg-head h2").textContent = `Cover for ${a.title}`;
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
   if (initialFile) useFile(initialFile);
 }
 
@@ -5601,7 +5707,7 @@ async function albumView(id, only, label, showAll) {
               pa.label, h("small", {}, `${pa.plugin_name} plugin`))),
             S.admin && !a.singletons ? [h("hr"), h("button", { onclick: act(async () => {
               close();
-              if (!confirm(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
+              if (!await ask(`Remove ${a.album} from the library? Its files will be moved to the removed-albums folder.`)) return;
               const entry = entryKey();
               const result = await api("POST", `/api/albums/${id}/remove`, {});
               if (!result.ok) throw new Error(result.error || "Could not remove the album");
@@ -5767,8 +5873,7 @@ function aliasDialog(id, name, list, onSaved) {
     h("div", { class: "dlg-foot" }, h("button", { class: "btn quiet", onclick: () => dlg.close() }, "Cancel"), save));
   dlg.addEventListener("close", () => dlg.remove());
   draw();
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
   input.focus();
 }
 // An artist's top tracks into `topBox` (ours playable, the rest marked missing).
@@ -6573,17 +6678,15 @@ function customRadioStream(save) {
     h("label", {}, "Station name", h("input", { name: "title", class: "inp", required: true, maxlength: 160, autofocus: true })),
     h("label", {}, "Stream URL", h("input", { name: "stream", class: "inp", type: "url", required: true,
       placeholder: "https://…", "aria-describedby": "radio-stream-formats" })),
-    h("small", { id: "radio-stream-formats", class: "muted" }, "MP3, AAC or HLS streams, or an M3U or PLS playlist."),
-    error),
-  h("div", { class: "dlg-foot" },
+    h("small", { id: "radio-stream-formats", class: "muted" }, "MP3, AAC or HLS streams, or an M3U or PLS playlist.")),
+  h("div", { class: "dlg-foot" }, error,
     h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
     h("button", { class: "btn quiet", type: "submit", value: "play", formnovalidate: true, onclick: (event) => {
       if (!form.elements.stream.reportValidity()) event.preventDefault();
     } }, "Play"), submit));
   dialog.append(form);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 const stationSchedulePath = (id, st) => `${providerPath(id)}/schedule:${enc(st.service || st.id)}`;
@@ -6750,7 +6853,7 @@ async function stationChooser(provider, personal = false) {
     body.querySelectorAll("label.pick").forEach((l) => (l.hidden = q && !l.dataset.name.includes(q)));
     body.querySelectorAll("section").forEach((sec) => (sec.hidden = !sec.querySelector("label.pick:not([hidden])")));
   } });
-  const dlg = h("dialog", { class: "dlg", "aria-label": `Choose ${provider.navigation.label} stations` },
+  const dlg = h("dialog", { class: "dlg dlg-wide", "aria-label": `Choose ${provider.navigation.label} stations` },
     h("div", { class: "dlg-head" }, h("h2", {}, "Choose stations"), h("p", { class: "muted" }, personal ? "Choose which stations appear on your Radio overview." : "Choose which stations appear on this provider’s tab and in listeners’ default lists."), filter),
     body,
     h("div", { class: "dlg-foot" },
@@ -6768,10 +6871,8 @@ async function stationChooser(provider, personal = false) {
         }
         dlg.close(); toast("Stations saved"); route();
       }) }, "Save")));
-  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener("close", () => dlg.remove());
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
   filter.focus();
 }
 
@@ -6788,6 +6889,7 @@ const epPlay = (e, mode = "play", restart) => act(async () => {
 })();
 function continuingEpisodes(rows) {
   if (!rows.length) return null;
+  for (const row of rows) row.single = true; // unrelated shows: nothing plays on into the next
   const section = h("section", {}, h("h2", {}, "Continue listening"), h("ol", { class: "list eps" }, rows));
   S.refreshListening = () => {
     const url = playingItem()?.url;
@@ -6824,7 +6926,7 @@ function episodeRow(e, opts = {}) {
     for (let el = row; el?.episode; el = el.nextElementSibling) {
       if (!el.hidden) episodes.push(el.episode);
     }
-    if (episodes.length === 1) return playEpisode("play");
+    if (row.single || episodes.length === 1) return playEpisode("play");
     return act(async () => {
       const player = S.pid;
       if (!player) throw new Error("Choose a player first");
@@ -6835,29 +6937,32 @@ function episodeRow(e, opts = {}) {
       refreshStatus();
     })();
   };
-  const choose = event => listingPlay(event.currentTarget, e.title, remote ? "programme" : "episode", fromHere, playEpisode);
   const favourite = remote ? ["radio_episode", [`url:${e.url}`], e.url] : ["episode", [`id:${e.id}`], `podcast:ep:${e.id}`];
   const markPlayed = !!(e.finished || started);
   const favouriteItem = favouriteOption(favourite[0], favourite[1], e.title, opts.saved?.has(favourite[2]) ?? null);
-  const more = rowOptions(e.title, "Episode options", (close) => {
-    const choice = (label, run) => h("button", { type: "button", onclick: () => { close(); run(); } }, label);
-    return [
-      favouriteItem(close),
-      choice(markPlayed ? "Mark as not played" : "Mark as played", act(async () => {
-        await rpc(S.pid, [provider, "played", remote ? `url:${e.url}` : `id:${e.id}`, `played:${markPlayed ? 0 : 1}`]);
-        route();
-      })),
-    ];
-  });
+  // As for a song: a click plays from here, and the rest is in the menu.
+  const menu = (close) => [
+    menuHeading(e.title, opts.onShow ? null : e.show),
+    menuChoice("Play", close, fromHere),
+    !row.single && menuChoice("Play Only This", close, () => playEpisode("play")),
+    menuChoice("Play Next", close, () => playEpisode("insert")),
+    menuChoice("Add to Queue", close, () => playEpisode("add")),
+    favouriteItem(close),
+    menuChoice(markPlayed ? "Mark as not played" : "Mark as played", close, act(async () => {
+      await rpc(S.pid, [provider, "played", remote ? `url:${e.url}` : `id:${e.id}`, `played:${markPlayed ? 0 : 1}`]);
+      route();
+    })),
+  ];
+  const more = rowOptions(e.title, "Episode options", menu);
   const row = h("li", { class: `ep${e.finished ? " played" : ""}` },
     opts.art ? h("img", { src: remote || /^https?:/.test(e.image || "") ? programmeArt(e.image, 120) : e.image || "/imageproxy/none", alt: "", loading: "lazy" }) : null,
-    h("button", { class: "main-col", title: e.guidance || details, onclick: choose },
+    h("button", { class: "main-col", title: e.guidance || details, onclick: fromHere },
       h("b", {}, e.explicit && !opts.showExplicit ? [explicitMark(), " "] : null, e.title),
       details ? h("small", {}, details) : null,
       started && e.duration_ms ? h("span", { class: "ep-meter" }, h("span", { style: `width:${pct}%` })) : null),
-    miniBtn("play", "Play", choose, `Play ${e.title}`), more);
+    more);
   row.episode = [e.url || `podcast:ep:${e.id}`, e.title];
-  return row;
+  return itemGestures(row, more, menu);
 }
 // A show from the charts or a search: open it to look, or subscribe straight away.
 function showTile(f) {
@@ -7142,7 +7247,7 @@ const nowButton = (icon, label, onclick, options = {}) => h("button", {
   type: "button", class: "ico", "aria-label": label, title: label, onclick, ...options,
 }, svgIcon(icon));
 const nowPlayButton = () => nowButton("play", "Play", togglePlay, { class: "ico main", "data-bind": "play" });
-const nowVolumeButton = (style, label = "Volume") => nowButton("volume", label, null, { class: `ico ${style}`, popovertarget: "volpop" });
+const nowVolumeButton = (style, label = "Volume") => wheelVolume(nowButton("volume", label, null, { class: `ico ${style}`, popovertarget: "volpop" }));
 function skipSecondsButton(direction) {
   const back = direction < 0;
   return nowButton("skip30", back ? "Back 30 seconds" : "Forward 30 seconds", () => {
@@ -7248,7 +7353,7 @@ const awhile = (ms) => {
   const m = Math.round(Math.abs(ms) / 60000);
   return m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 };
-function bedtimePicker(title, partAt) {
+function bedtimePicker(title, partAt, chapters) {
   let night = null, at = 0, holding = false, target = null, sent = 0;
   const range = h("input", { type: "range", min: 0, max: 1, step: 1000, "aria-label": "Where to start" });
   const since = h("b", {}), where = h("small", {});
@@ -7263,6 +7368,10 @@ function bedtimePicker(title, partAt) {
     set(where, [partAt(at), fmtMs(at)].filter(Boolean).join(" · "));
     range.setAttribute("aria-valuetext", `${text}, ${fmtMs(at)}`);
     if (Number(range.value) !== at) range.value = at;
+    for (const { button, ms } of jumps) button.setAttribute("aria-pressed", String(Math.abs(after - ms) < 60000));
+    const minutes = usualMinutes();
+    usual.hidden = !S.me || minutes < 2 || minutes > 120 || minutes === S.prefs?.bedtime_asleep_min;
+    set(usual, `Start ${minutes} min in every night`);
   };
   const go = (ms) => {
     at = Math.min(night.to_ms, Math.max(night.from_ms, Math.round(ms)));
@@ -7272,6 +7381,21 @@ function bedtimePicker(title, partAt) {
   };
   range.addEventListener("input", () => { holding = true; at = Number(range.value); paint(); });
   range.addEventListener("change", () => { holding = false; go(Number(range.value)); });
+  // One press plays from that long after you last touched it: listen, and try
+  // the next one until it's familiar.
+  const jumps = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120].map((minutes) => {
+    const button = h("button", { type: "button", class: "btn", onclick: () => go(night.touched_ms + minutes * 60000) },
+      minutes ? awhile(minutes * 60000) : "Start");
+    return { button, ms: minutes * 60000 };
+  });
+  const jumpBar = h("div", { class: "bed-jumps", role: "group", "aria-label": "Time after you last touched it" }, jumps.map((j) => j.button));
+  const marks = h("div", { class: "bed-marks", "aria-hidden": "true" });
+  const usual = h("button", { type: "button", class: "btn quiet bed-usual", hidden: true, onclick: act(async () => {
+    const minutes = usualMinutes();
+    await savePrefs({ bedtime_asleep_min: minutes }, `Bedtime will start ${minutes} minutes after you last touched it`);
+    paint();
+  }) });
+  const usualMinutes = () => Math.round((at - night.touched_ms) / 60000);
   const step = (minutes) => h("button", { type: "button", class: "btn quiet", "aria-label": `${minutes < 0 ? "Back" : "Forward"} ${Math.abs(minutes)} minutes`,
     onclick: () => go(at + minutes * 60000) }, `${minutes < 0 ? "−" : "+"}${Math.abs(minutes)} min`);
   const confirm = h("button", { type: "button", class: "btn bed-confirm", onclick: act(async () => {
@@ -7280,14 +7404,15 @@ function bedtimePicker(title, partAt) {
       await rpc(S.pid, ["bedtime", "confirm"]);
       await refreshStatus();
     } finally { confirm.disabled = false; }
-  }) }, svgIcon("moon"), "Start bedtime from here");
+  }) }, svgIcon("moon"), "Sleep from here");
   const el = h("section", { class: "bed-pick", hidden: true, "aria-label": `Find your place in ${title}` },
-    h("h2", {}, "What do you remember?"),
+    h("h2", {}, "What's the last bit you remember?"),
     h("p", { class: "bed-place" }, since, where),
-    range,
+    h("div", { class: "bed-line" }, marks, range),
     h("div", { class: "bed-ends" }, first, last),
-    h("div", { class: "bed-steps" }, step(-10), step(-1), nowPlayButton(), step(1), step(10)),
-    confirm,
+    jumpBar,
+    h("div", { class: "bed-steps" }, step(-5), step(-1), nowPlayButton(), step(1), step(5)),
+    confirm, usual,
     h("p", { class: "bed-note" }, "Or leave it playing for 5 minutes."));
   // Follow the player, except while a finger is on the bar or a move is
   // still on its way.
@@ -7299,8 +7424,12 @@ function bedtimePicker(title, partAt) {
       const from = next.ended - (next.to_ms - next.touched_ms) / 1000;
       first.textContent = next.from_ms < next.touched_ms ? "" : `Last touched, about ${clock(from)}`;
       last.textContent = `Stopped, ${clock(next.ended)}`;
+      for (const { button, ms } of jumps) button.hidden = next.touched_ms + ms > next.to_ms;
+      marks.replaceChildren();
     }
     night = next;
+    if (!marks.childElementCount) marks.append(...chapters().filter((ms) => ms > night.from_ms && ms < night.to_ms)
+      .map((ms) => h("i", { style: `--at:${(ms - night.from_ms) / (night.to_ms - night.from_ms)}` })));
     if (target != null && (Math.abs(ms - target) < 5000 || Date.now() - sent > 4000)) target = null;
     if (holding || target != null) return;
     at = Math.min(night.to_ms, Math.max(night.from_ms, Math.round(ms)));
@@ -7332,7 +7461,7 @@ function renderListeningNow(book, podcast) {
     if (part) seek(part);
   };
   const skips = [-1, 1].map(skipSecondsButton);
-  const picker = book ? bedtimePicker(book.title, (ms) => parts.findLast((part) => ms >= part.start_ms)?.title) : null;
+  const picker = book ? bedtimePicker(book.title, (ms) => parts.findLast((part) => ms >= part.start_ms)?.title, () => parts.map((part) => part.start_ms)) : null;
   const author = book ? book.author : podcast.artist;
   // Author and series become links once the book's details arrive.
   const authorLine = h("p", { class: "book-author" }, !book && showHref(podcast) ? h("a", { href: showHref(podcast) }, author) : author);
@@ -7591,7 +7720,7 @@ async function loadQueue(status) {
     const skip = i - current;
     const guard = [];
     if ((status.keep_queue ?? st.keep_queue) && current >= 0 && skip > 0) {
-      if (!confirm(`Skip ahead ${skip} ${skip === 1 ? "track" : "tracks"} and play “${title}”?`)) return;
+      if (!await ask(`Skip ahead ${skip} ${skip === 1 ? "track" : "tracks"} and play “${title}”?`)) return;
       guard.push(`from_index:${current}`);
     }
     if (S.pid !== player || !list.isConnected) return;
@@ -7720,7 +7849,7 @@ async function loadQueue(status) {
       } finally { keepButton.disabled = false; }
     }) }, svgIcon("shield"), h("span", {}, "Protect"));
   const clear = nowButton("clear", "Clear entire queue", act(async () => {
-    if (!confirm("Clear the queue and stop playback?")) return;
+    if (!await ask("Clear the queue and stop playback?")) return;
     clear.disabled = true;
     try {
       if (S.pid !== player) return;
@@ -8262,21 +8391,20 @@ function subsonicDialog({ device, listeners, server, refresh, watch }) {
   const error = h("p", { role: "alert", class: "person-error" });
   const cancel = h("button", { type: "button", class: "btn quiet", onclick: () => dialog.close() }, "Cancel");
   const save = h("button", { class: "btn", type: "submit" }, device ? "Save name" : "Create credentials");
-  const revoke = device ? h("button", { type: "button", class: "btn danger", onclick: () => {
-    if (confirm(`Revoke access for ${device.label}? This app will need new credentials to connect again.`)) submit("DELETE");
+  const revoke = device ? h("button", { type: "button", class: "btn danger", onclick: async () => {
+    if (await ask(`Revoke access for ${device.label}? This app will need new credentials to connect again.`)) submit("DELETE");
   } }, "Revoke access") : null;
   const body = h("div", { class: "dlg-body" }, field("Device name", label),
     listener ? field("Listener", listener) : null,
     h("small", { class: "muted" }, device ? `Connected to ${device.listener}’s music. Renaming keeps the same credentials.`
-      : "Use a separate login for each device. The app can stream and download the listener’s music."), error);
-  const foot = h("div", { class: "dlg-foot" }, revoke, cancel, save);
+      : "Use a separate login for each device. The app can stream and download the listener’s music."));
+  const foot = h("div", { class: "dlg-foot" }, error, revoke, cancel, save);
   const form = h("form", { onsubmit: (e) => { e.preventDefault(); submit(device ? "PUT" : "POST"); } }, body, foot);
   const dialog = h("dialog", { class: "dlg sonic-dialog", "aria-labelledby": "sonic-heading" },
     h("div", { class: "dlg-head" }, heading), form);
   dialog.addEventListener("cancel", (e) => { if (save.disabled && save.isConnected) e.preventDefault(); });
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
   label.focus();
   label.select();
 
@@ -8430,8 +8558,8 @@ async function songboardsView(players) {
         board.update && !changing ? button("Update", run("Updating and waiting for the board to confirm…", "Songboard updated",
           () => api("POST", `${path}/update`)), " accent") : null,
         board.online && !changing ? button("Restart", run("Restarting…", "Songboard restarting", () => api("POST", `${path}/reboot`))) : null,
-        button("Forget", () => {
-          if (confirm(`Forget ${board.name}?`)) run("Removing…", "Songboard removed", () => api("DELETE", path))();
+        button("Forget", async () => {
+          if (await ask(`Forget ${board.name}?`)) run("Removing…", "Songboard removed", () => api("DELETE", path))();
         })));
     list.append(row);
   }
@@ -8691,10 +8819,10 @@ async function playerView(id) {
       stopTimer(pr, id),
       h("div", { class: "field" }, h("span", {}), h("a", { href: "#/settings/parental" }, "Edit rule sets in Settings"))) : null,
     house ? h("section", { class: "card" }, h("h2", {}, "Remove this player"), h("p", {}, "Blocking disconnects it and stops it joining again until you unblock it in Settings, Security."),
-      h("button", { class: "btn danger", onclick: act(async () => { if (!confirm(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player"),
+      h("button", { class: "btn danger", onclick: act(async () => { if (!await ask(`Block ${name}?`)) return; const r = await api("POST", `/api/players/${enc(id)}/block`); if (r.error) throw new Error(r.error); toast(`${name} blocked`); location.hash = "#/settings/devices"; }) }, "Block this player"),
       offline ? [h("p", { style: "margin-top:16px" }, "Forgetting it clears its settings and queue and takes it off the list. If it connects again it starts afresh."),
         h("button", { class: "btn danger", onclick: act(async () => {
-          if (!confirm(`Forget ${name} and its settings?`)) return;
+          if (!await ask(`Forget ${name} and its settings?`)) return;
           await rpc(id, ["client", "forget"]);
           toast(`${name} forgotten`);
           location.hash = "#/settings/devices";
@@ -8807,23 +8935,6 @@ async function savePrefs(change, message = "Saved") {
   applyTheme();
   toast(message);
 }
-const TRACK_CLICK = [["menu", "Ask"], ["play", "Play from here"], ["play_one", "Play just this item"], ["next", "Play next"], ["add", "Add to queue"]];
-// A listing's title and triangle share the same preference and actions.
-// The playing queue has its own jump controls.
-function listingPlay(anchor, title, noun, fromHere, one) {
-  switch (S.prefs?.track_click) {
-    case "play": return fromHere();
-    case "play_one": return one("play");
-    case "next": return one("insert");
-    case "add": return one("add");
-    default: return playChoices(anchor, title, [
-      ["Play from here", fromHere],
-      [`Play just this ${noun} now`, () => one("play")],
-      ["Play next", () => one("insert")],
-      ["Add to queue", () => one("add")],
-    ]);
-  }
-}
 function playChoices(anchor, title, choices) {
   openMoreMenu(anchor, close => [h("p", {}, h("b", {}, title)),
     choices.map(([label, run]) => h("button", { type: "button", onclick: () => { close(); run(); } }, label))]);
@@ -8915,7 +9026,7 @@ function scrobbleSecurity(services) {
           h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
             const extra = last ? { key: key.value.trim(), secret: secret.value.trim() } : { base: url.value.trim() };
             if (last ? !extra.key || !extra.secret : !extra.base) throw new Error("Complete the service settings first.");
-            if (configured && !confirm("Changing these settings disconnects everyone from this service and clears unsent plays. Continue?")) return;
+            if (configured && !await ask("Changing these settings disconnects everyone from this service and clears unsent plays. Continue?")) return;
             await save(configured ? allowed : true, extra);
           }) }, configured ? "Save changes" : "Save and allow"))));
     }
@@ -8940,11 +9051,6 @@ async function preferencesView(section) {
   const tri = (key, on, off) => pick(key, [[null, "As each player is set"], [true, on], [false, off]], (v) => v === "true");
   const field = (label, hint, control) => h("label", { class: "field" }, h("span", {}, label, hint ? h("small", {}, hint) : null), control);
   const check = (key, text) => h("label", { class: "switch" }, h("input", { type: "checkbox", checked: pr[key] ? true : null, onchange: (e) => save({ [key]: e.target.checked }) }), text);
-  // Stored, but nothing uses them yet.
-  const soon = (label, hint, control) => {
-    for (const el of [control, ...control.querySelectorAll("input,select")]) if (el.matches("input,select")) el.disabled = true;
-    return h("div", { class: "field soon" }, h("span", {}, label, h("em", { class: "soon-badge" }, "Coming soon"), hint ? h("small", {}, hint) : null), control);
-  };
   const minutes = (m) => `${m} minutes`;
   const hours = [17, 18, 19, 20, 21, 22].map((hr) => [hr, new Date(2000, 0, 1, hr).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })]);
   const reminder = h("input", { type: "time", class: "inp", value: pr.bedtime_reminder || (S.me.role === "child" ? "19:00" : "21:00"),
@@ -8955,20 +9061,19 @@ async function preferencesView(section) {
   const page = h("div", { class: "prefs" },
     h("p", { class: "muted prefs-who" }, `Your own settings, ${S.me.name}. They follow you to every player and device.`),
     h("section", { class: "card", id: "prefs-playing" }, h("h2", {}, "Playing music"),
-      field("Clicking a title or play button", "Radio programmes and podcast episodes.", pick("track_click", TRACK_CLICK)),
       field("DJ mode for new queues", "Keeps about ten similar songs coming up in a queue you start.", tri("new_queue_dj", "On", "Off")),
       field("Protect new queues", "A protected queue isn't replaced: what you play next is added to its end.", tri("new_queue_protected", "Protected", "Not protected")),
-      h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs")),
-      soon("Maximum volume", "A limit for players while you're listening.", pick("max_volume", [[null, "No limit"], [50, "50%"], [70, "70%"], [85, "85%"]], Number)),
-      soon("Fade in", null, check("fade_in", "Fade in when playback starts or resumes"))),
+      h("div", { class: "field" }, h("span", {}, "Explicit songs", h("small", {}, "Hidden from song lists, and skipped on any player while you're listening.")), check("hide_explicit", "Leave out explicit songs"))),
     scrobbleSettings(r.scrobbling),
     h("section", { class: "card", id: "prefs-bedtime" }, h("h2", {}, "Bedtime"),
       h("p", {}, "A bedtime story replays a little of last night's book, plays on for a while, then fades out and switches the player off."),
       field("Show the bedtime reminder from", "The bedtime book banner appears from this time until morning.", reminder),
       field("Audiobooks become bedtime stories", "From this time until 6am, playing a book starts a bedtime story.",
         pick("bedtime_from_hour", [...hours.map(([hr, label]) => [hr, `From ${label}`]), [null, "Only when I choose Bedtime story"]], Number)),
-      field("Go back", "How much of last time to replay first.", pick("bedtime_recap_min", [[0, "Don't go back"], ...[5, 10, 15, 20, 30].map((m) => [m, minutes(m)])], Number)),
-      field("Then play for", null, pick("bedtime_new_min", [...[15, 30, 45, 60, 90, 100, 120, 180].map((m) => [m, minutes(m)])], Number))),
+      field("Start from", "You were awake when you last touched the player, by resuming, skipping or extending. If you usually drop off ten minutes later, start there.",
+        pick("bedtime_asleep_min", [[null, "A set time before it stopped"], ...[...new Set([2, 5, 10, 15, 20, 30, 45, 60, pr.bedtime_asleep_min || 10])].sort((a, b) => a - b).map((m) => [m, `${m} minutes after I last touched it`])], Number)),
+      field("Go back", "How long before it stopped, when that's what you start from or Trill doesn't know when you last touched it.", pick("bedtime_recap_min", [[0, "Don't go back"], ...[5, 10, 15, 20, 30, 45, 60, 90, 120].map((m) => [m, minutes(m)])], Number)),
+      field("Then play for", null, pick("bedtime_new_min", [...[10, 15, 20, 30, 45, 60, 90, 100, 120, 180].map((m) => [m, minutes(m)])], Number))),
     h("section", { class: "card", id: "prefs-app" }, h("h2", {}, "This app"),
       field("Theme", null, pick("theme", [["auto", "Same as this device"], ["light", "Light"], ["dark", "Dark"]])),
       field("Open at", "When Trill opens without a page to go to.", pick("start_page", [["music", "Music"], ["books", "Audiobooks"], ["radio", "Radio"], ["now", "Now playing"]])),
@@ -9340,8 +9445,7 @@ function pluginPermissions(plugin, onEnabled) {
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
         h("button", { class: "btn", type: "submit" }, "Grant permissions and enable"))));
   dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 // A plugin's own settings (its manifest's fields). Secrets are never sent
@@ -9405,8 +9509,7 @@ function configurePlugin(plugin, onSaved) {
         h("button", { class: "btn quiet", type: "button", onclick: () => dialog.close() }, "Cancel"),
         h("button", { class: "btn", type: "submit" }, "Save"))));
   dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 async function changeBbcSession(payload) {
@@ -9431,10 +9534,10 @@ function bbcAccount(plugin, onSaved) {
       event.preventDefault();
       if (plugin.active) await save({ action: "sign_in", email: email.value.trim(), password: password.value });
     }) },
-      h("div", { class: "dlg-body" }, status,
+      h("div", { class: "dlg-body" },
         plugin.active ? h("label", { class: "field" }, h("span", {}, "BBC email address"), email) : null,
         plugin.active ? h("label", { class: "field" }, h("span", {}, "BBC password"), password) : null),
-      h("div", { class: "dlg-foot" }, signOut, cancel, plugin.active ? signIn : null)));
+      h("div", { class: "dlg-foot" }, status, signOut, cancel, plugin.active ? signIn : null)));
   const controls = [email, password, cancel, signIn, signOut].filter(Boolean);
   async function save(payload) {
     if (cancel.disabled) return;
@@ -9456,8 +9559,7 @@ function bbcAccount(plugin, onSaved) {
   }
   dialog.addEventListener("cancel", (event) => { if (cancel.disabled) event.preventDefault(); });
   dialog.addEventListener("close", () => { password.value = ""; dialog.remove(); });
-  document.body.append(dialog);
-  dialog.showModal();
+  showDialog(dialog);
 }
 
 // Which data providers Trill asks for each kind of data, in order; the
@@ -9589,7 +9691,7 @@ async function pluginsView() {
               }
             }) }, "Sign out") : null,
           h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
-            if (confirm(`Remove ${plugin.name}?`)) await update(await pluginChange(plugin, { action: "remove" }));
+            if (await ask(`Remove ${plugin.name}?`)) await update(await pluginChange(plugin, { action: "remove" }));
           }) }, "Remove"),
         ] : install));
     };
@@ -9637,7 +9739,7 @@ function restartNote(data, redraw) {
     h("span", { class: "grow" }),
     data.restart_waiting ? null : h("button", { class: "btn", type: "button", onclick: act(async () => {
       const busy = data.bedtime_playing || [];
-      if (!confirm(busy.length ? `${busy.join(" and ")} ${busy.length === 1 ? "is" : "are"} playing a bedtime story. Restart once ${busy.length === 1 ? "it finishes" : "they finish"}?` : "Restart Trill now? Players pause for a few seconds and carry on.")) return;
+      if (!await ask(busy.length ? `${busy.join(" and ")} ${busy.length === 1 ? "is" : "are"} playing a bedtime story. Restart once ${busy.length === 1 ? "it finishes" : "they finish"}?` : "Restart Trill now? Players pause for a few seconds and carry on.")) return;
       const r = await api("POST", "/api/restart", {});
       if (!r.ok) throw new Error(r.error || "Couldn't restart");
       toast(r.message);
@@ -9882,7 +9984,7 @@ async function agentSettingsCard() {
         h("div", { class: "bar-row" },
           h("input", { type: "password", name: "api_key", autocomplete: "off", spellcheck: "false", placeholder: key.source ? "•••••••• (hidden)" : "sk-ant-…", "aria-label": "New Claude API key" }),
           key.file ? h("button", { class: "btn quiet", type: "button", onclick: act(async () => {
-            if (!confirm("Forget the saved API key? A key file Trill wrote itself is deleted.")) return;
+            if (!await ask("Forget the saved API key? A key file Trill wrote itself is deleted.")) return;
             await save({ api_key: "" }, "Key removed");
           }) }, "Remove key") : null)),
       h("div", { class: "bar-row library-settings-save" },
@@ -9919,7 +10021,7 @@ async function libraryTab(house) {
         scan.running ? h("span", {}, `Scanning: ${scan.phase}, ${scan.read} of ${scan.to_read} files`) : h("span", { class: "muted" }, "Up to date."),
         h("span", { class: "grow" }),
         h("button", { class: "btn quiet", onclick: act(async () => { await api("POST", "/api/scan"); toast("Looking for new and changed files"); setTimeout(route, 1200); }) }, "Scan for changes"),
-        h("button", { class: "btn quiet", onclick: act(async () => { if (!confirm("Re-read every file? This takes much longer.")) return; await api("POST", "/api/scan?full=1"); toast("Full rescan started"); }) }, "Full rescan"))),
+        h("button", { class: "btn quiet", onclick: act(async () => { if (!await ask("Re-read every file? This takes much longer.")) return; await api("POST", "/api/scan?full=1"); toast("Full rescan started"); }) }, "Full rescan"))),
     catalogue?.data ? dataProvidersCard(catalogue.data, catalogue.plugins || []) : null,
     configCard(house, "Other settings in the file", null, [
       ["Radio delay", (c) => `${c.radio.delay_secs} seconds`, "radio"],
@@ -10011,9 +10113,9 @@ function intakeReview(entry, refresh) {
     }
   }
   setFields(review.metadata);
+  form.addEventListener("input", () => { dlg.dataset.dirty = "1"; });
   dlg.addEventListener("close", () => dlg.remove());
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
 }
 
 // Finding cover art runs as a background job on the server; this card
@@ -10186,11 +10288,11 @@ async function medicView(tab = "", album) {
       fix: h("div", { class: "bar-row" },
         r.status === "review" && p.suggestion && button("Use genre", () => doOne("approve", { genre: true }), "mini"),
         r.status === "review" && (p.analysis || changes.some(([k]) => k !== "Genre") || p.genre) && button(p.suggestion ? "Keep genre, approve rest" : "Approve", () => doOne("approve"), "mini"),
-        ["ready", "accepted"].includes(r.status) && button("Write file", () => confirm("Write these changes to this file? Check your backup settings in Medic first.") && doOne("write", { confirm: true }), "mini"),
+        ["ready", "accepted"].includes(r.status) && button("Write file", async () => await ask("Write these changes to this file? Check your backup settings in Medic first.") && doOne("write", { confirm: true }), "mini"),
         r.status === "ready" && button("Use in Trill", () => doOne("accept"), "mini"),
         r.status === "accepted" && button("Remove layer", () => doOne("remove"), "mini"),
         r.status === "failed" && button("Retry", () => doOne("retry"), "mini"),
-        r.status === "done" && r.backup && button("Undo", () => confirm("Restore the original file?") && doOne("undo"), "mini"),
+        r.status === "done" && r.backup && button("Undo", async () => await ask("Restore the original file?") && doOne("undo"), "mini"),
         ["review", "deferred", "ready", "failed"].includes(r.status) && button("Keep current", () => doOne("keep"), "mini")) };
   }
   function render(d) {
@@ -10205,7 +10307,7 @@ async function medicView(tab = "", album) {
         h("span", { class: "grow" }), (left || d.paused || d.running) ? button(d.paused ? "Resume" : "Pause", () => command(d.paused ? "resume" : "pause")) : null,
         (c.pending || c.deferred) ? button("Abandon", async () => {
           const n = (c.pending || 0) + (c.deferred || 0);
-          if (!confirm(`Abandon this scan? ${n.toLocaleString()} songs not yet looked at leave the queue. Reviews, ready changes and approved writes stay.`)) return;
+          if (!await ask(`Abandon this scan? ${n.toLocaleString()} songs not yet looked at leave the queue. Reviews, ready changes and approved writes stay.`)) return;
           const r = await api("POST", "/api/medic/jobs", { action: "abandon" });
           if (r.error) throw new Error(r.error);
           toast(`Abandoned ${r.abandoned.toLocaleString()} songs`);
@@ -10214,7 +10316,7 @@ async function medicView(tab = "", album) {
         scan && button(target ? "Start album scan" : "Start scan", () => command("scan", { album: target }), "btn")),
       scan && (writable || c.failed || c.deferred) ? h("div", { class: "bar-row" },
         ready > 0 && button(`Use ${ready} in Trill`, () => command("accept", { count: ready })),
-        writable > 0 && button(`Write ${writable} files`, () => confirm(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
+        writable > 0 && button(`Write ${writable} files`, async () => await ask(`Write all ${writable} approved changes to music files? ${d.policy.backup ? "Originals will be retained." : "There will be no backups."}`) && command("write", { confirm: true, count: writable, backup: d.policy.backup })),
         (c.failed || c.deferred) ? button("Retry outstanding", () => command("retry")) : null) : null,
       n && left ? h("progress", { max: n, value: n - left }) : null,
       h("div", { class: "medic-counts" }, Object.entries(c).map(([k, v]) => h("span", {}, h("b", {}, v.toLocaleString()), " ", k))),
@@ -10302,9 +10404,10 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
   let fixedFor = null;
   const done = (r) => { fixedFor = medic?.report?.at; fixed.add(rowKey(r)); drawTable(); };
   const recheck = async () => { await api("POST", "/api/medic"); await refresh(true); };
-  const one = (r, label, action, ask) => h("button", { class: "mini", type: "button", onclick: act(async (e) => {
-    if (ask && !confirm(ask)) return;
-    const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
+  const one = (r, label, action, question) => h("button", { class: "mini", type: "button", onclick: act(async (e) => {
+    const b = e.currentTarget;
+    if (question && !await ask(question)) return;
+    b.disabled = true; b.textContent = "Working…";
     const where = r.album != null ? `album=${r.album}` : `path=${enc(r.path || "")}`;
     const res = await api("POST", `/api/medic/fix/${action}?${where}`).catch((err) => ({ error: err.message }));
     if (!res.ok) { b.disabled = false; b.textContent = label; throw new Error(res.error || "That didn't work"); }
@@ -10328,8 +10431,9 @@ function issuesTab(initialKind = "", songs = { rows: [] }) {
     }
   };
   const fix = (a) => h("button", { class: "btn", type: "button", onclick: act(async (e) => {
-    if (a.confirm && !confirm(a.confirm)) return;
-    const b = e.currentTarget; b.disabled = true; b.textContent = "Working…";
+    const b = e.currentTarget;
+    if (a.confirm && !await ask(a.confirm)) return;
+    b.disabled = true; b.textContent = "Working…";
     const r = await api("POST", `/api/medic/fix/${a.id}`);
     if (!r.ok) throw new Error(r.error || "That didn't work");
     toast(r.message); refresh(true);
@@ -10423,7 +10527,7 @@ function genresTab() {
   const write = act(async () => {
     const chosen = picks().filter((p) => p.genre.trim());
     if (!chosen.length) return;
-    if (!confirm(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
+    if (!await ask(`Write genres into the files of ${chosen.length} album${chosen.length === 1 ? "" : "s"}? This changes the GENRE tag in every song on them.`)) return;
     writing = true; drawList(true);
     follow();
     try {
@@ -10669,13 +10773,14 @@ function profileEditor(house, name) {
   const showError = (message) => { error.textContent = message; };
   const save = h("button", { type: "submit", form: form.id, class: "btn" }, creating ? "Create" : "Save");
   const cancel = h("button", { type: "button", class: "btn quiet", onclick: () => dlg.close() }, "Cancel");
-  const remove = creating ? null : h("button", { type: "button", class: "btn danger", onclick: () => {
-    if (confirm(`Delete the rule set "${name}"? Players using it become unrestricted.`)) {
+  const remove = creating ? null : h("button", { type: "button", class: "btn danger", onclick: async () => {
+    if (await ask(`Delete the rule set "${name}"? Players using it become unrestricted.`)) {
       changeProfile("DELETE", name, `Deleted ${name}`);
     }
   } }, "Delete rule set");
   const title = creating ? "New rule set" : `Edit ${name}`;
   const dlg = h("dialog", { class: "dlg dlg-wide rules-dlg", "aria-label": title },
+    h("div", { class: "dlg-head" }, h("h2", {}, title)),
     form,
     h("div", { class: "dlg-foot" }, error, remove, cancel, save));
   const buttons = [save, cancel, remove].filter(Boolean);
@@ -10698,9 +10803,12 @@ function profileEditor(house, name) {
     }
   }
   dlg.addEventListener("cancel", (e) => { if (save.disabled) e.preventDefault(); });
+  // Its buttons (days, artists, tags) change it as much as its boxes do.
+  for (const type of ["input", "click"]) form.addEventListener(type, (e) => {
+    if (type === "input" || e.target.closest("button")) dlg.dataset.dirty = "1";
+  });
   dlg.addEventListener("close", () => dlg.remove());
-  document.body.append(dlg);
-  dlg.showModal();
+  showDialog(dlg);
 }
 
 

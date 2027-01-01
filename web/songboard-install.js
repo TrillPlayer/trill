@@ -186,8 +186,9 @@ for f in ('songboard.json','ota_state.json','crash.log'):
 export function openSongboardInstaller({ players, api, webFetch, done }) {
   const body = h("div", { class: "dlg-body" });
   const foot = h("div", { class: "dlg-foot" });
+  const message = h("p", { role: "status" });
   const dlg = h("dialog", { class: "dlg songboard-install", "aria-label": "Set up a Songboard" },
-    h("div", { class: "dlg-head" }, h("h2", {}, "Set up a Songboard")), body, foot);
+    h("div", { class: "dlg-head" }, h("h2", {}, "Set up a Songboard")), body, h("div", { class: "dlg-status" }, message), foot);
   let repl = null;
   let image = null;
   let installed = false;
@@ -202,7 +203,6 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
   document.body.append(dlg);
   dlg.showModal();
   const btn = (label, onclick, cls = "btn") => h("button", { type: "button", class: cls, onclick }, label);
-  const message = h("p", { role: "status" });
   const say = (text, error) => { message.className = error ? "err" : ""; message.textContent = text || ""; };
   // Runs one step from a button, showing its error and enabling the button again.
   const step = (fn) => async (e) => {
@@ -235,8 +235,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
     say("");
     fill(body,
       h("p", {}, "Plug the Songboard into this computer with a USB data cable, choose Connect, and pick the board."),
-      h("p", { class: "muted" }, "A brand-new board isn’t listed, as it has nothing installed yet. Choose “New board” instead."),
-      message);
+      h("p", { class: "muted" }, "A brand-new board isn’t listed, as it has nothing installed yet. Choose “New board” instead."));
     fill(foot, btn("Cancel", close, "btn quiet"), btn("New board", step(async () => { await forget(); installImage(false); }), "btn quiet"),
       btn("Connect", step(async () => {
         await forget();
@@ -258,7 +257,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
   // there from the page; a new board shows the drive by itself.
   async function installImage(running) {
     say("Getting Songboard from Trill…");
-    fill(body, message);
+    fill(body);
     fill(foot, btn("Cancel", close, "btn quiet"));
     await loadImage();
     if (running) {
@@ -272,8 +271,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
         : "A new board appears as a USB drive called RPI-RP2. If it doesn’t, hold its BOOT button while you tap RST. ",
         "Choose “Install” and pick that drive."),
       h("p", { class: "muted" }, "Or ", h("a", { href: url, download: "songboard.uf2" }, "download songboard.uf2"),
-        " and drag it onto the drive yourself, then choose Continue."),
-      message);
+        " and drag it onto the drive yourself, then choose Continue."));
     const install = btn("Install", step(async () => {
       const drive = await window.showDirectoryPicker({ id: "rpi-rp2", mode: "readwrite" });
       const info = await drive.getFileHandle("INFO_UF2.TXT").then((f) => f.getFile()).then((f) => f.text()).catch(() => "");
@@ -308,7 +306,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
       }
     }
     say("");
-    fill(body, h("p", {}, "Songboard is installed. Choose Continue and pick the board, so Trill can give it its settings."), message);
+    fill(body, h("p", {}, "Songboard is installed. Choose Continue and pick the board, so Trill can give it its settings."));
     fill(foot, btn("Cancel", close, "btn quiet"), btn("Continue", step(async () => {
       await forget();
       const board = await connect(await pickPort());
@@ -374,8 +372,7 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
       h("details", { open: !setup.host }, h("summary", {}, "Trill’s address for the board"),
         h("p", { class: "muted" }, "The board connects to Trill on your network over plain HTTP, so use this computer’s local IP address, not a web address."),
         h("label", { class: "field" }, h("span", {}, "IP address"), host),
-        h("label", { class: "field" }, h("span", {}, "Port"), port)),
-      message);
+        h("label", { class: "field" }, h("span", {}, "Port"), port)));
     fill(body, form);
     fill(foot, btn("Cancel", close, "btn quiet"),
       btn("Reinstall Songboard", step(() => installImage(true)), "btn quiet"),
@@ -386,8 +383,9 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
 
   async function configure(board, input) {
     say("");
-    fill(body, h("p", {}, "Keep the board plugged in until this finishes."), progress, message);
+    fill(body, h("p", {}, "Keep the board plugged in until this finishes."), progress);
     fill(foot, btn("Cancel", close, "btn quiet"));
+    dlg.dataset.busy = "1"; // a stray press outside doesn't cut it off
     try {
       mark("Checking the board can join Wi-Fi and reach Trill…");
       const [connected, status, ip, reach] = (await repl.exec(wifiTest(input.ssid, input.password, input.host, input.port), 30000)).split(/\s+/);
@@ -428,6 +426,6 @@ export function openSongboardInstaller({ players, api, webFetch, done }) {
       say(error.message || String(error), true);
       if (repl && !installed) fill(foot, btn("Cancel", close, "btn quiet"), btn("Back", () => details(board)));
       else fill(foot, btn("Close", close));
-    }
+    } finally { delete dlg.dataset.busy; }
   }
 }

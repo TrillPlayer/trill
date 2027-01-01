@@ -65,7 +65,7 @@ pub struct ShelfBook {
 }
 
 // Finished within the last minute, or the last 5% of a short book.
-pub(super) fn unfinished(position: u64, duration: u64) -> bool {
+pub fn unfinished(position: u64, duration: u64) -> bool {
     duration == 0 || position.saturating_add(60_000.min(duration / 20)) < duration
 }
 

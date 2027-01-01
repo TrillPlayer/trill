@@ -7,6 +7,22 @@ description: The main changes in each Trill release.
 
 - When a bedtime story starts, one bar shows what played last time, from when
   you last touched it, so you can find the place you remember.
+- Bedtime can start from when you usually fall asleep, counted from when you
+  last touched the player, rather than a set time before the book stopped.
+  Buttons under the bar play from 5, 10 or more minutes in, and one press
+  keeps the place you find for every night. Starting again after the book has
+  finished goes back instead of playing its last seconds.
+- Every dialog now closes when you press outside it, press Escape or go back,
+  and asks first if that would lose changes. Headings and buttons stay in view
+  while the middle scrolls. Saves that take a moment finish behind a closed
+  dialog, which comes back if they fail.
+- **Edit book** asks for each part's author only when they differ, and both
+  editors ask for discs only when there are several.
+- On a computer, volume is the same pop-over as on a phone. The mouse wheel
+  works over it and its button.
+- Clicking a radio programme or podcast episode plays it, as a song does, with
+  the same press-and-hold and right-click menu. The choice of what a click does
+  is gone, and so are the unfinished volume limit and fade-in preferences.
 - **Activity** names the programmes, stations, podcasts and plugin songs that
   were played and links to them. A **What was played** filter leaves out
   everything else, close volume changes are one entry, and the Trill app is

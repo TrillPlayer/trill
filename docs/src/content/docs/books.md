@@ -58,16 +58,25 @@ You rarely remember the last thing that played. When a bedtime story starts,
 Now Playing first shows one bar of what played last time. It begins where you
 last did something, such as resuming, skipping or extending bedtime, because
 you were awake then, and ends where the story stopped. Volume changes and
-switching off don't count.
+switching off don't count. Thin lines mark the chapters.
 
-The story starts playing at your usual few minutes back. Drag along the bar,
-or step by 1 or 10 minutes, until you reach something you remember. The place
-is given as time since you last touched it. Then select **Start bedtime from
-here**: the full bedtime counts from that point, within any parental limits.
-If you leave it playing for 5 minutes, that counts as your choice and the
-usual controls come back.
+The buttons under the bar play from 5, 10, 15 minutes and so on after you last
+touched it. Press one, listen, and press a later or earlier one until you reach
+something you remember. You can also drag along the bar, or step by 1 or 5
+minutes. Then select **Sleep from here**: the full bedtime counts from that
+point, within any parental limits. If you leave it playing for 5 minutes, that
+counts as your choice and the usual controls come back.
 
-Extending bedtime on the same night carries on where it stopped, without the bar.
+If you tend to fall asleep after about the same time, find that place and
+select **Start 10 min in every night**. Trill then starts there by itself. You
+can change it in **Settings → Preferences → Bedtime → Start from**.
+
+If the book finishes before the time is up, the player switches off when the
+time ends, and the next story goes back from the end of the book in the same way.
+
+Extending bedtime on the same night carries on where it stopped, without the
+bar. If you start from when you fall asleep and it played on past that, it goes
+back there instead.
 
 ### Bedtime mode
 

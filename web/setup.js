@@ -139,7 +139,7 @@ export async function runSetup(info) {
   }
 
   async function skip() {
-    if (!confirm("Skip setup? You can choose folders later in Settings.")) return;
+    if (!await ask("Skip setup? You can choose folders later in Settings.")) return;
     await call("POST", "/api/setup/skip").catch(() => {});
     dlg.close();
     W.done();
@@ -154,7 +154,8 @@ export async function runSetup(info) {
       h("p", {}, "You'll be the first admin: the person who can change settings and add the rest of the household. Admins need a PIN, so children can't sign in as them."),
       h("label", { class: "field" }, h("span", {}, "Your name"), name),
       h("label", { class: "field" }, h("span", {}, "PIN"), pin),
-      h("label", { class: "field" }, h("span", {}, "PIN again"), again), msg);
+      h("label", { class: "field" }, h("span", {}, "PIN again"), again));
+    add(foot, msg);
     const save = busy(async () => {
       if (!name.value.trim()) throw new Error("Enter your name");
       if (!pin.value) throw new Error("Choose a PIN");
@@ -194,8 +195,8 @@ export async function runSetup(info) {
         showFound(result);
       }, msg))), msg, result);
     if (W.found) showFound(result);
-    add(foot, btn("Back", back, "btn quiet"), btn("Next", () => {
-      if (!W.found && !confirm("Carry on without reading Lyrion?")) return;
+    add(foot, btn("Back", back, "btn quiet"), btn("Next", async () => {
+      if (!W.found && !await ask("Carry on without reading Lyrion?")) return;
       next();
     }));
   }
@@ -238,11 +239,11 @@ export async function runSetup(info) {
       h("p", {}, "Where is your music? Add each folder, and say which hold audiobooks: those are kept apart, with bookmarks and bedtime stories."),
       locked ? h("p", { class: "warn" }, "Folders were given when Trill started (--music or --audiobooks), so they're shown but not changed here.") : null,
       rows,
-      locked ? null : h("div", {}, btn("Add a folder", () => { W.folders.push({ path: "", kind: "music" }); draw(); rows.lastElementChild?.querySelector("input")?.focus(); }, "btn quiet")),
-      msg);
+      locked ? null : h("div", {}, btn("Add a folder", () => { W.folders.push({ path: "", kind: "music" }); draw(); rows.lastElementChild?.querySelector("input")?.focus(); }, "btn quiet")));
+    add(foot, msg);
     add(foot, btn("Back", back, "btn quiet"), btn("Next", busy(async () => {
       W.folders = W.folders.filter((f) => f.path.trim());
-      if (!W.folders.length && !confirm("Carry on without any folders? Trill will have nothing to play from your own library.")) return;
+      if (!W.folders.length && !await ask("Carry on without any folders? Trill will have nothing to play from your own library.")) return;
       const missing = W.folders.filter((f) => f.status === "missing");
       if (missing.length) throw new Error(`${missing[0].path} isn't a folder on this computer`);
       next();
@@ -335,8 +336,8 @@ export async function runSetup(info) {
     }
     add(body, 
       h("table", {}, h("tbody", {}, items.map(([k, v]) => h("tr", {}, h("th", { scope: "row" }, k), h("td", {}, v))))),
-      h("p", {}, "Finishing saves these settings to ", h("code", {}, info.config_file || "the config file"), ", brings things over, then restarts Trill so it starts reading your folders. That takes a few seconds; this page carries on by itself."),
-      msg);
+      h("p", {}, "Finishing saves these settings to ", h("code", {}, info.config_file || "the config file"), ", brings things over, then restarts Trill so it starts reading your folders. That takes a few seconds; this page carries on by itself."));
+    add(foot, msg);
     add(foot, btn("Back", back, "btn quiet"), btn("Finish", busy(async () => {
       const lyrion = f ? { uuid: W.take.uuid, players: W.take.players, favorites: W.take.favorites, playlists: W.take.playlists, queues: W.take.queues, stats: W.take.stats } : null;
       const r = await call("POST", "/api/setup/finish", { medic: { ...W.medic, analysis: !!W.medic.mtg, musicbrainz: !!W.medic.mb_genres, genres: !!W.medic.mb_genres }, name: fixed.has("name") ? null : W.name, folders: W.folders.map(({ path, kind, lyrion: l }) => ({ path, kind, lyrion: l })), lyrion });

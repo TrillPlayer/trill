@@ -334,7 +334,7 @@ window.TrillAndroid = (() => {
           h("div", { class: "bar-row android-download-actions" },
             item.ready ? shelfButton("Play", play) : null,
             shelfButton("Remove", async () => {
-              if (!confirm(`Remove the download of “${item.title}”?`)) return;
+              if (!await ask(`Remove the download of “${item.title}”?`)) return;
               await call("removeDownload", { itemId: item.id });
               await refreshShelf();
               await pollPlayback();
@@ -443,7 +443,7 @@ window.TrillAndroid = (() => {
   }
 
   function back() {
-    const modal = $("dialog[open]");
+    const modal = [...document.querySelectorAll("dialog[open]")].at(-1);
     if (modal) {
       if (modal.dispatchEvent(new Event("cancel", { cancelable: true }))) modal.close();
       return true;

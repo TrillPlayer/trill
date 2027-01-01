@@ -325,6 +325,12 @@ impl Server {
             |p| (p.bedtime_recap_min, p.bedtime_new_min))
     }
 
+    /// How long after last touching the player its listener tends to fall
+    /// asleep, if they start bedtime stories from there.
+    pub fn bedtime_asleep(&self, player: &str) -> Option<u32> {
+        self.listener_prefs(player).and_then(|p| p.bedtime_asleep_min)
+    }
+
     /// Playback is starting on `player`: the signed-in person who started it
     /// is now listening; from an app or the player itself, its assumed user
     /// (or whoever was listening before).

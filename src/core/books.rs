@@ -3,7 +3,9 @@
 //!
 //! Bedtime: replay the last `recap` minutes of what this player listened to
 //! last time, carry on for `new` more minutes, then fade out and switch off.
-//! The minutes are the listener's own preferences (src/prefs.rs).
+//! Someone who knows how soon they fall asleep starts that long after they
+//! last touched the player instead. The minutes are the listener's own
+//! preferences (src/prefs.rs).
 
 use super::*;
 use crate::library::books::hms;
@@ -39,6 +41,19 @@ pub struct BedtimePick {
 
 /// Start a new listening session if the last update was this long ago.
 const SESSION_GAP: Duration = Duration::from_secs(30 * 60);
+
+/// Where a bedtime story starts. `last`: where the book got to; `touched`:
+/// where the listener last did something; `asleep`: their minutes from there
+/// to falling asleep; `recap`: the minutes to go back otherwise, if any.
+/// A book that ran out is the same: `last` is then its end.
+fn story_start(last: u64, touched: Option<u64>, asleep: Option<u32>, recap: Option<u32>) -> u64 {
+    match touched.zip(asleep).map(|(at, min)| at + u64::from(min) * 60_000) {
+        Some(at) if at < last => at,
+        // Still awake when it stopped, as far as anyone can tell.
+        Some(_) if recap.is_none() => last,
+        _ => last.saturating_sub(u64::from(recap.unwrap_or(0)) * 60_000),
+    }
+}
 
 pub fn bedtime_hours(start: u32) -> bool {
     let hour = chrono::Local::now().hour();
@@ -264,12 +279,17 @@ impl Core {
         let (recap_min, new_min) = self.server.bedtime_minutes(&self.master_of(id));
         // A second go tonight carries on where the last one stopped.
         let listener = self.server.listener_key(&self.master_of(id));
-        let extend = lib.bedtime_tonight(&listener, album);
+        // (unless it finished: then there's nothing to carry on with).
+        let extend = lib.bedtime_tonight(&listener, album) && crate::library::books::unfinished(last, u64::from(book.duration_ms));
         // What played last time, to find the place in, if it led to here.
-        let heard = lib.last_listen(&listener, album).filter(|(_, to, _)| pick && !extend && to.abs_diff(last) < 5 * 60_000);
-        let recap = recap && !extend;
-        let start = if recap { last.saturating_sub(u64::from(recap_min) * 60_000) } else { last };
-        let story = Duration::from_millis(last - start + u64::from(new_min) * 60_000);
+        let heard = lib.last_listen(&listener, album).filter(|(_, to, _)| pick && to.abs_diff(last) < 5 * 60_000);
+        let asleep = self.server.bedtime_asleep(&self.master_of(id)).filter(|_| heard.is_some());
+        let start = story_start(last, heard.map(|(touched, ..)| touched), asleep, (recap && !extend).then_some(recap_min));
+        // Going back to where they fell asleep can be hours: those aren't added.
+        let again = if asleep.is_some() { 0 } else { last - start };
+        let story = Duration::from_millis(again + u64::from(new_min) * 60_000);
+        // Nothing to look through when it simply carries on.
+        let heard = heard.filter(|_| !extend || start < last);
         // Parental rules always win: the story ends when listening time does
         // if that comes first.
         let now = chrono::Utc::now().timestamp();
@@ -407,6 +427,20 @@ mod tests {
     use std::path::PathBuf;
 
     const PLAYER: &str = "02:aa:00:00:00:02";
+
+    #[test]
+    fn where_a_story_starts() {
+        const MIN: u64 = 60_000;
+        // Going back from where it stopped, or carrying on.
+        assert_eq!(story_start(120 * MIN, Some(30 * MIN), None, Some(20)), 100 * MIN);
+        assert_eq!(story_start(120 * MIN, Some(30 * MIN), None, None), 120 * MIN);
+        // Asleep ten minutes after touching it, tonight or the night before.
+        assert_eq!(story_start(120 * MIN, Some(30 * MIN), Some(10), Some(20)), 40 * MIN);
+        assert_eq!(story_start(120 * MIN, Some(30 * MIN), Some(10), None), 40 * MIN);
+        // Stopped before that: still awake.
+        assert_eq!(story_start(35 * MIN, Some(30 * MIN), Some(10), None), 35 * MIN);
+        assert_eq!(story_start(120 * MIN, None, Some(10), Some(20)), 100 * MIN);
+    }
 
     #[tokio::test]
     async fn finding_the_place_at_bedtime() {

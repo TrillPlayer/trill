@@ -23,7 +23,8 @@ pub const BEDTIME_NEW_MIN: u32 = 100;
 #[serde(default)]
 pub struct Prefs {
     // ---- Queue
-    /// Clicking a playable listing: ask ("menu"), "play" from here, "play_one", "next" or "add".
+    /// What clicking an episode did. Episodes now play on a click as songs do,
+    /// so nothing reads this; it stays for apps from before that.
     pub track_click: String,
     /// DJ mode for queues this person starts; `None` = the player's setting.
     pub new_queue_dj: Option<bool>,
@@ -39,6 +40,10 @@ pub struct Prefs {
     /// From this hour (until 6am) playing an audiobook starts a bedtime
     /// story; `None` = never by itself, only from "Bedtime story".
     pub bedtime_from_hour: Option<u8>,
+    /// Start a bedtime story this many minutes after the listener last touched
+    /// the player the time before, about when they drop off; `None` =
+    /// `bedtime_recap_min` before it stopped.
+    pub bedtime_asleep_min: Option<u32>,
     /// Bedtime story minutes: how far back to start, and how long to play on.
     pub bedtime_recap_min: u32,
     pub bedtime_new_min: u32,
@@ -55,10 +60,6 @@ pub struct Prefs {
     /// Leave out explicit songs: hidden from song lists, and skipped on any
     /// player while this person is listening (as baby mode does).
     pub hide_explicit: bool,
-
-    // ---- Coming soon: stored, not used yet.
-    pub max_volume: Option<u8>,
-    pub fade_in: bool,
 }
 
 impl Default for Prefs {
@@ -70,14 +71,13 @@ impl Default for Prefs {
             confirm_replace: false,
             bedtime_reminder: None,
             bedtime_from_hour: Some(BEDTIME_FROM_HOUR),
+            bedtime_asleep_min: None,
             bedtime_recap_min: BEDTIME_RECAP_MIN,
             bedtime_new_min: BEDTIME_NEW_MIN,
             theme: "auto".into(),
             start_page: "music".into(),
             home_player: None,
             hide_explicit: false,
-            max_volume: None,
-            fade_in: false,
         }
     }
 }
@@ -98,14 +98,14 @@ impl Prefs {
         if self.bedtime_from_hour.is_some_and(|h| !(12..=23).contains(&h)) {
             return Err("bedtime_from_hour must be between 12 and 23".into());
         }
-        if self.bedtime_recap_min > 60 {
-            return Err("bedtime_recap_min must be 60 or less".into());
+        if self.bedtime_recap_min > 120 {
+            return Err("bedtime_recap_min must be 120 or less".into());
+        }
+        if self.bedtime_asleep_min.is_some_and(|m| !(1..=120).contains(&m)) {
+            return Err("bedtime_asleep_min must be between 1 and 120".into());
         }
         if !(5..=240).contains(&self.bedtime_new_min) {
             return Err("bedtime_new_min must be between 5 and 240".into());
-        }
-        if self.max_volume.is_some_and(|v| !(10..=100).contains(&v)) {
-            return Err("max_volume must be between 10 and 100".into());
         }
         if self.home_player.as_ref().is_some_and(|p| p.is_empty() || p.len() > 64) {
             return Err("home_player must be a player id".into());

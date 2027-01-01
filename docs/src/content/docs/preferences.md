@@ -14,11 +14,11 @@ and protection, **As each player is set** leaves the player's own setting
 
 ## Playing from a list
 
-After upgrading from v0.1.4, you may see a menu where a song used to
-start immediately. To get that behaviour back, set **Clicking a title
-or play button** to **Play from here**.
+Select a song, radio programme or podcast episode to play it and carry on down
+the list. Under **Continue listening**, only that episode plays. Everything
+else, such as playing it next, is in its menu: press and hold, right-click or
+select ⋯.
 
-* **Clicking a title or play button** defaults to **Ask**. Choose whether to play from here, play just this item now, play it next or add it to the queue. This applies to songs, audiobook chapters, radio programmes and podcast episodes. For episodes, **Play from here** follows the list in order through the last loaded episode. Clicking an item in the playing queue still jumps to it.
 * **DJ mode for new queues**: keep adding similar music to a queue you start,
   so there are always about ten songs coming up. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue. The **DJ** button in the header shows and corrects the steering (below).
 * **Protect new queues**: a protected queue isn't replaced. What you play
@@ -130,9 +130,13 @@ to restore connections.
 * **Audiobooks become bedtime stories**: from this time until 6 am, playing a
   book starts a [bedtime story](/docs/books/#bedtime-story). Choose **Only
   when I choose Bedtime story** to play books normally in the evening.
-* **Go back** and **Then play for**: how much of last time a bedtime story
-  replays (20 minutes unless you change it), and how long it then plays
-  (100 minutes).
+* **Start from**: where a bedtime story picks up. Either a set time before it
+  stopped, or a number of minutes after you last touched the player. Choose
+  the second if you know how soon you fall asleep.
+* **Go back**: how long before it stopped (20 minutes unless you change it).
+  It's also used when Trill doesn't know when you last touched the player.
+* **Then play for**: how long the story plays (100 minutes). When it goes
+  back a set time, those minutes are added.
 
 These follow the person listening: the one who started the story, or the
 player's **Usually listened to by** person when it starts from the player
@@ -144,9 +148,3 @@ itself.
 * **Open at**: Music, Audiobooks, Radio or Now playing.
 * **Player to control**: the player Trill picks when it opens, rather than
   the last one used on that device.
-
-Settings marked **Coming soon** (a volume limit and fading in) are shown so
-you can see what's planned. They can't be changed yet.
-
-There's no sleep timer setting: set one from the moon button under the queue
-when you need it.
