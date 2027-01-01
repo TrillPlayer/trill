@@ -100,6 +100,16 @@ pub fn player_names(db: &Db) -> rusqlite::Result<std::collections::BTreeMap<Stri
     })
 }
 
+/// The players that have done something, such as play or be controlled.
+/// Connecting and going away again doesn't count.
+pub fn active_players(db: &Db) -> rusqlite::Result<Vec<String>> {
+    db.read(|conn| {
+        conn.prepare_cached("SELECT DISTINCT player FROM audit_event WHERE player IS NOT NULL
+            AND kind NOT IN ('player.connected', 'player.disconnected', 'player.forgotten')")?
+            .query_map([], |r| r.get(0))?.collect()
+    })
+}
+
 impl Server {
     pub fn audit(
         &self,
@@ -192,6 +202,7 @@ mod tests {
             }
             Ok(())
         }).unwrap();
+        assert_eq!(active_players(&db).unwrap(), ["a"]); // "b" only came and went
         let names = player_names(&db).unwrap();
         assert_eq!(names.into_iter().collect::<Vec<_>>(), [("a".into(), "Katie".into()), ("b".into(), "Firefox (Linux)".to_string())]);
         let _ = std::fs::remove_dir_all(dir);

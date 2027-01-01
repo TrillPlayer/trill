@@ -39,6 +39,7 @@ for two weeks after it was last connected, and **Show older players** lists the
 rest. Choose a player's name to change its settings: they apply when it comes
 back. An admin can open **Activity** from there to see what it has been doing.
 The Activity page names every player in the log, whether or not it's connected.
+Its player filter leaves out players that connected but never did anything.
 
 ## Players that have gone away
 

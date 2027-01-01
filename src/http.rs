@@ -743,12 +743,13 @@ async fn api_activity(State(server): S, ConnectInfo(addr): ConnectInfo<SocketAdd
         Ok((mut events, summary)) => {
             for event in &mut events { crate::commands::fill_in_activity(&server, event); }
             // With the summary (not each time the page follows along), what
-            // every player in the log is called, connected or not.
-            let players = match summary {
-                Some(_) => Some(activity_players(&server).await),
-                None => None,
+            // every player in the log is called, connected or not, and which
+            // of them have done anything.
+            let (players, active) = match summary {
+                Some(_) => (Some(activity_players(&server).await), crate::audit::active_players(&server.lib.db).ok()),
+                None => (None, None),
             };
-            axum::Json(json!({"events":events, "summary":summary, "players":players})).into_response()
+            axum::Json(json!({"events":events, "summary":summary, "players":players, "active_players":active})).into_response()
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error":"Could not read activity"}))).into_response(),
     }

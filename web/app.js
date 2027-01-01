@@ -8982,20 +8982,23 @@ async function activityView(only) {
   const st = { range: only ? "30d" : "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
   const search = h("input", { class: "inp", type: "search", placeholder: "Search", "aria-label": "Search activity" });
   const player = h("select", { class: "inp", "aria-label": "Player" });
-  // Every player the log mentions, whether or not it's connected now.
-  function fillPlayers() {
+  // Every player that has done something, whether or not it's connected now.
+  // Until the log has loaded (and says which), the connected ones.
+  function fillPlayers(active) {
     const chosen = player.value || only || "";
     const connected = new Set(S.players.map((p) => p.playerid));
-    const off = [...S.known.values()].filter((p) => !connected.has(p.playerid));
+    const listed = (p) => p.playerid === chosen || (active ? active.has(p.playerid) : connected.has(p.playerid));
+    const on = S.players.filter(listed);
+    const off = [...S.known.values()].filter((p) => !connected.has(p.playerid) && listed(p));
     if (chosen && !connected.has(chosen) && !S.known.has(chosen)) off.push({ playerid: chosen, name: playerName(chosen) });
     off.sort((a, b) => (a.name || a.playerid).localeCompare(b.name || b.playerid));
     const uses = new Map();
-    for (const p of [...S.players, ...off]) uses.set(playerOption(p), (uses.get(playerOption(p)) || 0) + 1);
+    for (const p of [...on, ...off]) uses.set(playerOption(p), (uses.get(playerOption(p)) || 0) + 1);
     const option = (p) => {
       const label = playerOption(p);
       return h("option", { value: p.playerid }, uses.get(label) > 1 ? `${label}, ${p.modelname || p.playerid}` : label);
     };
-    fill(player, h("option", { value: "" }, "All players"), S.players.map(option),
+    fill(player, h("option", { value: "" }, "All players"), on.map(option),
       off.length ? h("optgroup", { label: "Not connected" }, off.map(option)) : null);
     player.value = chosen;
     only = null;
@@ -9149,7 +9152,7 @@ async function activityView(only) {
     st.summary = result.summary;
     st.events = result.events;
     for (const [id, name] of Object.entries(result.players || {})) S.known.set(id, { ...S.known.get(id), playerid: id, name });
-    fillPlayers();
+    fillPlayers(result.active_players && new Set(result.active_players));
     st.older = result.events.length >= 150;
     st.newer = st.at != null;
     latest.hidden = st.at == null;
