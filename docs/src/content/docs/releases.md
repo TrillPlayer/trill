@@ -3,7 +3,25 @@ title: What's new
 description: The main changes in each Trill release.
 ---
 
-## Next release
+## v0.1.17
+
+### Announcements, queue and players
+
+- The announcement window has a menu of players at the top, a talk button that
+  lights up with your voice, a display to type on, and the soundboard beside
+  them on a wide screen. What happened to a message appears as a passing note.
+- The queue's controls share one row beside its heading, on phones too. Repeat
+  is a menu, and so are protecting, saving, clearing and restoring a queue.
+- The volume icon shows how loud the player is, and bedtime has a bed.
+- Choosing a player opens the same kind of dialog on every screen.
+- On a computer, volume is the same pop-over as on a phone. The mouse wheel
+  works over it and its button.
+- Every dialog now closes when you press outside it, press Escape or go back,
+  and asks first if that would lose changes. Headings and buttons stay in view
+  while the middle scrolls. Saves that take a moment finish behind a closed
+  dialog, which comes back if they fail.
+
+### Bedtime and audiobooks
 
 - When a bedtime story starts, one bar shows what played last time, from when
   you last touched it, so you can find the place you remember.
@@ -12,61 +30,60 @@ description: The main changes in each Trill release.
   Buttons under the bar play from 5, 10 or more minutes in, and one press
   keeps the place you find for every night. Starting again after the book has
   finished goes back instead of playing its last seconds.
-- Every dialog now closes when you press outside it, press Escape or go back,
-  and asks first if that would lose changes. Headings and buttons stay in view
-  while the middle scrolls. Saves that take a moment finish behind a closed
-  dialog, which comes back if they fail.
 - **Edit book** asks for each part's author only when they differ, and both
   editors ask for discs only when there are several.
-- The announcement window has a menu of players at the top, a talk button that
-  lights up with your voice, a display to type on, and the soundboard beside
-  them on a wide screen. What happened to a message appears as a passing note.
-- The queue's controls share one row beside its heading, on phones too. Repeat
-  is a menu, and so are protecting, saving, clearing and restoring a queue.
-- The volume icon shows how loud the player is, and bedtime has a bed.
-- Going back to **Activity** from something you opened in it keeps your filters
-  and your place.
-- Choosing a player opens the same kind of dialog on every screen.
-- On a computer, volume is the same pop-over as on a phone. The mouse wheel
-  works over it and its button.
-- Clicking a radio programme or podcast episode plays it, as a song does, with
-  the same press-and-hold and right-click menu. The choice of what a click does
-  is gone, and so are the unfinished volume limit and fade-in preferences.
-- **Activity** names the programmes, stations, podcasts and plugin songs that
-  were played and links to them. A **What was played** filter leaves out
-  everything else, close volume changes are one entry, and the Trill app is
-  named as the device its commands came from.
-- Players stay in **Settings → Devices** while they're switched off, with when
-  they were last seen. Open one to change its settings or see its
-  **Activity**, which now names players that aren't connected too. A
-  disconnected player can be forgotten from its settings.
-- **Choose lyrics** when a song has the wrong words. Use the song’s menu, or the
-  button under the lyrics on Now Playing. Trill looks them up again and lists
-  what it finds, marking explicit words. An album’s menu does the same for all its
-  songs. You can also choose no lyrics, or go back to the ones you had before.
 - Press and hold a book’s cover to start it over, forget your progress, go to its
   author or add it to **Favourites**. Menus for books, albums and songs show the
   author or artist under the title.
-- Right-click menus stay open in Firefox on Linux.
-- Opening an album from a genre shows only the songs with that genre first, with
-  a button for the whole album.
-- The assistant can look up and change a song’s or an album’s lyrics.
+
+### Your phone on its side
+
 - Turn your phone on its side for a layout made for it. The player is a column
   on the right, and the page’s title, tabs and search share one row, so there’s
   much more room for your music. Now Playing fills the screen, with the cover and
   controls beside the lyrics or the queue, and in the Android app it’s dark right
   to the edges.
-- The logo opens and closes the side menu, and Music’s own pages stay in it.
-- Import a Listening Guide from the button at the top right of Guides.
-- Christmas leaves the menus on 27 December.
+
+### Lyrics and favourites
+
+- **Choose lyrics** when a song has the wrong words. Use the song’s menu, or the
+  button under the lyrics on Now Playing. Trill looks them up again and lists
+  what it finds, marking explicit words. An album’s menu does the same for all its
+  songs. You can also choose no lyrics, or go back to the ones you had before.
+- The assistant can look up and change a song’s or an album’s lyrics.
 - Add artists, audiobooks, genres, years, saved playlists, streams and plugin
   songs to **Favourites**, as well as songs, albums, stations and podcasts. Use
   an item’s menu, its page, the queue or Now Playing. A favourite audiobook
   carries on where you left it.
 - **Favourites** suggests what you play a lot. To add a station by its address,
   go to **Radio → Internet Radio**.
+
+### Radio, podcasts and Activity
+
+- Clicking a radio programme or podcast episode plays it, as a song does, with
+  the same press-and-hold and right-click menu. The choice of what a click does
+  is gone, and so are the unfinished volume limit and fade-in preferences.
 - Live station cards show more of the programme description, using the card's
   full width.
+- **Activity** names the programmes, stations, podcasts and plugin songs that
+  were played and links to them. A **What was played** filter leaves out
+  everything else, close volume changes are one entry, and the Trill app is
+  named as the device its commands came from.
+- Going back to **Activity** from something you opened in it keeps your filters
+  and your place.
+- Players stay in **Settings → Devices** while they're switched off, with when
+  they were last seen. Open one to change its settings or see its
+  **Activity**, which now names players that aren't connected too. A
+  disconnected player can be forgotten from its settings.
+
+### Also
+
+- Opening an album from a genre shows only the songs with that genre first, with
+  a button for the whole album.
+- The logo opens and closes the side menu, and Music’s own pages stay in it.
+- Import a Listening Guide from the button at the top right of Guides.
+- Right-click menus stay open in Firefox on Linux.
+- Christmas leaves the menus on 27 December.
 
 ## v0.1.16
 

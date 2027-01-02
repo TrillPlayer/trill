@@ -1,0 +1,6 @@
+• A layout for your phone on its side, with Now Playing filling the screen.
+• Bedtime: find your place on a bar of what played last time.
+• Choose lyrics when a song has the wrong words.
+• A new announcement window, with push-to-talk and a soundboard.
+• Queue controls sit in one row, and the volume icon shows the level.
+• Add almost anything to Favourites.

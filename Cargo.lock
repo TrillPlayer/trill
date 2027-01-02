@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "trill"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "ape-decoder",
  "axum",
