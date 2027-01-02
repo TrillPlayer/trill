@@ -37,14 +37,17 @@ for (const [label, options] of [
     sent.push({ asked: request.postDataJSON(), reply: await reply.json() });
     return route.fulfill({ response: reply });
   });
+  const menu = async (shown) => { if (await page.evaluate(() => document.querySelector(".announce-players").matches(":popover-open")) !== shown) await page.click(".announce-to"); };
+  const choose = async (id, on) => { await menu(true); await page.evaluate(([i, v]) => { const b = document.querySelector(`.announce-players input[value="${i}"]`); if (b.checked !== v) b.click(); }, [id, on]); await menu(false); };
+  const close = async () => { await page.keyboard.press("Escape"); await page.waitForSelector(".announce-dlg", { state: "detached" }); };
   const open = async () => {
     await page.click("#announce-btn");
     await page.waitForSelector(".announce-dlg[open]");
-    for (const box of await page.$$(".announce-players input")) if (await box.isEnabled()) await box.setChecked(false);
+    await page.evaluate(() => { for (const b of document.querySelectorAll(".announce-players input:checked")) b.click(); });
   };
   const box = (id) => page.locator(`.announce-players input[value="${id}"]`);
-  const status = () => page.textContent(".announce-status");
-  const says = (text) => page.waitForFunction((t) => document.querySelector(".announce-status")?.textContent.includes(t), text, { timeout: 8000 }).then(() => true, () => false);
+  const status = () => page.evaluate(() => `${document.querySelector(".talk-hint").textContent} ${document.querySelector("#toast").textContent}`);
+  const says = (text) => page.waitForFunction((t) => `${document.querySelector(".talk-hint")?.textContent} ${document.querySelector("#toast").textContent}`.includes(t), text, { timeout: 8000 }).then(() => true, () => false);
   const middle = async (selector) => { const r = await page.locator(selector).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
   let at = null;
   const press = async (p) => { at = p; if (touch) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] }); else { await page.mouse.move(p.x, p.y); await page.mouse.down(); } };
@@ -57,25 +60,28 @@ for (const [label, options] of [
   await page.waitForSelector("#announce-btn:not([hidden])");
   await open();
 
+  await menu(true);
   const layout = await page.evaluate(() => {
     const dlg = document.querySelector(".announce-dlg"), body = dlg.querySelector(".dlg-body");
-    const rows = [...dlg.querySelectorAll(".announce-players label:not(.all)")].map((l) => { const r = l.getBoundingClientRect(); return { x: r.x, y: r.y, h: r.height, w: r.width, cut: l.scrollWidth > l.clientWidth + 1 || l.querySelector("span").offsetHeight > l.clientHeight }; });
+    const rows = [...dlg.querySelectorAll(".announce-players label")].map((l) => { const r = l.getBoundingClientRect(); return { x: r.x, y: r.y, h: r.height, w: r.width, cut: l.scrollWidth > l.clientWidth + 1 || l.querySelector("span").offsetHeight > l.clientHeight }; });
     const talk = dlg.querySelector(".talk-btn").getBoundingClientRect();
     return { rows, wide: body.scrollWidth > body.clientWidth, talkSeen: talk.bottom <= innerHeight, text: dlg.querySelector(".announce-players").innerText };
   });
-  check("rows are easy to tap, and nothing is cut off", layout.rows.every((r) => r.h >= (touch ? 44 : 38) && !r.cut) && !layout.wide);
+  check("rows are easy to tap, and nothing is cut off", layout.rows.every((r) => r.h >= 44 && !r.cut) && !layout.wide);
   check("the sleep timer is shown", layout.text.includes("sleep timer"));
   check("the talk button is on screen", layout.talkSeen);
   check("the long name is there in full", layout.text.includes("SyncTestB in the upstairs study"));
-  await page.click(".announce-close");
-  crowd = true; await open(); crowd = false;
+  await menu(false);
+  await close();
+  crowd = true; await open(); crowd = false; await menu(true);
   const many = await page.evaluate(() => {
     const talk = document.querySelector(".talk-btn").getBoundingClientRect(), list = document.querySelector(".announce-players");
-    return { talkEnds: Math.round(talk.bottom), foot: Math.round(document.querySelector(".announce-dlg .dlg-foot").getBoundingClientRect().top), cut: [...list.querySelectorAll("label")].some((l) => l.scrollWidth > l.clientWidth + 1 || l.querySelector("span").offsetHeight > l.clientHeight), away: list.innerText.includes("Away from home"), off: list.innerText.includes("Off: this wakes it") };
+    return { talkEnds: Math.round(talk.bottom), foot: Math.round(document.querySelector(".announce-dlg").getBoundingClientRect().bottom), cut: [...list.querySelectorAll("label")].some((l) => l.scrollWidth > l.clientWidth + 1 || l.querySelector("span").offsetHeight > l.clientHeight), away: list.innerText.includes("Away from home"), off: list.innerText.includes("Off: this wakes it") };
   });
-  check("eleven players: the talk button is still above the foot", many.talkEnds <= many.foot, many);
+  check("eleven players: the talk button is still in the window", many.talkEnds <= many.foot, many);
   check("away and off are shown, and nothing is cut off", many.away && many.off && !many.cut);
-  await page.click(".announce-close");
+  await menu(false);
+  await close();
   await open();
 
   const button = await middle(".talk-btn");
@@ -83,7 +89,7 @@ for (const [label, options] of [
   check("no players: says so, and doesn't record", (await status()).includes("Choose a player") && (await state()) === "");
   await release();
 
-  await box(A).check();
+  await choose(A, true);
   await press(button); await says("Recording"); await sleep(900);
   check("holding records", (await state()) === "on");
   await move({ x: button.x - 150 > 5 ? button.x - 150 : 5, y: button.y + 90 }); await sleep(300);
@@ -102,7 +108,7 @@ for (const [label, options] of [
   check("letting go over the bin discards", sent.length === 1 && (await status()).includes("Discarded") && await page.isVisible(".announce-dlg"));
 
   await press(button); await sleep(60); await release(); await sleep(900);
-  check("a short tap sends nothing", sent.length === 1 && (await status()).includes("Hold to talk"), await status());
+  check("a short tap sends nothing", sent.length === 1 && (await status()).includes("Keep holding"), await status());
 
   if (touch) {
     await press(button); await says("Recording"); await sleep(700);
@@ -116,26 +122,26 @@ for (const [label, options] of [
 
   breaks = true;
   await press(button); await says("Recording"); await sleep(700); await release();
-  check("a failed recording is kept", await says("Not sent") && await page.isVisible(".announce-failed"));
+  check("a failed recording is kept", await says("Not sent") && await page.isVisible(".announce-kept > div"));
   breaks = false;
-  await page.click(".announce-failed .btn:not(.quiet)");
-  check("and Retry sends it", (await count(2)) === 2 && await says("Sent to") && !(await page.isVisible(".announce-failed")));
+  await page.click(".announce-kept .btn:not(.quiet)");
+  check("and Retry sends it", (await count(2)) === 2 && await says("Sent to") && !(await page.isVisible(".announce-kept > div")));
 
   await page.fill(".announce-dlg textarea", "Dinner");
   breaks = true;
-  await page.click(".announce-acts .btn:not(.quiet)");
+  await page.click(".announce-acts .btn:last-child");
   check("failed text is kept", await says("Not sent") && (await page.inputValue(".announce-dlg textarea")) === "Dinner", await status());
   breaks = false;
-  await page.click(".announce-acts .btn:not(.quiet)");
+  await page.click(".announce-acts .btn:last-child");
   check("sent text is cleared, and the dialog stays", (await count(3)) === 3 && await says("Sent to") && (await page.inputValue(".announce-dlg textarea")) === "" && await box(A).isChecked());
 
-  await box(A).uncheck(); await box(B).check();
+  await choose(A, false); await choose(B, true);
   await page.fill(".announce-dlg textarea", "Bed");
-  await page.click(".announce-acts .btn:not(.quiet)");
-  check("a player left alone is explained", (await count(4)) === 4 && (await page.textContent(".announce-left")).includes("sleep timer") && (await page.textContent(".announce-left")).includes("Announce anyway"));
-  await page.click(".announce-left .btn");
+  await page.click(".announce-acts .btn:last-child");
+  check("a player left alone is explained", (await count(4)) === 4 && (await page.textContent("#toast")).includes("sleep timer") && (await page.textContent("#toast")).includes("Announce anyway"));
+  await page.click("#toast button");
   check("Announce anyway sends it", (await count(5)) === 5 && sent[4].asked.force === true && sent[4].reply.sent.length === 1);
-  await box(B).uncheck(); await box(A).check();
+  await choose(B, false); await choose(A, true);
 
   if (!touch) {
     await page.focus(".talk-btn");
@@ -150,9 +156,9 @@ for (const [label, options] of [
     check("and its second press sends", (await count(7)) === 7);
   }
 
-  await page.click(".announce-close");
+  await close();
   maxSecs = 2;
-  await open(); await box(A).check();
+  await open(); await choose(A, true);
   const again = await middle(".talk-btn"), before = sent.length;
   await press(again);
   check("the longest message stops recording", await says("longest") && (await state()) === "full" && sent.length === before);

@@ -22,7 +22,8 @@ select ⋯.
 * **DJ mode for new queues**: keep adding similar music to a queue you start,
   so there are always about ten songs coming up. Pick a few tracks to set the mood. Adding a track steers the next choices. Removing a DJ suggestion discourages similar picks in this queue. The **DJ** button in the header shows and corrects the steering (below).
 * **Protect new queues**: a protected queue isn't replaced. What you play
-  next goes on the end of it. Use **Protect** beside the queue to turn it off.
+  next goes on the end of it. To turn it off, use **Protect this queue** in the queue's
+  menu.
 * **Replacing a queue**: ask before playing something would replace a queue
   that has music in it.
 * **Explicit songs**: leave them out. They're hidden from song lists, and

@@ -165,6 +165,12 @@ function toast(msg, err, ms = 3200) {
   toastBox.textContent = msg;
   try { raiseToast(); } catch { hideToast(); }
 }
+/** A toast with a button on it: what went wrong, and what to do about it. */
+function actToast(msg, label, run, err, ms = 9000) {
+  toast(msg, err, ms);
+  toastBox.classList.add("act");
+  toastBox.append(h("button", { type: "button", onclick: () => { hideToast(); run(); } }, label));
+}
 // Swipe a toast away (sideways or down).
 {
   let start = null;
@@ -444,7 +450,7 @@ function showBedtime() {
   applyTheme();
   $(".bedtime-bar")?.remove();
   if (on) {
-    $(".app").prepend(h("header", { class: "bedtime-bar" }, svgIcon("moon"),
+    $(".app").prepend(h("header", { class: "bedtime-bar" }, svgIcon("bed"),
       h("div", { class: "bedtime-copy" }, h("b", {}, "Bedtime"), h("small", {})),
       h("button", { type: "button", class: "btn", "aria-label": "Exit bedtime mode", onclick: exitBedtime }, "Exit")));
     paintBedtime();
@@ -821,7 +827,7 @@ function renderPicker() {
         h("span", { class: "pick-status" }, state,
           ps.profile ? pickerBadge("shield", `Parental controls, ${ps.profile}`) : null,
           pl.power && ps.sleepUntil != null ? pickerBadge("moon", "Sleep timer", ps.sleepUntil) : null,
-          ps.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", ps.bedtimeUntil, true) : null)),
+          ps.bedtimeUntil != null ? pickerBadge("bed", "Bedtime timer", ps.bedtimeUntil, true) : null)),
       power,
       canGroup ? ib(id, "link", inGroup ? `Take ${name} out of the group` : `Play ${name} together with ${playerName(from)}`, act(async () => {
         if (inGroup) { await rpc(id, ["sync", "-"]); toast(`${name} left the group`); }
@@ -873,12 +879,7 @@ function openPicker() {
   subsonicPlaying = [];
   renderPicker();
   const p = $("#picker");
-  p.style.top = p.style.right = "";
-  if (!phone()) {
-    const r = $("#player-chip").getBoundingClientRect();
-    p.style.top = `${r.bottom + 8}px`;
-    p.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
-  }
+  p.entry = history.state;
   p.showModal();
   refreshSubsonicPlaying();
   const refresh = setInterval(refreshSubsonicPlaying, 5000);
@@ -886,18 +887,6 @@ function openPicker() {
   $(".picker-players").scrollTop = 0;
 }
 $("#player-chip").addEventListener("click", openPicker);
-// Swipe the sheet down to put it away.
-{
-  let y0 = null;
-  $("#picker").addEventListener("touchstart", (e) => {
-    const list = $(".picker-players");
-    y0 = phone() && e.touches.length === 1 && (list.scrollTop <= 0 || !e.target.closest(".picker-players")) ? e.touches[0].clientY : null;
-  }, { passive: true });
-  $("#picker").addEventListener("touchend", (e) => {
-    if (y0 != null && e.changedTouches[0].clientY - y0 > 70) closePicker();
-    y0 = null;
-  }, { passive: true });
-}
 
 // ---------------------------------------------------------------- status & bar
 const TAGS = "tags:alcdJKeyoTIrEWs";
@@ -1106,6 +1095,7 @@ function renderBar() {
   if (!S.volDrag) {
     const v = selectedVolume();
     if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
+    paintVolumeIcons(v);
   }
   const notice = st?.parental_message || (st?.parental_stop_in != null ? `Stops in ${mins(st.parental_stop_in)}` : "");
   $("#b-notice").hidden = !notice; $("#b-notice").textContent = notice;
@@ -1479,6 +1469,16 @@ const volWaiting = new Map(), volLatest = new Map(), volSettle = new Map();
 function selectedVolume() {
   return Math.abs(S.status?.["mixer volume"] ?? 0);
 }
+// The icon's arcs light up as the volume rises; a cross means silent.
+function paintVolumeIcon(button, v = selectedVolume()) {
+  const silent = !v || Number(S.status?.["mixer volume"]) < 0;
+  button.style.setProperty("--cross", silent ? "1" : "0");
+  for (const i of [1, 2, 3]) button.style.setProperty(`--arc${i}`, silent ? "0" : String(0.22 + 0.78 * Math.max(0, Math.min(1, v / 33 - i + 1))));
+  const label = silent ? "Volume, silent" : `Volume, ${v}%`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+const paintVolumeIcons = (v) => { for (const b of document.querySelectorAll('[popovertarget="volpop"]')) paintVolumeIcon(b, v); };
 function paintVolumePopup(v) {
   $("#pv-range").value = v;
   $("#pv-num").textContent = v;
@@ -1511,6 +1511,7 @@ function setVol(v, done) {
   if (!volumeTrigger?.volumeControl) paintVolumePopup(v);
   const player = S.pid;
   if (S.status) S.status["mixer volume"] = v;
+  paintVolumeIcons(v);
   sendVolume(player, v);
   if (done) setTimeout(refreshStatus, 1200);
 }
@@ -1984,7 +1985,7 @@ async function refreshBedtimeBanner() {
   }) }, svgIcon("play"), book.extend ? "Extend bedtime" : "Start bedtime book") : !onBooks
     ? h("a", { class: "btn small", href: "#/books" }, "Choose a bedtime book") : null;
   fill(slot, h("section", { class: "bedtime-banner", "aria-label": "Bedtime" },
-    svgIcon("moon"),
+    svgIcon("bed"),
     h("div", { class: "bedtime-copy" }, h("b", {}, book?.title || "Bedtime"),
       h("small", {}, book ? "Your bedtime book" : "Open an audiobook to make it your bedtime book.")),
     start));
@@ -2821,7 +2822,7 @@ function grid(items, tile, emptyMsg) {
 // ---------------------------------------------------------------- Announcements
 // Type or say something, or choose a sound, and send it to players. The server
 // decides who may (src/http/announce.rs) and mixes it over the music.
-const ANNOUNCE = { players: null, view: "message" };
+const ANNOUNCE = { players: null, here: false };
 async function announceInit() {
   const btn = $("#announce-btn");
   const info = await webFetch("/api/announce", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -2834,7 +2835,7 @@ const toBase64 = (bytes) => {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };
-/** Plays a sound file (base64) on this device only. One at a time; returns how to stop it. */
+/** Plays a sound file (base64) on this device only, one at a time. Gives its length in seconds. */
 const listenHere = (() => {
   let context = null, source = null;
   const stop = () => { try { source?.stop(); } catch { /* ended */ } source = null; };
@@ -2849,6 +2850,7 @@ const listenHere = (() => {
     mine.connect(context.destination);
     mine.onended = () => { if (source === mine) source = null; ended?.(); };
     mine.start();
+    return buffer.duration;
   };
   return { play, stop };
 })();
@@ -2877,20 +2879,71 @@ async function recordingToWav(blob) {
 
 /** Hold to talk: records while held. Letting go hands over `send(blob)`;
     letting go over the bin, or any interruption, drops the recording.
-    `ready()` says what's missing before recording, if anything. */
-function pushToTalk({ maxSecs, say, ready, send }) {
+    `ready()` is false if something's missing. `say` changes the line under
+    the button, and `warn` is for what stops it working. */
+const TALK_HINT = "Let go to send, or slide to the bin to drop it.";
+function pushToTalk({ maxSecs, say, warn, ready, send }) {
   const label = h("b", {}, "Hold to talk");
   const btn = h("button", { type: "button", class: "talk-btn", "aria-label": "Hold to talk", "aria-describedby": "talk-status" }, svgIcon("talkie"), label);
   const bin = h("button", { type: "button", class: "talk-bin", "aria-label": "Discard recording", onclick: () => finish(false) }, svgIcon("bin"), h("span", {}, "Bin"));
-  const box = h("div", { class: "talk" }, btn, bin);
-  const HOLD = "Hold to talk, and let go to send.";
+  const grille = h("canvas", { "aria-hidden": "true" });
+  const box = h("div", { class: "talk" }, grille, btn, bin);
+  const HOLD = "Keep holding while you talk.";
+  // The grille: rows of dots that light with the voice, outwards from the button.
+  const heard = [];
+  const paint = () => {
+    const w = grille.clientWidth, hh = grille.clientHeight, ratio = Math.min(2, devicePixelRatio || 1);
+    if (!w || !hh) return;
+    if (grille.width !== Math.round(w * ratio) || grille.height !== Math.round(hh * ratio)) { grille.width = Math.round(w * ratio); grille.height = Math.round(hh * ratio); }
+    const g = grille.getContext("2d"), css = getComputedStyle(box), pitch = 8;
+    const on = css.getPropertyValue("--phosphor"), off = css.getPropertyValue("--glass-line");
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, w, hh);
+    const across = Math.floor(w / 2 / pitch), up = Math.floor((hh / 2 - 8) / pitch), edge = btn.offsetWidth / 2 / pitch;
+    for (let x = -across; x <= across; x++) for (let y = -up; y <= up; y++) {
+      if (Math.hypot(x, y) < edge + 1.4) continue;
+      const level = heard[Math.max(0, Math.round(Math.abs(x) - edge))] || 0;
+      g.fillStyle = level > 0.02 && Math.abs(y) <= level * up ? on : off;
+      g.beginPath();
+      g.arc(w / 2 + x * pitch, hh / 2 + y * pitch, 1.6, 0, 7);
+      g.fill();
+    }
+  };
+  const resized = new ResizeObserver(paint);
+  resized.observe(grille);
+  const watch = (one) => {
+    try {
+      one.context = new AudioContext();
+      one.meter = one.context.createAnalyser();
+      one.meter.fftSize = 1024;
+      one.context.createMediaStreamSource(one.stream).connect(one.meter);
+    } catch { /* It records without a meter. */ }
+    const wave = new Float32Array(1024);
+    let last = 0;
+    const tick = (at) => {
+      if (now !== one) return;
+      requestAnimationFrame(tick);
+      if (!one.began || one.full || at - last < 40) return;
+      last = at;
+      let sum = 0;
+      if (one.meter) { one.meter.getFloatTimeDomainData(wave); for (const v of wave) sum += v * v; }
+      heard.unshift(Math.min(1, Math.sqrt(sum / wave.length) * 6));
+      heard.length = Math.min(heard.length, 80);
+      paint();
+      const secs = (performance.now() - one.began) / 1000;
+      box.style.setProperty("--used", `${Math.min(1, secs / maxSecs)}turn`);
+      if (!over) label.textContent = fmt(secs);
+    };
+    requestAnimationFrame(tick);
+  };
   // `now`: the recording under way. `by`: the pointer id, "key" or "press"
   // (a screen reader's activation, which can't hold).
   let now = null, by = null, over = false;
   const look = () => {
     const on = !!now?.began;
     box.dataset.state = !on ? "" : over ? "drop" : now.full ? "full" : "on";
-    label.textContent = !on ? "Hold to talk" : over ? "Let go to discard" : now.full ? "Time's up" : "Talk now";
+    label.textContent = !on ? "Hold to talk" : over ? "Drop it" : now.full ? "Time's up" : fmt((performance.now() - now.began) / 1000);
+    if (!on) { heard.length = 0; box.style.removeProperty("--used"); paint(); }
     btn.setAttribute("aria-label", on && by === "press" ? "Send recording" : "Hold to talk");
     // Nothing on the page should scroll or be selected under a held thumb.
     const dialog = box.closest("dialog");
@@ -2900,8 +2953,7 @@ function pushToTalk({ maxSecs, say, ready, send }) {
   };
   async function start(how) {
     if (now) return;
-    const missing = ready();
-    if (missing) { say(missing); return; }
+    if (!ready()) return;
     listenHere.stop();
     by = how; over = false;
     const mine = now = { chunks: [], began: 0, full: false };
@@ -2912,12 +2964,14 @@ function pushToTalk({ maxSecs, say, ready, send }) {
     catch (e) {
       if (now !== mine) return;
       now = by = null; look();
-      say(e.name === "NotFoundError" ? "This device has no microphone." : "Trill needs permission to use the microphone. Allow it in this app's or site's settings.");
+      say(TALK_HINT);
+      warn(e.name === "NotFoundError" ? "This device has no microphone." : "Trill needs permission to use the microphone. Allow it in this app's or site's settings.");
       return;
     }
     // Let go before it opened, most likely to answer the permission question.
     if (now !== mine) { stream.getTracks().forEach((t) => t.stop()); return; }
     mine.stream = stream;
+    watch(mine);
     // A call, or another app, taking the microphone.
     stream.getTracks().forEach((t) => { t.onended = () => { if (now === mine && !mine.full) finish(false, "Discarded: something else took the microphone."); }; });
     const rec = mine.rec = new MediaRecorder(stream);
@@ -2927,7 +2981,7 @@ function pushToTalk({ maxSecs, say, ready, send }) {
       if (now !== mine) return;
       mine.began = performance.now();
       look();
-      say(by === "press" ? "Recording. Press again to send, or press Discard recording." : by === "key" ? "Recording. Let go to send, or press Escape to discard." : "Recording. Let go to send, or drag to the bin.");
+      say(by === "press" ? "Recording. Press again to send, or press Discard recording." : by === "key" ? "Recording. Let go to send, or press Escape to drop it." : TALK_HINT);
       navigator.vibrate?.(30);
       mine.timer = setTimeout(() => {
         mine.full = true;
@@ -2943,6 +2997,8 @@ function pushToTalk({ maxSecs, say, ready, send }) {
     clearTimeout(one.timer);
     if (one.rec?.state === "recording") one.rec.stop();
     one.stream?.getTracks().forEach((t) => t.stop());
+    one.context?.close().catch(() => {});
+    one.context = null;
   };
   function finish(keep, why) {
     const one = now;
@@ -2992,182 +3048,219 @@ function pushToTalk({ maxSecs, say, ready, send }) {
   const away = () => { if (document.hidden) finish(false, "Discarded: Trill went into the background."); };
   document.addEventListener("visibilitychange", away);
   look();
-  return { box, busy: () => !!now, drop: (why) => finish(false, why), close: () => { finish(false); document.removeEventListener("visibilitychange", away); } };
+  return { box, busy: () => !!now, drop: (why) => finish(false, why), close: () => { finish(false); resized.disconnect(); document.removeEventListener("visibilitychange", away); } };
 }
 
 async function openAnnounce() {
   const info = await api("GET", "/api/announce");
   if (!info.allowed) { $("#announce-btn").hidden = true; throw new Error(info.reason || "You can't make announcements"); }
-  const players = info.players || [];
-  const all = h("input", { type: "checkbox", name: "all" });
+  const players = info.players || [], sounds = info.sounds || [];
+
+  // ---- Who hears it: a menu in the heading.
+  const small = (p) => [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null,
+    p.away ? "Away from home" : null, p.rule ? p.rule[0].toUpperCase() + p.rule.slice(1) : null].filter(Boolean).join(". ");
+  const all = h("input", { type: "checkbox", name: "all" }), here = h("input", { type: "checkbox", name: "here" });
   const boxes = players.map((p) => h("input", { type: "checkbox", value: p.id }));
-  const remembered = (Array.isArray(ANNOUNCE.players) ? ANNOUNCE.players : [S.pid]).filter((id) => players.some((p) => p.id === id));
+  const remembered = Array.isArray(ANNOUNCE.players) ? ANNOUNCE.players : [S.pid];
   all.checked = ANNOUNCE.players === "all";
+  here.checked = ANNOUNCE.here;
   boxes.forEach((b) => { b.checked = !all.checked && remembered.includes(b.value); });
   const chosen = () => (all.checked ? "all" : boxes.filter((b) => b.checked).map((b) => b.value));
-  let busy = false, preview = { text: null, audio: null };
+  const choice = (box, name, note) => h("label", {}, box, h("span", {}, name, note ? h("small", {}, note) : null), svgIcon("check"));
+  const menu = h("div", { class: "announce-players", popover: "", role: "group", "aria-label": "Play on" },
+    choice(all, "All that are on", "Except any away from home"),
+    players.map((p, i) => choice(boxes[i], p.name, small(p))),
+    choice(here, "This device", "To hear it yourself"));
+  const names = h("span", {});
+  const to = h("button", { type: "button", class: "announce-to", "aria-haspopup": "true", "aria-expanded": "false" }, svgIcon("speaker"), names, svgIcon("down"));
+  const openMenu = () => {
+    if (menu.matches(":popover-open")) return;
+    menu.showPopover({ source: to });
+    const r = to.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+    menu.style.maxHeight = `${innerHeight - r.bottom - 18}px`;
+  };
+  // A press outside closes the menu before the click arrives, so note how it was.
+  let wasOpen = false;
+  to.addEventListener("pointerdown", () => { wasOpen = menu.matches(":popover-open"); });
+  to.addEventListener("click", () => { if (wasOpen) menu.hidePopover(); else openMenu(); wasOpen = false; });
+  menu.addEventListener("toggle", (e) => to.setAttribute("aria-expanded", String(e.newState === "open")));
+  menu.addEventListener("change", (e) => {
+    // Everything that's on, or some by name.
+    if (e.target === all && all.checked) boxes.forEach((b) => { b.checked = false; });
+    else if (e.target !== here && e.target.checked) all.checked = false;
+    ANNOUNCE.players = chosen();
+    ANNOUNCE.here = here.checked;
+    draw();
+  });
+  const someone = () => {
+    if (here.checked || chosen().length) return true;
+    toast("Choose a player first.", true);
+    to.classList.add("wanted");
+    return false;
+  };
 
-  const status = h("p", { class: "announce-status", id: "talk-status", role: "status" });
-  const say = (text) => { status.textContent = text; };
-  const left = h("ul", { class: "announce-left" });
-  const text = h("textarea", { class: "inp", rows: 2, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message" });
-
-  // Send one message; true if it went. `what` is { text }, { audio } or { sound }.
-  // `latest`: is it still the last one pressed?
-  const deliver = async (what, to, force, latest = () => true) => {
-    left.replaceChildren();
-    say("Sending…");
-    const r = await api("POST", "/api/announce", { ...what, ...(to === "all" ? {} : { players: to }), force });
+  // ---- Sending. What happened goes in a toast.
+  const hint = h("p", { class: "talk-hint", id: "talk-status", role: "status" }, TALK_HINT);
+  const say = (text) => { hint.textContent = text; };
+  const kept = h("div", { class: "announce-kept" });
+  // `what` is { text }, { audio } or { sound }. Resolves to true if it went.
+  // `latest`: is it still the last one pressed? A sound only reports trouble.
+  const deliver = async (what, ids, force, latest = () => true) => {
+    const r = await api("POST", "/api/announce", { ...what, ...(ids === "all" ? {} : { players: ids }), force });
     if (r.error) throw new Error(r.error);
-    if (!force) ANNOUNCE.players = to;
     if (!latest()) return true;
-    const sent = r.sent || [], skipped = r.skipped || [];
-    say(sent.length ? `Sent to ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}.`
-      : skipped.length ? "Not sent." : "No players are on. Choose one by name to wake it.");
-    left.append(...skipped.map((s) => h("li", {}, `${s.name} ${s.reason}.`)));
-    const again = skipped.filter((s) => s.can_force);
-    if (again.length) {
-      const row = h("li", {}, h("button", { type: "button", class: "btn quiet", onclick: () => {
-        const ids = again.map((s) => s.id);
-        deliver(what, ids, true).catch((e) => failed(e, what, ids, true));
-      } }, again.length === skipped.length ? "Announce anyway" : `Announce anyway on ${again.map((s) => s.name).join(", ")}`));
-      left.append(row);
-    }
+    const sent = r.sent || [], skipped = r.skipped || [], again = skipped.filter((s) => s.can_force);
+    const went = sent.length ? `Sent to ${sent.length > 3 ? `${sent.length} players` : sent.join(", ")}.` : "";
+    if (skipped.length) {
+      const why = [went, ...skipped.map((s) => `${s.name} ${s.reason}.`)].filter(Boolean).join(" ");
+      if (again.length) actToast(why, "Announce anyway", () => deliver(what, again.map((s) => s.id), true).catch((e) => failed(e, what, again.map((s) => s.id), true)));
+      else toast(why, !sent.length, 6000);
+    } else if (!sent.length) toast("No players are on. Choose one by name to wake it.", true, 6000);
+    else if (!what.sound) toast(went);
     return sent.length > 0 || again.length > 0;
   };
   // What was said is kept until it's sent or thrown away.
-  const failed = (e, what, to, force) => {
-    say(`Not sent: ${e.message}`);
-    const row = h("li", { class: "announce-failed" }, h("span", {}, what.audio ? "Your recording wasn't sent." : "Your message wasn't sent."),
-      h("button", { type: "button", class: "btn", onclick: () => { row.remove(); deliver(what, to, force).catch((again) => failed(again, what, to, force)); } }, "Retry"),
-      h("button", { type: "button", class: "btn quiet", onclick: () => { row.remove(); say("Discarded."); } }, "Discard"));
+  const failed = (e, what, ids, force) => {
+    toast(`Not sent: ${e.message}`, true);
+    if (!what.audio) return;
+    const row = h("div", {}, h("span", {}, "Your recording wasn't sent."),
+      h("button", { type: "button", class: "btn small", onclick: () => { row.remove(); deliver(what, ids, force).catch((again) => failed(again, what, ids, force)); } }, "Retry"),
+      h("button", { type: "button", class: "btn small quiet", onclick: () => row.remove() }, "Discard"));
     kept.append(row);
   };
-  const kept = h("ul", { class: "announce-left" });
 
+  // ---- Talk.
   const canTalk = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
   // One at a time, in the order they were said.
   let queue = Promise.resolve();
   const talk = canTalk ? pushToTalk({
-    maxSecs: info.max_secs, say,
-    ready: () => (chosen().length ? "" : "Choose a player first."),
+    maxSecs: info.max_secs, say, warn: (text) => toast(text, true, 6000), ready: someone,
     send: (blob) => {
-      const to = chosen();
+      const ids = chosen(), local = here.checked;
       say("Sending…");
       queue = queue.then(async () => {
         let what;
         try { what = { audio: (await recordingToWav(blob)).audio }; }
-        catch { say("That recording didn't work. Try again."); return; }
-        try { await deliver(what, to, false); } catch (e) { failed(e, what, to, false); }
-      });
+        catch { toast("That recording didn't work. Try again.", true); return; }
+        if (local && dlg.isConnected) listenHere.play(what.audio).catch(() => {});
+        if (ids.length) try { await deliver(what, ids, false); } catch (e) { failed(e, what, ids, false); }
+      }).finally(() => { if (!talk.busy()) say(TALK_HINT); });
     },
   }) : null;
 
-  const working = async (job) => {
-    busy = true; draw();
-    try { await job(); } catch (e) { say(e.message); } finally { busy = false; draw(); }
+  // ---- Type: on a display like a Boom's, with the voice's progress under it.
+  const text = h("textarea", { rows: 3, maxlength: info.max_text, placeholder: "Dinner's ready!", "aria-label": "Message", enterkeyhint: "send", spellcheck: "true" });
+  const screen = h("div", { class: "announce-screen" }, text, h("i", { class: "announce-progress", "aria-hidden": "true" }));
+  const count = h("small", { "aria-hidden": "true" });
+  let busy = "", preview = { text: null, audio: null };
+  const stopped = () => { screen.classList.remove("playing"); draw(); };
+  const working = async (what, job) => {
+    busy = what; draw();
+    try { await job(); } catch (e) { toast(e.message, true); } finally { busy = ""; draw(); }
   };
-  const hear = h("button", { type: "button", class: "btn quiet", onclick: act(async () => {
-    if (hear.dataset.playing) { listenHere.stop(); return; }
-    await working(async () => {
-      const words = text.value.trim();
-      if (preview.text !== words) {
-        say("Asking Piper…");
-        const r = await api("POST", "/api/announce/preview", { text: words });
-        if (r.error) throw new Error(r.error);
-        preview = { text: words, audio: r.audio };
-      }
-      await listenHere.play(preview.audio, () => { delete hear.dataset.playing; if (status.textContent === HERE) say(""); draw(); });
-      hear.dataset.playing = "1";
-      say(HERE);
-    });
-  }) });
-  const HERE = "Playing on this device only.";
-  const send = h("button", { type: "button", class: "btn", onclick: act(() => working(async () => {
-    listenHere.stop();
-    const words = text.value.trim();
-    // Kept in the box if it fails, so Send is the retry.
-    if (await deliver({ text: words }, chosen(), false).catch((e) => { throw new Error(`Not sent: ${e.message}`); }) && text.value.trim() === words) text.value = "";
-  })) }, "Send");
-
-  // The soundboard: one press plays a sound on the chosen players.
-  const sounds = info.sounds || [];
-  const justHere = h("input", { type: "checkbox" });
-  const heard = new Map(); // sounds already fetched to play here
-  let presses = 0;
-  const playSound = (s) => {
-    listenHere.stop();
-    const press = ++presses, latest = () => press === presses;
-    if (justHere.checked) {
-      left.replaceChildren();
-      const get = heard.has(s.id) ? Promise.resolve(heard.get(s.id)) : api("POST", "/api/announce/preview", { sound: s.id }).then((r) => {
-        if (r.error) throw new Error(r.error);
-        heard.set(s.id, r.audio);
-        return r.audio;
-      });
-      return get.then(async (audio) => {
-        if (!latest() || !dlg.isConnected) return;
-        await listenHere.play(audio, () => { if (latest() && status.textContent === HERE) say(""); });
-        if (latest()) say(HERE);
-      }).catch((e) => { if (latest()) say(e.message); });
+  const speak = async (words) => {
+    if (preview.text !== words) {
+      const r = await api("POST", "/api/announce/preview", { text: words });
+      if (r.error) throw new Error(r.error);
+      preview = { text: words, audio: r.audio };
     }
-    const to = chosen();
-    if (!to.length) { say("Choose a player first."); return; }
-    // At once: the last one pressed is the one to hear, so they don't queue.
-    deliver({ sound: s.id }, to, false, latest).catch((e) => { if (latest()) say(`Not sent: ${e.message}`); });
+    if (!dlg.isConnected) return;
+    const secs = await listenHere.play(preview.audio, stopped);
+    screen.classList.remove("playing");
+    screen.style.setProperty("--secs", `${secs}s`);
+    void screen.offsetWidth; // from the start again
+    screen.classList.add("playing");
   };
-  const groups = [...new Set(sounds.map((s) => s.group))].map((group) => h("section", { "aria-label": group || "Sounds" },
-    group ? h("h3", {}, group) : null,
-    h("div", { class: "sound-pads" }, sounds.filter((s) => s.group === group).map((s) => h("button", { type: "button", class: "btn quiet", onclick: () => playSound(s) }, s.name)))));
-  const board = h("div", { class: "announce-sounds" }, sounds.length
-    ? [h("label", { class: "switch" }, justHere, "Play on this device only"), groups]
-    : h("p", { class: "muted" }, "There are no sounds yet. Put audio files in ", h("code", {}, info.sounds_folder || "soundboard"), " on the server, in a folder for each group. Each button is named after its file."));
+  const hear = h("button", { type: "button", class: "btn", onclick: () => {
+    if (screen.classList.contains("playing")) listenHere.stop();
+    else working("hear", () => speak(text.value.trim()));
+  } });
+  const sendText = () => {
+    const words = text.value.trim();
+    if (!words || busy || !someone()) return;
+    working("send", async () => {
+      listenHere.stop();
+      const ids = chosen();
+      // Kept on the display if it fails, so Send is the retry.
+      const went = !ids.length || await deliver({ text: words }, ids, false).catch((e) => { throw new Error(`Not sent: ${e.message}`); });
+      if (here.checked) await speak(words);
+      if (went && ids.length && text.value.trim() === words) text.value = "";
+    });
+  };
+  const send = h("button", { type: "button", class: "btn", onclick: sendText });
+  text.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    sendText();
+  });
 
-  const small = (p) => [p.on ? null : "Off: this wakes it", p.with?.length ? `With ${p.with.join(", ")}` : null,
-    p.away ? "Away from home" : null, p.rule ? p.rule[0].toUpperCase() + p.rule.slice(1) : null].filter(Boolean).join(". ");
-  const message = h("div", { class: "announce-message" },
-    info.typed ? h("div", { class: "announce-write" }, text, h("div", { class: "announce-acts" }, hear, send))
-      : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements."),
-    talk ? talk.box : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
-      : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."));
-  // Someone with no sounds to play, and no way to add any, sees no switch.
-  const views = sounds.length || info.sounds_folder ? [["message", "Message", message], ["sounds", "Soundboard", board]] : [["message", "Message", message]];
-  if (!views.some(([key]) => key === ANNOUNCE.view)) ANNOUNCE.view = "message";
-  const show = (view) => {
-    ANNOUNCE.view = view;
-    message.hidden = view !== "message";
-    board.hidden = view !== "sounds";
-    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(views[i][0] === view)));
+  // ---- The soundboard: one press plays a sound on the chosen players.
+  const fetched = new Map(); // sounds already here, to play on this device
+  let presses = 0;
+  const playSound = (s, pad) => {
+    if (!someone()) return;
+    listenHere.stop();
+    const press = ++presses, latest = () => press === presses && dlg.isConnected;
+    pad.classList.remove("lit");
+    void pad.offsetWidth;
+    pad.classList.add("lit");
+    const ids = chosen();
+    // At once: the last one pressed is the one to hear, so they don't queue.
+    if (ids.length) deliver({ sound: s.id }, ids, false, latest).catch((e) => { if (latest()) toast(`Not sent: ${e.message}`, true); });
+    if (here.checked) act(async () => {
+      if (!fetched.has(s.id)) {
+        const r = await api("POST", "/api/announce/preview", { sound: s.id });
+        if (r.error) throw new Error(r.error);
+        fetched.set(s.id, r.audio);
+      }
+      if (latest()) await listenHere.play(fetched.get(s.id));
+    })();
   };
-  const tabs = h("div", { class: "seg", hidden: views.length < 2 ? true : null }, views.map(([key, name]) =>
-    h("button", { type: "button", onclick: () => { if (key !== ANNOUNCE.view) { talk?.drop(); listenHere.stop(); say(""); show(key); } } }, name)));
-  const dlg = h("dialog", { class: "dlg announce-dlg", "aria-labelledby": "announce-title" },
-    h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announcement"), tabs,
-      h("button", { type: "button", class: "mini announce-close", title: "Close", "aria-label": "Close", onclick: () => dlg.close() }, svgIcon("close"))),
+  const board = sounds.length || info.sounds_folder ? h("section", { class: "announce-sounds", "aria-label": "Soundboard" }, sounds.length
+    ? [...new Set(sounds.map((s) => s.group))].map((group) => h("section", { "aria-label": group || "Sounds" },
+      h("h3", {}, group || "Sounds"),
+      h("div", { class: "sound-pads" }, sounds.filter((s) => s.group === group).map((s) => {
+        const pad = h("button", { type: "button", onclick: () => playSound(s, pad) }, s.name);
+        return pad;
+      }))))
+    : h("p", { class: "muted" }, "There are no sounds yet. Put audio files in ", h("code", {}, info.sounds_folder || "soundboard"), " on the server, in a folder for each group. Each button is named after its file.")) : null;
+
+  const dlg = h("dialog", { class: `dlg announce-dlg${board ? "" : " no-board"}`, "aria-labelledby": "announce-title" },
+    h("div", { class: "dlg-head" }, h("h2", { id: "announce-title" }, "Announce"), to),
     h("div", { class: "dlg-body" },
-      h("fieldset", { class: "announce-players" }, h("legend", {}, "Players"),
-        h("label", { class: "all", title: "Except any that are off or away from home" }, all, h("span", {}, "All that are on")),
-        players.map((p, i) => h("label", {}, boxes[i], h("span", {}, p.name, small(p) ? h("small", {}, small(p)) : null)))),
-      message,
+      h("div", { class: "announce-say" },
+        talk ? h("div", { class: "talk-panel" }, talk.box, hint, kept)
+          : h("p", { class: "muted" }, window.isSecureContext ? "This browser can't record, so messages are typed here."
+            : "Browsers only allow the microphone over HTTPS. Open Trill at its https:// address, or use the Android app, to talk."),
+        info.typed ? h("div", { class: "announce-write" }, screen, h("div", { class: "announce-acts" }, count, hear, send))
+          : h("p", { class: "muted" }, "Typed messages need Piper. ", S.admin ? h("a", { href: "#/settings/announcements", onclick: () => dlg.close() }, "Set it up") : "An admin can set it up in Settings → Announcements.")),
       board),
-    // No buttons: each kind of announcement has its own.
-    h("div", { class: "dlg-foot" }, left, kept, status));
+    menu);
   function draw() {
-    const words = !!text.value.trim();
-    hear.textContent = hear.dataset.playing ? "Stop" : "Listen here";
-    hear.disabled = busy || !words;
-    send.disabled = busy || !words || !chosen().length;
-    boxes.forEach((b) => { b.disabled = all.checked; });
+    const words = !!text.value.trim(), picked = players.filter((p, i) => boxes[i].checked).map((p) => p.name);
+    const list = [...(all.checked ? ["All that are on"] : picked), ...(here.checked ? ["This device"] : [])];
+    names.textContent = !list.length ? "Choose players" : list.length > 2 ? `${list[0]} and ${list.length - 1} more` : list.join(" and ");
+    to.title = list.join(", ");
+    to.classList.toggle("empty", !list.length);
+    if (list.length) to.classList.remove("wanted");
+    const playing = screen.classList.contains("playing");
+    fill(hear, svgIcon(playing ? "stop" : "play"), busy === "hear" ? "Wait…" : playing ? "Stop" : "Listen");
+    hear.title = "Hear it on this device first";
+    hear.disabled = !!busy || !words;
+    fill(send, svgIcon("talkie"), busy === "send" ? "Sending…" : "Send");
+    send.disabled = !!busy || !words;
+    count.textContent = words ? `${text.value.length} / ${info.max_text}` : "";
   }
-  dlg.addEventListener("input", draw);
+  text.addEventListener("input", draw);
   // Escape drops a recording before it closes anything.
   dlg.addEventListener("keydown", (e) => { if (e.key === "Escape" && talk?.busy()) { e.preventDefault(); e.stopPropagation(); talk.drop(); } });
-  dlg.addEventListener("cancel", (e) => { if (talk?.busy()) { e.preventDefault(); talk.drop(); } });
+  dlg.addEventListener("cancel", (e) => { if (e.target === dlg && talk?.busy()) { e.preventDefault(); talk.drop(); } });
   dlg.addEventListener("close", () => { talk?.close(); listenHere.stop(); dlg.remove(); });
   draw();
-  show(ANNOUNCE.view);
   showDialog(dlg);
-  if (info.typed && !mobile && !message.hidden) text.focus();
+  if (info.typed && !mobile && !phone()) text.focus();
 }
 
 // ------------------------------------------------------------------ Ask
@@ -7247,7 +7340,11 @@ const nowButton = (icon, label, onclick, options = {}) => h("button", {
   type: "button", class: "ico", "aria-label": label, title: label, onclick, ...options,
 }, svgIcon(icon));
 const nowPlayButton = () => nowButton("play", "Play", togglePlay, { class: "ico main", "data-bind": "play" });
-const nowVolumeButton = (style, label = "Volume") => wheelVolume(nowButton("volume", label, null, { class: `ico ${style}`, popovertarget: "volpop" }));
+const nowVolumeButton = (style) => {
+  const button = wheelVolume(nowButton("volume", "Volume", null, { class: `ico ${style}`, popovertarget: "volpop" }));
+  paintVolumeIcon(button);
+  return button;
+};
 function skipSecondsButton(direction) {
   const back = direction < 0;
   return nowButton("skip30", back ? "Back 30 seconds" : "Forward 30 seconds", () => {
@@ -7404,7 +7501,7 @@ function bedtimePicker(title, partAt, chapters) {
       await rpc(S.pid, ["bedtime", "confirm"]);
       await refreshStatus();
     } finally { confirm.disabled = false; }
-  }) }, svgIcon("moon"), "Sleep from here");
+  }) }, svgIcon("bed"), "Sleep from here");
   const el = h("section", { class: "bed-pick", hidden: true, "aria-label": `Find your place in ${title}` },
     h("h2", {}, "What's the last bit you remember?"),
     h("p", { class: "bed-place" }, since, where),
@@ -7836,55 +7933,65 @@ async function loadQueue(status) {
     }
   };
   // "Protect": playing something adds it to the end instead of replacing all this.
-  const keepButton = h("button", { type: "button", class: "keepq", role: "switch", "aria-checked": String(!!(st.keep_queue ?? S.status?.keep_queue)),
-    title: "Protect this queue: what you play is added to the end instead of replacing it", "aria-label": "Protect queue", onclick: act(async () => {
-      const keep = keepButton.getAttribute("aria-checked") !== "true";
-      keepButton.disabled = true;
-      try {
-        const result = await api("PUT", `/api/players/${enc(player)}/prefs`, { keep_queue: keep });
-        if (!result.ok) throw new Error(result.error || "Couldn't protect the queue");
-        keepButton.setAttribute("aria-checked", String(keep));
-        if (S.pid === player && S.status) S.status.keep_queue = keep;
-        await refreshStatus();
-      } finally { keepButton.disabled = false; }
-    }) }, svgIcon("shield"), h("span", {}, "Protect"));
-  const clear = nowButton("clear", "Clear entire queue", act(async () => {
+  let protect = !!(st.keep_queue ?? S.status?.keep_queue);
+  const setProtect = act(async () => {
+    const keep = !protect;
+    const result = await api("PUT", `/api/players/${enc(player)}/prefs`, { keep_queue: keep });
+    if (!result.ok) throw new Error(result.error || "Couldn't protect the queue");
+    protect = keep;
+    paintProtect();
+    if (S.pid === player && S.status) S.status.keep_queue = keep;
+    toast(keep ? "Queue protected" : "Queue no longer protected");
+    await refreshStatus();
+  });
+  const clear = act(async () => {
     if (!await ask("Clear the queue and stop playback?")) return;
-    clear.disabled = true;
-    try {
-      if (S.pid !== player) return;
-      await rpc(player, ["playlist", "clear", ...stamp]);
-      await refreshStatus();
-    } finally { clear.disabled = false; }
-  }), { disabled: !n });
+    if (S.pid !== player) return;
+    await rpc(player, ["playlist", "clear", ...stamp]);
+    await refreshStatus();
+  });
   // Queues saved when something replaced them, to put one back.
-  const earlier = nowButton("history", "Earlier queues", act(async (event) => {
-    const anchor = event.currentTarget;
+  const earlier = act(async (anchor) => {
     const r = await rpc(player, ["queuehistory", "items"]);
     const queues = r.queues || [];
     openMoreMenu(anchor, (close) => queues.length ? queues.map((saved) => h("button", { type: "button", onclick: () => { close(); restoreQueue(player, saved); } },
       h("span", {}, [saved.title, saved.artist].filter(Boolean).join(" · ") || "Queue"),
       h("small", {}, `${saved.count} ${saved.count === 1 ? "item" : "items"} · ${saved.reason === "moved" ? "set aside for a moved queue" : saved.reason === "restored" ? "replaced by an earlier queue" : saved.reason} ${ago(saved.saved)}`)))
       : [h("p", { class: "muted" }, "No earlier queues yet.")]);
-  }), { "aria-expanded": "false" });
-  let repeat = Number(st["playlist repeat"] ?? 0);
-  const repeatButtons = [[1,"repeatOne","Repeat Current"], [2,"repeat","Repeat All"]].map(([mode, icon, name]) => {
-    return nowButton(icon, name, act(async () => {
-      for (const button of repeatButtons) button.disabled = true;
-      try {
-        const next = repeat === mode ? 0 : mode;
-        await rpc(player, ["playlist", "repeat", next]);
-        updateRepeat(next);
-        if (S.pid === player) await refreshStatus();
-      } finally {
-        for (const button of repeatButtons) button.disabled = false;
-      }
-    }), { disabled: !n, "aria-pressed": String(repeat === mode) });
   });
+  const option = (close, icon, label, note, run, extra = {}) => h("button", { type: "button", class: "menu-option", onclick: () => { close(); run(); }, ...extra },
+    icon ? svgIcon(icon) : h("i", {}), h("span", {}, label, note ? h("small", {}, note) : null));
+  const queueMenu = nowButton("more", "Queue options", () => openMoreMenu(queueMenu, (close) => [
+    option(close, protect ? "check" : "shield", "Protect this queue", "What you play goes on the end instead of replacing it", setProtect, { "aria-pressed": String(protect) }),
+    option(close, "history", "Earlier queues", null, () => earlier(queueMenu)),
+    S.me ? option(close, "save", "Save as a playlist", null, () => savePlaylistDialog(player, stamp), { disabled: !n }) : null,
+    option(close, "clear", "Clear the queue", null, clear, { disabled: !n }),
+  ]), { "aria-expanded": "false" });
+  // A lit shield on the button says the queue is protected.
+  const paintProtect = () => {
+    queueMenu.replaceChildren(svgIcon(protect ? "shield" : "more"));
+    queueMenu.classList.toggle("lit", protect);
+    queueMenu.title = protect ? "Queue options (protected)" : "Queue options";
+    queueMenu.setAttribute("aria-label", queueMenu.title);
+  };
+  paintProtect();
+  let repeat = Number(st["playlist repeat"] ?? 0);
+  const REPEATS = [[0, null, "Don't repeat"], [1, "repeatOne", "Repeat this"], [2, "repeat", "Repeat the queue"]];
+  const repeatButton = nowButton("repeat", "Repeat", () => openMoreMenu(repeatButton, (close) => REPEATS.map(([mode, , name]) =>
+    option(close, mode === repeat ? "check" : null, name, null, act(async () => {
+      await rpc(player, ["playlist", "repeat", mode]);
+      updateRepeat(mode);
+      if (S.pid === player) await refreshStatus();
+    }), { "aria-pressed": String(mode === repeat) }))), { disabled: !n, "aria-expanded": "false" });
   const updateRepeat = (mode) => {
     repeat = mode;
-    repeatButtons.forEach((button, i) => button.setAttribute("aria-pressed", String(mode === i + 1)));
+    const [, icon, name] = REPEATS[mode] || REPEATS[0];
+    repeatButton.replaceChildren(svgIcon(icon || "repeat"));
+    repeatButton.classList.toggle("lit", mode > 0);
+    repeatButton.title = mode ? name : "Repeat";
+    repeatButton.setAttribute("aria-label", mode ? `Repeat: ${name}` : "Repeat: off");
   };
+  updateRepeat(repeat);
   const modeButton = (label, title, pref, target, active, icon) => h("button", {
     class: "ico queue-mode", type: "button", title,
     "aria-label": `${label} mode`, "aria-description": icon ? title : null,
@@ -7905,20 +8012,16 @@ async function loadQueue(status) {
       } finally { button.disabled = !canEditPlayer(target); }
     })
   }, icon ? svgIcon(icon) : label);
-  const dj = modeButton("DJ", "Keep playing similar music in this queue", "dstm", st.sync_master || player, st["playlist mode"] === "on");
+  const dj = modeButton("DJ", "Keep playing similar music in this queue", "dstm", st.sync_master || player, st["playlist mode"] === "on", "dj");
   const baby = modeButton("Baby", "Remove explicit tracks from this queue, refuse new ones, and keep them out of automatic selections.", "baby_mode", player, !!st.baby_mode, "baby");
   queueState.updateModes = (status) => {
     updateRepeat(Number(status?.["playlist repeat"] ?? repeat));
     if (status?.["playlist mode"]) dj.setAttribute("aria-pressed", String(status["playlist mode"] === "on"));
     if (status?.baby_mode != null) baby.setAttribute("aria-pressed", String(status.baby_mode));
   };
-  const modes = nowButton("filter", "Playback settings", () => {
-    modes.setAttribute("aria-expanded", String(q.classList.toggle("show-modes")));
-  }, { class: "ico queue-settings", "aria-controls": "queue-modes", "aria-expanded": String(q.classList.contains("show-modes")) });
   fill(q, h("header", { class: "queue-head" }, h("h2", {}, "Queue"),
-    h("div", { class: "queue-tools" }, keepButton, earlier, clear,
-      S.me ? nowButton("save", "Save playlist", () => savePlaylistDialog(player, stamp), { disabled: !n }) : null, modes)),
-    items, h("footer", { class: "queue-footer", id: "queue-modes" }, sleepButton(player, st), repeatButtons, dj, baby));
+    h("div", { class: "queue-tools" }, sleepButton(player, st), repeatButton, dj, baby, queueMenu)),
+    items);
   let raf = 0;
   const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
   items.onscroll = () => { if (queueState?.list === list) queueState.scroll = items.scrollTop; onScroll(); };
@@ -8216,7 +8319,7 @@ async function playersView(remembered) {
         h("small", {}, p.address || (p.connected === 0 ? (p.last_seen ? `Last seen ${ago(p.last_seen)}` : "") : p.ip?.replace(/:3483$/, "")))),
       h("div", { class: "room-link" }, roomNetworkStatus(id, p.network, p.battery)),
       h("div", { class: "room-status" }, h("span", { class: status === "Playing" ? "playing" : null }, status),
-        state.bedtimeUntil != null ? pickerBadge("hourglass", "Bedtime timer", state.bedtimeUntil, true) : null,
+        state.bedtimeUntil != null ? pickerBadge("bed", "Bedtime timer", state.bedtimeUntil, true) : null,
         state.sleepUntil != null ? pickerBadge("moon", "Sleep timer", state.sleepUntil) : null,
         state.profile ? pickerBadge("shield", `Parental controls, ${state.profile}`) : null),
       p.connected !== 0 && !p.local_volume && !info.local_volume ? h("div", { class: "room-volume" }, volume) : null,
@@ -9149,7 +9252,10 @@ function mergeVolume(events) {
 const localInput = (ms) => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 const fromLocalInput = (value) => value ? new Date(value).getTime() : null;
 
+// The last look at the log, to go back to from something opened in it.
+let activityLast = null;
 async function activityView(only) {
+  const entry = entryKey(), back = activityLast?.entry === entry ? activityLast.look() : null;
   const st = { range: only ? "30d" : "24h", since: null, until: null, at: null, events: [], older: true, newer: false, summary: null, busy: false, token: 0 };
   const search = h("input", { class: "inp", type: "search", placeholder: "Search", "aria-label": "Search activity" });
   const player = h("select", { class: "inp", "aria-label": "Player" });
@@ -9169,6 +9275,7 @@ async function activityView(only) {
       const label = playerOption(p);
       return h("option", { value: p.playerid }, uses.get(label) > 1 ? `${label}, ${p.modelname || p.playerid}` : label);
     };
+    st.active = active;
     fill(player, h("option", { value: "" }, "All players"), on.map(option),
       off.length ? h("optgroup", { label: "Not connected" }, off.map(option)) : null);
     player.value = chosen;
@@ -9326,8 +9433,7 @@ async function activityView(only) {
     fillPlayers(result.active_players && new Set(result.active_players));
     st.older = result.events.length >= 150;
     st.newer = st.at != null;
-    latest.hidden = st.at == null;
-    count.textContent = `${result.summary.total.toLocaleString()} event${result.summary.total === 1 ? "" : "s"}`;
+    paintCount();
     render();
     const view = page();
     if (view.scrollTop > scroll.offsetTop) view.scrollTop = Math.max(0, scroll.offsetTop - 260);
@@ -9401,9 +9507,28 @@ async function activityView(only) {
   from.addEventListener("change", act(async () => { st.since = fromLocalInput(from.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
   to.addEventListener("change", act(async () => { st.until = fromLocalInput(to.value); st.range = ""; st.at = null; paintRange(); await reload(); }));
 
-  st.since = now() - ACTIVITY_RANGES.find(([id]) => id === st.range)[2];
-  paintRange();
-  await reload();
+  const fields = { search, player, person, kind };
+  const paintCount = () => {
+    latest.hidden = st.at == null;
+    count.textContent = `${st.summary.total.toLocaleString()} event${st.summary.total === 1 ? "" : "s"}`;
+  };
+  activityLast = { entry, look: () => ({ st: { ...st }, live: live.checked, fields: Object.fromEntries(Object.entries(fields).map(([k, el]) => [k, el.value])) }) };
+  if (back?.st.events.length) {
+    // The same rows, so the page goes back to where it was in them.
+    Object.assign(st, back.st, { busy: false, token: 0 });
+    only = back.fields.player;
+    fillPlayers(st.active);
+    for (const [k, el] of Object.entries(fields)) el.value = back.fields[k];
+    live.checked = back.live;
+    paintRange();
+    paintCount();
+    render();
+    paintTimeline();
+  } else {
+    st.since = now() - ACTIVITY_RANGES.find(([id]) => id === st.range)[2];
+    paintRange();
+    await reload();
+  }
   setTimeout(follow, 4000);
   return h("section", { class: "card act-card" },
     h("div", { class: "act-head" }, h("h2", {}, "Activity"), count, latest,

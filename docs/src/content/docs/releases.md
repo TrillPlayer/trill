@@ -18,6 +18,15 @@ description: The main changes in each Trill release.
   dialog, which comes back if they fail.
 - **Edit book** asks for each part's author only when they differ, and both
   editors ask for discs only when there are several.
+- The announcement window has a menu of players at the top, a talk button that
+  lights up with your voice, a display to type on, and the soundboard beside
+  them on a wide screen. What happened to a message appears as a passing note.
+- The queue's controls share one row beside its heading, on phones too. Repeat
+  is a menu, and so are protecting, saving, clearing and restoring a queue.
+- The volume icon shows how loud the player is, and bedtime has a bed.
+- Going back to **Activity** from something you opened in it keeps your filters
+  and your place.
+- Choosing a player opens the same kind of dialog on every screen.
 - On a computer, volume is the same pop-over as on a phone. The mouse wheel
   works over it and its button.
 - Clicking a radio programme or podcast episode plays it, as a song does, with

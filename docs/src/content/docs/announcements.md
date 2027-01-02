@@ -4,18 +4,20 @@ description: Say something, or play a silly sound, on your players over the musi
 ---
 
 The walkie-talkie button at the top of Trill sends a message to one player,
-several or all of them. Choose the players first.
+several or all of them. Choose who hears it from the menu at the top right.
+**This device** plays it where you are as well, or by itself to hear it first.
 
-- **To talk**, hold the round button, speak and let go. The message is sent as
+- **To talk**, hold the round button, speak and let go. The dots around it light
+  up with your voice, and the ring fills as the time runs out. The message is sent as
   you let go. To throw it away, drag to the bin before letting go. A quick tap
   sends nothing, and neither does a recording that's interrupted.
-- **To type**, write the message and choose **Send**. **Listen here** plays it
-  on the device you're holding first.
+- **To type**, write the message on the display and press Enter or choose
+  **Send**. **Listen** plays it on the device you're holding first.
 
 ## Soundboard
 
-Choose **Soundboard** in the same window, then press a sound to play it on the
-players you've chosen. It plays over the music just as a message does. Press
+The soundboard is in the same window. Press a sound to play it on the players
+you've chosen. It plays over the music just as a message does. Press
 another and it cuts off the first straight away. A message does too, but a
 sound never cuts off a message.
 
@@ -24,8 +26,7 @@ over whatever is on, including audiobooks. Squeezeboxes and squeezelite play the
 next one about a quarter of a second after you press it, without a gap. Cast
 speakers and the phone and TV apps pause briefly between sounds.
 
-Turn on
-**Play on this device only** to hear sounds yourself first.
+To hear sounds yourself first, choose only **This device** in the menu.
 
 Trill comes with no sounds: each server has its own. Put audio files in the
 `soundboard` folder of Trill's data directory
@@ -48,8 +49,8 @@ backups cover the database only, so keep your own copy of the sounds.
 
 ## Sending and retrying
 
-The window stays open for the next message and says who the last one went
-to. If one can't be sent, choose **Retry**, or **Send** again for typed
+The window stays open for the next message, and a note says who the last one
+went to. If one can't be sent, choose **Retry**, or **Send** again for typed
 messages.
 
 With a keyboard, hold Space or Enter to talk and press Escape to discard.
@@ -64,10 +65,10 @@ characters.
 - **Audiobooks and podcasts** pause, then carry on from the same place.
 - **Players that are doing nothing** play the message and stop.
 - **Players that are off** switch on for it and off again, if you chose them
-  by name. **All players** leaves them alone.
+  by name. **All that are on** leaves them alone.
 - **Players away from home**, such as your phone on remote access, play a
   message only if you choose them by name. The list says which are away, and
-  **All players** leaves them out unless they're grouped with a
+  **All that are on** leaves them out unless they're grouped with a
   player at home. A phone playing a downloaded song streams the rest of that
   song from Trill, at about the same data rate as other music away from home.
 
