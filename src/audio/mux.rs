@@ -110,6 +110,10 @@ impl Mp4Audio {
         let mut stsz = vec![0u8; 4];
         stsz.extend(count.to_be_bytes());
         self.packets.iter().for_each(|p| stsz.extend((p.0.len() as u32).to_be_bytes()));
+        // An empty tag. lofty only moves the chunk offset when it changes a tag
+        // that's there; adding the first one leaves it pointing at the tag.
+        let tag_hdlr = full(b"hdlr", 0, b"\x00\x00\x00\x00mdirappl\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        let udta = atom(b"udta", &full(b"meta", 0, &[tag_hdlr, atom(b"ilst", &[])].concat()));
         // The moov's size doesn't depend on the chunk offset, so build it
         // once with a placeholder, then once more with the real offset.
         let moov = |offset: u32| {
@@ -128,7 +132,7 @@ impl Mp4Audio {
                 None => vec![],
             };
             let trak = atom(b"trak", &[full(b"tkhd", 3, &tkhd[4..]), edts, mdia].concat());
-            atom(b"moov", &[full(b"mvhd", 0, &mvhd[4..]), trak].concat())
+            atom(b"moov", &[full(b"mvhd", 0, &mvhd[4..]), trak, udta.clone()].concat())
         };
         let offset = ftyp.len() + moov(0).len() + 8;
         let mut out = Vec::with_capacity(offset + data);

@@ -476,12 +476,21 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         for (bytes, ext) in [(mp4, "m4a"), (opus, "opus")] {
             let part = Temporary::create(dir.join(".abc.keeping"), &bytes).unwrap();
-            write_tags(&part.0, &tags, None).unwrap();
+            // A cover makes the tag much bigger than any room left for it.
+            write_tags(&part.0, &tags, Some(vec![0x55; 50_000])).unwrap();
             let kept = dir.join(format!("song.{ext}"));
             std::fs::rename(&part.0, &kept).unwrap();
             let file = lofty::read_from_path(&kept).unwrap();
             let tag = file.primary_tag().unwrap();
             assert_eq!((tag.title().as_deref(), tag.artist().as_deref(), tag.track()), (Some("Song"), Some("Someone"), Some(3)));
+            if ext == "m4a" {
+                // The index still points at the sound, not into the cover.
+                let bytes = std::fs::read(&kept).unwrap();
+                let find = |kind: &[u8]| bytes.windows(4).rposition(|w| w == kind).unwrap();
+                let stco = find(b"stco");
+                let offset = u32::from_be_bytes(bytes[stco + 12..stco + 16].try_into().unwrap());
+                assert_eq!(offset as usize, find(b"mdat") + 4);
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
